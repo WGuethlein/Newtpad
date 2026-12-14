@@ -24,6 +24,7 @@ package main
 import "core:fmt"
 import "core:math"
 import "core:os"
+import base "src:base"
 import plat "src:platform"
 import "core:strconv"
 import "core:strings"
@@ -237,7 +238,7 @@ Color_Role :: enum u8 {
 	Md_Callout_Orange,
 	Md_Callout_Red,
 	Md_Callout_Purple,
-	Md_Callout_Grey,
+	Md_Callout_Gray,
 	// The external-link icon after a web link (batch 4). Obsidian draws it as a
 	// fixed #888 SVG in BOTH of its themes (measured: peak 136 on 30 and on 255),
 	// a color no other role holds. Derived in Dark and Light: Text_Muted.
@@ -471,7 +472,7 @@ theme_dark :: proc() -> Theme {
 		.Md_Callout_Orange = theme_rgb(233, 151, 63),
 		.Md_Callout_Red    = theme_rgb(251, 70, 76),
 		.Md_Callout_Purple = theme_rgb(168, 130, 255),
-		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
 		.Md_Link_Icon      = {0.616, 0.573, 0.518, 1}, // = Md_Muted
 		.Md_Text         = V117_DARK_TEXT, // #CDC3B4
 		.Md_Bold         = {0.949, 0.922, 0.878, 1}, // #F2EBE0
@@ -562,7 +563,7 @@ theme_light :: proc() -> Theme {
 		.Md_Callout_Orange = theme_rgb(233, 151, 63),
 		.Md_Callout_Red    = theme_rgb(251, 70, 76),
 		.Md_Callout_Purple = theme_rgb(168, 130, 255),
-		.Md_Callout_Grey   = theme_rgb(158, 158, 158),
+		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
 		.Md_Link_Icon      = {0.420, 0.380, 0.337, 1}, // = Md_Muted
 		.Md_Text         = V117_LIGHT_TEXT, // #3D372F
 		.Md_Bold         = {0.173, 0.149, 0.125, 1}, // #2C2620
@@ -815,7 +816,7 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Md_Callout_Orange = h(233, 151, 63), // --callout-question/warning
 		.Md_Callout_Red    = h(251, 70, 76), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(168, 130, 255), // --callout-example
-		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(166, 138, 249), // --text-accent
 		.Match_Mark      = h(233, 151, 63), // --color-orange
@@ -905,7 +906,7 @@ theme_obsidian_light :: proc() -> Theme {
 		.Md_Callout_Orange = h(236, 117, 0), // --callout-question/warning
 		.Md_Callout_Red    = h(233, 49, 71), // --callout-fail/error/bug
 		.Md_Callout_Purple = h(120, 82, 238), // --callout-example
-		.Md_Callout_Grey   = h(158, 158, 158), // --callout-quote
+		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(138, 92, 245), // --text-accent
 		.Match_Mark      = h(236, 117, 0), // --color-orange
@@ -1145,7 +1146,7 @@ theme_role_keys := [Color_Role]string {
 	.Md_Callout_Orange = "md_callout_orange",
 	.Md_Callout_Red = "md_callout_red",
 	.Md_Callout_Purple = "md_callout_purple",
-	.Md_Callout_Grey = "md_callout_grey",
+	.Md_Callout_Gray = "md_callout_gray",
 	.Md_Link_Icon    = "md_link_icon",
 	.Md_Text        = "md_text",
 	.Md_Bold        = "md_bold",
@@ -1196,6 +1197,13 @@ theme_role_from_key :: proc(key: string) -> (role: Color_Role, ok: bool) {
 	for k, r in theme_role_keys {
 		if k == key {
 			return r, true
+		}
+	}
+	// A theme file written before v0.142.0 says `md_callout_grey`: it still
+	// loads (base/spelling.odin). theme_export writes the new key.
+	if us, changed := base.us_spelling(key); changed {
+		for k, r in theme_role_keys {
+			if k == us {return r, true}
 		}
 	}
 	return {}, false

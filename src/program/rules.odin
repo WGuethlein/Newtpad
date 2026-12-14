@@ -237,6 +237,12 @@ rules_role_from_name :: proc(s: string) -> (Color_Role, bool) {
 	for key, role in theme_role_keys {
 		if strings.equal_fold(key, s) {return role, true}
 	}
+	// A rule written before v0.142.0 may name Md_Callout_Grey (base/spelling.odin).
+	if us, changed := base.us_spelling(s); changed {
+		for key, role in theme_role_keys {
+			if strings.equal_fold(key, us) {return role, true}
+		}
+	}
 	return {}, false
 }
 

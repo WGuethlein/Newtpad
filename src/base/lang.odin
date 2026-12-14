@@ -1107,8 +1107,9 @@ p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 		return LANG_ROLE_NONE, false
 	}
 	if r, ok := lang_role_index(p.roles, name); ok {return r, true}
+	us, _ := us_spelling(name) // an old spelling of a fill role is still a fill role
 	for f in p.roles.fill {
-		if strings.equal_fold(f, name) {
+		if strings.equal_fold(f, name) || strings.equal_fold(f, us) {
 			p_err(p, line, "%s is a background role -- a definition can only use text colors (Syn_*, Text_*, Accent, Link, Warning, Danger, Success, Md_*, Bookmark)", name)
 			return LANG_ROLE_NONE, false
 		}
@@ -1120,6 +1121,13 @@ p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 lang_role_index :: proc(roles: Lang_Roles, name: string) -> (u8, bool) {
 	for f, k in roles.fg {
 		if strings.equal_fold(f, name) {return u8(k), true}
+	}
+	// A definition written before v0.142.0 may name a role in its old spelling
+	// (Md_Callout_Grey): it still lands (spelling.odin).
+	if us, changed := us_spelling(name); changed {
+		for f, k in roles.fg {
+			if strings.equal_fold(f, us) {return u8(k), true}
+		}
 	}
 	return LANG_ROLE_NONE, false
 }

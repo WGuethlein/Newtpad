@@ -438,9 +438,16 @@ palette_recompute :: proc(app: ^App) {
 	}
 	commands :: proc(app: ^App, p: ^Palette, pat: string, flag: bool) {
 		from := len(p.results)
+		// The titles are American English since v0.142.0; a typed "colour"
+		// still finds "Edit Color Rules…" (base/spelling.odin).
+		us, _ := base.us_spelling(pat)
 		for cmd in Command_Id {
 			if !cmd_offered(app, cmd) {continue}
-			if s, ok := fuzzy_score(pat, command_table[cmd].title); ok {
+			s, ok := fuzzy_score(pat, command_table[cmd].title)
+			if us != pat {
+				if s2, ok2 := fuzzy_score(us, command_table[cmd].title); ok2 && (!ok || s2 > s) {s, ok = s2, true}
+			}
+			if ok {
 				append(&p.results, Palette_Result{score = s, used = app.cmd_used[cmd], cmd = cmd, is_cmd = flag})
 			}
 		}

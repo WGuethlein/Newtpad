@@ -48572,6 +48572,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			tc := a.palette.results[0].cmd if len(a.palette.results) > 0 else Command_Id.None
 			fmt.printfln("cmd  '>wrap'  -> %d results, top=%q (mode=%v)", len(a.palette.results), command_table[tc].title, a.palette.mode)
 
+			// The titles are American English since v0.142.0 (HANDOFF §6fd); the
+			// old spelling a user's fingers remember still finds them. "colour rules"
+			// is a subsequence of no title, so without the alias it finds nothing.
+			{
+				palette_close(&a);palette_open(&a)
+				for r in ">colour rules" {palette_input_rune(&a, r)}
+				hit := false
+				for res in a.palette.results {if res.cmd == .Rules_Edit {hit = true}}
+				if !hit {bad += 1}
+				fmt.printfln("cmd  '>colour rules' finds %q: %v (%d results)  %s", command_table[.Rules_Edit].title, hit, len(a.palette.results), "OK" if hit else "FAIL")
+			}
+
 			palette_close(&a);palette_open(&a)
 			for r in ":42" {palette_input_rune(&a, r)}
 			fmt.printfln("goto ':42'    -> mode=%v", a.palette.mode)
@@ -49852,7 +49864,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Dark and Light keep the one value batch 2 drew under both. Only the
 				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
 				#partial switch role {
-				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Grey:
+				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Gray:
 					return true, "a callout type's identity color, drawn on its own wash"
 				case .On_Match_Current:
 					return true, "text on the current find hit, a light amber fill in both themes (UI spec 1.2: #1C1B1A in both)"
@@ -49951,6 +49963,22 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						changed,
 						untouched,
 					)
+					os.remove(path)
+				}
+
+				// A theme file written before v0.142.0 says `md_callout_grey`
+				// (HANDOFF §6fd): the value still lands on Md_Callout_Gray, both in
+				// the old and in any mix of case, and an export writes the new key.
+				// The value is one no built-in uses, so a skipped line cannot pass.
+				{
+					path := write_theme_file(tdir, "oldspelling", "md_callout_grey #123456\n")
+					got := theme_load_file(path, d)
+					want := [4]f32{f32(0x12) / 255, f32(0x34) / 255, f32(0x56) / 255, 1}
+					ok := got[.Md_Callout_Gray] == want && d[.Md_Callout_Gray] != want
+					exported := theme_key_from_role(.Md_Callout_Gray) == "md_callout_gray"
+					ok = ok && exported
+					if !ok {fail = true}
+					fmt.printfln("  %-6s old spelling: md_callout_grey lands on Md_Callout_Gray (%v), export writes md_callout_gray (%v)", "ok" if ok else "FAIL", got[.Md_Callout_Gray], exported)
 					os.remove(path)
 				}
 
@@ -57914,6 +57942,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					r3 := rules_parse("!!!\n???\n=\n")
 					defer rules_destroy(&r3)
 					ru_chk(bad, len(r3.list) == 0 && rules_reject_total(r3) == 3, fmt.tprintf("a file of pure garbage yields no rules and no crash: %d rules, %d refused", len(r3.list), rules_reject_total(r3)))
+				}
+				// A rules.txt written before v0.142.0 can name the role in its old
+				// spelling (HANDOFF §6fd): both of its spellings still land.
+				{
+					r4 := rules_parse("QUIET = Md_Callout_Grey\nHUSH = md_callout_grey\n")
+					defer rules_destroy(&r4)
+					qr, qok := role_of(&r4, "QUIET")
+					hr, hok := role_of(&r4, "HUSH")
+					ru_chk(bad, qok && qr == .Md_Callout_Gray && hok && hr == .Md_Callout_Gray && r4.rejects[.Unknown_Role] == 0, fmt.tprintf("the old spelling Md_Callout_Grey still lands on Md_Callout_Gray: %v %v / %v %v, %d refused", qok, qr, hok, hr, r4.rejects[.Unknown_Role]))
 				}
 			}
 			// --- the two caps ---------------------------------------------------------

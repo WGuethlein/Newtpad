@@ -156,7 +156,7 @@ MD_CALLOUT_ROLE := [Md_Callout]Color_Role {
 	.Danger   = .Md_Callout_Red,
 	.Bug      = .Md_Callout_Red,
 	.Example  = .Md_Callout_Purple,
-	.Quote    = .Md_Callout_Grey,
+	.Quote    = .Md_Callout_Gray,
 }
 
 // THE ICON DECISION. Obsidian draws a Lucide SVG per type; Newtpad has no SVG
