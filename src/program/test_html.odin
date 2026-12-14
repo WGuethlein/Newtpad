@@ -2408,10 +2408,10 @@ when NEWTPAD_TESTS {
 		g_theme, UI_SCALE = theme_dark(), 1
 		defer {g_theme, UI_SCALE = saved_theme, saved_scale}
 		place := Html_Place{&h.gfx, &h.text, BASE_PX, W, H, 0.5, false}
-		build := "debug: reported, not gated" if ODIN_DEBUG else "-o:speed"
+		build := "debug: reported, not gated" if NEWTPAD_DEBUG else "-o:speed"
 		gate :: proc(bad: ^int, what: string, got, budget: f64, unit: string, below := true) {
 			ok := got <= budget if below else got >= budget
-			when ODIN_DEBUG {
+			when NEWTPAD_DEBUG {
 				fmt.printfln("  note %s: %.3f %s (budget %s %.1f %s; debug build, not gated)", what, got, unit, "<=" if below else ">=", budget, unit)
 			} else {
 				ht_chk(bad, ok, fmt.tprintf("%s: %.3f %s (budget %s %.1f %s)", what, got, unit, "<=" if below else ">=", budget, unit))
@@ -2584,7 +2584,7 @@ when NEWTPAD_TESTS {
 					free_all(context.temp_allocator)
 				}
 				DEBUG_MULT :: 1.3
-				frame_gate := 9.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+				frame_gate := 9.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
 				mean := time.duration_milliseconds(total) / N
 				ht_chk(&bad, mean <= frame_gate, fmt.tprintf("whole scroll frame %.3f ms, mean of %d (gate %.1f ms, mdperftest's)", mean, N, frame_gate))
 			}

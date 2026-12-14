@@ -6918,8 +6918,8 @@ when NEWTPAD_TESTS {
 		t := &h.text
 		// The same measured headroom as langperftest's 8 KB-row frames (§6dq).
 		DEBUG_MULT :: 12.0
-		gate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
-		build := "debug" if ODIN_DEBUG else "-o:speed"
+		gate := 1000.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
+		build := "debug" if NEWTPAD_DEBUG else "-o:speed"
 		LINE :: 8000
 
 		// The cold split of 60 logical lines, each 8 KB, best of 10 (noise only adds).
@@ -7045,7 +7045,7 @@ when NEWTPAD_TESTS {
 				step(fmt.tprintf("wheel %d", i), us, b, f, r, &worst, &worst_b, &total, &why, &bad)
 				if i > 0 {deep_bytes = max(deep_bytes, b)}
 			}
-			FRAME_GATE := 250_000.0 if ODIN_DEBUG else 25_000.0
+			FRAME_GATE := 250_000.0 if NEWTPAD_DEBUG else 25_000.0
 			li_chk(&bad, end_top > d.pt.length - 64 * 1024, fmt.tprintf("Ctrl+End reached the end (top %d of %d)", end_top, d.pt.length))
 			li_chk(&bad, worst <= FRAME_GATE, fmt.tprintf("the worst of 53 frames is %.1f ms (gate %.0f ms, %s build; %.1f ms in all)", worst / 1000, FRAME_GATE / 1000, build, total / 1000))
 			li_chk(&bad, why == "", fmt.tprintf("no frame read more than FIELD_LINE_CAP+1 bytes a split plus a byte a row%s", why))
@@ -9852,7 +9852,7 @@ when NEWTPAD_TESTS {
 			best = min(best, ms)
 			dm_chk(bad, took, fmt.tprintf("round %d: absorbed after a full verify of %d bytes in %.2f ms (the first open after the write, alone: %.2f ms)", round + 1, d.pt.length - len(plat.FSMUTATE_APPEND_LINE), ms, open_ms))
 		}
-		fmt.printfln("  measured: full verify + absorb at %.1f MB, best of 3: %.2f ms (%s build)", f64(d.pt.length) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
+		fmt.printfln("  measured: full verify + absorb at %.1f MB, best of 3: %.2f ms (%s build)", f64(d.pt.length) / (1 << 20), best, "debug" if NEWTPAD_DEBUG else "optimized")
 	}
 
 	// The open-time witness's tail, on its own (it was covered only for the
@@ -10061,7 +10061,7 @@ when NEWTPAD_TESTS {
 			best = min(best, ms)
 			dm_chk(bad, cok && doc_is_file_backed(&c) && took, fmt.tprintf("round %d: a plain append is still absorbed (%.2f ms)", round + 1, ms))
 		}
-		fmt.printfln("  measured: samples + a sweep of %d stride hashes + absorb at %.1f MB, best of 3: %.2f ms (%s build)", base.stride_count(len(old)), f64(len(old)) / (1 << 20), best, "debug" if ODIN_DEBUG else "optimized")
+		fmt.printfln("  measured: samples + a sweep of %d stride hashes + absorb at %.1f MB, best of 3: %.2f ms (%s build)", base.stride_count(len(old)), f64(len(old)) / (1 << 20), best, "debug" if NEWTPAD_DEBUG else "optimized")
 	}
 
 	// --- the tail loop: a mapped log another program appends to, merged the way
@@ -10321,7 +10321,7 @@ when NEWTPAD_TESTS {
 		slice.sort(merge_ms[:])
 		slice.sort(open_ms[:])
 		if len(merge_ms) > 0 && len(open_ms) > 0 {
-			fmt.printfln("  measured: per growth at %d MB (%d strides, sweep of %d): merge p50 %.3f ms, max %.3f ms; the first open after the write, alone, p50 %.2f ms (%s build)", mb, base.stride_count(d.pt.src.len), min(base.stride_count(d.pt.src.len), VERIFY_HASH_SAMPLES + 2), merge_ms[len(merge_ms) / 2], merge_ms[len(merge_ms) - 1], open_ms[len(open_ms) / 2], "debug" if ODIN_DEBUG else "optimized")
+			fmt.printfln("  measured: per growth at %d MB (%d strides, sweep of %d): merge p50 %.3f ms, max %.3f ms; the first open after the write, alone, p50 %.2f ms (%s build)", mb, base.stride_count(d.pt.src.len), min(base.stride_count(d.pt.src.len), VERIFY_HASH_SAMPLES + 2), merge_ms[len(merge_ms) / 2], merge_ms[len(merge_ms) - 1], open_ms[len(open_ms) / 2], "debug" if NEWTPAD_DEBUG else "optimized")
 		}
 		dm_chk(bad, len(merge_ms) == rounds && doc_reload_count == reloads0, fmt.tprintf("...and every measured growth was absorbed (%d of %d, %d reloads)", len(merge_ms), rounds, doc_reload_count - reloads0))
 	}
@@ -22046,7 +22046,7 @@ when NEWTPAD_TESTS {
 			// best of 20 frames still read 1484 us on main's exe as well as this
 			// branch's whenever the machine was busy (sweep, 2026-12-10): a gate at 1.2x
 			// of its own value measures the machine, not the lexer.
-			when ODIN_DEBUG {
+			when NEWTPAD_DEBUG {
 				fmt.printfln("  note ...and a 60-row frame of it costs %.0f us (debug build: reported, not gated)", worst)
 			} else {
 				li_chk(&bad, worst <= 1000, fmt.tprintf("...and a 60-row frame of it costs %.0f us (gate 1000 us)", worst))
@@ -22060,7 +22060,7 @@ when NEWTPAD_TESTS {
 		// these are tight byte loops under Odin's bounds checks, and the same shapes
 		// ran 8-10x slower in this debug build than at -o:speed (HANDOFF §6dq).
 		DEBUG_MULT :: 12.0
-		gate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+		gate := 1000.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
 		frame_shape :: proc(bad: ^int, name, src: string, line: string, gate: f64) {
 			d, errs, _, ok := base.lang_parse(src, lang_roles())
 			li_chk(bad, ok, fmt.tprintf("fixture: %s parses (%v)", name, errs))
@@ -22078,7 +22078,7 @@ when NEWTPAD_TESTS {
 				best = min(best, time.duration_microseconds(time.tick_since(t0)))
 			}
 			li_chk(bad, steps <= base.LANG_ROW_STEPS + 1, fmt.tprintf("%s: %d charged steps a row, within %d", name, steps, base.LANG_ROW_STEPS))
-			li_chk(bad, best <= gate, fmt.tprintf("%s: a 60-row frame of 8 KB rows costs %.0f us (gate %.0f us, %s build)", name, best, gate, "debug" if ODIN_DEBUG else "-o:speed"))
+			li_chk(bad, best <= gate, fmt.tprintf("%s: a 60-row frame of 8 KB rows costs %.0f us (gate %.0f us, %s build)", name, best, gate, "debug" if NEWTPAD_DEBUG else "-o:speed"))
 		}
 		{
 			// The reviewer's: 16 begins that agree with the line for seven bytes, a
@@ -22143,9 +22143,9 @@ when NEWTPAD_TESTS {
 				for k in 0 ..< LANG_SLOTS {if g_langs[k].loaded {base.lang_detect(&g_langs[k].def, sample, &steps);asked += 1}}
 				best = min(best, time.duration_microseconds(time.tick_since(t0)))
 			}
-			dgate := 1000.0 * (DEBUG_MULT if ODIN_DEBUG else 1.0)
+			dgate := 1000.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
 			li_chk(&bad, steps <= base.LANG_DETECT_STEPS + 300, fmt.tprintf("detect: %d definitions share %d steps (budget %d)", asked, steps, base.LANG_DETECT_STEPS))
-			li_chk(&bad, best <= dgate, fmt.tprintf("detect: the worst resolve costs %.0f us (gate %.0f us, %s build)", best, dgate, "debug" if ODIN_DEBUG else "-o:speed"))
+			li_chk(&bad, best <= dgate, fmt.tprintf("detect: the worst resolve costs %.0f us (gate %.0f us, %s build)", best, dgate, "debug" if NEWTPAD_DEBUG else "-o:speed"))
 		}
 		mode_done("langperftest", bad)
 	}
@@ -24023,7 +24023,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// bounds checks, unlike a tight byte loop. Still generous, because a
 		// gate that flakes is one the next person learns to ignore.
 		DEBUG_MULT :: 1.3
-		dbg := f64(DEBUG_MULT) if ODIN_DEBUG else 1.0
+		dbg := f64(DEBUG_MULT) if NEWTPAD_DEBUG else 1.0
 		draw_gate := 5.0 * dbg
 		frame_gate := 9.0 * dbg
 		perf_bad := 0
@@ -24794,7 +24794,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			&out,
 			fmt.tprintf(
 				"%s build, volume %s, %s",
-				"debug" if ODIN_DEBUG else "-o:speed",
+				"debug" if NEWTPAD_DEBUG else "-o:speed",
 				plat.volume_fs_name(path),
 				"cold (purged before open)" if cold else "warm",
 			),
@@ -27927,7 +27927,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// block's run-on escaping the budget 30.96 ms, and the bound
 				// removed altogether 639 ms.
 				gate := f64(FRAME)
-				when ODIN_DEBUG {gate = FRAME * 1.4}
+				when NEWTPAD_DEBUG {gate = FRAME * 1.4}
 				cases := []struct {
 					label: string,
 					q:     string,
@@ -27970,7 +27970,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// two thirds of one for the regex path -- so the single number is
 				// sized by regex, and cutting it for regex alone is the move if a
 				// keystroke ever feels heavy in live use.
-				fp_chk(&bad, worst < gate, fmt.tprintf("worst synchronous keystroke %.2f ms, budget %.1f ms (%s build, one frame is %.1f)", worst, gate, "debug" if ODIN_DEBUG else "release", f64(FRAME)))
+				fp_chk(&bad, worst < gate, fmt.tprintf("worst synchronous keystroke %.2f ms, budget %.1f ms (%s build, one frame is %.1f)", worst, gate, "debug" if NEWTPAD_DEBUG else "release", f64(FRAME)))
 			}
 
 			fmt.printfln("first-paint pass: %d failures", bad)
@@ -40727,8 +40727,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			base.log_info("breadcrumb: pretend the user opened a file and typed")
 			switch kind {
 			case "null":
+				// Volatile: a plain store through null is undefined behavior, and under
+				// -o:speed LLVM replaced it with ud2, so the optimized build died of an
+				// ILLEGAL_INSTRUCTION and crashreporttest failed there (HANDOFF 6fa).
 				p := cast(^int)(uintptr(0))
-				p^ = 42 // access violation -> SEH filter
+				intrinsics.volatile_store(p, 42) // access violation -> SEH filter
 			case "oob":
 				s := make([]int, 2)
 				i := len(os.args) + 5 // opaque index so it isn't folded out
@@ -58136,7 +58139,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// because the next person learns to ignore it. Case (1) is
 				// 0.038 ms debug and needs no headroom.
 				DEBUG_MULT :: 9.0
-				dbg := f64(DEBUG_MULT) if ODIN_DEBUG else 1.0
+				dbg := f64(DEBUG_MULT) if NEWTPAD_DEBUG else 1.0
 				wide_gate := BUDGET_MS * dbg
 				worst_gate := BUDGET_MS * dbg
 
@@ -58240,7 +58243,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				ru_chk(bad, none_ms < 0.05, fmt.tprintf("a machine with no rules.txt pays essentially nothing: %.4f ms/frame", none_ms))
 				ru_chk(bad, real_ms < BUDGET_MS, fmt.tprintf("(1) 64 rules over a viewport of real log rows stay under %.1f ms/frame: %.4f", f64(BUDGET_MS), real_ms))
 				ru_chk(bad, wide_ms < wide_gate, fmt.tprintf("(2) ...and over a viewport of FULL-WIDTH rows, which is 19x the bytes: %.4f (gate %.1f)", wide_ms, wide_gate))
-				ru_chk(bad, worst_ms < worst_gate, fmt.tprintf("(3) ...and so does the adversarial shape, which is what the probe budget exists for: %.4f (gate %.1f, %s build)", worst_ms, worst_gate, "debug" if ODIN_DEBUG else "release"))
+				ru_chk(bad, worst_ms < worst_gate, fmt.tprintf("(3) ...and so does the adversarial shape, which is what the probe budget exists for: %.4f (gate %.1f, %s build)", worst_ms, worst_gate, "debug" if NEWTPAD_DEBUG else "release"))
 				// The budget must BIND on (3) -- otherwise it is dead code that
 				// could be deleted with the timing still green -- and must not
 				// come near (1) or (2), because a budget that clipped a real row

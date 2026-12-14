@@ -1,7 +1,7 @@
 @echo off
 REM Newtpad build script. One script, no build-system sprawl.
 REM Usage: build.bat [release] [run]
-REM   (default = -debug with symbols; "release" = -o:speed; "run" launches after)
+REM   (default = -debug with symbols; "release" = -o:speed with a PDB; "run" launches after)
 
 setlocal enabledelayedexpansion
 if not exist build mkdir build
@@ -37,9 +37,20 @@ REM is the way back in: some measurements are only meaningful against an -o:spee
 REM build (a held key over a 300-row column rectangle, HANDOFF 6y), and gating
 REM without this row would make that class of measurement impossible. It keeps the
 REM console subsystem, or the modes would have nowhere to print.
+REM
+REM Release has symbols too: -debug writes build\newtpad.pdb from the same link
+REM as the exe, so its GUID and age match, and release.ps1 archives the pair per
+REM tag so a customer's crash dump can be resolved (HANDOFF 6fa). -debug also
+REM sets ODIN_DEBUG, so NEWTPAD_DEBUG=false turns the debug BEHAVIOR back off
+REM (log level, stderr echo, debug-only asserts); src\ reads only NEWTPAD_DEBUG.
+REM /PDBALTPATH stores the bare name "newtpad.pdb" in the exe instead of this
+REM machine's build path. Cost, measured: +3 KB exe, about +4 s of build.
 set "OPT=-debug"
-if "%1"=="release" set "OPT=-o:speed -subsystem:windows -define:NEWTPAD_TESTS=false"
-if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed -define:NEWTPAD_TESTS=true"
+set "NP_LINK=/STACK:8388608"
+set "RELSYM=-debug -define:NEWTPAD_DEBUG=false"
+if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
+if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed %RELSYM% -define:NEWTPAD_TESTS=true"
+if "%1"=="release" set "NP_LINK=/STACK:8388608 /PDBALTPATH:newtpad.pdb"
 
 REM -resource embeds newtpad.res, which carries the application manifest
 REM declaring per-monitor-v2 DPI awareness. Building without it (a bare
@@ -55,7 +66,7 @@ REM STATUS_STACK_OVERFLOW twice from this (see docs/development-loop.md).
 REM This one flag (applies to both debug and release, since both go through
 REM this same invocation via %OPT%) raises the ceiling so the next added test
 REM case doesn't crash with a cause that's invisible from the error alone.
-odin build src\program -out:build\newtpad.exe %OPT% -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"/STACK:8388608"
+odin build src\program -out:build\newtpad.exe %OPT% -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
 if errorlevel 1 exit /b 1
 
 if "%1"=="run" build\newtpad.exe

@@ -11,6 +11,10 @@
 # There is one download: newtpad.exe, which is its own installer (it offers to
 # install when started from anywhere else; HANDOFF 6ez), plus newtpad.exe.sig,
 # the signature the updater requires. The Inno Setup installer is gone.
+#
+# The release PDB is kept, never uploaded: $env:USERPROFILE\.newtpad-release\symbols\v<version>\ holds the
+# exe, its PDB and its .sig (tools\archive-symbols.ps1; HANDOFF 6fa says how to
+# read a crash dump with them).
 param(
     [switch]$NoPush,
     [switch]$DryRun
@@ -120,6 +124,21 @@ if (-not $DryRun) {
         2 { }
         default { Write-Error 'The release is not signed for the updater. Nothing was tagged.'; exit 1 }
     }
+}
+
+# --- keep the symbols (HANDOFF 6fa) ---
+# AFTER every step that can change the exe's bytes, so the archived exe is the
+# uploaded one. BEFORE the tag: a PDB that does not match the exe (a failed
+# build that left the previous PDB) stops the release, because a tag without
+# usable symbols is a release whose crash dumps nobody can read. The PDB is
+# never uploaded; it holds procedure names and this machine's source paths.
+$archive = Join-Path $PSScriptRoot 'tools\archive-symbols.ps1'
+if ($DryRun) {
+    Write-Host "[dry run] would check build\newtpad.pdb against $exe and keep both in $env:USERPROFILE\.newtpad-release\symbols\$tag"
+} else {
+    $sigArg = if ($signed) { $sig } else { '' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $archive -Exe $exe -Pdb 'build\newtpad.pdb' -Tag $tag -Sig $sigArg
+    if ($LASTEXITCODE -ne 0) { Write-Error 'The release symbols were not kept. Nothing was tagged.'; exit 1 }
 }
 
 if ($DryRun) { Write-Host "[dry run] would tag $tag and push"; exit 0 }
