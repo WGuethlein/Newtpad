@@ -28,6 +28,24 @@
 //
 // The format and the check are src/base/release_sig.odin: the same code the
 // product reads the file with.
+//
+// LICENSE KEYS (license spec docs/superpowers/specs/2026-12-13-license.md §7):
+// a SEPARATE key pair. A leaked license key can mint licenses; it can never sign
+// an update.
+//
+//   license-keygen [--rotate]   make the license key pair. Refuses if the license
+//                               key file exists, and if license_pubkey.txt already
+//                               trusts a key (unless --rotate: the new key gets the
+//                               next ID and is ADDED; old keys stay trusted).
+//   license --name "Jane Example" --order txn_123 [--date YYYY-MM-DD] [--years 3]
+//                               print a signed license block to paste into the
+//                               buyer's email. --date defaults to today (UTC).
+//   license-verify <file>       check a block as the product will, and print it.
+//
+// The license key file: $NEWTPAD_LICENSE_KEY, else
+// %USERPROFILE%\.newtpad-release\license-ed25519.key -- one line, "<key-id> <64
+// hex seed>". OUTSIDE the repo. This tool never prints the private key.
+// The format and the check are src/base/license.odin.
 package main
 
 import "core:crypto"
@@ -86,8 +104,14 @@ read_version :: proc() -> [3]int {
 
 main :: proc() {
 	args := os.args
-	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check")}
+	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check | license-keygen | license --name N --order O | license-verify <file>")}
 	switch args[1] {
+	case "license-keygen":
+		license_keygen(args)
+	case "license":
+		license_issue(args)
+	case "license-verify":
+		license_verify(args)
 	case "keygen":
 		rotate := len(args) >= 3 && args[2] == "--rotate"
 		if len(args) >= 3 && !rotate {die("usage: newtpad-sign keygen [--rotate]")}
