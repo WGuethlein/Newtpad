@@ -23,6 +23,15 @@ djoin :: proc(a, b: string) -> string {
 	return s
 }
 
+// DEBUG BEHAVIOR, separate from DEBUG SYMBOLS. Odin's `-debug` does both: it
+// writes a PDB and sets ODIN_DEBUG. The release build needs the PDB (crash
+// reports must resolve, HANDOFF 6fa) and must not get the behavior: log level
+// Debug, warnings echoed to stderr, the debug-only asserts. So the release passes
+// `-debug -define:NEWTPAD_DEBUG=false`, and nothing in src/ reads ODIN_DEBUG
+// except this line and its twin in platform/file.odin. Same name, same default,
+// so one -define sets both packages.
+NEWTPAD_DEBUG :: #config(NEWTPAD_DEBUG, ODIN_DEBUG)
+
 LOG_FILE_MAX :: 2 * 1024 * 1024 // roll the log when it passes this (bytes)
 
 @(private = "file")
@@ -40,7 +49,7 @@ g_diag: struct {
 // here, because the Odin context propagates down the call tree, not up.
 diag_init :: proc() {
 	level := base.Log_Level.Info
-	when ODIN_DEBUG {level = .Debug}
+	when NEWTPAD_DEBUG {level = .Debug}
 	base.log_init(level)
 	// See diag_preview_press. Read once, so the frame loop's check is a bool
 	// rather than an environment lookup per click.
@@ -59,7 +68,7 @@ diag_init :: proc() {
 	}
 
 	base.log_set_sink(diag_sink)
-	base.log_info("Newtpad %s starting (debug=%v)", NEWTPAD_VERSION, ODIN_DEBUG)
+	base.log_info("Newtpad %s starting (debug=%v)", NEWTPAD_VERSION, NEWTPAD_DEBUG)
 
 	// Hand-maintained table whose failure mode is silent mis-colouring. Checked
 	// here, not in an @(init), so its complaint reaches the log file -- see
@@ -100,7 +109,7 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 	sync.mutex_lock(&g_diag.mu)
 	if g_diag.logf_ok {os.write(g_diag.logf, transmute([]u8)line)}
 	sync.mutex_unlock(&g_diag.mu)
-	when ODIN_DEBUG {
+	when NEWTPAD_DEBUG {
 		if level >= .Warn {fmt.eprint(line)}
 	}
 }

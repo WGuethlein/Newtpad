@@ -39,6 +39,10 @@ FILE_SOURCE_THRESHOLD :: 16 * 1024 * 1024
 // link_stat_count in links.odin for the sibling that lives on that side).
 NEWTPAD_TESTS :: #config(NEWTPAD_TESTS, ODIN_DEBUG)
 
+// Mirrors program/diag.odin's NEWTPAD_DEBUG: debug BEHAVIOR, which the release
+// build turns off while it keeps `-debug` for the PDB (HANDOFF 6fa).
+NEWTPAD_DEBUG :: #config(NEWTPAD_DEBUG, ODIN_DEBUG)
+
 // Live, uncached GetDriveTypeW for one letter. Microsoft does not document that
 // this call never touches the volume -- only that it reads the type Windows
 // already recorded for the mount -- so treat it as fast-in-practice, not as a

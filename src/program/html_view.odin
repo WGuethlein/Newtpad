@@ -141,7 +141,7 @@ md_pdoc :: proc(doc: ^Document) -> ^Document {
 	if doc == nil || doc.html == nil || doc.html.shadow == nil {return doc}
 	s := doc.html.shadow
 	s.md_mode = doc.md_mode
-	when ODIN_DEBUG {
+	when NEWTPAD_DEBUG {
 		a0, a1, a2, a3, _ := md_pane_box(doc, 1280, 800, 0.5)
 		b0, b1, b2, b3, _ := md_pane_box(s, 1280, 800, 0.5)
 		assert(a0 == b0 && a1 == b1 && a2 == b2 && a3 == b3, "md_pdoc: the shadow's pane is not the tab's")

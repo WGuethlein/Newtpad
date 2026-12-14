@@ -589,7 +589,7 @@ file_source_read :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int
 
 @(private = "file")
 cached_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> int {
-	when ODIN_DEBUG {
+	when NEWTPAD_DEBUG {
 		if u32(win.GetCurrentThreadId()) != fs.owner_tid {
 			when NEWTPAD_TESTS {
 				if file_source_thread_hook != nil {file_source_thread_hook()} else {
