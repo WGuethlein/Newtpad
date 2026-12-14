@@ -65,6 +65,22 @@ HTML_NOTICE_CAP :: "The rest of this file is not shown here. It is larger than t
 HTML_NOTICE_PARTIAL :: "Reading the rest of the file…"
 HTML_NOTICE_SCRIPTED :: "This page is built by scripts, which Newtpad does not run. Switch to Write to see its source."
 HTML_NOTICE_EMPTY :: "This file has no text to show."
+HTML_NOTICE_PACKED :: "This page keeps its text inside scripts. Newtpad does not run scripts, so it shows only the page's fallback text."
+
+// A page PACKED into a script (HANDOFF §6fb, the owner's H19): a bundler or a
+// "save as one file" tool that writes the page into a script and a loader that
+// unpacks it, so a reader with scripts off shows only the fallback ("This page
+// requires JavaScript", "Unpacking..."). The shadow then starts with
+// HTML_NOTICE_PACKED. It is decided at the end, from counts, never from names
+// (SingleFile, for one, writes plain HTML and needs no notice):
+//   - the page has a <script>, and at most HTML_PACKED_TEXT bytes of text that
+//     are not white space; and
+//   - either its scripts hold at least HTML_PACKED_SCRIPT source bytes and 32 times
+//     its text (the page is in the script), or at least half of its text is
+//     inside <noscript> (the page is the fallback: "You need to enable JavaScript").
+// A page with no text at all keeps HTML_NOTICE_SCRIPTED instead.
+HTML_PACKED_TEXT :: 1024
+HTML_PACKED_SCRIPT :: 16 * 1024
 
 Html_Trunc :: enum u8 {
 	None,
@@ -156,6 +172,7 @@ Html_Out :: struct {
 	str_bytes:      int, // resource + anchor strings, against HTML_STR_CAP
 	data_bytes:     int, // data: payloads, against HTML_DATA_CAP
 	scripted_empty: bool,
+	script_packed:  bool, // the shadow starts with HTML_NOTICE_PACKED
 	truncated:      Html_Trunc,
 	owner:          rawptr, // the real tab; set by the view, never here
 	// Test builds only (HTML_INTENT): the oracle the fuzz mode compares against.
@@ -566,6 +583,13 @@ Html_Table :: struct {
 	intent_lo:  int, // test builds: len(out.intent) at <table>
 }
 
+// One lifted table: its pipe rows in lift_buf[lo:hi], its ids in lift_ids[ids_lo:ids_hi].
+@(private = "file")
+Html_Lift :: struct {
+	lo, hi, ids_lo, ids_hi: int,
+	intent:                 Html_Intent_Block, // test builds: its Table block
+}
+
 @(private = "file")
 Html_Conv :: struct {
 	out:         ^Html_Out,
@@ -591,6 +615,18 @@ Html_Conv :: struct {
 	title:       [dynamic]u8,
 	title_done:  bool,
 	saw_script:  bool,
+	// A page packed into a script (HANDOFF §6fb, owner's H19): what the decision
+	// at the end reads. Bytes, not elements, so one 2 MB bundle counts as such.
+	script_at:   int, // +1: the source offset of the open <script>'s `<` (0 none)
+	script_len:  int, // source bytes inside <script> elements, tags included
+	noscript:    int, // open <noscript> elements
+	ns_text:     int, // non-space text bytes inside <noscript>
+	text_len:    int, // non-space text bytes of the page (the title not counted)
+	// Data tables inside a list item or a quote, written after the outermost one
+	// closes (table_finish, lift_flush): their rows, the ids their cells held.
+	lifts:       [dynamic]Html_Lift,
+	lift_buf:    [dynamic]u8,
+	lift_ids:    [dynamic]string,
 	first:       int, // 0 none yet, 1 the first top-level block is open, 2 past it
 	first_head:  bool,
 	first_text:  [dynamic]u8,
@@ -1374,9 +1410,11 @@ pop :: #force_no_inline proc(c: ^Html_Conv) {
 	case .Li:
 		if e.cont {em_pop_cont(c, em)} else {em_end_block(c, em)}
 		c.item_depth -= 1
+		if em == &c.em && em.ncont == 0 && len(c.lifts) > 0 {lift_flush(c)}
 	case .Blockquote:
 		if e.cont {em_pop_cont(c, em)} else {em_end_block(c, em)}
 		c.quote_depth -= 1
+		if em == &c.em && em.ncont == 0 && len(c.lifts) > 0 {lift_flush(c)}
 	case .Dt:
 		em_end_block(c, em)
 		if e.bold && c.inl.bold > 0 {c.inl.bold -= 1}
@@ -1596,8 +1634,13 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	parent := cur_em(c)
 	ncols := 0
 	// The preview draws a pipe table only outside lists and quotes: inside one
-	// its rows are text, so the cells are written as blocks there.
-	layout := t.has_block || parent.ncont + parent.base_depth > 0
+	// its rows are text. A data table in an item or a quote at the top level is
+	// LIFTED (HANDOFF §6fb): written as a pipe table after the outermost item or
+	// quote that holds it closes (lift_flush), so it stays a table with its rows
+	// and columns. One inside a table cell is written as blocks there, as before.
+	contained := parent.ncont + parent.base_depth > 0
+	lift := contained && parent == &c.em
+	layout := t.has_block || (contained && !lift)
 	for row in t.rows {
 		ncols = max(ncols, int(row.count))
 		w := 2
@@ -1614,6 +1657,16 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	for row, ri in t.rows {if row.head && row.count > 0 {head = ri;break}}
 	if head < 0 {for row, ri in t.rows {if row.all_th && row.count > 0 {head = ri;break}}}
 	if head < 0 {for row, ri in t.rows {if row.count > 0 {head = ri;break}}}
+	lifted := false
+	// Runs after intent_table (defers run last-first): a lifted table's Table block
+	// moves to the lift, to be appended where the table is written.
+	defer {when HTML_INTENT {if lifted {
+				n := len(c.out.intent)
+				b := c.out.intent[n - 1]
+				b.depth, b.quote, b.cell = 0, 0, -1
+				c.lifts[len(c.lifts) - 1].intent = b
+				resize(&c.out.intent, n - 1)
+			}}}
 	defer {when HTML_INTENT {intent_table(c, t, nborn, layout || ncols == 0, head)}}
 	// Caption and fostered content first, as blocks.
 	for cl, ci in t.cells {if cl.row < 0 {copy_blocks(c, parent, t, ci)}}
@@ -1621,6 +1674,43 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	if ncols == 0 {return}
 	if layout {
 		for cl, ci in t.cells {if cl.row >= 0 {copy_blocks(c, parent, t, ci)}}
+		return
+	}
+	if lift {
+		// The rows into lift_buf, through an emitter of its own with no prefixes.
+		le := Html_Em {
+			buf = &c.lift_buf,
+		}
+		l := Html_Lift {
+			lo     = len(c.lift_buf),
+			ids_lo = len(c.lift_ids),
+		}
+		write_row(c, &le, t, head, ncols)
+		buf_byte(&c.lift_buf, '\n')
+		buf_byte(&c.lift_buf, '|')
+		col := 0
+		for ci := int(t.rows[head].first); ci < len(t.cells) && col < ncols; ci += 1 {
+			if int(t.cells[ci].row) != head {continue}
+			put(&c.lift_buf, ALIGN_DELIM[t.cells[ci].align & 3])
+			col += 1
+		}
+		for ; col < ncols; col += 1 {put(&c.lift_buf, ALIGN_DELIM[0])}
+		for row, ri in t.rows {
+			if ri == head || row.count == 0 {continue}
+			buf_byte(&c.lift_buf, '\n')
+			write_row(c, &le, t, ri, ncols)
+		}
+		l.hi = len(c.lift_buf)
+		for cl in t.cells {
+			if cl.row < 0 {continue}
+			for mi := mark_at(t, int(cl.start)); mi < len(t.marks) && int(t.marks[mi].off) < int(cl.start + cl.len); mi += 1 {
+				m := t.marks[mi]
+				if m.kind == .Anchor {append(&c.lift_ids, m.s, loc = HTML_LOC)} else {str_free(m.s)}
+			}
+		}
+		l.ids_hi = len(c.lift_ids)
+		append(&c.lifts, l, loc = HTML_LOC)
+		lifted = true
 		return
 	}
 	saved_src := c.src
@@ -1663,8 +1753,28 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	}
 }
 
+// The lifted tables, written at the top level now that no item or quote is open:
+// each its own block, at the current source offset (so the map stays monotonic
+// and a click on it syncs to where its list ended), with the ids its cells held.
+@(private = "file")
+@(optimization_mode = "favor_size")
+lift_flush :: #force_no_inline proc(c: ^Html_Conv) {
+	em := &c.em
+	for l in c.lifts {
+		em_begin_block(c, em, .Raw)
+		when HTML_INTENT {c.out.intent[len(c.out.intent) - 1] = l.intent}
+		put(em.buf, string(c.lift_buf[l.lo:l.hi]))
+		for id in c.lift_ids[l.ids_lo:l.ids_hi] {mark(c, em, .Anchor, em.blk_start, 0, id)}
+		em.line_content = true
+		em_end_block(c, em)
+	}
+	clear(&c.lifts)
+	clear(&c.lift_buf)
+	clear(&c.lift_ids)
+}
+
 @(rodata, private = "file")
-ALIGN_DELIM := [4]string{" --- |", " :--- |", " :---: |", " ---: |"}
+ALIGN_DELIM :=[4]string{" --- |", " :--- |", " :---: |", " ---: |"}
 
 // One pipe-table row. A cell's blocks join with <br>, soft breaks become spaces,
 // a raw `|` (0x02) is `\|`, and an image (0x03 X 0x04 Y) is its italic alt X.
@@ -2326,6 +2436,10 @@ on_text :: #force_no_inline proc(c: ^Html_Conv, s: string) {
 		}
 		return
 	}
+	n := 0
+	for b in transmute([]u8)s {if !is_space(b) {n += 1}}
+	c.text_len += n
+	if c.noscript > 0 {c.ns_text += n}
 	if c.pre {
 		s := s
 		if !c.pre_any && len(s) > 0 && s[0] == '\n' {s = s[1:]}
@@ -2370,7 +2484,11 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		}
 		return
 	}
-	if tag == .Script {c.saw_script = true}
+	if tag == .Script {
+		c.saw_script = true
+		if c.script_at == 0 {c.script_at = tok.src + 1}
+	}
+	if tag == .Noscript {c.noscript += 1}
 	if .Id in tok.has {anchor(c, tok.attrs[.Id], !unknown_block && (cls == .Inline || cls == .Format || tag == .A || tag == .Img || tag == .Br || tag == .Input))}
 	if unknown_block {
 		em_end_block(c, cur_em(c))
@@ -2564,9 +2682,16 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 			c.in_title = false
 			c.skip_text = false
 		}
+		if tag == .Script && c.script_at > 0 {
+			// The reader's position, past `</script>`: a skipped body has no token
+			// of its own, so the end tag's `src` is where the body began.
+			c.script_len += max(0, html_in_pos(&c.tz.inp) - (c.script_at - 1))
+			c.script_at = 0
+		}
 		return
 	case .Inline, .Void, .Drop:
 		if tag == .Button {cur_em(c).space = true}
+		if tag == .Noscript && c.noscript > 0 {c.noscript -= 1}
 		return
 	case .Block, .Special:
 	}
@@ -2610,7 +2735,7 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 @(private = "file")
 @(optimization_mode = "favor_size")
 out_bytes :: proc(c: ^Html_Conv) -> int {
-	n := len(c.out.md) + len(c.pre_buf)
+	n := len(c.out.md) + len(c.pre_buf) + len(c.lift_buf)
 	for k in 0 ..< c.tdepth {n += len(c.tables[k].buf)}
 	return n
 }
@@ -2657,6 +2782,10 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		dyn_free(&c.pending)
 		for s in c.frags {str_free(s)}
 		dyn_free(&c.frags)
+		for s in c.lift_ids {str_free(s)} // a cancelled run leaves lifts unwritten
+		dyn_free(&c.lift_ids)
+		dyn_free(&c.lift_buf)
+		dyn_free(&c.lifts)
 		dyn_free(&c.scratch)
 		dyn_free(&c.scratch2)
 		dyn_free(&c.scratch3)
@@ -2713,6 +2842,7 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 	pop_to(c, 1)
 	link_close(c)
 	em_end_block(c, &c.em)
+	if len(c.lifts) > 0 {lift_flush(c)} // pop_to closed every item and quote, so this is a no-op
 	for id in c.pending {commit(c, .Anchor, len(out.md), 0, c.src, id)}
 	clear(&c.pending)
 	body := len(out.md) > 0
@@ -2727,22 +2857,36 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		notice(c, HTML_NOTICE_SCRIPTED)
 	case !body && len(c.title) == 0:
 		notice(c, HTML_NOTICE_EMPTY)
+	case body && c.saw_script && c.text_len <= HTML_PACKED_TEXT:
+		if c.script_at > 0 {c.script_len += max(0, c.src - (c.script_at - 1))} // unclosed: to the end
+		in_script := c.script_len >= HTML_PACKED_SCRIPT && c.script_len >= 32 * c.text_len
+		fallback := c.ns_text > 0 && 2 * c.ns_text >= c.text_len
+		out.script_packed = in_script || fallback
 	}
 	// The title: an H1 at the top, unless the first block is a heading saying
 	// the same. Inserted at the end, so every shadow offset shifts by its length.
+	// A packed page's notice goes above it, the first thing in Read.
 	t := string(c.title[:])
 	for len(t) > 0 && t[len(t) - 1] == ' ' {t = t[:len(t) - 1]}
 	out.title = clone(c, t)
-	if len(t) > 0 && !out.scripted_empty && !(c.first_head && string(c.first_text[:]) == t) {
+	want_title := len(t) > 0 && !out.scripted_empty && !(c.first_head && string(c.first_text[:]) == t)
+	if want_title || out.script_packed {
 		clear(&c.scratch)
-		buf_str(&c.scratch, "# ")
-		held := 0
-		for held < len(t) && len(c.scratch) < HTML_MD_HEADING {
-			_, sz := utf8.decode_rune(transmute([]u8)t[held:])
-			put_esc(&c.scratch, t[held:held + sz])
-			held += sz
+		if out.script_packed {
+			put_esc(&c.scratch, HTML_NOTICE_PACKED)
+			buf_str(&c.scratch, "\n\n")
 		}
-		buf_str(&c.scratch, "\n\n" if body || len(out.md) > 0 else "\n")
+		head_at := len(c.scratch)
+		held := 0
+		if want_title {
+			buf_str(&c.scratch, "# ")
+			for held < len(t) && len(c.scratch) - head_at < HTML_MD_HEADING {
+				_, sz := utf8.decode_rune(transmute([]u8)t[held:])
+				put_esc(&c.scratch, t[held:held + sz])
+				held += sz
+			}
+			buf_str(&c.scratch, "\n\n" if body || len(out.md) > 0 else "\n")
+		}
 		bias := len(c.scratch)
 		n := len(out.md)
 		resize(&out.md, n + bias, loc = HTML_LOC)
@@ -2751,12 +2895,18 @@ html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool,
 		for &m in out.smap {m.md += u32(bias)}
 		for _, &v in out.anchors {v += u32(bias)}
 		for &f in out.fences {f.start += u32(bias);f.end += u32(bias)}
+		if want_title && head_at > 0 {inject_at(&out.smap, 0, Html_Map{0, u32(head_at)}, loc = HTML_LOC)}
 		inject_at(&out.smap, 0, Html_Map{0, 0}, loc = HTML_LOC)
 		when HTML_INTENT {
-			inject_at(&out.intent, 0, Html_Intent_Block{kind = .Heading, level = 1, run_lo = u32(len(out.intent_runs)), run_hi = u32(len(out.intent_runs) + 1)}, loc = HTML_LOC)
-			lo := u32(len(out.intent_text))
-			append(&out.intent_text, t[:held], loc = HTML_LOC)
-			append(&out.intent_runs, Html_Intent_Run{lo = lo, hi = u32(len(out.intent_text))}, loc = HTML_LOC)
+			// Each block injected at 0, the last one first: the notice ends up on top.
+			ins :: proc(out: ^Html_Out, kind: Html_Intent_Kind, level: u8, text: string) {
+				inject_at(&out.intent, 0, Html_Intent_Block{kind = kind, level = level, run_lo = u32(len(out.intent_runs)), run_hi = u32(len(out.intent_runs) + 1)}, loc = HTML_LOC)
+				lo := u32(len(out.intent_text))
+				append(&out.intent_text, text, loc = HTML_LOC)
+				append(&out.intent_runs, Html_Intent_Run{lo = lo, hi = u32(len(out.intent_text))}, loc = HTML_LOC)
+			}
+			if want_title {ins(out, .Heading, 1, t[:held])}
+			if out.script_packed {ins(out, .Notice, 0, HTML_NOTICE_PACKED)}
 		}
 	}
 	if len(out.smap) == 0 || out.smap[0].md != 0 {inject_at(&out.smap, 0, Html_Map{0, 0}, loc = HTML_LOC)}

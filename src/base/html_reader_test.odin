@@ -596,6 +596,49 @@ html_conv_scripted :: proc(t: ^testing.T) {
 	expect_md(t, "<html><body></body></html>", "This file has no text to show\\.\n")
 }
 
+// A page packed into a script (HANDOFF §6fb, the owner's H19): its fallback text
+// shows under one notice at the top. Sabotage: never set script_packed (the
+// positive rows fail); drop the text limit (the article row fails); count the
+// <noscript> text as the page's whole text (the comments row fails).
+@(test)
+html_conv_packed :: proc(t: ^testing.T) {
+	big := strings.repeat("var a=1;", 4096, context.temp_allocator) // 32 KB
+	Case :: struct {
+		name, src: string,
+		packed:    bool,
+	}
+	words := strings.repeat("word ", 400, context.temp_allocator) // 1,600 non-space bytes
+	cases := []Case {
+		{"a bundled page: fallback text and a 32 KB script", strings.concatenate({"<title>Bundled Page</title><div>This page requires JavaScript to display.</div><div>Unpacking...</div><script>", big, "</script>"}, context.temp_allocator), true},
+		{"an unclosed 32 KB script to the end of the file", strings.concatenate({"<p>Loading</p><script>", big}, context.temp_allocator), true},
+		{"a <noscript> fallback and external scripts", "<noscript>You need to enable JavaScript to run this app.</noscript><div id=root></div><script src=main.js></script>", true},
+		// 128 KB is 80 times its text: only the text limit keeps this page clear.
+		{"an article with a 128 KB script", strings.concatenate({"<p>", words, "</p><script>", big, big, big, big, "</script>"}, context.temp_allocator), false},
+		{"a short page with a small script", "<p>Hello there, this is a short page.</p><script>track()</script>", false},
+		{"a page whose <noscript> is a small part of its text", "<p>A real article with enough words in it to be the page.</p><noscript>Enable scripts</noscript><script src=c.js></script>", false},
+		{"a short page with no script", strings.concatenate({"<p>Unpacking...</p><style>", big, "</style>"}, context.temp_allocator), false},
+	}
+	for c in cases {
+		o: Html_Out
+		md := conv(c.src, {}, &o)
+		testing.expectf(t, o.script_packed == c.packed, "%s: script_packed %v, want %v", c.name, o.script_packed, c.packed)
+		has := strings.has_prefix(md, "This page keeps its text inside scripts")
+		testing.expectf(t, has == c.packed && strings.count(md, "keeps its text") == (1 if c.packed else 0), "%s: the notice is the first block exactly when packed (got %q)", c.name, md[:min(len(md), 80)])
+		html_out_destroy(&o)
+	}
+	// The notice is on top, the title under it, then the page; the map starts at 0
+	// and names the title's line too.
+	o: Html_Out
+	md := conv(cases[0].src, {}, &o)
+	defer html_out_destroy(&o)
+	nl := strings.index(md, "\n\n")
+	testing.expectf(t, nl > 0 && strings.has_prefix(md[nl + 2:], "# Bundled Page\n\nThis page requires JavaScript"), "notice, then the title, then the fallback (got %q)", md)
+	testing.expectf(t, len(o.smap) >= 2 && o.smap[0] == {0, 0} && int(o.smap[1].md) == nl + 2, "the map: {0,0}, then the title's line (got %v)", o.smap[:min(3, len(o.smap))])
+	when HTML_INTENT {
+		testing.expectf(t, len(o.intent) >= 3 && o.intent[0].kind == .Notice && o.intent[1].kind == .Heading, "the intent stream: the notice, then the title (got %v, %v)", o.intent[0].kind, o.intent[1].kind)
+	}
+}
+
 // The intent stream (HTML_INTENT): per block a kind, per run text and style,
 // from the HTML events. The fuzz mode (T4) compares it against the preview.
 @(test)
@@ -660,8 +703,19 @@ html_conv_fuzz_regressions :: proc(t: ^testing.T) {
 	expect_md(t, "<ul><li><input type=checkbox><input type=checkbox checked>a</li></ul>", "- [ ] a\n")
 	// A quoted item's indent stays on its blank line.
 	expect_md(t, "<blockquote><ul><li><p>a</p><p>b</p></li></ul></blockquote>", "> - a\n>   \n>   b\n")
-	// A table inside a list or quote: its cells are blocks.
-	expect_md(t, "<blockquote><table><tr><th>a</th><th>b</th></tr></table></blockquote>", "> a\n>\n> b\n")
+	// A data table inside a list item or a quote is lifted: written as a pipe table
+	// after the outermost item or quote closes (HANDOFF §6fb). Sabotage: `lift`
+	// false in table_finish (the cells come back as blocks under the item).
+	expect_md(t, "<blockquote><table><tr><th>a</th><th>b</th></tr></table></blockquote>", "| a | b |\n| --- | --- |\n")
+	expect_md(t, "<ul><li>Item one<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></li><li>two</li></ul>", "- Item one\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n- two\n")
+	expect_md(t, "<ul><li>a<ul><li>b<table id=t><tr><td>x</td></tr></table>c</li></ul>d</li></ul><p>after</p>", "- a\n\n  - b\n\n    c\n\n  d\n\n| x |\n| --- |\n\nafter\n")
+	{
+		o: Html_Out
+		md := conv("<ol><li>a<table id=tb><tr><td>x</td></tr></table></li></ol>", {}, &o)
+		defer html_out_destroy(&o)
+		at, ok := o.anchors["tb"]
+		testing.expectf(t, ok && strings.has_prefix(md[at:], "| x |"), "a lifted table's id names the lifted table (%v at %d in %q)", ok, at, md)
+	}
 	// A verbatim `\|` in a cell kept the row from splitting only with one more `\`.
 	expect_md(t, "<table><tr><th><code>a\\|b</code></th><th>c</th></tr></table>", "| `a\\\\\\|b` | c |\n| --- | --- |\n")
 	// An ordered marker has at most nine digits.

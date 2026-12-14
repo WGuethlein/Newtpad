@@ -11709,7 +11709,9 @@ when NEWTPAD_TESTS {
 			{"p1\np2\n- item\n", "a list item"},
 			{"p1\np2\n> quote\n", "a blockquote"},
 			{"p1\np2\n```\n", "a fence"},
-			{"p1\np2\n| a | b |\n", "a table row"},
+			// A table's header row: it has a delimiter row under it. A pipe line with
+			// none is paragraph text and joins (GFM; HANDOFF §6fb, mdconttest).
+			{"p1\np2\n| a | b |\n| --- | --- |\n", "a table row"},
 		}
 		for c in cases {
 			d := pj_doc(c.src)
@@ -14178,6 +14180,84 @@ when NEWTPAD_TESTS {
 				}
 				name := "quote bar" if src[2] != '[' && !guide else "callout box" if !guide else "indent guide"
 				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
+			}
+		}
+		// HANDOFF §6fb. Found by htmlfuzztest (masked in hf_known until then).
+		// (1) Inside a list item or a quote, any fence-like line closed an open fence:
+		// md_cont_apply used md_is_fence_line where CommonMark 4.5 (and Obsidian) ask
+		// for the opener's character, at least as long. Sabotage: md_is_fence_line back.
+		// (2) A line with two unescaped pipes was a block of its own, so it split the
+		// paragraph it was in. GFM (and Obsidian): a table starts only at a header row
+		// with a delimiter row under it; any other pipe line is paragraph text.
+		// Sabotage: md_line_sig_at without its table check.
+		fmt.println("-- a fence in a container closes only on its own fence; a pipe line is text unless a delimiter row makes it a table --")
+		{
+			Kinds :: struct {
+				opens, bodies, closes, paras, tables, lists, quotes: int,
+			}
+			kinds :: proc(dm: ^Md_Dump) -> (k: Kinds) {
+				for b in dm.blocks {
+					#partial switch b.kind {
+					case .Fence_Open:
+						k.opens += 1
+					case .Fence_Body:
+						k.bodies += 1
+					case .Fence_Close:
+						k.closes += 1
+					case .Para:
+						k.paras += 1
+					case .Table:
+						k.tables += 1
+					case .List:
+						k.lists += 1
+					case .Quote:
+						k.quotes += 1
+					}
+				}
+				return
+			}
+			FCase :: struct {
+				src, what: string,
+				bodies:    int,
+			}
+			for c in ([]FCase {
+					{"- item\n\n  ````\n  ```\n  inner\n  ```\n  ````\n\nafter\n", "a ```` fence in a list item holding ``` lines", 3},
+					{"> ````md\n> ```\n> inner\n> ```\n> ````\n\nafter\n", "a ```` fence in a quote holding ``` lines", 3},
+					{"- item\n\n  ```\n  ~~~\n  x\n  ~~~\n  ```\n\nafter\n", "a ``` fence in a list item holding ~~~ lines", 3},
+					{"> [!note] T\n> ~~~~\n> ~~~\n> ~~~~\n\nafter\n", "a ~~~~ fence in a callout holding a ~~~ line", 1},
+				}) {
+				d := cdoc(c.src)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 740, 40, 860)
+				k := kinds(&dm)
+				last: Md_Dump_Block
+				for b in dm.blocks {if b.kind != .Blank {last = b}}
+				ok := k.opens == 1 && k.closes == 1 && k.bodies == c.bodies && last.kind == .Para && last.path.n == 0
+				ck(&bad, ok, fmt.tprintf("%s: one open, %d body lines, one close, then the top-level paragraph (open %d, body %d, close %d, last %v at depth %d)", c.what, c.bodies, k.opens, k.bodies, k.closes, last.kind, last.path.n))
+			}
+			PCase :: struct {
+				src, what:    string,
+				first:        Md_Kind,
+				first_end:    int, // the first block ends at this byte (its last line's end)
+				tables:       int,
+			}
+			pcases := []PCase {
+				{"one\ntwo `a|b|c` three\nfour\n\nafter\n", "a code span holding pipes in a paragraph's middle line", .Para, 26, 0},
+				{"if a || b\nthen c\n", "`a || b` and the line under it", .Para, 16, 0},
+				{"one\nx | y | z\n", "a bare pipe line under a paragraph line", .Para, 13, 0},
+				{"> one\n> two `a|b|c` three\n> four\n", "the same inside a quote", .Quote, 32, 0},
+				{"- one\n  two `a|b|c` three\n  four\n", "...and inside a list item", .List, 32, 0},
+				{"> one\ntwo `a|b|c` lazy\n", "a pipe line lazily continues a quote's paragraph", .Quote, 22, 0},
+				{"head\n| a | b |\n| --- | --- |\n| 1 | 2 |\n", "a header row with a delimiter row under it is still a table, and the line above stays a paragraph", .Para, 4, 3},
+			}
+			for c in pcases {
+				d := cdoc(c.src)
+				defer doc_close(&d)
+				dm := md_dump_for_test(&h.gfx, &h.text, &d, 16, 40, 740, 40, 860)
+				k := kinds(&dm)
+				f := dm.blocks[0] if len(dm.blocks) > 0 else Md_Dump_Block{}
+				ok := f.kind == c.first && f.start == 0 && f.end == c.first_end && k.tables == c.tables
+				ck(&bad, ok, fmt.tprintf("%s: the first block is one %v over bytes 0..%d, %d table rows (got %v over %d..%d, %d table rows)", c.what, c.first, c.first_end, c.tables, f.kind, f.start, f.end, k.tables))
 			}
 		}
 		fmt.println("-- the seed cache answers what md_ctx_seed answers, at every line, in any order --")

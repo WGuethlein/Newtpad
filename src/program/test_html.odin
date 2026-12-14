@@ -475,6 +475,42 @@ when NEWTPAD_TESTS {
 			ht_tab_close(tab)
 		}
 
+		// HANDOFF §6fb (the owner's H19): a page packed into a script shows one notice
+		// on top, and no page in tests/html that is not packed shows it. Sabotage:
+		// never set script_packed in html_to_md.
+		fmt.println("-- tests/html: a page packed into a script starts with its notice; no other page does --")
+		{
+			Page :: struct {
+				name:   string,
+				html:   []u8,
+				packed: bool,
+			}
+			pages := []Page {
+				{"script-packed.html", #load("../../tests/html/script-packed.html", []u8), true},
+				{"scripted-only.html", #load("../../tests/html/scripted-only.html", []u8), false},
+				{"article-divsoup.html", #load("../../tests/html/article-divsoup.html", []u8), false},
+				{"docs-reference.html", #load("../../tests/html/docs-reference.html", []u8), false},
+				{"email-layout.html", #load("../../tests/html/email-layout.html", []u8), false},
+				{"list-blocks.html", #load("../../tests/html/list-blocks.html", []u8), false},
+				{"minified-oneline.html", #load("../../tests/html/minified-oneline.html", []u8), false},
+				{"table-in-list.html", #load("../../tests/html/table-in-list.html", []u8), false},
+			}
+			for pg in pages {
+				tab := ht_tab(string(pg.html), "C:\\nowhere\\page.html")
+				tab.md_mode = .Preview
+				html_view_build_sync(tab)
+				got := ht_dump(&h, md_pdoc(tab))
+				first := got[:max(0, strings.index_byte(got, '\n'))]
+				o := tab.html.shadow.html_out
+				ok := o.script_packed == pg.packed && strings.has_prefix(first, "Para:This page keeps its text inside scripts") == pg.packed
+				ht_chk(&bad, ok, fmt.tprintf("%s: packed %v, want %v; first block %q", pg.name, o.script_packed, pg.packed, first))
+				if pg.packed {
+					ht_chk(&bad, strings.contains(got, "\nHeading1:Bundled Page\n") && strings.contains(got, "This page requires JavaScript to display.") && strings.count(got, "keeps its text") == 1, "...then the title and the page's own fallback text, and the notice once")
+				}
+				ht_tab_close(tab)
+			}
+		}
+
 		fmt.println("-- H4: the fence state past the resync window comes from the converter --")
 		{
 			sb := strings.builder_make(context.temp_allocator)
@@ -855,6 +891,70 @@ when NEWTPAD_TESTS {
 			ht_chk(&bad, ok, fmt.tprintf("%s: read once, Ready, owned by the tab, keyed apart from Markdown's (%v, %v x %v, key %q)", c.src, e.state if e != nil else Md_Img_State.Missing, r.l.img_w, r.l.img_h, r.l.img_key))
 			ht_chk(&bad, md_img_peek(at(dir, c.src)) == nil, fmt.tprintf("%s: no entry under the plain path a Markdown note would use", c.src))
 			ht_tab_close(tab)
+		}
+
+		// HANDOFF §6fb: `/img/x.png` names the root of the site the page was saved
+		// from: the page's folder or the nearest folder above it that holds the file.
+		// Sabotage: html_image_path without its walk (the page's folder only): the
+		// "two folders up" row fails. Sabotage: drop the cache: the stat count row fails.
+		fmt.println("-- root-relative sources: the page's folder, or the nearest folder above it holding the file --")
+		{
+			site := at(dir, "site")
+			posts := fmt.tprintf("%s\\posts", site)
+			deep := fmt.tprintf("%s\\2026", posts)
+			img := fmt.tprintf("%s\\img", site)
+			for d in ([]string{site, posts, deep, img}) {os.make_directory(d)}
+			_ = os.write_entire_file(fmt.tprintf("%s\\pic.png", img), PNG)
+			_ = os.write_entire_file(fmt.tprintf("%s\\near.png", deep), PNG)
+			defer {
+				os.remove(fmt.tprintf("%s\\pic.png", img))
+				os.remove(fmt.tprintf("%s\\near.png", deep))
+				for d in ([]string{img, deep, posts, site}) {os.remove(d)}
+			}
+			Root :: struct {
+				name, src, want: string, // want: the file read, "" for a notice
+				note:            string,
+			}
+			rows := []Root {
+				{"two folders up", "/img/pic.png", fmt.tprintf("%s\\pic.png", img), ""},
+				{"the page's own folder first", "/near.png", fmt.tprintf("%s\\near.png", deep), ""},
+				{"in no folder above: a notice", "/img/none-6fb.png", "", "could not be found"},
+				{"a parent walk in the source is refused", "/../img/pic.png", "", "could not be found"},
+				{"a drive in the source is refused", "/C:/img/pic.png", "", "could not be found"},
+			}
+			for c in rows {
+				tab := ht_tab(fmt.tprintf("<p><img src=\"%s\" alt=\"r\"></p>", c.src), fmt.tprintf("%s\\page.html", deep))
+				tab.md_mode = .Preview
+				r := shot(&h, &m, tab)
+				ok: bool
+				if c.want != "" {
+					e := md_img_peek(md_img_reader_key(c.want))
+					ok = r.alien == 0 && e != nil && e.state == .Ready && r.l.img_key == md_img_reader_key(c.want) && !r.l.embed_msg
+				} else {
+					ok = r.alien == 0 && r.l.embed_msg && strings.contains(r.l.store, c.note)
+				}
+				ht_chk(&bad, ok, fmt.tprintf("%s: %s -> %q (key %q, notice %q, foreign %d)", c.name, c.src, c.want, r.l.img_key, r.l.store if r.l.embed_msg else "", r.alien))
+				if c.name == "two folders up" {
+					s := tab.html.shadow
+					n0 := html_root_stats
+					a1, _ := html_image_path(s, `\img\pic.png`)
+					n1 := html_root_stats
+					a2, _ := html_image_path(s, `\img\pic.png`)
+					ht_chk(&bad, n1 == n0 && html_root_stats == n1 && a1 == a2 && a1 == c.want, fmt.tprintf("...asked again, the answer comes from the view's cache: no stat (%d, then %d)", n1 - n0, html_root_stats - n1))
+				}
+				ht_tab_close(tab)
+			}
+			// A page on a share never walks: the first candidate is not .Local, so
+			// nothing is stat'd and the door alone judges it.
+			{
+				// A bare Document: only its path is read, so no file or share is opened.
+				share := new(Document)
+				defer free(share)
+				share.path = `\\host.example\share\site\page.html`
+				n0 := html_root_stats
+				a, ok := html_image_path(share, `\img\pic.png`)
+				ht_chk(&bad, ok && a == `\\host.example\share\site\img\pic.png` && html_root_stats == n0, fmt.tprintf("a page on a share: the page's folder, nothing stat'd (%q, %d stats)", a, html_root_stats - n0))
+			}
 		}
 
 		fmt.println("-- data: images: a bytes job, no file read, the hash as the key --")
@@ -1272,32 +1372,10 @@ when NEWTPAD_TESTS {
 		return ""
 	}
 
-	// Two preview limits the converter cannot write around (reported, not fixed
-	// here: fixing them changes how Markdown draws). "" when neither applies.
-	//  - Inside a list or quote, any fence-like line closes an open fence
-	//    (markdown_containers.odin `md_is_fence_line(rest)`), so a ```` fence
-	//    holding a ``` line draws wrong there. At the top level it does not.
-	//  - A line with two unescaped pipes (in a code span or a URL) is a block of
-	//    its own, so it splits the paragraph it is in (md_is_table_row in md_classify).
-	@(private = "file")
-	hf_known :: proc(o: ^base.Html_Out) -> string {
-		md := string(o.md[:])
-		for f in o.fences {
-			if f.start == 0 || md[f.start - 1] != '\n' || md[f.start] == '`' || md[f.start] == '~' {continue}
-			body := md[f.start:f.end]
-			if e := strings.index_byte(body, '\n'); e >= 0 {body = body[e + 1:]} else {continue}
-			for line in strings.split_lines_iterator(&body) {
-				t := strings.trim_left(line, " >")
-				if strings.has_prefix(t, "```") || strings.has_prefix(t, "~~~") {return "a fence-like line in a fence inside a container"}
-			}
-		}
-		rest := md
-		for line in strings.split_lines_iterator(&rest) {
-			t := strings.trim_left(line, " >")
-			if len(t) > 0 && t[0] != '|' && md_is_table_row(t) {return "a line with two unescaped pipes"}
-		}
-		return ""
-	}
+	// There is no mask of known preview differences any more (HANDOFF §6fb): the
+	// two it held -- a fence-like line closing a fence inside a container, and a
+	// pipe line splitting a paragraph -- were preview bugs, fixed and pinned by
+	// mdconttest. A difference here is a converter or preview bug to fix.
 
 	// Every fence the converter listed is where the preview opens one, and the
 	// preview opens no other.
@@ -1343,7 +1421,7 @@ when NEWTPAD_TESTS {
 		defer {os.remove(img_dir);delete(img_dir)}
 		md_img_test_root = strings.concatenate({img_dir, "\\"})
 		defer {delete(md_img_test_root);md_img_test_root = ""}
-		shown, oracle_bad, struct_bad, slow, known := 0, 0, 0, 0, 0
+		shown, oracle_bad, struct_bad, slow := 0, 0, 0, 0
 		// NEWTPAD_HF_SHOW=N prints the first N failing documents (default 6).
 		show := 6
 		if v, ok := strconv.parse_int(os.get_env("NEWTPAD_HF_SHOW", context.temp_allocator)); ok {show = v}
@@ -1371,14 +1449,7 @@ when NEWTPAD_TESTS {
 				d = md_dump_for_test(&h.gfx, &h.text, md_pdoc(tab), 16, 40, 960, 40, 1e9)
 				msg = hf_fences(o, &d)
 				if msg == "" {msg = hf_compare(hf_from_dump(&d, string(o.md[:]))[:], hf_from_intent(o)[:])}
-				if msg != "" {
-					if hf_known(o) != "" {
-						known += 1
-						msg = ""
-					} else {
-						oracle_bad += 1
-					}
-				}
+				if msg != "" {oracle_bad += 1}
 			} else {
 				struct_bad += 1
 			}
@@ -1395,7 +1466,7 @@ when NEWTPAD_TESTS {
 		ht_settle(&h.gfx)
 		total := time.duration_seconds(time.tick_since(t_all))
 		ht_chk(&bad, struct_bad == 0, fmt.tprintf("UTF-8, no CR, the line rules, the map and nwt:N hold in every document (%d failed)", struct_bad))
-		ht_chk(&bad, oracle_bad == 0, fmt.tprintf("the preview opens the listed fences and shows every document's blocks with the intended kind, text and styles (%d differ; %d more differ only at a known preview limit)", oracle_bad, known))
+		ht_chk(&bad, oracle_bad == 0, fmt.tprintf("the preview opens the listed fences and shows every document's blocks with the intended kind, text and styles (%d differ)", oracle_bad))
 		ht_chk(&bad, slow == 0, fmt.tprintf("each document converts within %d ms (worst %.1f ms; %d documents in %.1f s)", HF_DOC_MS, worst_ms, ndocs, total))
 
 		fmt.println("-- the hostile corpus: in budget, inside the caps --")
@@ -2614,5 +2685,7 @@ when NEWTPAD_TESTS {
 		{"line break", "<p>one<br>two</p>", "Para:one\ntwo\n"},
 		{"sub and sup", "<p>H<sub>2</sub>O x<sup>2</sup></p>", "Para:H^2{b}^O x^2{p}\n"},
 		{"kbd", "<p>press <kbd>Ctrl</kbd></p>", "Para:press ^Ctrl{K}\n"},
+		// HANDOFF §6fb: a data table in a list item is lifted after the item, a table.
+		{"a table in a list item: a table after the item", "<ul><li>one<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></li><li>two</li></ul>", "List[•]:one\nTable:a^b\nTable:\nTable:1^2\nList[•]:two\n"},
 	}
 }

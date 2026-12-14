@@ -87,7 +87,15 @@ Html_View :: struct {
 	seen:        base.Html_Seen, // the typing throttle (§6.6): when each remote URL first appeared
 	seen_due:    i64, // ms: the throttle's next URL becomes fetchable then; 0 = to compute, -1 = none waits
 	sites:       int, // distinct hosts among the shadow's remote images (the placeholder's "N sites")
+	// Root-relative image sources resolved by html_image_path (url -> absolute
+	// path), for the shadow of generation `roots_gen`: every relayout would stat the
+	// same folders again otherwise. Evicted whole at every swap (a new shadow) and
+	// at HTML_ROOTS_MAX entries.
+	roots:       map[string]string,
+	roots_gen:   u64,
 }
+
+HTML_ROOTS_MAX :: 1024
 
 // What the swap needs to place the reader: a scroll context over the new shadow.
 // nil (a test's synchronous build) re-derives the place from the editor instead.
@@ -252,6 +260,8 @@ html_view_free :: proc(doc: ^Document) {
 	html_job_stop(&v.job)
 	html_shadow_free(&v.shadow)
 	base.html_seen_destroy(&v.seen)
+	html_roots_clear(v)
+	delete(v.roots)
 	free(v)
 	doc.html = nil
 	if g_html_act.tab == doc {g_html_act = {}}
@@ -603,6 +613,76 @@ html_anchor_scroll :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, t: ^plat.Text, id:
 	return true
 }
 
+when NEWTPAD_TESTS {
+	html_root_stats: int // path_exists calls html_image_path made (htmlimagetest)
+}
+
+@(optimization_mode = "favor_size")
+html_roots_clear :: proc(v: ^Html_View) {
+	for k, val in v.roots {
+		delete(k)
+		delete(val)
+	}
+	clear(&v.roots)
+}
+
+// An Image_Local source as a path to read (HANDOFF §6fb). A relative source is
+// beside the page (link_target_path, as before). A ROOT-RELATIVE source -- the
+// page wrote `/img/x.png`, which the converter keeps as `\img\x.png` -- names the
+// root of the SITE the page was saved from, which on disk is some folder that
+// holds the page. The rule: the page's own folder, then each folder above it up
+// to the volume's root, and the first of those that holds the file wins; when
+// none does, the page's folder (so the notice names a path the reader can find).
+// So a site saved to C:\sites\blog with the page in C:\sites\blog\posts finds
+// C:\sites\blog\img\x.png, as a web server would serve it.
+//
+// The walk is the one place this file stats a path from a document, so it asks
+// the door first: a candidate is stat'd only when plat.path_auto_read calls it
+// .Local, and the walk stops at the first one it does not (a page on a share, a
+// `\\?\` prefix). Nothing here can become a UNC or a device path: every candidate
+// is a folder of the page's own path joined to the source, `..` and `:` in the
+// source are refused, and `\\host` never reaches here as root-relative (two
+// leading separators are the converter's UNC case, which the image door judges).
+// md_img_request then asks the door again before anything is read.
+@(optimization_mode = "favor_size")
+html_image_path :: proc(doc: ^Document, url: string) -> (abs: string, ok: bool) {
+	if len(url) < 2 || url[0] != '\\' || url[1] == '\\' || url[1] == '/' {return link_target_path(doc, url)}
+	rest := url[1:]
+	if strings.contains(rest, "..") || strings.contains(rest, ":") {return "", false}
+	if doc == nil || doc.path == "" {return "", false}
+	ci := strings.last_index_any(doc.path, "\\/")
+	if ci <= 0 {return "", false}
+	dir := doc.path[:ci]
+	tp :: proc(a, b: string) -> string {return strings.concatenate({a, "\\", b}, context.temp_allocator)}
+	first := tp(dir, rest)
+	// The cache lives on the real tab's view, for the current shadow.
+	v: ^Html_View
+	if doc.html_out != nil && doc.html_out.owner != nil {v = (^Document)(doc.html_out.owner).html}
+	if v != nil {
+		if v.roots_gen != v.gen || len(v.roots) >= HTML_ROOTS_MAX {
+			html_roots_clear(v)
+			v.roots_gen = v.gen
+		}
+		if hit, found := v.roots[url]; found {return strings.clone(hit, context.temp_allocator), true}
+	}
+	abs = first
+	d := dir
+	for {
+		cand := tp(d, rest)
+		if plat.path_auto_read(cand) != .Local {break}
+		when NEWTPAD_TESTS {html_root_stats += 1}
+		if exists, is_dir := plat.path_exists(cand); exists && !is_dir {
+			abs = cand
+			break
+		}
+		k := strings.last_index_byte(d, '\\')
+		if k <= 0 {break}
+		d = d[:k]
+	}
+	if v != nil {v.roots[strings.clone(url)] = strings.clone(abs)}
+	return abs, true
+}
+
 // H6 (spec §4.2): lay out the shadow's image block `![alt|w](nwt:N)`. Sets e's
 // image fields as md_embed_layout's Markdown branch does and returns "", or
 // returns the notice the block shows instead.
@@ -636,7 +716,7 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 	abs := ""
 	#partial switch r.kind {
 	case .Image_Local:
-		a, aok := link_target_path(doc, r.url)
+		a, aok := html_image_path(doc, r.url)
 		if !aok {return tp("“", name, "” could not be found."), "", ""}
 		abs = a
 		img = md_img_request(doc, abs, plat.IMAGE_FORMATS_READER)
