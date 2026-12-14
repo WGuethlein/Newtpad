@@ -16435,6 +16435,8 @@ Releases keep shipping with `none` until the owner makes the license key.
   `modeguardtest`: all ok. `tools\sweep.ps1` (plain): 205 modes, red 1, which was
   `filetypeseamtest` flagging a `has_suffix` on a path in the new `test_license.odin`; fixed
   (a1a073e), then green alone. `python tools\drive\seamtest.py`: all ok.
+  After the red-team fixes: `tools\sweep.ps1 -NoSelftest` 201 modes, red 0 (no driven windows,
+  so as not to overlap the orchestrator's); seamtest not rerun.
 - Release exe: 2,841,600 bytes after the red-team fixes (2,834,432 before them) against 2,801,664
   for main at 94e7250, built the same way: +39,936 bytes.
 - Picture: `docs/ui-redesign/progress/license/board-1.png` (hidden driven instances, light top,
