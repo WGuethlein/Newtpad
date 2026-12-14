@@ -58904,11 +58904,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				good := []Good {
 					{"0.19.0", 0, 19, 0},
 					{"v0.19.0", 0, 19, 0}, // the leading v is optional
-					{"V1.2.3", 1, 2, 3},
 					{"0.9.0", 0, 9, 0},
 					{"0.0.0", 0, 0, 0},
 					{"10.20.30", 10, 20, 30},
-					{"01.02.03", 1, 2, 3}, // leading zeros are still digits
 					{"999999999.0.0", 999999999, 0, 0}, // the largest we accept
 				}
 				for g in good {
@@ -58933,6 +58931,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					"0.19.0-rc1", // pre-release suffix: no precedence rules here
 					"0.19.0+build", // build metadata
 					"0.19.0 ", // trailing space
+					"V1.2.3", // not canonical: the URL is rebuilt as v1.2.3 (red-team 12)
+					"01.02.03", // leading zeros: the URL would not be the tag
+					"v0.0139.0", // the same, in one component
 					" 0.19.0", // leading space
 					"0.19.0\n", // trailing newline (a tag read off a file)
 					"-1.0.0", // sign

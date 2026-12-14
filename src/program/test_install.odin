@@ -15,6 +15,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -84,6 +85,13 @@ when NEWTPAD_TESTS {
 		it_chk(bad, install_offer_due(false, false, "0.137.0", "0.138.0"), "an older install: offer (an upgrade in place)")
 		it_chk(bad, install_offer_due(false, false, "0.138.0", "0.138.0"), "the same version: offer (a repair in place)")
 		it_chk(bad, !install_offer_due(false, false, "0.139.0", "0.138.0"), "a newer install: no offer (never a downgrade)")
+		it_chk(bad, install_would_downgrade("0.139.0", "0.138.0") && !install_would_downgrade("0.138.0", "0.138.0") && !install_would_downgrade("", "0.138.0") && !install_would_downgrade("junk", "0.138.0"), "Install by hand refuses only a newer installed version")
+	}
+
+	// The fake root's Environment key as text (its values, hex for the raw types).
+	@(private = "file")
+	it_env_dump :: proc() -> string {
+		return plat.reg_snapshot_real(fmt.tprintf(`%s\%s`, plat.reg_test_root, INSTALL_ENV_KEY))
 	}
 
 	install_test_run :: proc() -> int {
@@ -143,8 +151,8 @@ when NEWTPAD_TESTS {
 
 		fmt.println("-- install --")
 		b0 := plat.install_broadcasts
-		ok, why := install_apply(p, self_bytes, NEWTPAD_VERSION)
-		it_chk(&bad, ok, fmt.tprintf("install_apply: ok (%q)", why))
+		ok, why, warn := install_apply(p, self_bytes, NEWTPAD_VERSION)
+		it_chk(&bad, ok && warn == "", fmt.tprintf("install_apply: ok (%q, warn %q)", why, warn))
 		got, _ := plat.file_read_all(p.exe, context.temp_allocator)
 		it_chk(&bad, string(got) == string(self_bytes), "the exe in the install folder is this exe, byte for byte")
 		q := fmt.tprintf("\"%s\"", p.exe)
@@ -175,7 +183,7 @@ when NEWTPAD_TESTS {
 		it_chk(&bad, plat.install_broadcasts == b0 + 1, "the shell would be told once (counted, not sent, in a test)")
 
 		fmt.println("-- install again: upgraded in place --")
-		ok, why = install_apply(p, self_bytes, NEWTPAD_VERSION)
+		ok, why, _ = install_apply(p, self_bytes, NEWTPAD_VERSION)
 		env_var, _, _ = plat.reg_get_sz(INSTALL_ENV_KEY, "Path")
 		env_lower := strings.to_lower(env_var, context.temp_allocator)
 		dir_lower := strings.to_lower(p.dir, context.temp_allocator)
@@ -203,7 +211,7 @@ when NEWTPAD_TESTS {
 		it_chk(&bad, !strings.contains(fake, "=") && !strings.contains(strings.to_lower(fake, context.temp_allocator), "newtpad"), fmt.tprintf("install then uninstall leaves no value and no Newtpad key:\n%s", fake))
 
 		fmt.println("-- uninstall from the installed exe itself --")
-		ok, why = install_apply(p, self_bytes, NEWTPAD_VERSION)
+		ok, why, _ = install_apply(p, self_bytes, NEWTPAD_VERSION)
 		ok2, why2 := install_remove(p, p.exe, false)
 		moved := fmt.tprintf("%s\\Temp\\newtpad-uninstall-%d.exe", root, plat.process_id())
 		e1, _ = plat.path_exists(p.dir)
@@ -215,7 +223,66 @@ when NEWTPAD_TESTS {
 		b1 := plat.install_broadcasts
 		ok, why = install_remove(p, "", true)
 		e3, _ = plat.path_exists(fmt.tprintf("%s\\settings.txt", p.data))
-		it_chk(&bad, !ok && strings.contains(why, "Recycle Bin") && e3 && plat.install_broadcasts >= b1 + 1, fmt.tprintf("the data goes to the Recycle Bin -- which a test build refuses and counts, so the data is still here (%q)", why))
+		it_chk(&bad, !ok && strings.contains(why, "settings were not deleted") && e3 && plat.install_broadcasts >= b1 + 1, fmt.tprintf("the data goes to the Recycle Bin -- which a test build refuses and counts, so the data is still here (%q)", why))
+
+		fmt.println("-- a PATH that cannot be read as text is never rewritten (red-team REVISE 1) --")
+		{
+			RAW :: `C:\a;C:\b`
+			multi := make([dynamic]u8, 0, 64, context.temp_allocator)
+			for c in RAW {append(&multi, u8(c), 0)}
+			append(&multi, 0, 0, 0, 0) // REG_MULTI_SZ: the string's NUL, then the list's
+			REG_BINARY :: 3
+			REG_MULTI_SZ :: 7
+			for kind in ([]struct {
+					name: string,
+					typ:  u32,
+				}{{"REG_MULTI_SZ", REG_MULTI_SZ}, {"REG_BINARY", REG_BINARY}}) {
+				plat.reg_set_raw_for_test(INSTALL_ENV_KEY, "Path", kind.typ, multi[:])
+				before_env := strings.clone(it_env_dump(), context.temp_allocator)
+				_, _, rr := plat.reg_read_sz(INSTALL_ENV_KEY, "Path")
+				it_chk(&bad, rr == .Failed, fmt.tprintf("%s: the read says Failed, not Missing or empty (%v)", kind.name, rr))
+				iok, iwhy, iwarn := install_apply(p, self_bytes, NEWTPAD_VERSION)
+				it_chk(&bad, iok && iwarn == INSTALL_PATH_UNREAD, fmt.tprintf("%s: install_apply installs and reports the PATH (%q, warn %q)", kind.name, iwhy, iwarn))
+				it_chk(&bad, it_env_dump() == before_env, fmt.tprintf("%s: the value is unchanged after the install:\n%s", kind.name, it_env_dump()))
+				rok, rwhy := install_remove(p, "", false)
+				it_chk(&bad, !rok && rwhy == INSTALL_PATH_UNREAD && it_env_dump() == before_env, fmt.tprintf("%s: the uninstall leaves it too, and says so (%q)", kind.name, rwhy))
+			}
+			plat.reg_delete_value(INSTALL_ENV_KEY, "Path")
+			// No PATH at all is not a failure: it is made.
+			iok, _, iwarn := install_apply(p, self_bytes, NEWTPAD_VERSION)
+			nv, _, _ := plat.reg_get_sz(INSTALL_ENV_KEY, "Path")
+			it_chk(&bad, iok && iwarn == "" && nv == p.dir, fmt.tprintf("no PATH value: one is made with the folder (%q)", nv))
+			install_remove(p, "", false)
+		}
+
+		fmt.println("-- the uninstall changes nothing when the exe cannot be removed --")
+		{
+			install_apply(p, self_bytes, NEWTPAD_VERSION)
+			h := plat.file_hold_no_delete_for_test(p.exe)
+			rok, rwhy := install_remove(p, "", false)
+			plat.handle_close_for_test(h)
+			it_chk(&bad, h != nil && !rok && plat.reg_key_exists(INSTALL_UNINSTALL_KEY) && plat.reg_key_exists(INSTALL_APP_KEY), fmt.tprintf("exe held open: refused, the Apps entry and the associations are still there (%q)", rwhy))
+			install_remove(p, "", false)
+		}
+
+		fmt.println("-- Install runs on the worker, and its answer is a notice --")
+		{
+			app: App
+			menu_init(&app.menu)
+			app.settings = settings_default()
+			install_run(&app)
+			it_chk(&bad, app.update.th != nil && app.update.job == .Install, "install_run starts the update worker with the Install job (the UI thread does not install)")
+			for update_running(&app.update) {time.sleep(5 * time.Millisecond)}
+			update_poll(&app, nil)
+			e, _ := plat.path_exists(p.exe)
+			it_chk(&bad, e && app.notice_id == .Install_Done && app.notice_kind == .Success, fmt.tprintf("the worker installed it and the notice says so: %q", app.notice))
+			// A newer installed version: refused before any work.
+			plat.reg_set_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion", "999.0.0")
+			install_run(&app)
+			it_chk(&bad, app.update.th == nil && app.notice_kind == .Error && strings.contains(app.notice, "newer"), fmt.tprintf("a newer install: refused, no worker (%q)", app.notice))
+			app_destroy(&app)
+			install_remove(p, "", false)
+		}
 
 		after := it_real_state()
 		it_chk(&bad, after == before, "NOTHING outside the test root changed: the real associations, Apps entries, environment, Start menu shortcut and installed exe read the same before and after")

@@ -167,6 +167,11 @@ main :: proc() {
 	if len(os.args) == 2 && os.args[1] == INSTALL_UNINSTALL_ARG {
 		os.exit(uninstall_main())
 	}
+	// `newtpad.exe --install`: install.ps1 runs it (one installer). No window,
+	// no question: the exit code is the answer (install_cli_main).
+	if len(os.args) == 2 && os.args[1] == INSTALL_INSTALL_ARG {
+		os.exit(install_cli_main())
+	}
 
 	if test_mode_dispatch() {return} // headless argv modes (see test_modes.odin)
 

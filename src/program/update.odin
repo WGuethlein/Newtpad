@@ -100,14 +100,21 @@ Update_Check :: struct {
 	target:   string,
 	expected: [3]int,
 	applied:  bool,
+	replaced: plat.Replace_Result, // .Apply: exe_replace's final state
+	warn:     string, // .Install: literal; a part that was skipped (the PATH)
 	// Main thread only: what About shows, and the version it is about.
 	stage:    Update_Stage,
 	avail:    [3]int,
 }
 
+// The one worker runs one of these at a time. .Install shares it with the
+// updater (red-team REVISE 6): the install copies megabytes, writes ~80 registry
+// values, makes a COM shortcut and broadcasts WM_SETTINGCHANGE with a 2 s wait
+// per window, none of which may run on the UI thread.
 Update_Job :: enum u8 {
 	Check, // ask the API for the latest version
 	Apply, // download, verify and swap in `expected` (update_apply.odin)
+	Install, // install this exe (install.odin, install_job_run)
 }
 
 // What the Updates row in About says (spec §6.2). Main thread only.
@@ -135,7 +142,11 @@ version_parse :: proc(s: string) -> (major, minor, patch: int, ok: bool) {
 	// The leading `v` is optional because GitHub tags carry it and the constant
 	// in version.odin does not; both must parse to the same triple or every
 	// comparison is off by a prefix.
-	if len(t) > 0 && (t[0] == 'v' || t[0] == 'V') {t = t[1:]}
+	// Canonical only (red-team recommendation 12): a lowercase `v`, and no
+	// leading zero in a component. The download URL is rebuilt from the three
+	// integers as `v<a>.<b>.<c>`, so a tag spelled `V0.139.0` or `v0.0139.0` would
+	// pass here and then 404 with a message that blames GitHub.
+	if len(t) > 0 && t[0] == 'v' {t = t[1:]}
 
 	out: [3]int
 	at := 0
@@ -152,6 +163,7 @@ version_parse :: proc(s: string) -> (major, minor, patch: int, ok: bool) {
 		}
 		digits := at - start
 		if digits == 0 || digits > VERSION_DIGITS_MAX {return 0, 0, 0, false}
+		if digits > 1 && t[start] == '0' {return 0, 0, 0, false}
 		out[i] = n
 	}
 	// Trailing anything — "0.19.0.1", "0.19.0-rc1", "0.19.0 " — is not a version
@@ -310,7 +322,11 @@ update_worker :: proc(data: rawptr) {
 
 	if u.job == .Apply {
 		// The trust path, whole, in update_apply.odin.
-		u.applied, u.reason = update_apply_run(u.target, u.expected, &u.cancel)
+		u.applied, u.reason, u.replaced = update_apply_run(u.target, u.expected, &u.cancel)
+		return
+	}
+	if u.job == .Install {
+		u.applied, u.reason, u.warn = install_job_run()
 		return
 	}
 
@@ -385,6 +401,8 @@ update_spawn :: proc(app: ^App, job: Update_Job, quiet: bool) -> bool {
 	u.reason = ""
 	u.tag_len = 0
 	u.applied = false
+	u.replaced = .Ok
+	u.warn = ""
 	intrinsics.atomic_store(&u.done, false)
 	intrinsics.atomic_store(&u.cancel, false)
 	if job == .Apply {
@@ -398,6 +416,12 @@ update_spawn :: proc(app: ^App, job: Update_Job, quiet: bool) -> bool {
 		return false
 	}
 	return true
+}
+
+// Start the install (install.odin) on the worker. False when it is busy.
+update_spawn_install :: proc(app: ^App) -> bool {
+	if update_running(&app.update) {return false}
+	return update_spawn(app, .Install, false)
 }
 
 // Start a check. One worker at a time: a second invocation while one is running
@@ -466,6 +490,10 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 		update_poll_apply(app)
 		return
 	}
+	if u.job == .Install {
+		install_poll(app)
+		return
+	}
 
 	// The Settings sheet's About page shows the answer in its Updates row.
 	sn := &app.sheet
@@ -509,8 +537,22 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 update_poll_apply :: proc(app: ^App) {
 	u := &app.update
 	v := u.expected
+	// A roll back that failed: say where the old exe is, before `target` goes.
+	kept := ""
+	if plat.replace_result_kept_old(u.replaced) {kept = plat.exe_kept_old(u.target)}
+	target := strings.clone(u.target, context.temp_allocator)
 	delete(u.target)
 	u.target = ""
+	if plat.replace_result_kept_old(u.replaced) {
+		u.stage = .Idle
+		base.log_error("update: v%d.%d.%d: %s; old exe kept at %q", v[0], v[1], v[2], u.reason, kept)
+		if u.replaced == .No_Exe {
+			notice_error(app, fmt.tprintf("Could not update: %s. Copy %s to %s before you close Newtpad.", u.reason, kept, target), .Update_Failed)
+		} else {
+			notice_error(app, fmt.tprintf("Could not update: %s. The old version is kept at %s.", u.reason, kept), .Update_Failed)
+		}
+		return
+	}
 	if u.applied {
 		u.stage = .Ready
 		u.avail = v
@@ -532,6 +574,8 @@ update_about :: proc(app: ^App) -> (note: string, label: string, cmd: Command_Id
 	switch {
 	case update_running(u) && u.job == .Apply:
 		return fmt.tprintf("Downloading Newtpad %d.%d.%d…", v[0], v[1], v[2]), "Update", .None
+	case update_running(u) && u.job == .Install:
+		return "Installing Newtpad…", "Check for updates", .None
 	case update_running(u):
 		return "Checking…", "Check for updates", .None
 	case u.stage == .Ready:

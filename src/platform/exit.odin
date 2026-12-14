@@ -15,6 +15,7 @@
 // does not run it.
 package platform
 
+import "base:intrinsics"
 import win "core:sys/windows"
 
 // End this process NOW, from inside. No C runtime atexit, no DLL_PROCESS_DETACH,
@@ -42,7 +43,7 @@ process_exit_hard :: proc "contextless" (code: u32) {
 @(private = "file")
 restart_cmd: [1100]u16
 @(private = "file")
-restart_armed: bool
+restart_armed: bool // atomic: the main thread and the teardown watchdog can both reach the exit
 
 // Arm the restart with the exe to start. False (nothing armed) on a path that
 // does not fit, or in a driven process (the driver must never start a product
@@ -55,16 +56,16 @@ exit_restart_arm :: proc(exe: string) -> bool {
 	if len(w) + 1 > len(restart_cmd) {return false}
 	copy(restart_cmd[:], w)
 	restart_cmd[len(w)] = 0
-	restart_armed = true
+	intrinsics.atomic_store(&restart_armed, true)
 	return true
 }
 
-exit_restart_disarm :: proc() {restart_armed = false}
+exit_restart_disarm :: proc() {intrinsics.atomic_store(&restart_armed, false)}
 
 when NEWTPAD_TESTS {
 	// updateapplytest: the command line an armed restart would run, "" when none.
 	exit_restart_command_for_test :: proc() -> string {
-		if !restart_armed {return ""}
+		if !intrinsics.atomic_load(&restart_armed) {return ""}
 		n := 0
 		for restart_cmd[n] != 0 {n += 1}
 		s, _ := win.utf16_to_utf8(restart_cmd[:n], context.temp_allocator)
@@ -74,8 +75,10 @@ when NEWTPAD_TESTS {
 
 @(private = "file")
 exit_restart_fire :: proc "contextless" () {
-	if !restart_armed {return}
-	restart_armed = false
+	// Test and clear in ONE step (red-team recommendation 9): the main thread
+	// and the 10 s watchdog can both call process_exit_hard, and two successors
+	// must never start.
+	if !intrinsics.atomic_exchange(&restart_armed, false) {return}
 	instance_release()
 	si: win.STARTUPINFOW
 	si.cb = size_of(si)

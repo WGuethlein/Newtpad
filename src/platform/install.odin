@@ -90,22 +90,73 @@ reg_create_key :: proc(sub: string) -> bool {
 	return true
 }
 
+// What a registry read found. MISSING and FAILED are different answers on
+// purpose (red-team REVISE 1): the user PATH is rewritten from what was read, and
+// a read that FAILED -- a value of another type (REG_MULTI_SZ, REG_BINARY), a
+// value that grew between the two calls, text that is not valid UTF-16, a refused
+// read -- must never be treated as "empty", or the rewrite would drop every
+// other entry of the user's PATH.
+Reg_Read :: enum u8 {
+	Ok,
+	Missing, // the key or the value does not exist
+	Failed, // it exists, but could not be read as a string
+}
+
+@(private = "file")
+ERROR_MORE_DATA :: 234
+
 // A string value (REG_SZ or REG_EXPAND_SZ, NOT expanded). Temp-allocated.
-reg_get_sz :: proc(sub, name: string) -> (value: string, expand: bool, ok: bool) {
+reg_read_sz :: proc(sub, name: string) -> (value: string, expand: bool, res: Reg_Read) {
 	full, fok := reg_full(sub)
-	if !fok {return}
+	if !fok {return "", false, .Failed}
 	wsub := win.utf8_to_wstring(full)
 	wn := win.utf8_to_wstring(name) if name != "" else nil
-	typ, size: u32
 	flags := u32(win.RRF_RT_REG_SZ | win.RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND)
-	if win.RegGetValueW(win.HKEY_CURRENT_USER, wsub, wn, flags, &typ, nil, &size) != 0 {return}
-	buf := make([]u16, size / 2 + 1, context.temp_allocator)
-	if win.RegGetValueW(win.HKEY_CURRENT_USER, wsub, wn, flags, &typ, raw_data(buf), &size) != 0 {return}
-	n := int(size / 2)
-	for n > 0 && buf[n - 1] == 0 {n -= 1}
-	s, err := win.utf16_to_utf8(buf[:n], context.temp_allocator)
-	if err != nil {return}
-	return s, typ == win.REG_EXPAND_SZ, true
+	// Size, then read; the value can grow between the two (another program
+	// writing PATH), which is ERROR_MORE_DATA: ask again, a few times.
+	for _ in 0 ..< 4 {
+		typ, size: u32
+		r := win.RegGetValueW(win.HKEY_CURRENT_USER, wsub, wn, flags, &typ, nil, &size)
+		if r == ERROR_FILE_NOT_FOUND {return "", false, .Missing}
+		if r != 0 {return "", false, .Failed}
+		buf := make([]u16, size / 2 + 1, context.temp_allocator)
+		size = u32(len(buf) * 2)
+		r = win.RegGetValueW(win.HKEY_CURRENT_USER, wsub, wn, flags, &typ, raw_data(buf), &size)
+		if r == ERROR_MORE_DATA {continue}
+		if r == ERROR_FILE_NOT_FOUND {return "", false, .Missing}
+		if r != 0 {return "", false, .Failed}
+		n := int(size / 2)
+		for n > 0 && buf[n - 1] == 0 {n -= 1}
+		s, err := win.utf16_to_utf8(buf[:n], context.temp_allocator)
+		if err != nil {return "", false, .Failed}
+		// utf16_to_utf8 turns a lone surrogate into U+FFFD instead of failing.
+		// Written back, that would change the user's text: refuse it.
+		if !utf16_pairs_ok(buf[:n]) {return "", false, .Failed}
+		return s, typ == win.REG_EXPAND_SZ, .Ok
+	}
+	return "", false, .Failed
+}
+
+@(private = "file")
+utf16_pairs_ok :: proc(u: []u16) -> bool {
+	i := 0
+	for i < len(u) {
+		c := u[i]
+		if c >= 0xD800 && c <= 0xDBFF {
+			if i + 1 >= len(u) || u[i + 1] < 0xDC00 || u[i + 1] > 0xDFFF {return false}
+			i += 2
+			continue
+		}
+		if c >= 0xDC00 && c <= 0xDFFF {return false}
+		i += 1
+	}
+	return true
+}
+
+// The same, for a caller that only needs "is there a readable string".
+reg_get_sz :: proc(sub, name: string) -> (value: string, expand: bool, ok: bool) {
+	v, e, r := reg_read_sz(sub, name)
+	return v, e, r == .Ok
 }
 
 // Delete one value; a value that is not there is success.
@@ -262,6 +313,12 @@ install_notify_shell :: proc() {
 
 // Send a folder to the Recycle Bin (recoverable). In a test build: refused and
 // counted -- the owner's Recycle Bin is outside the test's temp folder.
+//
+// FOF_WANTNUKEWARNING (red-team REVISE 4): when Windows cannot recycle -- a
+// folder too big for the bin, a bin set to delete at once, a %APPDATA%
+// redirected to a network share -- it asks the user before it deletes for good,
+// even with FOF_NOCONFIRMATION. That folder holds the text of unsaved tabs.
+// A "No" there aborts, and this returns false: nothing was deleted.
 folder_recycle :: proc(path: string) -> bool {
 	when NEWTPAD_TESTS {
 		install_broadcasts += 1
@@ -273,7 +330,7 @@ folder_recycle :: proc(path: string) -> bool {
 		op := win.SHFILEOPSTRUCTW {
 			wFunc  = win.FO_DELETE,
 			pFrom  = cstring16(raw_data(from)),
-			fFlags = win.FILEOP_FLAGS(win.FOF_ALLOWUNDO | win.FOF_NOCONFIRMATION | win.FOF_SILENT | win.FOF_NOERRORUI),
+			fFlags = win.FILEOP_FLAGS(win.FOF_ALLOWUNDO | win.FOF_WANTNUKEWARNING | win.FOF_NOCONFIRMATION | win.FOF_SILENT | win.FOF_NOERRORUI),
 		}
 		return win.SHFileOperationW(&op) == 0 && !bool(op.fAnyOperationsAborted)
 	}
@@ -388,45 +445,88 @@ shortcut_target :: proc(lnk: string) -> string {
 
 // --- the exe swap ----------------------------------------------------------------
 
+// What exe_replace did, as the FINAL state of the target -- not only which step
+// failed (red-team REVISE 5). Every rollback step is checked, so a failure that
+// could not be undone is reported as what it left, never as "nothing changed".
 Replace_Result :: enum u8 {
 	Ok,
-	Write_Failed, // the new exe could not be written beside the target
-	Aside_Failed, // the target could not be renamed aside
-	Move_Failed, // the new exe could not be moved in (the old one was put back)
-	Readback_Failed, // what landed is not what was verified (the old one was put back)
+	Write_Failed, // the new exe could not be written beside the target; the target is untouched
+	Aside_Failed, // the target could not be renamed aside; the target is untouched
+	Move_Failed, // the new exe could not be moved in; the old one is back at the target
+	Readback_Failed, // what landed was not what was verified; the old one is back at the target
+	// The roll back itself failed. The old exe is kept at exe_previous_name(target)
+	// (or, if even that rename failed, at exe_aside_name), which the cleanup at
+	// the next start never deletes.
+	Kept_New, // the readback failed and the NEW exe is still at the target
+	No_Exe, // nothing is at the target; the old exe is at the kept path
 }
+
+// The rollback has failed for good: the result says where the old exe is.
+replace_result_kept_old :: proc(r: Replace_Result) -> bool {return r == .Kept_New || r == .No_Exe}
 
 when NEWTPAD_TESTS {
 	// updateapplytest: fail at this step as though Windows had refused it.
 	exe_replace_trip: Replace_Result
+	// updateapplytest: called after the target was renamed aside (`.After_Aside`)
+	// and after the new exe is in place, before the readback (`.Before_Readback`),
+	// so a test can hold a file open at the exact moment a real lock would land.
+	Replace_Step :: enum u8 {
+		After_Aside,
+		Before_Readback,
+	}
+	exe_replace_hook: proc(step: Replace_Step, target, aside: string)
 }
 
 @(private = "file")
-move_file :: proc(from, to: string) -> bool {
-	return bool(win.MoveFileExW(wide_path(from), wide_path(to), win.MOVEFILE_WRITE_THROUGH))
+move_file :: proc(from, to: string, replace := false) -> bool {
+	flags := win.MOVEFILE_WRITE_THROUGH
+	if replace {flags |= win.MOVEFILE_REPLACE_EXISTING}
+	return bool(win.MoveFileExW(wide_path(from), wide_path(to), flags))
+}
+
+// A rename that an antivirus scan or the indexer can block for a moment: tried
+// up to `tries` times, 100 ms apart. Used only on the roll back path.
+@(private = "file")
+move_retry :: proc(from, to: string, replace: bool, tries := 10) -> bool {
+	for i in 0 ..< tries {
+		if move_file(from, to, replace) {return true}
+		if i + 1 < tries {win.Sleep(100)}
+	}
+	return false
 }
 
 // The name the running exe is moved to: `<target>.old-<pid>`. Per process, so a
 // previous update's old exe still held by an old torn-off window never blocks
-// this one.
+// this one. exe_cleanup_beside deletes these at the next start.
 exe_aside_name :: proc(target: string) -> string {
 	return fmt.tprintf("%s.old-%d", target, process_id())
 }
 
+// Where a roll back that failed keeps the old exe: `<target>.previous`. Nothing
+// deletes it automatically; the error line names it.
+exe_previous_name :: proc(target: string) -> string {
+	return strings.concatenate({target, ".previous"}, context.temp_allocator)
+}
+
 // Replace the file at `target` with `data` (already verified by the caller),
-// safely: §5.1 of the spec. `target` may be a running exe. On ANY failure the
-// target is the file it was before the call, and no `.new` is left behind.
+// safely: §5.1 of the spec. `target` may be a running exe. On a failure the old
+// exe is put back and the result says so; if putting it back fails too, the
+// result says what is at the target now and the old exe is kept beside it under
+// a name the next start does not delete. No `.new` is left behind.
 // A target that does not exist yet (a first install) is simply created.
 exe_replace :: proc(target: string, data: []u8) -> Replace_Result {
 	when NEWTPAD_TESTS {if !install_allowed() {return .Write_Failed}}
 	staged := strings.concatenate({target, ".new"}, context.temp_allocator)
 	aside := exe_aside_name(target)
 	file_delete(staged) // a leftover from a run that died mid-way
-	// 1. Stage. file_write_atomic flushes and closes; the new bytes are on disk
-	// beside the target before anything about the target changes.
 	trip :: proc(r: Replace_Result) -> bool {
 		when NEWTPAD_TESTS {return exe_replace_trip == r} else {return false}
 	}
+	hook :: proc(step: int, target, aside: string) {
+		when NEWTPAD_TESTS {if exe_replace_hook != nil {exe_replace_hook(Replace_Step(step), target, aside)}}
+	}
+	// 1. Stage. file_write_atomic flushes and closes; the new bytes are on disk
+	// beside the target before anything about the target changes.
 	if trip(.Write_Failed) || !file_write_atomic(staged, data) {
 		file_delete(staged)
 		return .Write_Failed
@@ -440,33 +540,68 @@ exe_replace :: proc(target: string, data: []u8) -> Replace_Result {
 			return .Aside_Failed
 		}
 	}
-	put_back :: proc(target, aside: string, had: bool) {
-		if had {move_file(aside, target)}
-	}
+	hook(0, target, aside)
 	// 3. The new one in.
 	if trip(.Move_Failed) || !move_file(staged, target) {
 		file_delete(staged)
-		put_back(target, aside, had_target)
-		return .Move_Failed
+		if !had_target {return .Move_Failed}
+		if move_retry(aside, target, false) {return .Move_Failed}
+		base.log_error("exe_replace: the old exe could not be put back at %s; it is at %s", target, aside)
+		return replace_keep_old(target, aside, .No_Exe)
 	}
+	hook(1, target, aside)
 	// 4. Read it back: what is at `target` now is what was verified.
 	back, ok := file_read_all(target, context.allocator) // the heap: this runs on a worker, and the exe is megabytes
 	defer delete(back)
 	want := base.release_sha256(data)
-	if trip(.Readback_Failed) || !ok || len(back) != len(data) || base.release_sha256(back) != want {
-		bad := strings.concatenate({target, ".bad"}, context.temp_allocator)
-		file_delete(bad)
-		if move_file(target, bad) {file_delete(bad)}
-		put_back(target, aside, had_target)
-		return .Readback_Failed
+	if !trip(.Readback_Failed) && ok && len(back) == len(data) && base.release_sha256(back) == want {return .Ok}
+
+	// The readback failed: take the new exe out, then put the old one back.
+	// Each step is checked; a lock (an antivirus scan of the new file) can make
+	// any of them fail, so each is retried before giving up.
+	base.log_warn("exe_replace: the readback of %s did not match (read ok=%v)", target, ok)
+	bad := strings.concatenate({target, ".bad"}, context.temp_allocator)
+	file_delete(bad)
+	out := move_retry(target, bad, false)
+	if out {file_delete(bad)}
+	if !had_target {
+		if out {return .Readback_Failed}
+		return .Kept_New // a first install: there is no old exe to keep
 	}
-	return .Ok
+	// The old exe back. Over the new one if it could not be moved out.
+	if move_retry(aside, target, !out) {return .Readback_Failed}
+	base.log_error("exe_replace: the old exe could not be put back at %s (the new one moved out: %v)", target, out)
+	return replace_keep_old(target, aside, .No_Exe if out else .Kept_New)
+}
+
+// The roll back failed: keep the old exe under a name the next start's cleanup
+// does not delete, and log where. Returns `r`.
+@(private = "file")
+replace_keep_old :: proc(target, aside: string, r: Replace_Result) -> Replace_Result {
+	prev := exe_previous_name(target)
+	if move_file(aside, prev, true) {
+		base.log_error("exe_replace: the old exe is kept at %s", prev)
+	} else {
+		base.log_error("exe_replace: the old exe stays at %s", aside)
+	}
+	return r
+}
+
+// Where a failed roll back left the old exe ("" if it is not there).
+exe_kept_old :: proc(target: string) -> string {
+	if e, _ := path_exists(exe_previous_name(target)); e {return exe_previous_name(target)}
+	if e, _ := path_exists(exe_aside_name(target)); e {return exe_aside_name(target)}
+	return ""
 }
 
 // Delete what an earlier swap left beside `target`: `<name>.old-*`, `<name>.new`,
 // `<name>.bad`. A file still in use (an old window still running) stays and is
 // tried at the next start. Returns how many went.
+//
+// Never when nothing is at `target`: then an `.old-*` may be the only copy of
+// Newtpad left (a roll back that failed). `.previous` is never deleted here.
 exe_cleanup_beside :: proc(target: string) -> int {
+	if e, _ := path_exists(target); !e {return 0}
 	cut := strings.last_index_any(target, `\/`)
 	if cut < 0 {return 0}
 	dir, name := target[:cut], target[cut + 1:]
@@ -538,5 +673,18 @@ when NEWTPAD_TESTS {
 		win.TerminateProcess(win.HANDLE(h), PROCESS_KILLED_CODE)
 		win.WaitForSingleObject(win.HANDLE(h), 5000)
 		return false
+	}
+}
+
+when NEWTPAD_TESTS {
+	// installtest: write a value of any type (REG_MULTI_SZ, REG_BINARY) under the
+	// test root, to give the PATH code a value it cannot read as text.
+	reg_set_raw_for_test :: proc(sub, name: string, typ: u32, data: []u8) -> bool {
+		full, ok := reg_full(sub)
+		if !ok {return false}
+		key: win.HKEY
+		if win.RegCreateKeyExW(win.HKEY_CURRENT_USER, win.utf8_to_wstring(full), 0, nil, 0, win.KEY_WRITE, nil, &key, nil) != 0 {return false}
+		defer win.RegCloseKey(key)
+		return win.RegSetValueExW(key, win.utf8_to_wstring(name), 0, typ, (^win.BYTE)(raw_data(data)), u32(len(data))) == 0
 	}
 }

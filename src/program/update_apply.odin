@@ -27,6 +27,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "base:intrinsics"
 import "core:strings"
 import base "src:base"
@@ -79,45 +80,54 @@ update_running_version :: proc() -> ([3]int, bool) {
 // THE WHOLE APPLY, on the worker. `target` is the exe to replace (this one, in
 // the product). `expected` is the version the API announced. Returns ok, or a
 // plain reason (a literal) the user is shown in one line.
-update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool) -> (ok: bool, reason: string) {
+//
+// `rr` is exe_replace's answer when the swap ran (.Ok otherwise). When it says
+// the roll back failed (Kept_New, No_Exe), the main thread names the file that
+// holds the old exe (update_poll_apply).
+update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool) -> (ok: bool, reason: string, rr: plat.Replace_Result) {
 	running, rok := update_running_version()
-	if !rok {return false, "this build's own version could not be read"}
-	if !base.release_version_newer(expected, running) {return false, "the release is not newer than this version"}
+	if !rok {return false, "this build's own version could not be read", .Ok}
+	if !base.release_version_newer(expected, running) {return false, "the release is not newer than this version", .Ok}
 
 	// 1. The signature file, then the exe. Each fetch follows GitHub's redirect
 	// under http_fetch's policy and holds the body to its cap.
 	sig := plat.http_fetch(update_asset_url(expected, UPDATE_ASSET_SIG), UPDATE_SIG_MAX, UPDATE_SIG_WALL_MS, cancel, nil, context.allocator, UPDATE_ACCEPT)
 	defer plat.http_hop_free(&sig)
-	if sig.res != .Ok || sig.body == nil {return false, update_fetch_reason(sig, "the signature")}
-	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled"}
+	if sig.res != .Ok || sig.body == nil {return false, update_fetch_reason(sig, "the signature"), .Ok}
+	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled", .Ok}
 	exe := plat.http_fetch(update_asset_url(expected, UPDATE_ASSET_EXE), UPDATE_EXE_MAX, UPDATE_EXE_WALL_MS, cancel, nil, context.allocator, UPDATE_ACCEPT)
 	defer plat.http_hop_free(&exe)
-	if exe.res != .Ok || exe.body == nil {return false, update_fetch_reason(exe, "the update")}
+	if exe.res != .Ok || exe.body == nil {return false, update_fetch_reason(exe, "the update"), .Ok}
 
 	// 2. THE CHECK (src/base/release_sig.odin). Nothing below runs unless .Ok.
 	key, kok := update_pubkey()
 	verdict, m := base.release_check(key, kok, sig.body, exe.body, expected, running)
 	if verdict != .Ok {
 		base.log_warn("update: refused v%d.%d.%d: %v", expected[0], expected[1], expected[2], verdict)
-		return false, base.release_verdict_text(verdict)
+		return false, base.release_verdict_text(verdict), .Ok
 	}
 	// 3. The licence seam.
-	if !update_licence_allows(m.date) {return false, "your licence does not cover this version"}
+	if !update_licence_allows(m.date) {return false, "your licence does not cover this version", .Ok}
 	// 4. Last chance to stop before the disk. The swap below runs to the end once
 	// begun (four renames): a half-swapped exe is never left by a cancel.
-	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled"}
-	switch plat.exe_replace(target, exe.body) {
+	if intrinsics.atomic_load(cancel) {return false, "the update was cancelled", .Ok}
+	rr = plat.exe_replace(target, exe.body)
+	switch rr {
 	case .Ok:
 		base.log_info("update: v%d.%d.%d is in place at %s", expected[0], expected[1], expected[2], target)
-		return true, ""
+		return true, "", rr
 	case .Write_Failed:
-		return false, "the new version could not be saved next to Newtpad"
+		return false, "the new version could not be saved next to Newtpad", rr
 	case .Aside_Failed, .Move_Failed:
-		return false, "Newtpad's file could not be replaced"
+		return false, "Newtpad's file could not be replaced", rr
 	case .Readback_Failed:
-		return false, "the saved file did not match the download"
+		return false, "the saved file did not match the download", rr
+	case .Kept_New:
+		return false, "the new version could not be checked after the copy, and the old one could not be put back", rr
+	case .No_Exe:
+		return false, "the old version could not be put back", rr
 	}
-	return false, "the update did not complete"
+	return false, "the update did not complete", rr
 }
 
 @(private = "file")
@@ -178,5 +188,17 @@ update_cleanup :: proc() {
 	when NEWTPAD_TESTS {if g_update_test_target == "" {return}}
 	if t := update_target(); t != "" {
 		if n := plat.exe_cleanup_beside(t); n > 0 {base.log_info("update: removed %d file(s) left by the last update", n)}
+	}
+	// An uninstall moved its own running exe to %TEMP% (install_remove); it
+	// could not delete itself. Not in a test build: %TEMP% is the owner's.
+	when !NEWTPAD_TESTS {
+		tmp := os.get_env("TEMP", context.temp_allocator)
+		if tmp == "" {return}
+		names, ok := plat.dir_entries(tmp, context.temp_allocator)
+		if !ok {return}
+		for n in names {
+			l := strings.to_lower(n, context.temp_allocator)
+			if strings.has_prefix(l, "newtpad-uninstall-") && strings.has_suffix(l, ".exe") {plat.file_delete(fmt.tprintf("%s\\%s", tmp, n))}
+		}
 	}
 }

@@ -55,6 +55,13 @@ instance_claim :: proc() -> bool {
 
 // Is a Newtpad running for this user (the single-instance mutex exists)? The
 // uninstall mode asks it before it removes anything; it closes nothing.
+// Is any Newtpad window open, in any process? A torn-off window runs in its own
+// process and does not hold the mutex, so instance_running alone misses it. The
+// uninstall refuses while one is open.
+instance_window_open :: proc() -> bool {
+	return win.FindWindowW(win.utf8_to_wstring(WINDOW_CLASS), nil) != nil
+}
+
 instance_running :: proc() -> bool {
 	SYNCHRONIZE :: 0x0010_0000
 	h := OpenMutexW(SYNCHRONIZE, win.FALSE, win.utf8_to_wstring(MUTEX_NAME))
