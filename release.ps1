@@ -110,6 +110,37 @@ if (-not $DryRun) {
     Invoke-CodeSign -Paths @($exe)
 }
 
+# --- the update signature (installer/updater spec section 8) ---
+# AFTER code signing: Authenticode changes the exe's bytes, and the .sig must
+# cover the bytes that are uploaded. Installed copies refuse an update with no
+# .sig, or with one that the compiled-in public key does not verify. The private
+# key never enters the repo: $env:NEWTPAD_RELEASE_KEY, else
+# %USERPROFILE%\.newtpad-release\release-ed25519.key.
+$sig = "$exe.sig"
+$signed = $false
+if (-not $DryRun) {
+    Remove-Item $sig -ErrorAction SilentlyContinue
+    $signer = 'build\newtpad-sign.exe'
+    & odin build tools\sign -collection:src=src "-out:$signer"
+    if ($LASTEXITCODE -ne 0) { Write-Error 'The signing tool did not build.'; exit 1 }
+    $keyFile = $env:NEWTPAD_RELEASE_KEY
+    if (-not $keyFile) { $keyFile = Join-Path $env:USERPROFILE '.newtpad-release\release-ed25519.key' }
+    if (Test-Path $keyFile) {
+        # check: the key file's public key must be the one compiled into the exe
+        # (src\program\release_pubkey.txt). A mismatch would ship an update that
+        # no installed copy accepts, so it stops the release.
+        & $signer check
+        if ($LASTEXITCODE -ne 0) { Write-Error 'The release key does not match src\program\release_pubkey.txt. Nothing was tagged.'; exit 1 }
+        & $signer sign $exe $sig
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $sig)) { Write-Error 'Update signing failed. Nothing was tagged.'; exit 1 }
+        Write-Host "  update signature: $sig" -ForegroundColor Green
+        $signed = $true
+    } else {
+        Write-Host "  NOT SIGNED: no release key at $keyFile. Installed copies will refuse this update." -ForegroundColor Yellow
+        Write-Host '  To make the key once: build\newtpad-sign.exe keygen, then commit src\program\release_pubkey.txt.' -ForegroundColor Yellow
+    }
+}
+
 # --- installer (optional) ---
 # build-installer.ps1 owns the ISCC hunt and exits 0 when Inno Setup is absent,
 # so a missing toolchain never costs us a release. -SkipBuild because the exe it
@@ -162,6 +193,7 @@ $notes = @"
 
 # The exe first, always: it is the one that needs no install.
 $assets = @($exe)
+if ($signed) { $assets += $sig }
 if ($Installer -and (Test-Path $setupExe)) {
     $assets += $setupExe
     $notes = $notes + "`n`nTwo downloads: ``newtpad.exe`` runs as-is from anywhere, and the setup.exe installs it per-user with an ""Open with"" registration and an uninstaller. Either is fine."
