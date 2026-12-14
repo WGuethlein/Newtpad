@@ -475,6 +475,42 @@ when NEWTPAD_TESTS {
 			ht_tab_close(tab)
 		}
 
+		// HANDOFF §6fb (the owner's H19): a page packed into a script shows one notice
+		// on top, and no page in tests/html that is not packed shows it. Sabotage:
+		// never set script_packed in html_to_md.
+		fmt.println("-- tests/html: a page packed into a script starts with its notice; no other page does --")
+		{
+			Page :: struct {
+				name:   string,
+				html:   []u8,
+				packed: bool,
+			}
+			pages := []Page {
+				{"script-packed.html", #load("../../tests/html/script-packed.html", []u8), true},
+				{"scripted-only.html", #load("../../tests/html/scripted-only.html", []u8), false},
+				{"article-divsoup.html", #load("../../tests/html/article-divsoup.html", []u8), false},
+				{"docs-reference.html", #load("../../tests/html/docs-reference.html", []u8), false},
+				{"email-layout.html", #load("../../tests/html/email-layout.html", []u8), false},
+				{"list-blocks.html", #load("../../tests/html/list-blocks.html", []u8), false},
+				{"minified-oneline.html", #load("../../tests/html/minified-oneline.html", []u8), false},
+				{"table-in-list.html", #load("../../tests/html/table-in-list.html", []u8), false},
+			}
+			for pg in pages {
+				tab := ht_tab(string(pg.html), "C:\\nowhere\\page.html")
+				tab.md_mode = .Preview
+				html_view_build_sync(tab)
+				got := ht_dump(&h, md_pdoc(tab))
+				first := got[:max(0, strings.index_byte(got, '\n'))]
+				o := tab.html.shadow.html_out
+				ok := o.script_packed == pg.packed && strings.has_prefix(first, "Para:This page keeps its text inside scripts") == pg.packed
+				ht_chk(&bad, ok, fmt.tprintf("%s: packed %v, want %v; first block %q", pg.name, o.script_packed, pg.packed, first))
+				if pg.packed {
+					ht_chk(&bad, strings.contains(got, "\nHeading1:Bundled Page\n") && strings.contains(got, "This page requires JavaScript to display.") && strings.count(got, "keeps its text") == 1, "...then the title and the page's own fallback text, and the notice once")
+				}
+				ht_tab_close(tab)
+			}
+		}
+
 		fmt.println("-- H4: the fence state past the resync window comes from the converter --")
 		{
 			sb := strings.builder_make(context.temp_allocator)
@@ -2585,5 +2621,7 @@ when NEWTPAD_TESTS {
 		{"line break", "<p>one<br>two</p>", "Para:one\ntwo\n"},
 		{"sub and sup", "<p>H<sub>2</sub>O x<sup>2</sup></p>", "Para:H^2{b}^O x^2{p}\n"},
 		{"kbd", "<p>press <kbd>Ctrl</kbd></p>", "Para:press ^Ctrl{K}\n"},
+		// HANDOFF §6fb: a data table in a list item is lifted after the item, a table.
+		{"a table in a list item: a table after the item", "<ul><li>one<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></li><li>two</li></ul>", "List[•]:one\nTable:a^b\nTable:\nTable:1^2\nList[•]:two\n"},
 	}
 }
