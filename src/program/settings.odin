@@ -100,6 +100,10 @@ Settings :: struct {
 	// When on, toggling a view updates the defaults above; off turns them into a
 	// pin instead of a running average of what you last did.
 	remember_views:  bool,
+	// About > "Check at start" (installer/updater spec §6.1): once a day, at
+	// start, ask GitHub for the latest version. On by default (owner decision 2,
+	// 2026-12-13); the manual "Check for updates" works either way.
+	update_auto:     bool,
 	// Field wrap, remembered per TYPE (not per family like the two above): the
 	// FILE_TYPES store keys -- "log", "syslog", "lang:<id>" -- that open
 	// field-wrapped, comma-joined, most recently set first, at most
@@ -302,6 +306,7 @@ settings_default :: proc() -> Settings {
 		table_header_mode = .Auto, // judge each file on its own bytes until told otherwise
 		md_column = .Centre, // Obsidian's own default: a centred 700px column (6dr)
 		remember_views = true, // remembering is on by default; the toggle pins it
+		update_auto = true, // owner decision 2: check at start, then ask
 		caret_blink = true, // spec §8's 500ms blink; the setting exists to turn it OFF
 		current_line = false, // spec §8: "off by default"
 		gutter = false, // spec §8: "off by default"
@@ -450,6 +455,8 @@ settings_load :: proc() -> Settings {
 			s.preview_font = strings.clone(parts[1])
 		case "remember_views":
 			s.remember_views = parts[1] == "1"
+		case "update_auto":
+			s.update_auto = parts[1] == "1"
 		case "field_wrap_types":
 			s.field_wrap_types = field_wrap_types_normalise(parts[1])
 		case "trusted_servers":
@@ -493,7 +500,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\nhtml_remote_images %d\nhtml_default %d\ntrusted_servers %s\n",
+		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\nhtml_remote_images %d\nhtml_default %d\ntrusted_servers %s\nupdate_auto %d\n",
 		1 if s.restore_session else 0,
 		1 if s.menu_own_row else 0,
 		1 if s.wrap_default else 0,
@@ -519,6 +526,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		1 if s.html_remote_images else 0,
 		int(s.html_default),
 		s.trusted_servers,
+		1 if s.update_auto else 0,
 	)
 	return strings.clone(body, allocator)
 }

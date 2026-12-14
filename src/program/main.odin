@@ -161,6 +161,13 @@ main :: proc() {
 		return
 	}
 
+	// `newtpad.exe --uninstall`: Settings > Apps runs it (install.odin). Before the
+	// test modes and the instance claim: it opens no window and claims nothing, and
+	// it refuses unless this exe IS the installed one.
+	if len(os.args) == 2 && os.args[1] == INSTALL_UNINSTALL_ARG {
+		os.exit(uninstall_main())
+	}
+
 	if test_mode_dispatch() {return} // headless argv modes (see test_modes.odin)
 
 	// `newtpad drive ...`, the live driver (drive.odin). A release exe has none, and
@@ -478,6 +485,16 @@ main :: proc() {
 	//  2. The show has to happen after render_frame's present, not before it,
 	//     or the flash is exactly back.
 	first_frame := true
+
+	// The updater and the installer at start (installer/updater spec §5.2, §6.1,
+	// §7.3), the primary only: the old exe a previous update left, one quiet
+	// check a day, and the offer to install when this copy is not the installed
+	// one. Both of the last two are no-ops in a test build.
+	if primary {
+		update_cleanup()
+		update_start_auto(&app)
+		install_offer_at_start(&app)
+	}
 
 	for !window.should_close {
 		// Sleep when idle instead of spinning at vsync (which pinned a core the whole

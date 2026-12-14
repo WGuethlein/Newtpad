@@ -34,6 +34,10 @@ Notice_Id :: enum u8 {
 	Asked_Again,
 	Type_Detected,
 	Update_Available,
+	Update_Ready,
+	Update_Failed,
+	Install_Offer,
+	Install_Done,
 	More_Errors, // the waiting queue was full of Errors: the rest folded into one
 }
 

@@ -23,8 +23,10 @@ package main
 
 import "base:intrinsics"
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -84,13 +86,36 @@ Update_Status :: enum u8 {
 // is a fixed array and `reason` is always a string literal — nothing crosses the
 // thread boundary that either side has to free.
 Update_Check :: struct {
-	th:      ^thread.Thread,
-	cancel:  bool, // atomic
-	done:    bool, // atomic
-	status:  Update_Status,
-	tag:     [UPDATE_TAG_MAX]u8,
-	tag_len: int,
-	reason:  string, // literal; empty unless status == .Failed
+	th:       ^thread.Thread,
+	cancel:   bool, // atomic
+	done:     bool, // atomic
+	job:      Update_Job,
+	quiet:    bool, // a check started at start: silent unless there is a newer version
+	status:   Update_Status,
+	tag:      [UPDATE_TAG_MAX]u8,
+	tag_len:  int,
+	reason:   string, // literal; empty unless status == .Failed (or an apply failed)
+	// .Apply: the exe to replace (heap, freed at the reap) and the version the
+	// API announced; `applied` is the worker's answer.
+	target:   string,
+	expected: [3]int,
+	applied:  bool,
+	// Main thread only: what About shows, and the version it is about.
+	stage:    Update_Stage,
+	avail:    [3]int,
+}
+
+Update_Job :: enum u8 {
+	Check, // ask the API for the latest version
+	Apply, // download, verify and swap in `expected` (update_apply.odin)
+}
+
+// What the Updates row in About says (spec §6.2). Main thread only.
+Update_Stage :: enum u8 {
+	Idle,
+	Available, // `avail` is newer than this build
+	Downloading,
+	Ready, // `avail` is in place; a restart starts it
 }
 
 // --- version compare (pure) -------------------------------------------------
@@ -283,7 +308,13 @@ update_worker :: proc(data: rawptr) {
 		return
 	}
 
-	body, status, res := plat.http_get(UPDATE_HOST, UPDATE_PATH, UPDATE_MAX_BYTES, UPDATE_TIMEOUT_MS)
+	if u.job == .Apply {
+		// The trust path, whole, in update_apply.odin.
+		u.applied, u.reason = update_apply_run(u.target, u.expected, &u.cancel)
+		return
+	}
+
+	body, status, res := update_api_get()
 	defer delete(body)
 
 	if intrinsics.atomic_load(&u.cancel) {
@@ -304,6 +335,25 @@ update_worker :: proc(data: rawptr) {
 	}
 }
 
+// The API's answer. In a test build updateapplytest can answer instead, so the
+// check runs end to end with no socket (and counts that it never reached one).
+when NEWTPAD_TESTS {
+	g_update_api_fake: bool
+	g_update_api_body: string
+}
+
+@(private = "file")
+update_api_get :: proc() -> (body: []u8, status: int, res: plat.Http_Result) {
+	when NEWTPAD_TESTS {
+		if g_update_api_fake {
+			b := make([]u8, len(g_update_api_body))
+			copy(b, g_update_api_body)
+			return b, 200, .Ok
+		}
+	}
+	return plat.http_get(UPDATE_HOST, UPDATE_PATH, UPDATE_MAX_BYTES, UPDATE_TIMEOUT_MS)
+}
+
 // --- lifecycle (main thread only) -------------------------------------------
 
 update_running :: proc(u: ^Update_Check) -> bool {
@@ -321,28 +371,71 @@ update_reap :: proc(u: ^Update_Check) -> bool {
 	return true
 }
 
-// Start a check. One request in flight: a second invocation while one is running
-// says so rather than spawning another.
-update_start :: proc(app: ^App) {
+// Start a worker for `job`. False (and nothing started) when one is running.
+@(private = "file")
+update_spawn :: proc(app: ^App, job: Update_Job, quiet: bool) -> bool {
 	u := &app.update
-	if update_running(u) {
-		app_note(app, "Already checking for updates...")
-		return
-	}
+	if update_running(u) {return false}
 	update_reap(u) // a previous result whose worker was never joined
+	delete(u.target)
+	u.target = ""
+	u.job = job
+	u.quiet = quiet
 	u.status = .Idle
 	u.reason = ""
 	u.tag_len = 0
+	u.applied = false
 	intrinsics.atomic_store(&u.done, false)
 	intrinsics.atomic_store(&u.cancel, false)
+	if job == .Apply {
+		u.target = update_target(context.allocator)
+		u.expected = u.avail
+	}
 	u.th = thread.create_and_start_with_data(u, update_worker)
 	if u.th == nil {
 		intrinsics.atomic_store(&u.done, true)
-		app_note(app, "Could not check for updates.")
 		base.log_error("update: could not start the worker thread")
+		return false
+	}
+	return true
+}
+
+// Start a check. One worker at a time: a second invocation while one is running
+// says so rather than spawning another. `quiet` (the check at start) says
+// nothing unless there is a newer version.
+update_start :: proc(app: ^App, quiet := false) {
+	if update_running(&app.update) {
+		if !quiet {app_note(app, "Already checking for updates...")}
 		return
 	}
-	app_note(app, "Checking github.com for updates...")
+	if !update_spawn(app, .Check, quiet) {
+		if !quiet {app_note(app, "Could not check for updates.")}
+		return
+	}
+	if !quiet {app_note(app, "Checking github.com for updates...")}
+}
+
+// "Update": download, verify and swap in the version a check found (spec §6).
+update_apply_start :: proc(app: ^App) {
+	u := &app.update
+	if u.stage == .Ready {
+		app_note(app, "The update is installed. Restart Newtpad to use it.")
+		return
+	}
+	if u.stage != .Available {
+		app_note(app, "There is no update to install. Check for updates first.")
+		return
+	}
+	if update_running(u) {
+		app_note(app, "Newtpad is busy with the update check. Try again in a moment.")
+		return
+	}
+	if !update_spawn(app, .Apply, false) {
+		notice_error(app, "Could not update: the download could not start. This version still works.", .Update_Failed)
+		return
+	}
+	u.stage = .Downloading
+	app_note(app, fmt.tprintf("Downloading Newtpad %d.%d.%d...", u.avail[0], u.avail[1], u.avail[2]))
 }
 
 // Cancel and join. Called from app_destroy, before anything the worker's fields
@@ -350,21 +443,29 @@ update_start :: proc(app: ^App) {
 // it writes into a freed App and, if the process is mid-teardown, into a freed
 // heap. The join can block for up to UPDATE_TIMEOUT_MS because a synchronous
 // WinHTTP call cannot be interrupted — that bounded wait is the price, and it is
-// the reason the timeout is four seconds rather than thirty.
+// the reason the timeout is four seconds rather than thirty. (A download is cut
+// between reads by the cancel flag; its phases are HTTP_PHASE_MS each.)
 update_stop :: proc(u: ^Update_Check) {
-	if u.th == nil {return}
-	intrinsics.atomic_store(&u.cancel, true)
-	thread.join(u.th)
-	thread.destroy(u.th)
-	u.th = nil
+	if u.th != nil {
+		intrinsics.atomic_store(&u.cancel, true)
+		thread.join(u.th)
+		thread.destroy(u.th)
+		u.th = nil
+	}
+	delete(u.target)
+	u.target = ""
 }
 
-// Once per frame. Collects a finished check and tells the user. Nothing here
+// Once per frame. Collects a finished worker and tells the user. Nothing here
 // runs while the worker does — the whole point is that the frame loop keeps
 // drawing until this picks a result up.
 update_poll :: proc(app: ^App, w: ^plat.Window) {
 	u := &app.update
 	if !update_reap(u) {return}
+	if u.job == .Apply {
+		update_poll_apply(app)
+		return
+	}
 
 	// The Settings sheet's About page shows the answer in its Updates row.
 	sn := &app.sheet
@@ -372,28 +473,141 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 	case .Up_To_Date:
 		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Newtpad %s is the latest version.", NEWTPAD_VERSION))
 	case .Newer:
-		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Newtpad %s is available. You are running %s.", string(u.tag[:u.tag_len]), NEWTPAD_VERSION))
+		sn.update_len = 0 // the stage says it (update_about)
 	case .Failed:
 		sn.update_len = len(fmt.bprintf(sn.update_note[:], "Could not check for updates."))
 	case .Idle:
 	}
 	switch u.status {
 	case .Up_To_Date:
-		app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))
+		if u.stage == .Available {u.stage = .Idle} // a check that now says otherwise
+		if !u.quiet {app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))}
 	case .Newer:
+		a, b, c, _ := version_parse(string(u.tag[:u.tag_len])) // update_decide parsed it already
+		if u.stage == .Ready && u.avail == {a, b, c} {break} // already in place
+		u.avail = {a, b, c}
+		u.stage = .Available
 		// A notice with two actions, never a question: it only informs, and spec
 		// §11.5 makes nothing that only informs modal. (Batch 7 shipped it as a
 		// question raised from this worker's result, which took the keyboard from
-		// whatever the user was typing; review round, HANDOFF §6el.)
-		notice_post(app, fmt.tprintf("Newtpad %s is available. You are running %s.", string(u.tag[:u.tag_len]), NEWTPAD_VERSION), .Info, .Update_Available, {{"Open releases page", .None, UPDATE_RELEASES_URL}, {"Not now", .None, ""}})
+		// whatever the user was typing; review round, HANDOFF §6el.) At start it
+		// is the same Info notice: it hides after 7 s and About keeps the state.
+		notice_post(app, fmt.tprintf("Newtpad %d.%d.%d is available. You are running %s.", a, b, c, NEWTPAD_VERSION), .Info, .Update_Available, {{"Update", .Update_Install, ""}, {"Not now", .None, ""}})
 	case .Failed:
 		// The reason goes in the log, not the status bar: the bar is one short
 		// line and the distinction between "timed out" and "GitHub refused the
 		// request" is a diagnostic, not something to act on.
 		base.log_warn("update: could not check — %s", u.reason)
-		app_note(app, "Could not check for updates.")
+		if !u.quiet {app_note(app, "Could not check for updates.")}
 	case .Idle:
 	// A reaped worker always set one of the three above; nothing to say.
 	}
 	u.status = .Idle
+}
+
+@(private = "file")
+update_poll_apply :: proc(app: ^App) {
+	u := &app.update
+	v := u.expected
+	delete(u.target)
+	u.target = ""
+	if u.applied {
+		u.stage = .Ready
+		u.avail = v
+		notice_post(app, fmt.tprintf("Newtpad %d.%d.%d is installed. Restart to use it.", v[0], v[1], v[2]), .Success, .Update_Ready, {{"Restart now", .Update_Restart, ""}, {"Later", .None, ""}})
+		return
+	}
+	// One plain line, and the exe that runs is the one that ran before.
+	u.stage = .Available
+	why := u.reason if u.reason != "" else "the update did not complete"
+	base.log_warn("update: v%d.%d.%d not installed: %s", v[0], v[1], v[2], why)
+	notice_error(app, fmt.tprintf("Could not update: %s. Newtpad %s still works.", why, NEWTPAD_VERSION), .Update_Failed)
+}
+
+// The Updates row in About (spec §6.2): its description, its button's label, and
+// the command the button runs.
+update_about :: proc(app: ^App) -> (note: string, label: string, cmd: Command_Id) {
+	u := &app.update
+	v := u.avail
+	switch {
+	case update_running(u) && u.job == .Apply:
+		return fmt.tprintf("Downloading Newtpad %d.%d.%d…", v[0], v[1], v[2]), "Update", .None
+	case update_running(u):
+		return "Checking…", "Check for updates", .None
+	case u.stage == .Ready:
+		return fmt.tprintf("Newtpad %d.%d.%d is installed. Restart to use it.", v[0], v[1], v[2]), "Restart now", .Update_Restart
+	case u.stage == .Available:
+		return fmt.tprintf("Newtpad %d.%d.%d is available. You are running %s.", v[0], v[1], v[2], NEWTPAD_VERSION), fmt.tprintf("Update to %d.%d.%d", v[0], v[1], v[2]), .Update_Install
+	case app.sheet.update_len > 0:
+		return string(app.sheet.update_note[:app.sheet.update_len]), "Check for updates", .Check_For_Updates
+	}
+	return "Newtpad asks GitHub if there is a newer version.", "Check for updates", .Check_For_Updates
+}
+
+// --- the check at start (spec §6.1) -------------------------------------------
+
+UPDATE_AUTO_SECONDS :: 24 * 60 * 60
+
+// Is a check at start due? `now` and `last` are Unix seconds; `last` <= 0 is
+// "never". A `last` in the future (the clock went back) counts as due, or a
+// clock set a year ahead once would stop every check for a year.
+update_auto_due :: proc(enabled: bool, now, last: i64) -> bool {
+	if !enabled {return false}
+	if last <= 0 || last > now {return true}
+	return now - last >= UPDATE_AUTO_SECONDS
+}
+
+// What the updater and the install offer remember between starts:
+// update-state.txt beside settings.txt. Not settings: nothing here is a choice
+// on the sheet, except that "Don't ask again" is one the notice made.
+Update_Persist :: struct {
+	last_check:       i64, // Unix seconds a check at start last began; 0 = never
+	install_declined: bool,
+}
+
+@(private = "file")
+update_state_path :: proc() -> (string, bool) {
+	dir, ok := session_dir()
+	if !ok {return "", false}
+	return fmt.tprintf("%s%cupdate-state.txt", dir, '\\'), true
+}
+
+update_state_load :: proc() -> (p: Update_Persist) {
+	path, ok := update_state_path()
+	if !ok {return}
+	data, rok := plat.file_read_all(path, context.temp_allocator)
+	if !rok {return}
+	for line in strings.split_lines(string(data), context.temp_allocator) {
+		parts := strings.fields(line, context.temp_allocator)
+		if len(parts) != 2 {continue}
+		switch parts[0] {
+		case "last_check":
+			if n, nok := strconv.parse_i64(parts[1]); nok {p.last_check = n}
+		case "install_declined":
+			p.install_declined = parts[1] == "1"
+		}
+	}
+	return
+}
+
+update_state_save :: proc(p: Update_Persist) -> bool {
+	path, ok := update_state_path()
+	if !ok {return false}
+	body := fmt.tprintf("newtpad-update-state 1\nlast_check %d\ninstall_declined %d\n", p.last_check, 1 if p.install_declined else 0)
+	return plat.file_write_atomic(path, transmute([]u8)body)
+}
+
+// At start, the primary, after the window exists: one quiet check when due.
+// Never in a test build (spec §6.1): a debug exe started by a harness must not
+// reach the network. The decision is update_auto_due, which updatetest drives.
+update_start_auto :: proc(app: ^App) {
+	when NEWTPAD_TESTS {return}
+	p := update_state_load()
+	now := time.to_unix_seconds(time.now())
+	if !update_auto_due(app.settings.update_auto, now, p.last_check) {return}
+	// Written when the check STARTS: a machine with no network checks once a
+	// day, not at every start.
+	p.last_check = now
+	update_state_save(p)
+	update_start(app, true)
 }
