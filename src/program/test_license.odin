@@ -189,7 +189,9 @@ when NEWTPAD_TESTS {
 		s.n += 1
 		doc_insert_text(d, transmute([]u8)fmt.tprintf("%d\n", s.n))
 		r := save_request(&s.app, d, d.path, &s.w)
-		return r == .Saved && strings.has_suffix(lt_read(s.path), fmt.tprintf("%d\n", s.n))
+		body := lt_read(s.path)
+		tail := fmt.tprintf("%d\n", s.n)
+		return r == .Saved && len(body) >= len(tail) && body[len(body) - len(tail):] == tail
 	}
 
 	@(private = "file")
