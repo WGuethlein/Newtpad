@@ -10,7 +10,9 @@
 //
 // Commands (run from the repo root):
 //
-//   keygen                 make the release key. Refuses if the key file exists.
+//   keygen [--rotate]      make the release key. Refuses if the key file exists,
+//                          and if release_pubkey.txt already holds a key (unless
+//                          --rotate: then installed copies refuse later updates).
 //                          Writes the PRIVATE key to the key file (below) and the
 //                          public key to src\program\release_pubkey.txt.
 //   sign <exe> [<out>]     sign <exe> as the version in src\program\version.odin,
@@ -87,8 +89,24 @@ main :: proc() {
 	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check")}
 	switch args[1] {
 	case "keygen":
+		rotate := len(args) >= 3 && args[2] == "--rotate"
+		if len(args) >= 3 && !rotate {die("usage: newtpad-sign keygen [--rotate]")}
 		kp := key_path()
 		if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a release key.", kp)}
+		// The TRUSTED key is the one in release_pubkey.txt: every installed copy
+		// carries it. Replacing it -- even when the private key file is gone --
+		// means no installed copy accepts any later update (red-team REVISE 2).
+		// Only on purpose, with --rotate.
+		if pd, perr := os.read_entire_file(PUBKEY_FILE, context.allocator); perr == nil {
+			if _, has := base.release_pubkey_parse(string(pd)); has {
+				if !rotate {
+					die("newtpad-sign: %s already holds a release key. Refusing to replace it.\nEvery installed copy trusts that key. If its private key is lost, find the backup.\nTo replace it anyway: newtpad-sign keygen --rotate", PUBKEY_FILE)
+				}
+				fmt.eprintln("newtpad-sign: WARNING: --rotate replaces the trusted public key.")
+				fmt.eprintln("  Every copy installed with the old key will REFUSE every later update.")
+				fmt.eprintln("  Their users must download the next version by hand.")
+			}
+		}
 		if !crypto.HAS_RAND_BYTES {die("newtpad-sign: no system entropy source")}
 		seed: [32]u8
 		crypto.rand_bytes(seed[:])
