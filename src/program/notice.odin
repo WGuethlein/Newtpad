@@ -38,6 +38,8 @@ Notice_Id :: enum u8 {
 	Update_Failed,
 	Install_Offer,
 	Install_Done,
+	License_Reminder, // license.odin: once a day, at a save, after 14 days
+	License_Result, // a key entered, refused or removed
 	More_Errors, // the waiting queue was full of Errors: the rest folded into one
 }
 

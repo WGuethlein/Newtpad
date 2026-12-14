@@ -495,6 +495,9 @@ main :: proc() {
 	// §7.3), the primary only: the old exe a previous update left, one quiet
 	// check a day, and the offer to install when this copy is not the installed
 	// one. Both of the last two are no-ops in a test build.
+	// The license key and the first run (license.odin), every window's process:
+	// About and the reminder read it.
+	license_start(&app)
 	if primary {
 		update_cleanup()
 		update_start_auto(&app)

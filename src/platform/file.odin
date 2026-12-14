@@ -1276,3 +1276,15 @@ cmdline_quote :: proc(exe: string, args: []string) -> string {
 	}
 	return strings.to_string(sb)
 }
+
+// Today's date on the PC's LOCAL calendar (year, month, day): the license
+// reminder's "once a day" ends at the user's midnight, not at UTC midnight.
+// Falls back to the UTC date if the conversion fails.
+local_date :: proc() -> [3]int {
+	ft: win.FILETIME
+	win.GetSystemTimeAsFileTime(&ft)
+	utc, loc: win.SYSTEMTIME
+	if !win.FileTimeToSystemTime(&ft, &utc) {return {}}
+	if !win.SystemTimeToTzSpecificLocalTime(nil, &utc, &loc) {loc = utc}
+	return {int(loc.year), int(loc.month), int(loc.day)}
+}

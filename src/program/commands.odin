@@ -170,6 +170,10 @@ Command_Id :: enum u8 {
 	Update_Restart,
 	Install_Newtpad,
 	Install_Decline,
+	// the license (license.odin)
+	License_Enter,
+	License_Remove,
+	License_Buy,
 	// the sheet's Font screen (Edit > Font)
 	Font_Open,
 	Zoom_In,
@@ -456,6 +460,10 @@ command_table := [Command_Id]Command {
 	.Install_Newtpad          = {"Install Newtpad on This PC", "Help", .Active},
 	// The install offer's "Don't ask again". Not in the palette: it is an answer.
 	.Install_Decline          = {"Don't Offer to Install", "Help", .Active},
+	// The license (license.odin). Enter reads the clipboard; Buy opens the web page.
+	.License_Enter            = {"Enter License Key (pastes from the clipboard)", "Help", .Active},
+	.License_Remove           = {"Remove License Key", "Help", .Active},
+	.License_Buy              = {"Buy a License ($30, opens newtpad.app)", "Help", .Active},
 	.Font_Open                = {"Font...", "Edit", .Active},
 	.Zoom_In                  = {"Zoom In", "View", .Active},
 	.Zoom_Out                 = {"Zoom Out", "View", .Active},
@@ -974,6 +982,10 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		settings_reload_if_active(app, path)
 		// A save that failed earlier and now went through: its error is answered.
 		notice_clear_for(app, .Save_Failed, doc.gen)
+		// The license reminder (license.odin): at most once a day, after 14 days,
+		// never for a licensed copy. The save is already on disk; this only posts
+		// a quiet notice and cannot stop, delay or change it.
+		license_on_save(app)
 	}
 	if !saved {return .Failed}
 	// The close prompt's Save: the tab closes only once its text is on disk.
@@ -2140,7 +2152,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Palette_Prev, .Palette_Backspace, .Tab_New, .Tab_Open, .Tab_Close, .Tab_Next, .Tab_Prev, .Exit, .Menu_Close, .Menu_Next,
 	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_File_Edit,
 	     .Settings_Pick, .Theme_Edit, .Keys_Edit, .Rules_Edit,
-	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Update_Install, .Update_Restart, .Install_Newtpad, .Install_Decline, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
+	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Update_Install, .Update_Restart, .Install_Newtpad, .Install_Decline, .License_Enter, .License_Remove, .License_Buy, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
 		return .Pass
 	// Opens a menu and moves nothing: the editor menu's anchor is read through
 	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
@@ -3451,6 +3463,17 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		install_run(app)
 	case .Install_Decline:
 		install_decline(app)
+	case .License_Enter:
+		menu_close(app)
+		license_enter_clipboard(app, w)
+	case .License_Remove:
+		menu_close(app)
+		license_remove(app)
+	case .License_Buy:
+		// The browser opens only here: a click on Buy (About, the reminder, the
+		// update note) or the palette row. Never on its own.
+		menu_close(app)
+		license_buy(app)
 
 	case .Context_Menu:
 		context_menu_key(app, t, w)

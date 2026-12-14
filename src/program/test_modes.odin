@@ -59784,6 +59784,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "installtest" {
 			return mode_done("installtest", install_test_run())
 		}
+		// The license: the key through the App, the reminder through a real save
+		// (test_license.odin). A test seed, the virtual clipboard, an injected day.
+		if os.args[1] == "licensetest" {
+			return mode_done("licensetest", license_test_run())
+		}
 		// T8: the placeholder's action is clicked where it is drawn, and the gesture
 		// that does it (test_html_remote.odin). No fetch.
 		if os.args[1] == "htmlplaceholdertest" {
