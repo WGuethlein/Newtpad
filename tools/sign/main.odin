@@ -1,0 +1,155 @@
+// newtpad-sign: makes and checks the Ed25519 signature that the updater requires
+// on every release (installer/updater spec §8, HANDOFF §6ez). Build it with:
+//
+//   odin build tools\sign -collection:src=src -out:build\newtpad-sign.exe
+//
+// from the repo root. release.ps1 builds and runs it; a person runs it once, to
+// make the key:
+//
+//   build\newtpad-sign.exe keygen
+//
+// Commands (run from the repo root):
+//
+//   keygen                 make the release key. Refuses if the key file exists.
+//                          Writes the PRIVATE key to the key file (below) and the
+//                          public key to src\program\release_pubkey.txt.
+//   sign <exe> [<out>]     sign <exe> as the version in src\program\version.odin,
+//                          dated today (UTC); writes <exe>.sig (or <out>), then
+//                          verifies what it wrote against release_pubkey.txt.
+//   verify <exe> <sig>     verify against src\program\release_pubkey.txt -- the
+//                          key the next build compiles in.
+//   check                  the key file's public key is release_pubkey.txt's.
+//
+// The key file: $NEWTPAD_RELEASE_KEY, else
+// %USERPROFILE%\.newtpad-release\release-ed25519.key -- 64 hex characters, the
+// 32-byte Ed25519 seed. OUTSIDE the repo. This tool never prints it.
+//
+// The format and the check are src/base/release_sig.odin: the same code the
+// product reads the file with.
+package main
+
+import "core:crypto"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:time"
+import base "src:base"
+
+PUBKEY_FILE :: "src\\program\\release_pubkey.txt"
+VERSION_FILE :: "src\\program\\version.odin"
+
+die :: proc(format: string, args: ..any) -> ! {
+	fmt.eprintfln(format, ..args)
+	os.exit(1)
+}
+
+key_path :: proc() -> string {
+	if p := os.get_env("NEWTPAD_RELEASE_KEY", context.allocator); p != "" {return p}
+	home := os.get_env("USERPROFILE", context.allocator)
+	if home == "" {die("newtpad-sign: USERPROFILE is not set; set NEWTPAD_RELEASE_KEY to the key file's path")}
+	p, _ := filepath.join({home, ".newtpad-release", "release-ed25519.key"}, context.allocator)
+	return p
+}
+
+read_seed :: proc(path: string) -> [32]u8 {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {die("newtpad-sign: no release key at %s", path)}
+	seed: [32]u8
+	if !base.release_hex_decode(strings.trim_space(string(data)), seed[:]) {die("newtpad-sign: %s is not a release key (64 lowercase hex)", path)}
+	crypto.zero_explicit(raw_data(data), len(data))
+	return seed
+}
+
+read_pubkey :: proc() -> [32]u8 {
+	data, err := os.read_entire_file(PUBKEY_FILE, context.allocator)
+	if err != nil {die("newtpad-sign: cannot read %s (run from the repo root)", PUBKEY_FILE)}
+	k, ok := base.release_pubkey_parse(string(data))
+	if !ok {die("newtpad-sign: %s holds no key yet (run `keygen` once)", PUBKEY_FILE)}
+	return k
+}
+
+read_version :: proc() -> [3]int {
+	data, err := os.read_entire_file(VERSION_FILE, context.allocator)
+	if err != nil {die("newtpad-sign: cannot read %s (run from the repo root)", VERSION_FILE)}
+	s := string(data)
+	i := strings.index(s, "NEWTPAD_VERSION :: \"")
+	if i < 0 {die("newtpad-sign: no NEWTPAD_VERSION in %s", VERSION_FILE)}
+	rest := s[i + len("NEWTPAD_VERSION :: \""):]
+	j := strings.index_byte(rest, '"')
+	v, ok := base.release_version_parse(rest[:max(j, 0)])
+	if j < 0 || !ok {die("newtpad-sign: NEWTPAD_VERSION does not parse")}
+	return v
+}
+
+main :: proc() {
+	args := os.args
+	if len(args) < 2 {die("usage: newtpad-sign keygen | sign <exe> [<out>] | verify <exe> <sig> | check")}
+	switch args[1] {
+	case "keygen":
+		kp := key_path()
+		if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a release key.", kp)}
+		if !crypto.HAS_RAND_BYTES {die("newtpad-sign: no system entropy source")}
+		seed: [32]u8
+		crypto.rand_bytes(seed[:])
+		defer crypto.zero_explicit(&seed, size_of(seed))
+		pub, ok := base.release_public_key(seed[:])
+		if !ok {die("newtpad-sign: key derivation failed")}
+		if !os.exists(PUBKEY_FILE) {die("newtpad-sign: run keygen from the repo root (%s not found)", PUBKEY_FILE)}
+		os.make_directory_all(filepath.dir(kp))
+		if os.write_entire_file(kp, transmute([]u8)strings.concatenate({base.release_hex_encode(seed[:]), "\n"})) != nil {
+			die("newtpad-sign: could not write %s", kp)
+		}
+		if os.write_entire_file(PUBKEY_FILE, transmute([]u8)strings.concatenate({base.release_hex_encode(pub[:]), "\n"})) != nil {
+			die("newtpad-sign: wrote the private key to %s but could not write %s -- copy the public key by hand", kp, PUBKEY_FILE)
+		}
+		fmt.printfln("private key: %s  (back this file up somewhere safe; never commit it)", kp)
+		fmt.printfln("public key:  %s  (commit this file)", PUBKEY_FILE)
+		fmt.printfln("             %s", base.release_hex_encode(pub[:]))
+
+	case "sign":
+		if len(args) < 3 {die("usage: newtpad-sign sign <exe> [<out>]")}
+		exe, err := os.read_entire_file(args[2], context.allocator)
+		if err != nil {die("newtpad-sign: cannot read %s", args[2])}
+		out := strings.concatenate({args[2], ".sig"}) if len(args) < 4 else args[3]
+		seed := read_seed(key_path())
+		defer crypto.zero_explicit(&seed, size_of(seed))
+		y, mo, d := time.date(time.now())
+		version := read_version()
+		file, ok := base.release_sign(seed[:], version, {y, int(mo), d}, exe, context.allocator)
+		if !ok {die("newtpad-sign: signing failed")}
+		if os.write_entire_file(out, transmute([]u8)file) != nil {die("newtpad-sign: could not write %s", out)}
+		// Read back what landed and check it as the product will (against the key
+		// the build compiles in), as the version just below this one.
+		back, rerr := os.read_entire_file(out, context.allocator)
+		if rerr != nil {die("newtpad-sign: could not read back %s", out)}
+		prev := version
+		prev[2] -= 1
+		if prev[2] < 0 {prev = {0, 0, 0}}
+		v, _ := base.release_check(read_pubkey(), true, back, exe, version, prev)
+		if v != .Ok {die("newtpad-sign: wrote %s but it does NOT verify: %v (%s)", out, v, base.release_verdict_text(v))}
+		fmt.printfln("signed %s as %d.%d.%d -> %s (verified)", args[2], version[0], version[1], version[2], out)
+
+	case "verify":
+		if len(args) < 4 {die("usage: newtpad-sign verify <exe> <sig>")}
+		exe, err := os.read_entire_file(args[2], context.allocator)
+		if err != nil {die("newtpad-sign: cannot read %s", args[2])}
+		sig, serr := os.read_entire_file(args[3], context.allocator)
+		if serr != nil {die("newtpad-sign: cannot read %s", args[3])}
+		m, mok := base.release_manifest_parse(sig)
+		if !mok {die("newtpad-sign: %s: %s", args[3], base.release_verdict_text(.Bad_Format))}
+		v, _ := base.release_check(read_pubkey(), true, sig, exe, m.version, {0, 0, 0})
+		if v != .Ok {die("newtpad-sign: %v: %s", v, base.release_verdict_text(v))}
+		fmt.printfln("ok: %s is version %d.%d.%d, signed %04d-%02d-%02d", args[2], m.version[0], m.version[1], m.version[2], m.date[0], m.date[1], m.date[2])
+
+	case "check":
+		seed := read_seed(key_path())
+		defer crypto.zero_explicit(&seed, size_of(seed))
+		pub, _ := base.release_public_key(seed[:])
+		if pub != read_pubkey() {die("newtpad-sign: the key file does not match %s -- a build with this public key would refuse releases signed by this key", PUBKEY_FILE)}
+		fmt.printfln("ok: the release key matches %s", PUBKEY_FILE)
+
+	case:
+		die("newtpad-sign: unknown command %q", args[1])
+	}
+}
