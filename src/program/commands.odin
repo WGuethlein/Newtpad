@@ -915,8 +915,11 @@ save_same_path :: proc(a, b: string) -> bool {
 
 // Is the file on disk the version the user agreed to overwrite ("Save over
 // it")? Mtime and size: the agreement was to what they were shown, and a file
-// changed again since is a new question.
-save_over_matches :: proc(over, now: plat.File_Stamp) -> bool {
+// changed again since is a new question. A file that could not be stat'd when
+// asked (`over_unreadable`) matches only while it still cannot be (`now_unreadable`):
+// one that became readable in between is a new question, not a pass.
+save_over_matches :: proc(over: plat.File_Stamp, over_unreadable: bool, now: plat.File_Stamp, now_unreadable: bool) -> bool {
+	if now_unreadable {return over_unreadable}
 	return over.ok && now.ok && over.mtime == now.mtime && over.size == now.size
 }
 
@@ -978,22 +981,24 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// answer re-enters with save_over set, and this stage stats again.
 	if doc.path != "" && save_same_path(path, doc.path) {
 		// A stat on the UI thread, beside the write to the same path that follows
-		// (plat.file_stamp's list of such callers).
-		now := plat.file_stamp(path)
-		// Not ok: the file is gone or cannot be reached. Writing it back
-		// overwrites nothing (spec D3); an unreachable share fails in the write.
-		if now.ok {
+		// (plat.file_stamp's list of such callers). WITH its failure class: only a
+		// file that is NOT FOUND may be written back without a question (spec D3).
+		// Access denied, a pending delete or a share error is a file that may still
+		// hold another program's bytes, and the unknown case is the one that asks.
+		now, why := plat.file_stamp_why(path)
+		unreadable := !now.ok && why != .Not_Found
+		if now.ok || unreadable {
 			// file_stamp_same, never ==: `now` carries no file ID.
-			changed := doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
-			if changed && !save_over_matches(doc.save_over, now) {
-				if save_disk_same_bytes(doc, now) {
+			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
+			if changed && !save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable) {
+				if !unreadable && save_disk_same_bytes(doc, now) {
 					// A new timestamp over the same bytes (a sync tool, a touch, a
 					// save of identical text): nothing of theirs to lose.
 					doc.disk_stamp = now
 					doc.disk_changed = false
 				} else {
 					if app == nil {return .Failed}
-					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now}, doc)
+					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable}, doc)
 					return .Asked
 				}
 			}

@@ -2925,6 +2925,11 @@ Document :: struct {
 	// a reload (doc_reload_forced takes a fresh document's zero); kept across a
 	// failed save, so a retry does not ask again about what was already answered.
 	save_over:      plat.File_Stamp,
+	// The user agreed to overwrite a file that EXISTS BUT COULD NOT BE STAT'D
+	// (access denied, delete pending, a share error): save_over is then not ok,
+	// and this says the agreement holds while the stat still fails that way. A
+	// file that became readable is a new question. Zeroed with save_over.
+	save_over_unreadable: bool,
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	// Bytes of the file captured at open, for doc_absorb_append to verify a
@@ -3939,6 +3944,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	doc.disk_hash_ok = true
 	// Whatever the user agreed to overwrite is overwritten now.
 	doc.save_over = {}
+	doc.save_over_unreadable = false
 	// The file at `path` is a new file object now (ReplaceFileW or the rename),
 	// so the buffer's original no longer aliases it and pt_read is a real
 	// witness for the next growth: the open-time snapshot describes a file that
@@ -5097,6 +5103,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// fresh's zero: an agreement to overwrite one version does not survive
 	// reading another. Restated so no later carry can bring the old one back.
 	doc.save_over = {}
+	doc.save_over_unreadable = false
 	doc.recovered = false // freshly read; no longer a salvaged copy
 	// doc_close stopped the index and nil'd idx.th, and only app_activate starts
 	// one lazily -- which never fires again for a tab that is already active. So

@@ -104,6 +104,9 @@ Question :: struct {
 	// agrees to overwrite THIS one (Document.save_over); a file changed again
 	// while the question showed is asked about again. Plain data.
 	stamp:    plat.File_Stamp,
+	// Save_Changed: the file exists but could not be stat'd when asked (`stamp`
+	// is then not ok). "Save over it" agrees to overwrite it while that holds.
+	unreadable: bool,
 }
 
 Question_State :: struct {
@@ -701,7 +704,8 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// "Save over the changed one" also answers the changed-on-disk stage:
 			// the user agreed to overwrite the file as it is now, so that stage
 			// does not ask a second question about the same fact.
-			d.save_over = plat.file_stamp(d.path)
+			s, why := plat.file_stamp_why(d.path)
+			d.save_over, d.save_over_unreadable = s, !s.ok && why == .Other
 			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
 		case .Cancel, .None:
 		}
@@ -717,7 +721,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// No skip flag: the stage runs again and passes only while the disk is
 			// still the version the user was shown. Changed again under the
 			// question, it asks again.
-			d.save_over = q.stamp
+			d.save_over, d.save_over_unreadable = q.stamp, q.unreadable
 			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
 		case .Cancel, .None:
 		}

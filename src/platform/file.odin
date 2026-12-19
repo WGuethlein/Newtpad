@@ -377,9 +377,9 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 //   commands.odin reopen_with_encoding -- only on the branch that is about to
 //                                open the file; the recorded stamp refuses first
 //                                when it can, costing nothing
-//   commands.odin save_request -- the changed-on-disk stage, immediately before
-//                                the write to the same path (and its read of the
-//                                file, when the stamp moved)
+//   commands.odin save_request -- the changed-on-disk stage (file_stamp_why),
+//                                immediately before the write to the same path
+//                                (and its read of the file, when the stamp moved)
 //   question.odin Save_Damaged's "Save over it" -- the same, one step earlier
 // and file_stamp_id's two (below). doc_open and doc_reload_forced used to be on
 // this list; they adopt the stamp the read itself took now (File_View.stamp),
@@ -399,6 +399,54 @@ file_stamp :: proc(path: string) -> File_Stamp {
 		size = (i64(d.nFileSizeHigh) << 32) | i64(d.nFileSizeLow),
 		ok = true,
 	}
+}
+
+// Why a stat failed, for the one caller that must tell "gone" from "cannot
+// tell": save_request's changed-on-disk stage (HANDOFF §6fe). Only a file that is
+// NOT FOUND may be written back without a question; access denied, a pending
+// delete or a dropped share is a file that may still hold another program's
+// bytes.
+Stamp_Fail :: enum u8 {
+	None,
+	Not_Found, // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+	Other, // anything else: the file may exist
+}
+
+when NEWTPAD_TESTS {
+	// Forces file_stamp_why to fail with `stamp_fail_class` for this one path
+	// (case-insensitive), so savechangedtest can reach the "exists but cannot be
+	// stat'd" class without ACL fixtures. file_stamp itself is untouched. "" =
+	// off.
+	stamp_fail_path:  string
+	stamp_fail_class: Stamp_Fail
+}
+
+// file_stamp, plus the class of its failure. The same cheap stat (a reparse
+// point through file_stamp_id); a reparse point whose open fails is classed by
+// the error of that open.
+file_stamp_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
+	when NEWTPAD_TESTS {
+		if stamp_fail_path != "" && strings.equal_fold(stamp_fail_path, path) {return {}, stamp_fail_class}
+	}
+	class :: proc(e: win.DWORD) -> Stamp_Fail {
+		return .Not_Found if e == win.ERROR_FILE_NOT_FOUND || e == win.ERROR_PATH_NOT_FOUND else .Other
+	}
+	d: win.WIN32_FILE_ATTRIBUTE_DATA
+	if !win.GetFileAttributesExW(wide_path(path), win.GetFileExInfoStandard, &d) {
+		return {}, class(win.GetLastError())
+	}
+	if d.dwFileAttributes & win.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		s := file_stamp_id(path)
+		// The last error may belong to the close or the info call rather than the
+		// open: anything but a clear not-found is Other, which asks.
+		if !s.ok {return s, class(win.GetLastError())}
+		return s, .None
+	}
+	return File_Stamp {
+		mtime = (u64(d.ftLastWriteTime.dwHighDateTime) << 32) | u64(d.ftLastWriteTime.dwLowDateTime),
+		size = (i64(d.nFileSizeHigh) << 32) | i64(d.nFileSizeLow),
+		ok = true,
+	}, .None
 }
 
 // The stat WITH the file's identity, through a FILE_READ_ATTRIBUTES handle
