@@ -294,8 +294,8 @@ On/off per tab, with a default for new tabs in Settings ▸ Editor. Refused (wit
 out) in the table view and in Read; Split always wraps.
 
 **A wrapped line keeps its indent**: continuation rows start at the line's indentation plus two
-columns, clamped to a quarter of the text width. **Wrapped text is capped at 100 columns** even on a
-wide window; the text stays left-aligned. An unwrapped document is unaffected.
+columns, clamped to a quarter of the text width. Wrapped text follows the window width (the
+100-column cap was removed on 2026-08-05; `doc.odin`, `WRAP_COL_CAP`); the text stays left-aligned. An unwrapped document is unaffected.
 
 ### Field wrap — `Alt+Shift+Z` (View ▸ Wrap log lines at fields)
 
