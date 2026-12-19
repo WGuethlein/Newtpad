@@ -124,6 +124,10 @@ when NEWTPAD_TESTS {
 		bad += sc_chain_part()
 		bad += sc_roundtrip_part()
 		bad += sc_reload_part()
+		bad += sc_tearoff_part()
+		bad += sc_session_part()
+		bad += sc_unreadable_part()
+		bad += sc_close_part()
 		plat.drive_dialog_clear()
 		return bad
 	}
@@ -469,6 +473,207 @@ when NEWTPAD_TESTS {
 		sc_chk(&bad, moved && ok && carried && zeroed && moved2 && r == .Asked && sc_disk(p) == "THEIRS, once more\n", fmt.tprintf("reload: the new file's witness %v, save_over zeroed %v, a later change asks %v", carried, zeroed, r))
 		question_drop_all(&a)
 		app_destroy(&a)
+		return
+	}
+
+	// --- review round 1, fix 1: a torn-off dirty tab ----------------------------------
+	// The real handover_write / handover_read, and doc_from_handover, the one
+	// construction main.odin's receiver runs.
+	@(private = "file")
+	sc_tearoff_part :: proc() -> (bad: int) {
+		fmt.println("-- R1: a dirty tab torn off into a new window --")
+		Kind :: enum {Merged, Poll_Window, No_Change, Old_Format}
+		for k in Kind {
+			a: App
+			w: plat.Window
+			t: plat.Text
+			d, p := sc_open_dirty(&a, fmt.tprintf("tear-%v.txt", k), BODY)
+			sc_hold()
+			moved := true
+			theirs := BODY
+			switch k {
+			case .Merged:
+				theirs = "THEIRS, seen by the old window\n"
+				moved = sc_rewrite(p, theirs, d.disk_stamp)
+				doc_merge_disk_change(d, plat.file_stamp(p), &t)
+				moved = moved && d.disk_changed
+			case .Poll_Window:
+				theirs = "THEIRS, inside the poll window\n"
+				moved = sc_rewrite(p, theirs, d.disk_stamp)
+			case .No_Change, .Old_Format:
+			}
+			hp := sc_path(fmt.tprintf("handover-%v", k))
+			handed := handover_write(d, hp)
+			if k == .Old_Format {
+				// What an older build writes: format 1, no disk line.
+				hb := fmt.tprintf("newtpad-handover 1\n%d 0 %d %d 0 1 %s\n%s", int(d.enc), int(d.eol), d.cursor, d.path, BODY + "EDIT")
+				plat.file_write_atomic(hp, transmute([]u8)hb)
+			}
+			h, hok := handover_read(hp)
+			nd := new(Document)
+			if hok {doc_from_handover(nd, &h)}
+			// The old window's tab is gone (the tear-off closed it).
+			app_close(&a, sc_slot(&a, p))
+			app_add(&a, nd)
+			arrived_dirty := nd.modified
+			r := save_request(&a, nd, nd.path, &w)
+			disk := sc_disk(p)
+			ok: bool
+			switch k {
+			case .Merged, .Poll_Window, .Old_Format:
+				ok = r == .Asked && sc_head_kind(&a) == .Save_Changed && disk == theirs
+			case .No_Change:
+				ok = r == .Saved && !question_active(&a) && disk == BODY + "EDIT"
+			}
+			sc_chk(&bad, moved && handed && hok && arrived_dirty && ok, fmt.tprintf("R1 torn off, %-11v: %v, head %v, disk %q (carried stamp ok %v, disk_changed %v, witness %v)", k, r, sc_head_kind(&a), disk, nd.disk_stamp.ok, nd.disk_changed, nd.disk_hash_ok))
+			question_drop_all(&a)
+			app_destroy(&a)
+		}
+		return
+	}
+
+	// --- review round 1, fix 2: a restored tab whose file was gone at exit -----------
+	// The real session_save / session_restore in the scratch store.
+	@(private = "file")
+	sc_session_part :: proc() -> (bad: int) {
+		fmt.println("-- R2: a restored dirty tab whose file was gone when the session was written --")
+		for recreated in ([]bool{true, false}) {
+			p := sc_path("restore-gone.txt" if !recreated else "restore-back.txt")
+			plat.file_delete(p)
+			{
+				// A dirty tab whose file is gone and whose stamp is not ok (it was
+				// restored that way, or built from content): what session_save records
+				// as mtime 0.
+				wa: App
+				wa.settings = settings_default()
+				d := new(Document)
+				doc_from_content_into(d, transmute([]u8)strings.clone("OURS\n"), p, .UTF8)
+				app_add(&wa, d)
+				sc_chk(&bad, !d.disk_stamp.ok && session_save(&wa), "R2 fixture: the session saved a dirty tab with no stamp")
+				app_destroy(&wa)
+			}
+			if recreated {plat.file_write_atomic(p, transmute([]u8)string("THEIRS, made while Newtpad was closed\n"))}
+			r: App
+			r.settings = settings_default()
+			restored := session_restore(&r)
+			s := sc_slot(&r, p)
+			if !restored || s < 0 {
+				sc_chk(&bad, false, fmt.tprintf("R2 the restore brought the tab back (%v, slot %d)", restored, s))
+				app_destroy(&r)
+				continue
+			}
+			d := r.docs[s]
+			w: plat.Window
+			t: plat.Text
+			sc_hold()
+			// What the watcher does with it, by the procedures it runs.
+			now, wchanged := watch_poll(p, d.disk_stamp)
+			stamp_ok := d.disk_stamp.ok
+			if wchanged && now.ok {doc_merge_disk_change(d, now, &t)}
+			rq := save_request(&r, d, d.path, &w)
+			disk := sc_disk(p)
+			if recreated {
+				sc_chk(&bad, !stamp_ok && wchanged && d.disk_changed && rq == .Asked && sc_head_kind(&r) == .Save_Changed && disk == "THEIRS, made while Newtpad was closed\n", fmt.tprintf("R2 the file was recreated while closed: stamp ok %v, the watcher reports it %v, disk_changed %v, save %v, disk %q", stamp_ok, wchanged, d.disk_changed, rq, disk))
+			} else {
+				sc_chk(&bad, !stamp_ok && !wchanged && rq == .Saved && !question_active(&r) && disk == "OURS\n", fmt.tprintf("R2 the file is still gone: the watcher says nothing (%v), save %v with no question, disk %q", wchanged, rq, disk))
+			}
+			question_drop_all(&r)
+			app_destroy(&r)
+		}
+		{
+			// The bare stage case the review listed: stamp not ok, file now exists.
+			a: App
+			w: plat.Window
+			p := sc_path("notok-exists.txt")
+			plat.file_write_atomic(p, transmute([]u8)string(BODY))
+			app_new_scratch(&a)
+			d := new(Document)
+			doc_from_content_into(d, transmute([]u8)strings.clone("OURS\n"), p, .UTF8)
+			app_add(&a, d)
+			sc_hold()
+			r := save_request(&a, d, d.path, &w)
+			sc_chk(&bad, !d.disk_stamp.ok && r == .Asked && sc_disk(p) == BODY, fmt.tprintf("R2 stamp not ok, the file exists: %v, disk %q", r, sc_disk(p)))
+			question_drop_all(&a)
+			app_destroy(&a)
+		}
+		empty: App
+		app_new_scratch(&empty)
+		session_save(&empty)
+		app_destroy(&empty)
+		return
+	}
+
+	// --- review round 1, fix 3: a file that exists but cannot be stat'd -------------
+	// Through plat.stamp_fail_path (a NEWTPAD_TESTS hook in file_stamp_why): no
+	// ACL fixture makes GetFileAttributesExW fail reliably without elevation.
+	@(private = "file")
+	sc_unreadable_part :: proc() -> (bad: int) {
+		fmt.println("-- R3: the file exists but cannot be stat'd --")
+		defer plat.stamp_fail_path = ""
+		Kind :: enum {Save_Over, Readable_Again, Not_Found, Damaged}
+		for k in Kind {
+			a: App
+			w: plat.Window
+			d, p := sc_open_dirty(&a, fmt.tprintf("unreadable-%v.txt", k), BODY)
+			if k == .Damaged {d.src_damaged = true}
+			sc_hold(.Confirm_Question)
+			plat.stamp_fail_path = p
+			plat.stamp_fail_class = .Not_Found if k == .Not_Found else .Other
+			_, why := plat.file_stamp_why(p)
+			r := save_request(&a, d, d.path, &w)
+			k1 := sc_head_kind(&a)
+			switch k {
+			case .Save_Over:
+				sc_answer(&a, .Other, &w)
+				disk := sc_disk(p)
+				sc_chk(&bad, why == .Other && r == .Asked && k1 == .Save_Changed && disk == BODY + "EDIT" && a.question.asked == 1 && !question_active(&a), fmt.tprintf("R3 unreadable: %v (%v); Save over it writes once (disk %q, %d question(s))", r, k1, disk, a.question.asked))
+			case .Readable_Again:
+				// Readable again, and different, before the answer: a new question.
+				plat.stamp_fail_path = ""
+				moved := sc_rewrite(p, "THEIRS, readable now\n", d.disk_stamp)
+				sc_answer(&a, .Other, &w)
+				disk := sc_disk(p)
+				sc_chk(&bad, moved && r == .Asked && sc_head_kind(&a) == .Save_Changed && disk == "THEIRS, readable now\n" && a.question.asked == 2, fmt.tprintf("R3 unreadable, then readable and different under the question: asked again (%v), disk %q", sc_head_kind(&a), disk))
+			case .Not_Found:
+				disk := sc_disk(p)
+				sc_chk(&bad, why == .Not_Found && r == .Saved && !question_active(&a) && disk == BODY + "EDIT", fmt.tprintf("R3 not found: %v with no question, disk %q", r, disk))
+			case .Damaged:
+				sc_answer(&a, .Other, &w)
+				disk := sc_disk(p)
+				sc_chk(&bad, r == .Asked && k1 == .Save_Damaged && disk == BODY + "EDIT" && a.question.asked == 1, fmt.tprintf("R3 damaged and unreadable: Save over it writes with %d question(s), disk %q", a.question.asked, disk))
+			}
+			plat.stamp_fail_path = ""
+			question_drop_all(&a)
+			app_destroy(&a)
+		}
+		return
+	}
+
+	// --- review round 1: the close prompt's Save on a changed file -------------------
+	@(private = "file")
+	sc_close_part :: proc() -> (bad: int) {
+		fmt.println("-- R4: Close -> Save on a file that changed on disk --")
+		for over in ([]bool{true, false}) {
+			a: App
+			w: plat.Window
+			d, p := sc_open_dirty(&a, fmt.tprintf("close-%v.txt", over), BODY)
+			sc_hold(.Confirm_Question) // Save_Changed shows inside the close answer's pump
+			moved := sc_rewrite(p, "THEIRS\n", d.disk_stamp)
+			request_close_tab(&a, sc_slot(&a, p), &w)
+			k1 := sc_head_kind(&a)
+			sc_answer(&a, .Primary, &w) // Save
+			k2 := sc_head_kind(&a)
+			sc_answer(&a, .Other if over else .Cancel, &w)
+			s := sc_slot(&a, p)
+			disk := sc_disk(p)
+			if over {
+				sc_chk(&bad, moved && k1 == .Close_Tab && k2 == .Save_Changed && s < 0 && disk == BODY + "EDIT", fmt.tprintf("R4 Save, then Save over it: written %q and the tab closed (%v)", disk, s < 0))
+			} else {
+				sc_chk(&bad, moved && k1 == .Close_Tab && k2 == .Save_Changed && s >= 0 && a.docs[s].modified && disk == "THEIRS\n", fmt.tprintf("R4 Save, then Cancel: the tab stays open and modified (%v), disk %q", s >= 0, disk))
+			}
+			question_drop_all(&a)
+			app_destroy(&a)
+		}
 		return
 	}
 
