@@ -58,7 +58,7 @@ bump".
 | 3 | First real update through the updater (hand check 6 of §6ez) | Wyatt | Needs the next release, 0.142.1 |
 | 4 | Back up `%USERPROFILE%\.newtpad-release` (release key, license key, symbols) | Wyatt | Losing the license key means no new keys can be signed |
 | 5 | Remaining hand checks of the installer (§6ez items 3–5) | Wyatt | Item 1 and the install itself are done |
-| 6 | "V1" against "1.0.0": the website spec says the $25 price runs "until version 1.0" and phase 2 is "before V1"; Part 11 says 1.0.0 is the first sale | Wyatt | Settle in the website spec; requested-features.md §3 records it |
+| 6 | Early price: settled 2026-12-18, "At version 1.1.0" ($25 from the first sale until 1.1.0) | Done | answers-2026-12-13.md Part 11; the spec is being updated |
 | 7 | Updater: fetch and check the `.sig` before downloading the exe (red-team finding 5) | Claude | §6fc, owed |
 | 8 | Release build time: ~21 s release, ~6.2 s debug, against CLAUDE.md's ~5 s rule | Wyatt decides | §6fa: only `-use-separate-modules` gets near 5 s and it costs runtime speed; recommendation: amend the rule to debug builds |
 | 9 | Older debt: 12 HIGH items in reported-bugs.md (verified open 2026-12-18), CRASH-08 (non-atomic `handling`), CRASH-09, CRASH-10, program-level `\\?\` paths, the palette scrollbar press | Claude | §5, reported-bugs.md |
