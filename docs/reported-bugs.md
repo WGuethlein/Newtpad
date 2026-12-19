@@ -73,6 +73,9 @@ commands (§6dp `ddeca7c`), the palette's keyboard walk (§6cu `5622bb2`), the p
 - **A Markdown table splits on an escaped pipe.** `\|` in a cell makes a phantom column. The
   escape-aware split exists, but only the HTML reader's shadow uses it (`esc = doc.html_out != nil`).
   `markdown.odin:860-867`.
+- **Copying a preview table: a row whose FIRST cell is empty loses its leading tab**, so that row
+  pastes one column to the left. The rest of this HIGH (a tab per span, not per column) was fixed in
+  §6dz (`a137cd8`); this part is owed there. Now LOW. `markdown.odin:5075-5084`.
 - **Copy truncates at the first NUL.** `clipboard_set_text` counts UTF-16 units up to the first 0, so
   a selection that holds a NUL byte copies only the part before it, and **Cut then deletes all of
   it**. `platform/clipboard.odin:58`, Cut at `commands.odin:2522`.
