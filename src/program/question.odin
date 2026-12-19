@@ -322,6 +322,12 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Another program changed this file on disk. Save to a new file, or save over the changed one?"
+		if q.unreadable {
+			// The stat failed for a file that exists: nothing is known to have
+			// changed, and saying so would be a guess.
+			v.title = fmt.tprintf("%s could not be checked", name)
+			v.body = "Newtpad could not read this file on disk, so another program may have changed it. Save to a new file, or save over it?"
+		}
 		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'a', 'o', 'c'}, {false, true, false})
 		v.focus = 0 // a new file overwrites nothing
 	case .Replace_Tabs:
