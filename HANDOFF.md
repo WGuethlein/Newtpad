@@ -19,8 +19,9 @@ version bump → merge → release → install. It also holds the version rule a
 ### Where things stand — read this first (2026-12-18)
 
 **v0.142.0 is merged, tagged, released (signed with the update key) and installed.** Wyatt uses it
-every day; he confirmed the v0.142.0 install worked. Everything below `§6` is a dated log; **§6fd is
-the newest entry**, and the sections run §6ea → §6fd for December 2026.
+every day; he confirmed the v0.142.0 install worked. Everything below `§6` is a dated log; **§6fe is
+the newest entry** (v0.142.1: Save asks before it overwrites a file another program changed), and the
+sections run §6ea → §6fe for December 2026.
 
 **What shipped since the last summary of this kind (v0.37.0, 2026-08-01), in one table:**
 
@@ -35,6 +36,7 @@ the newest entry**, and the sections run §6ea → §6fd for December 2026.
 | Crash symbols | Each release keeps a matching PDB in `%USERPROFILE%\.newtpad-release\symbols\<tag>\` (never uploaded) | §6fa |
 | License | Ed25519 keys (name + order + dates + key ID), 14 quiet days, then one quiet reminder a day at the first save, 3-year update window; key `k1` trusted since v0.141.1 | §6fc |
 | American English | Whole tree; old spellings still read from user files (`base.us_spelling`) | §6fd |
+| Save over a changed file | `Ctrl+S` stats the file and asks (Save as… / Save over it / Cancel); same bytes under a new time do not ask (< 16 MB) | §6fe |
 
 **The commercial model is decided** (`docs/ui-redesign/decisions/answers-2026-12-13.md` Parts 4, 9,
 10, 11; research in `research/commerce-2026-12-13.md`): one paid product, Sublime-style unlimited
@@ -52,7 +54,6 @@ bump".
 
 | # | Item | Owner | Notes |
 |---|---|---|---|
-| 0 | **Data loss, open since the 2026-08-04 audit: Ctrl+S never re-stats the file or reads `disk_changed`**, so a file another program rewrote is silently overwritten | Claude, next batch | docs/reported-bugs.md CRITICAL (`save_request`, `commands.odin:930`); the other 4 CRITICAL items are fixed or obsolete (verified 2026-12-18) |
 | 1 | **Replace `LICENSE.txt` before the first sale.** It is the Sustainable Use License, which lets anyone use Newtpad free forever | Wyatt decides, Claude drafts | Decision W1 in the website spec |
 | 2 | Website / licensing / sales spec: 10 open questions (renewal price first) | Wyatt | Branch `claude/spec-website-licensing-a9bfa1`, `docs/superpowers/specs/2026-12-14-website-licensing.md`; NOT merged |
 | 3 | First real update through the updater (hand check 6 of §6ez) | Wyatt | Needs the next release, 0.142.1 |
@@ -16800,6 +16801,189 @@ development loop's `â€"`).
   the rerun of each config alone and of both together were clean.
 
 Release exe: 2,853,888 -> 2,855,424 bytes (+1,536: the alias table and its four call sites).
+
+## 6fe. Save asks before it overwrites a file that changed on disk (2026-12-18, v0.142.1, branch `fix/save-changed-on-disk`)
+
+The last CRITICAL item of the 2026-08-04 audit. `save_request` never looked at the file: it did not
+read `doc.disk_changed` (the watcher's flag, shown as `[CHANGED ON DISK ...]`), and it did not stat
+the file, so a change inside the watcher's one-second poll window was not known at all. Either way
+another program's bytes were overwritten with no question, and `doc_save_err` then cleared the flag.
+Spec `docs/superpowers/specs/2026-12-18-save-changed-on-disk-design.md`, plan beside it. Decisions
+(Wyatt): three buttons like `.Save_Damaged`; a new timestamp over the same bytes does not ask where
+Newtpad can prove it (below 16 MB); a deleted file is written back with no question; medium loop.
+
+### What was built
+
+- **One new stage in `save_request`**, between `src_damaged` and the lossy-encoding check, only for a
+  save onto the document's own file (`save_same_path`). It stats the file NOW (`plat.file_stamp`, on
+  the UI thread, beside the write to the same path that follows; added to `file_stamp`'s list of such
+  callers). Gone or unreachable: no question. Changed (`disk_changed`, or a stamp that differs from
+  `disk_stamp` by `file_stamp_same`): no question if the disk is the version the user already agreed
+  to overwrite (`save_over_matches`), or if the bytes are provably the same (`save_disk_same_bytes`);
+  otherwise `Question_Kind.Save_Changed`, carrying the stamp it asked about.
+- **The byte witness.** `Document.disk_hash`, `disk_hash_size`, `disk_hash_ok`: a hash of the RAW
+  file bytes (BOM included, before decode). Set by `doc_open_into` for a private copy below
+  `FILE_SOURCE_THRESHOLD`, and by `doc_save_err` over every slice handed to `atomic_write` (any size).
+  Carried by `doc_reload_forced` (the fresh document's, via `doc_move`). Cleared by
+  `doc_absorb_append`. Unknown for a file source, a restored session tab, `doc_from_content`.
+  `save_disk_same_bytes` is true only with a witness, an equal size below 16 MB, a read of exactly
+  that many bytes, and an equal hash. Unknown asks.
+- **`Document.save_over`**: the stamp "Save over it" agreed to. Zeroed by a successful save and by a
+  reload; kept across a failed save, so a retry does not ask again.
+- **The question**: `<name> changed on disk`, "Another program changed this file on disk. Save to a
+  new file, or save over the changed one?", Save as… (focused) / Save over it (Alt+O) /
+  Cancel. Save as: the dialog, then `save_request` to the new path (the same file picked again asks
+  again). Save over it: `d.save_over = q.stamp` and re-enter with no skip flag; the stage stats again
+  and passes only while the file is still that version, so a change while the question showed asks
+  again. The driver oracle maps it like `Save_Damaged` (`yes` = Save over it, `no` = Save as).
+- **`.Save_Damaged`'s "Save over it"** now sets `save_over` to the file as it is, so a damaged tab
+  whose file also changed gets one question, not two.
+- **The hash lives in `src/base/disk_hash.odin`** (`Disk_Hash`, begin/update/end, `disk_hash_bytes`),
+  so the open, the save and the check cannot use different hashes. `disk_hash_test` in `src\base`.
+
+### Why this way
+
+- No `skip_changed` flag: a flag would let a "Save over it" answer pass however much the file had
+  moved since. The stamp agreement passes only for the version the user saw.
+- A hash and not a compare with the buffer: once a tab has been saved and edited again, nothing in
+  memory holds the bytes on disk.
+- **XXH64, not XXH3-64.** The spec named XXH3 first. `core:hash/xxhash`'s XXH3 streaming digest
+  differs from its own one-shot XXH3 for some chunkings (for example 1 MB + 5 bytes fed as 1 MB + 1,
+  then 4; also steps of 777,777 bytes). The first run of `disk_hash_test` failed on it. The save's
+  chunks are rune-aligned and so vary; an XXH3 witness would have disagreed with the open's for
+  ordinary files over about 1 MB and asked for no reason. XXH64 agrees at every length and step the
+  test tries, and matches the one-shot `xxhash.XXH64`. Release exe 2,855,424 -> 2,857,984 bytes
+  (+2,560).
+
+### Tests
+
+`savechangedtest` (one argument, sweepable, scratch session): the spec's 13 cases on real files, each
+asserting the bytes on disk, plus an unedited open/save round trip in UTF-8, UTF-8 with BOM, CP1252,
+UTF-16 LE, UTF-16 BE and an empty file (the open's witness equals the save's, and a touch then saves
+silently), and a reload check (the new file's witness, `save_over` zeroed). The fixture trap: cases
+3, 4, 9a, 13 and the round trip rewrite until the mtime really differs from the tab's stamp (no helper
+sets a file's time; bounded at about 1 s) and assert it before the save. `questiontest`'s kind lists
+include `.Save_Changed` (Esc is Cancel, the default loses nothing, no destructive letter is W or S).
+
+Sabotage, each with its FAIL line:
+
+| Sabotage | Turned red |
+|---|---|
+| Drop the stat (`disk_changed` alone) | `FAIL 1  dirty, rewritten (new size), no watcher pass: Saved, head None`; `FAIL 10 clean tab, rewritten, saved: Saved, head None` (and 3, 7, 9b, 11, 13, reload) |
+| Drop the `disk_changed` read | `FAIL 2  dirty, the watcher merged (stamp equal true, disk_changed false): Saved` (and the four 6 rows) |
+| `save_disk_same_bytes` always true | `FAIL 3  dirty, same size, other bytes, new mtime (fixture reached true): Saved` (14 in all) |
+| `save_disk_same_bytes` always false | `FAIL 4  dirty, same bytes, new mtime (fixture reached true): Asked`; `FAIL 9a ... Asked` (and the six round trips) |
+| Ask when `!now.ok` | `FAIL 5  dirty, file deleted (gone true): Asked, no question false, disk "<missing>"` |
+| `save_over` passes on any stamp | `FAIL 7  asked again (false) about the version now on disk; disk "theirs line one\ntheirs line two\nEDIT"; 1 questions` |
+| "Save over it" does not set `save_over` | `FAIL 6  Save_Over: the file "THEIRS\n", ... questions 2` (and 7, 11) |
+| No witness set in `doc_save_err` | `FAIL 9a saved, edited, the saved bytes rewritten with a new mtime (fixture reached true): Asked` |
+| The stage runs for Save As to another path | `FAIL 8  Save As elsewhere: Asked, no question false` |
+| `.Save_Damaged`'s continuation does not set `save_over` | `FAIL 12 damaged + changed, Save over it: first Save_Damaged, 2 question(s), disk "THEIRS\n"` |
+
+### Review round 1: three more routes to the same loss
+
+The review found the diff correct against the spec, and the same data loss by three other routes.
+All three are fixed on this branch (commits `e7b8ad3`, `555ef29`, `d7adbee`), with the wording fix
+(`883e65e`) and their tests (`23db35d`).
+
+- **A torn-off dirty tab.** The new window rebuilt it from content and took a FRESH stat with
+  `disk_changed` false, so a change the old window had seen, or one inside its poll window, was
+  forgotten and Ctrl+S overwrote. The handover is now format 2: a third line carries the stamp's
+  ok/mtime/size, `disk_changed`, `disk_gone` and the byte witness as plain numbers, and
+  `doc_from_handover` (session.odin) adopts them. It is the one construction: main.odin's receiver
+  and `savechangedtest` both call it. `save_over` never travels. A format-1 handover (an older
+  build) reads as nothing known: stamp not ok, no witness, which asks. A CLEAN torn-off tab reopens
+  from the file (`doc_open_into`), so it gets a fresh stamp and witness and was already right; a
+  clean tab whose file vanished before the spawn becomes an empty buffer with no stamp and no
+  witness, so a file that comes back is asked about.
+- **A restored tab whose file was gone at exit.** `session_restore_stamp` adopted the live stat for
+  a record that was not ok (mtime 0), so a file another program created at that path while Newtpad
+  was closed looked like the buffer's own, and Ctrl+S wrote over it. The stamp now stays not ok.
+  What follows, each checked through the real `session_save` / `session_restore` and `watch_poll`:
+  the save stage sees not ok -> ok and asks; the watcher reports the difference and
+  `doc_merge_disk_change` sets `disk_changed`; a file that is still gone stays not ok on both sides,
+  so the watcher says nothing and Save writes it back with no question (D3). The deleted marker
+  (`disk_gone`) is set only when the watcher sees a change to not ok, which a not-ok baseline never
+  produced before this change either, so it shows exactly when it did before. The other source of a
+  not-ok record is a format-1 session (no stamp fields): its dirty tabs now come back with no
+  stamp, the watcher reports their files once on the first poll (`[CHANGED ON DISK ...]`), and the
+  first save asks once.
+- **A stat that fails for a file that exists** was read as "gone". `plat.file_stamp_why` returns the
+  class (`Stamp_Fail.None / .Not_Found / .Other`; not found is `ERROR_FILE_NOT_FOUND` and
+  `ERROR_PATH_NOT_FOUND`). Only not-found skips the question; any other failure asks. "Save over it"
+  then records `save_over_unreadable`, and `save_over_matches` passes while the stat still fails that
+  way, so the write is attempted once with no question loop; a file that became readable (and
+  different) under the question is asked about again. `.Save_Damaged`'s continuation records the
+  same. `plat.file_stamp` is unchanged for its other callers. The test reaches the class through a
+  NEWTPAD_TESTS hook (`plat.stamp_fail_path` / `stamp_fail_class` in `file_stamp_why`), not an ACL
+  fixture.
+- **Wording**: the body said "after Newtpad read it", but the question is also asked after Newtpad
+  wrote the file. It now says "Another program changed this file on disk."
+
+New cases in `savechangedtest`: R1 torn off (watcher merged / inside the poll window / no change /
+a format-1 handover), R2 restored (file recreated while closed / still gone / stamp not ok and the
+file exists), R3 unreadable (Save over it writes once / readable again under the question / not
+found / damaged and unreadable), R4 the close prompt's Save on a changed file (Save over it writes
+and closes; Cancel keeps the tab open and modified).
+
+| Sabotage | Turned red |
+|---|---|
+| The tear-off takes a fresh stat, carries nothing | `FAIL R1 torn off, Merged     : Saved, head None, ...`; `FAIL R1 torn off, Poll_Window: Saved, head None, ...` (and Old_Format) |
+| A format-1 handover takes a fresh stat | `FAIL R1 torn off, Old_Format : Saved, head None, disk "theirs line one\ntheirs line two\nEDIT" ...` |
+| The restore adopts the live stat for a not-ok record | `FAIL R2 the file was recreated while closed: stamp ok true, the watcher reports it false, disk_changed false, save Saved, disk "OURS\n"` |
+| Any stat failure read as gone | `FAIL R3 unreadable: Saved (None); Save over it writes once (disk "theirs line one\ntheirs line two\nEDIT", 0 question(s))` |
+| An unreadable agreement never matches | `FAIL R3 unreadable: Asked (Save_Changed); Save over it writes once (disk "theirs line one\ntheirs line two\n", 2 question(s))` |
+| An unreadable agreement matches a readable file | `FAIL R3 unreadable, then readable and different under the question: asked again (None), disk "THEIRS, readable now\n"` |
+| `.Save_Damaged`'s answer drops the unreadable class | `FAIL R3 damaged and unreadable: Save over it writes with 2 question(s), disk "theirs line one\ntheirs line two\n"` |
+| Not-found asks too | `FAIL 5  dirty, file deleted (gone true): Asked ...`; `FAIL R3 not found: Asked with no question ...` |
+
+### What it got wrong first
+
+- **The first version closed one route and left three open.** It fixed `save_request`, and the
+  review then found the torn-off tab, the restored tab with no stamp, and the unreadable stat, each
+  of which still overwrote another program's file with no question. All three were found by
+  review, not by the tests this batch first wrote.
+- **Case 8 could not fail as first written.** Its Save As target did not exist, and a missing file
+  never asks, so "the stage runs for Save As" stayed green (`savechangedtest: all ok`, run and
+  seen). The target now exists before the save, as it does when the system dialog has asked about
+  replacing it.
+- The hash choice above: the spec's first pick would have shipped a witness that disagreed with
+  itself.
+- The first draft of the R1 no-change case checked `modified` after the save (which clears it) and
+  failed on a correct build; it now checks the tab arrived dirty.
+
+### Owed
+
+- The watcher does not run the byte witness: `[CHANGED ON DISK ...]` can show for a touch that Save then finds to be the same bytes.
+- The window between the check and the atomic commit (milliseconds) stays open; only a lock would close it, and Newtpad never locks the user's file.
+- SMB metadata caching (FileInfoCacheLifetime ~10 s, FileNotFoundCacheLifetime ~5 s): a change from another machine can be invisible to the stat for some seconds, the same limit as the watcher.
+- `save_disk_same_bytes` does not bound `file_read_all` against growth between its stat and its read (a size mismatch then asks, but the read is unbounded).
+- A Lossy "Save anyway" followed by a change under the question asks the lossy question twice (the changed question in between).
+- `save_over` matches on mtime and size only, not on the file ID or the bytes.
+- `.Save_Damaged`'s "Save over it" accepts the version on disk at answer time, not the one shown when it was asked.
+- Save As onto the same file under a different spelling (8.3, symlink, UNC vs drive) skips the stage (reported-bugs.md HIGH).
+
+### Verification
+
+- `odin check src\program` at every commit; `build.bat` exit 0; `odin test src\base` 363 ok (1 new,
+  `disk_hash_streaming_matches_one_shot`).
+- `savechangedtest`, `questiontest`, `pintest`, `tailfollowtest`, and the session and tear-off modes
+  `sessiontest`, `teartest`, `diskstamptest`, `diskmergetest`, `watchtest`, `reopentest`: all ok.
+- First version: `tools\sweep.ps1` `TOTAL modes=206 red=0 secs=1119.2`.
+- After review round 1: `TOTAL modes=206 red=2 secs=1199.1`. The two reds, each checked alone:
+  - `findtest`'s timing budget (`worst synchronous keystroke 27.72 ms, budget 23.4 ms`) failed
+    again alone. The pre-review commit `42ae12c`, built in a scratch folder and run on the machine
+    at the same time, failed the same way (27.20 to 28.62 ms) while a game was using the CPU.
+    That is machine load, not this branch. It passed in the first sweep.
+  - `drive:selftest` failed with `UnicodeEncodeError: 'charmap' codec can't encode character
+    '\U0001f600'` because that sweep was started from Git Bash (the console code page). Run alone
+    from PowerShell: `selftest: all ok`.
+- Each sabotage above was built (exit 0 checked), run, seen red, and restored; the restored build is
+  all ok.
+- Not verified: a real Ctrl+S in the running app through the driver or by hand, and a real tear-off
+  between two processes (the test drives handover_write, handover_read and doc_from_handover in one
+  process). A real "access denied" stat was not reproduced; the unreadable class is reached through
+  the test hook.
 
 ## 7. Build environment (Windows, this machine)
 

@@ -49,6 +49,7 @@ Question_Kind :: enum u8 {
 	Reopen_Encoding, // reopen_with_encoding on a tab with unsaved text
 	Lossy_Encoding, // save_request: the encoding cannot hold some characters
 	Save_Damaged, // save_request: the original changed before it was secured
+	Save_Changed, // save_request: another program changed the file since Newtpad read it
 	Replace_Tabs, // Replace all with Find in All Tabs on
 	Open_Network, // link_follow: a link to a server that is not allowed (trust.odin, §6ey)
 }
@@ -99,6 +100,13 @@ Question :: struct {
 	// Open_Network: app.net_link's seq (the link's text is there, never here).
 	key:      u64,
 	set:      []Replace_Tab,
+	// Save_Changed: the disk version the user is asked about. "Save over it"
+	// agrees to overwrite THIS one (Document.save_over); a file changed again
+	// while the question showed is asked about again. Plain data.
+	stamp:    plat.File_Stamp,
+	// Save_Changed: the file exists but could not be stat'd when asked (`stamp`
+	// is then not ok). "Save over it" agrees to overwrite it while that holds.
+	unreadable: bool,
 }
 
 Question_State :: struct {
@@ -268,7 +276,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	}
 	// THE LETTERS. A destructive choice's letter is never one of the chords that can
 	// summon its question: W (Ctrl+W) and S (Ctrl+S, Ctrl+Shift+S) summon Close_Tab,
-	// Lossy_Encoding and Save_Damaged.
+	// Lossy_Encoding, Save_Damaged and Save_Changed.
 	v.esc = .Cancel
 	if d != nil {v.name = name}
 	switch q.kind {
@@ -308,6 +316,18 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Newtpad could not keep a copy of the file before it changed, so parts of this tab may be missing. Save to a new file, or save over the changed one?"
+		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'a', 'o', 'c'}, {false, true, false})
+		v.focus = 0 // a new file overwrites nothing
+	case .Save_Changed:
+		v.oracle = "confirm_question"
+		v.title = fmt.tprintf("%s changed on disk", name)
+		v.body = "Another program changed this file on disk. Save to a new file, or save over the changed one?"
+		if q.unreadable {
+			// The stat failed for a file that exists: nothing is known to have
+			// changed, and saying so would be a guess.
+			v.title = fmt.tprintf("%s could not be checked", name)
+			v.body = "Newtpad could not read this file on disk, so another program may have changed it. Save to a new file, or save over it?"
+		}
 		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'a', 'o', 'c'}, {false, true, false})
 		v.focus = 0 // a new file overwrites nothing
 	case .Replace_Tabs:
@@ -357,8 +377,9 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 		case "anyway":
 			return .Other
 		}
-	case .Save_Damaged:
-		// Yes saved over the changed file; No went to Save As.
+	case .Save_Damaged, .Save_Changed:
+		// Yes saved over the changed file; No went to Save As. Save_Changed had no
+		// message box; it answers to the same oracle words as its twin.
 		switch ans {
 		case "yes":
 			return .Other
@@ -686,6 +707,27 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		case .Other:
 			// Asked only for a save onto the document's own file (save_same_path),
 			// and the question carries no path: the document's, read now.
+			// "Save over the changed one" also answers the changed-on-disk stage:
+			// the user agreed to overwrite the file as it is now, so that stage
+			// does not ask a second question about the same fact.
+			s, why := plat.file_stamp_why(d.path)
+			d.save_over, d.save_over_unreadable = s, !s.ok && why == .Other
+			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
+		case .Cancel, .None:
+		}
+	case .Save_Changed:
+		if d == nil {return}
+		switch a {
+		case .Primary:
+			np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+			if !ok {return}
+			// The same file picked again is asked about again (the stage runs).
+			save_request(app, d, np, w, q.after)
+		case .Other:
+			// No skip flag: the stage runs again and passes only while the disk is
+			// still the version the user was shown. Changed again under the
+			// question, it asks again.
+			d.save_over, d.save_over_unreadable = q.stamp, q.unreadable
 			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
 		case .Cancel, .None:
 		}

@@ -913,6 +913,30 @@ save_same_path :: proc(a, b: string) -> bool {
 	return strings.equal_fold(na, nb)
 }
 
+// Is the file on disk the version the user agreed to overwrite ("Save over
+// it")? Mtime and size: the agreement was to what they were shown, and a file
+// changed again since is a new question. A file that could not be stat'd when
+// asked (`over_unreadable`) matches only while it still cannot be (`now_unreadable`):
+// one that became readable in between is a new question, not a pass.
+save_over_matches :: proc(over: plat.File_Stamp, over_unreadable: bool, now: plat.File_Stamp, now_unreadable: bool) -> bool {
+	if now_unreadable {return over_unreadable}
+	return over.ok && now.ok && over.mtime == now.mtime && over.size == now.size
+}
+
+// Does the file on disk hold exactly the bytes Newtpad last read or wrote? The
+// byte witness (Document.disk_hash), for a stamp that changed. True ONLY when it
+// can prove it: a witness, the same size, below FILE_SOURCE_THRESHOLD (a larger
+// file is not read whole to compare), a read of exactly that many bytes, and an
+// equal hash. Every other case is false, which asks: a guard whose unknown case
+// is its unsafe case is not a guard.
+save_disk_same_bytes :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
+	if !doc.disk_hash_ok || !now.ok {return false}
+	if now.size != doc.disk_hash_size || now.size >= plat.FILE_SOURCE_THRESHOLD {return false}
+	b, ok := plat.file_read_all(doc.path, context.temp_allocator)
+	if !ok || i64(len(b)) != doc.disk_hash_size {return false}
+	return base.disk_hash_bytes(b) == doc.disk_hash
+}
+
 // What a save request came to. ASKED is the new one (Hearth batch 7): the save
 // needs the user's answer first (the original changed on disk, or the encoding
 // would lose characters), a question is queued, and the save -- and whatever was
@@ -923,9 +947,12 @@ Save_Result :: enum u8 {
 	Asked,
 }
 
-// Save, after the two checks that may need a question. The checks are STAGES:
-// question_run re-enters with the ones already answered skipped, so each is asked
-// at most once per save (and again only when what it asked about changed).
+// Save, after the three checks that may need a question, in this order: the
+// original was damaged, the file changed on disk, the encoding would lose
+// characters. The checks are STAGES: question_run re-enters with the ones already
+// answered skipped (the changed-on-disk stage by Document.save_over instead of a
+// flag), so each is asked at most once per save (and again only when what it
+// asked about changed).
 @(optimization_mode = "favor_size")
 save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false) -> Save_Result {
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
@@ -944,6 +971,38 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// No path travels: the answer saves over the document's own file, read then.
 		question_ask(app, Question{kind = .Save_Damaged, after = after}, doc)
 		return .Asked
+	}
+	// Another program changed the file since Newtpad read or wrote it (HANDOFF
+	// §6fe): writing over it is asked, not assumed. The watcher's disk_changed is
+	// not enough on its own -- it polls about once a second, and a change inside
+	// that window is not known to the tab at all, clean or dirty -- so the file is
+	// stat'd NOW. Only a save onto the document's own file: Save As elsewhere
+	// asked about its target in the system dialog. No skip flag: a "Save over it"
+	// answer re-enters with save_over set, and this stage stats again.
+	if doc.path != "" && save_same_path(path, doc.path) {
+		// A stat on the UI thread, beside the write to the same path that follows
+		// (plat.file_stamp's list of such callers). WITH its failure class: only a
+		// file that is NOT FOUND may be written back without a question (spec D3).
+		// Access denied, a pending delete or a share error is a file that may still
+		// hold another program's bytes, and the unknown case is the one that asks.
+		now, why := plat.file_stamp_why(path)
+		unreadable := !now.ok && why != .Not_Found
+		if now.ok || unreadable {
+			// file_stamp_same, never ==: `now` carries no file ID.
+			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
+			if changed && !save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable) {
+				if !unreadable && save_disk_same_bytes(doc, now) {
+					// A new timestamp over the same bytes (a sync tool, a touch, a
+					// save of identical text): nothing of theirs to lose.
+					doc.disk_stamp = now
+					doc.disk_changed = false
+				} else {
+					if app == nil {return .Failed}
+					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable}, doc)
+					return .Asked
+				}
+			}
+		}
 	}
 	if !skip_lossy && doc.enc == .CP1252 {
 		body := base.pt_collect(&doc.pt, context.temp_allocator)

@@ -59768,6 +59768,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("questiontest")
 			return mode_done("questiontest", question_test())
 		}
+		// `newtpad savechangedtest` -- one-argument, sweepable (HANDOFF §6fe): Save
+		// asks before it overwrites a file another program changed on disk. The
+		// body is in test_savechanged.odin.
+		if os.args[1] == "savechangedtest" {
+			require_scratch_session("savechangedtest")
+			return mode_done("savechangedtest", save_changed_test())
+		}
 		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
 		// the command line arrives in UTF-8, in-process and through a real child
 		// (`cmdlinechild`, below). The body is in test_cmdline.odin.

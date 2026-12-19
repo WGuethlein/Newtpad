@@ -37,16 +37,17 @@ Of the 8 CRITICAL and 22 HIGH items, these were closed after August: the mapped-
 §6ea), `css_format` and `url(` (§6eb `c7b5780`), a filter with no sort (§6di `539fb66`), the lex index
 after an edit (§6dq `52d56e4`), the preview hit-test indent (§6dr `a798556`), the palette's target
 commands (§6dp `ddeca7c`), the palette's keyboard walk (§6cu `5622bb2`), the palette hover (§6ch
-`96ec8b3`), context-menu arrows (§6dp), and the five fixed on the day (§6cg, tests §6ci).
-
-### CRITICAL
-
-| Item | Where |
-|---|---|
-| **`Ctrl+S` does not re-stat the file and does not read `disk_changed`.** A clean tab reloads, but a dirty tab whose file another program rewrote is saved over it with no question. The save then clears `disk_changed`, so the status-bar warning goes too. Only a file-source document (16 MB and up) asks first, and only when its original was damaged before the pin (`src_damaged`). | `commands.odin:2575` → `save_request` `commands.odin:930` (checks `src_damaged` only, `:942`) → `doc_save_err` `doc.odin:3818`, clears the flag at `:3903` |
+`96ec8b3`), context-menu arrows (§6dp), the five fixed on the day (§6cg, tests §6ci), and the last
+CRITICAL item, `Ctrl+S` over a file another program changed (§6fe, v0.142.1). No CRITICAL item is open.
 
 ### HIGH
 
+- **Save As onto the tab's own file under another spelling skips the changed-on-disk question.**
+  `save_same_path` compares spellings (case and separators only), so an 8.3 short name, a symlink
+  or junction, or a UNC path for a mapped drive names the same file as a different path: the stage
+  in `save_request` does not run, and a file another program changed is overwritten with no
+  question. Found by the §6fe review. A fix compares file IDs (`plat.file_stamp_id` on both paths)
+  when the spellings differ. `commands.odin` `save_same_path`, `save_request`.
 - **Word navigation is uncapped.** `pt_word_left` / `pt_word_right` call `class_at`, one `pt_read`
   per byte, with no cap, on the input thread. A 4 MB base64 line is one word, so one `Ctrl+→` freezes
   the window. `base/words.odin:43-63`, called from `doc.odin:6149,6154`.
