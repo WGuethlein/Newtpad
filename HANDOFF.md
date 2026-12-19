@@ -1,76 +1,78 @@
 # Newtpad — Handoff & State
 
-Rewritten 2026-07-18 after a mid-project audit (devil's-advocate + code review). This is the
-living state doc: what Newtpad is, what works now, how it's built, the debt we're carrying, and
-the roadmap. Research corpus in [research/](research/); buffer benchmark in [bench/](bench/).
+Rewritten 2026-07-18 after a mid-project audit; the summary below was rewritten 2026-12-18 for a
+hand-off. This is the living state doc: what Newtpad is, what works now, how it is built, the debt
+we carry, and the roadmap. Research corpus in [research/](research/); buffer benchmark in
+[bench/](bench/).
 
-**The constitution (`CLAUDE.md`) is gitignored and exists only on Wyatt's disk.** That is a
-deliberate choice, but it means the document defining the locked decisions, the hard engineering
-rules and the git conventions has no backup, no history, and is invisible to a fresh clone — while
-this file, which repeatedly defers to it, is committed. Losing it loses the *why* behind every
-decision here. Worth revisiting: tracking it costs nothing and the reasons for keeping it out are
-worth restating if they still hold.
+**The constitution is [CLAUDE.md](CLAUDE.md), and it is committed** (it was once gitignored; this
+paragraph used to say so). It holds the locked decisions, the hard engineering rules and the git
+conventions.
 
 **How work gets done here is written down: [docs/development-loop.md](docs/development-loop.md).**
-Read it before starting a batch. It is the loop batches 1–4 (§6s–§6w) converged on — ask the
-outcome-changing questions, spec, plan, a fresh subagent per task, a review after every task, a
-whole-branch review at the end, sabotage every test, then HANDOFF entry → version bump → merge →
-`install.ps1`. It also carries the two bug *shapes* this codebase keeps producing and the
-operational traps that have each cost a session real time. Unlike `CLAUDE.md`, it is committed.
+Read it before starting a batch: ask the outcome-changing questions, spec, plan, a fresh subagent per
+task, a review after every task, a whole-branch review, sabotage every test, then HANDOFF entry →
+version bump → merge → release → install. It also holds the version rule and the operational traps.
+**How an orchestrator session runs the agents is in [docs/orchestrator-runbook.md](docs/orchestrator-runbook.md)**
+(the merge loop as commands, the safety rules, the current queue).
 
-### Where things stand — read this first (2026-08-01)
+### Where things stand — read this first (2026-12-18)
 
-**v0.37.0 is merged, tagged, released and installed.** Newtpad is Wyatt's daily Notepad replacement and
-has been all along. Everything below `§6` is a dated log of how it got here; **§6bd is the newest**,
-§6bc was earlier the same day, and §6ax–§6bb were the day before.
+**v0.142.0 is merged, tagged, released (signed with the update key) and installed.** Wyatt uses it
+every day; he confirmed the v0.142.0 install worked. Everything below `§6` is a dated log; **§6fd is
+the newest entry**, and the sections run §6ea → §6fd for December 2026.
 
-**v0.37.0 made the markdown preview use CommonMark's paragraph model.** It had been rendering **one
-source line as one paragraph**, so every hard-wrapped document — HANDOFF.md, a README, a spec — read as
-a wall of one-line paragraphs while the blank line that actually separates two of them contributed
-nothing. That is the bug Wyatt reported twice. Consecutive prose lines now join and re-flow, hard breaks
-survive, an unmarked line after a bullet or a `>` continues that block, and setext headings work. §6bd
-has the entry; four things from it matter before touching anything nearby:
+**What shipped since the last summary of this kind (v0.37.0, 2026-08-01), in one table:**
 
-- **A joined paragraph starts ABOVE its own line**, and the fixed 24-line run-up could not find its
-  start. That broke Split scroll sync — the preview drew from line 0 while the editor sat at line 100.
-  **`md_block_start_at` is the fix and every byte-to-block resolver goes through it.** It also cured the
-  front-matter run-up imprecision open since batch 17.
-- **`md_para_run` is a byte-WINDOW memo** — it answers for bytes it has never seen, on the premise that
-  `md_para_bounds` is entry-independent. That premise is heavily probed but not proved, and it is what
-  an 8× speedup is bought with (a 2000-line paragraph went 13.4 → 1.6 ms/frame).
-- **`md_classify` is still pure and must stay that way.** Both predecessor-dependent features — lazy
-  continuation and setext — live in the bounds layer, as *extent* decisions rather than kind decisions.
-- **`mdtest` silently went 0 → 20 failures mid-batch** because it printed `FAIL` and exited 0. Six modes
-  had that; 60 of 86 still do (see §5).
-
-**Two live passes are outstanding and both are Wyatt's** — this environment cannot inject GUI input, so
-everything about how these two releases *look* is an inference from source:
-
-| Checklist | Covers | Why it matters |
+| Area | State | Where |
 |---|---|---|
-| [docs/live-pass-v0.37.0.md](docs/live-pass-v0.37.0.md) | the preview's paragraph model | it changed how **every** markdown document looks, and setext changes documents that already exist |
-| [docs/live-pass-v0.36.0.md](docs/live-pass-v0.36.0.md) | multi-column sort | §1 is the data-loss seam — edit a moved row while sorted, save, verify elsewhere |
+| Hearth UI (docs/ui-spec) | Shipped v0.118–v0.127; File / Edit / View menus, ☰ fold, Settings sheet | §6eo and before |
+| Large files | Block reads through `plat.File_Source`; nothing is memory-mapped; the SEH shim is deleted | §6ea |
+| HTML reader | `.html` Write / Split / Read via a shadow Markdown text; no scripts, no WebView2 | §6ev, §6fb |
+| Trusted servers | Pictures from network paths only from the safe list or a mapped drive | §6ey |
+| Installer | Built into the exe: `--install` / `--uninstall`, per user, HKCU, Start menu, PATH | §6ez |
+| Updater | Checks GitHub once a day at start, asks, verifies an Ed25519 `.sig`, swaps the exe, restarts | §6ez, §6fc.1 |
+| Crash symbols | Each release keeps a matching PDB in `%USERPROFILE%\.newtpad-release\symbols\<tag>\` (never uploaded) | §6fa |
+| License | Ed25519 keys (name + order + dates + key ID), 14 quiet days, then one quiet reminder a day at the first save, 3-year update window; key `k1` trusted since v0.141.1 | §6fc |
+| American English | Whole tree; old spellings still read from user files (`base.us_spelling`) | §6fd |
 
-**Next batch is 20, Excel-style column filtering** — the other half of what Wyatt asked for on
-2026-07-31. Two decisions are already taken (it refuses past `TABLE_SORT_MAX`; it is exclusive with
-`Ctrl+L`), the header menu exists to hang a `Filter` row on, and `table_header_layout` is the one
-producer of header geometry. See `requested-features.md` §1.
+**The commercial model is decided** (`docs/ui-redesign/decisions/answers-2026-12-13.md` Parts 4, 9,
+10, 11; research in `research/commerce-2026-12-13.md`): one paid product, Sublime-style unlimited
+evaluation, $30 ($25 early with a Paddle code), paid updates with a 3-year window (never write
+"one-time"), Paddle as merchant of record, Azure Artifact Signing later, a free Store listing later, no
+WebView2, a "No AI" positioning. **The name stays Newtpad**; Wyatt owns newtpad.com/.org/.net/.dev. No
+NEWTPAD filing exists at the USPTO (checked through the page's search box; the URL form of the search
+returns "No results" for every word). He has no budget for a lawyer: prefer $0 routes.
 
-**Batch 19 shipped multi-column sort** — the table view sorts by up to two columns, first-selected-wins,
-through a header menu (hover chevron or right-click), Ctrl+click, and the plain click that already
-existed. **Column filtering is batch 20 and is not built.** §6bc has the full entry; four things from it
-are worth knowing before touching anything nearby:
+**The version rule (2026-12-14):** the last number for most releases, the middle number only for a new
+feature area or a redesign, **1.0.0 = the first version sold**. Details in development-loop.md §"Version
+bump".
 
-- **The key cap is 2, and it is a measurement, not a preference.** Three keys at the 100,000-row ceiling
-  cost ~460 ms of release freeze against one key's ~258 ms. Changing it needs a fresh measurement *and* a
-  decision about the summary row's wording.
-- **`ctx_col` is valid only between a `menu_open_ctx` and the dispatch of the row it produced.** It
-  deliberately survives `menu_close`; that is what makes a menu row picked on column N act on column N.
-- **`menutest` and `settingstest` printed `FAIL` and exited 0** until this batch. **`menuseam` still
-  exits 0 whatever it finds and always will** — it is a falsifier, so sweep it by diffing its printed
-  line, never by exit code.
-- **Eleven comments in one batch claimed evidence they did not have**, every one caught by review and
-  none by a test. See §6bc — the pattern matters more than the instances.
+**Open work, in priority order:**
+
+| # | Item | Owner | Notes |
+|---|---|---|---|
+| 1 | **Replace `LICENSE.txt` before the first sale.** It is the Sustainable Use License, which lets anyone use Newtpad free forever | Wyatt decides, Claude drafts | Decision W1 in the website spec |
+| 2 | Website / licensing / sales spec: 10 open questions (renewal price first) | Wyatt | Branch `claude/spec-website-licensing-a9bfa1`, `docs/superpowers/specs/2026-12-14-website-licensing.md`; NOT merged |
+| 3 | First real update through the updater (hand check 6 of §6ez) | Wyatt | Needs the next release, 0.142.1 |
+| 4 | Back up `%USERPROFILE%\.newtpad-release` (release key, license key, symbols) | Wyatt | Losing the license key means no new keys can be signed |
+| 5 | Remaining hand checks of the installer (§6ez items 3–5) | Wyatt | Item 1 and the install itself are done |
+| 6 | Queue docs refresh (bugs list items verified against the code) | Claude | Branch `docs/queue-refresh` |
+| 7 | Updater: fetch and check the `.sig` before downloading the exe (red-team finding 5) | Claude | §6fc, owed |
+| 8 | Release build time: ~21 s release, ~6.2 s debug, against CLAUDE.md's ~5 s rule | Wyatt decides | §6fa: only `-use-separate-modules` gets near 5 s and it costs runtime speed; recommendation: amend the rule to debug builds |
+| 9 | Older debt: CRASH-08 (non-atomic `handling`), CRASH-09, CRASH-10, `\\?\` long paths, the palette scrollbar press | Claude | §5, reported-bugs.md |
+| 10 | Features asked for: a find-all results list, multi-cursor | Ask 2–3 questions first | requested-features.md |
+| 11 | Branch `claude/dazzling-heyrovsky-819205`: 1 unmerged commit, "Hoist hl_buf out of doc_draw's row loop" (2026-07-27) | Claude | Check, then merge or delete |
+| 12 | Defender false-positive submission; code-signing account | Wyatt | requested-features.md §3 |
+
+**Keys and secrets (never read or print them; use only `tools\sign` and `release.ps1`):**
+
+| File | What it is | Used by |
+|---|---|---|
+| `%USERPROFILE%\.newtpad-release\release-ed25519.key` | Signs every release's `.sig` | `release.ps1` (stops if it is missing) |
+| `%USERPROFILE%\.newtpad-release\license-ed25519.key` | Signs license keys, key ID `k1` | `build\newtpad-sign.exe license --name "..." --order <id>` |
+| `src\program\release_pubkey.txt`, `license_pubkey.txt` | The public halves, compiled in | the updater, the license check |
+| `src\program\license_revoked.txt` | Revoked orders/keys | `newtpad-sign revoked-lint` before a release |
 
 **The three live queues are the entry point for new work, not this file:**
 
@@ -83,67 +85,24 @@ are worth knowing before touching anything nearby:
 They are **queues, not histories**: when an item ships it is deleted from them and recorded in a `§6`
 entry here. If one of them and this file disagree about what is owed, the queue is newer.
 
-**What shipped on 2026-07-31 (v0.33.0 → v0.35.0, six releases in a day):**
+**The recurring failure this project has not solved:** draft test code that **cannot fail** — an
+assertion whose fixture never reaches the condition it names, or a mode that prints `FAIL` and exits 0.
+**Sabotage (development-loop.md §3) is the only thing that has ever caught these.** Do not skip it, and
+record the actual failure output.
 
-- **Batch 18 finished** — §10's table view is complete: row numbers, click-to-sort, numeric/date
-  right-align, drag-to-resize and double-click-to-fit, malformed-row marking, a summary row. **The sort
-  is view-only and never rewrites the file**, and editing a cell while sorted still writes to that
-  cell's own line (§6ax).
-- **A sparse line index** (§14's owed piece) — `doc_line_no_at(byte) -> (line_no, exact)`, bounded, with
-  checkpoints repaired on every edit so row numbers survive editing *and* saving. Three table features
-  were blocked on this and nobody had named it (§6ax).
-- **Six live-use defects** across two passes (§6ay, §6az), including the grid's horizontal scroll, which
-  was panning by *column index* while its scrollbar thumb was sized in *pixels*.
-- **The window no longer flashes white on launch** — it was 196 ms of empty window in front of
-  `gfx_init`, present since long before it was noticed (§6ba).
-- **`Ctrl+A` no longer selects the trailing blank rows**, a deliberate divergence from VS Code, Notepad
-  and Sublime (§6bb).
-- **The exe finally has a version resource.** It shipped with empty `FileVersion`/`CompanyName`/
-  `ProductName` for its entire life, which is one half of why a GitHub download tripped Defender.
+**Traps that are still live** (more in development-loop.md §6 and the runbook):
 
-**Verified by Wyatt on real pixels, 2026-07-31:** Ctrl+A, the launch change (focus is correct from the
-shortcut and from Explorer), and the table view. Those live-pass items are closed; do not re-raise them.
-
-**The one thing outstanding that needs a person, not code:** a **Defender false-positive submission**,
-which needs Wyatt's account. VirusTotal on v0.33.0 returned **1 detection of ~40** — Microsoft
-`Trojan:Win32/Wacatac.B!ml`, the `!ml` suffix being their own marker for a machine-learning verdict —
-while every other ML engine on the panel returned clean. Nothing is vendored and the updater cannot
-download or execute anything; both were verified. Details in `requested-features.md` §3.
-
-**Where the roadmap stands.** §6aa is still the plan of record: the V1 feature list is done, the UI
-overhaul and the `renderer`/`ui` extraction are V2, and a free public beta precedes the paid V1. Two
-things still block a beta and both are Wyatt's: **code signing** (the pipeline is signing-*ready*;
-never handle a certificate or its password) and a license that grants a tester something.
-
-**The `renderer`/`ui` extraction got measurably harder today and this is the moment to know it.**
-`doc.odin` → `table.odin` went from **1 call site to 8**, all pointing upward under the planned
-boundary; the sharpest is `pt_edit_replace` → `table_sort_shift`, the buffer-write primitive now calling
-into a view module beside `ckpt_repair` and `bookmarks_shift_replace`. That was the right call — "hook
-the one procedure nothing can avoid" is why the sort's lifetime is correct by construction rather than
-by seven remembered call sites — but **design the observer list before extracting, not during** (§6ax).
-
-**Two claims that were checked and found false, recorded so they are not re-derived:**
-
-- `odin check src/program` **does** catch undeclared names and exit 1, so development-loop §5's
-  per-commit bisectability sweep is not vacuous. A fixing agent reported the opposite (§6az).
-- `WATCH_MAX` 32 → 64 was named as the likely cause of a startup/shutdown regression. Measured, the old
-  value was *slower*, and **there was no regression at all** — five tagged builds timed identically
-  (§6ba). Fixing that by inspection would have reverted a good change and left the symptom.
-
-**The recurring failure this project has not solved.** Eleven consecutive batches have shipped draft
-test code that **could not fail** — an assertion whose fixture never reaches the condition it names.
-Today alone: `palettetest`, `hscrolltest` and `tablegridtest` each printed `FAIL` and exited **0**, and
-several freshly written assertions were found vacuous by sabotage, including ones written minutes
-earlier by the agent that then caught them. **Sabotage discipline (development-loop.md §3) is the only
-thing that has ever caught these.** Do not skip it, and record the actual failure output — "I verified
-it fails" without the output has been wrong more than once.
-
-**Traps that cost real time today**, beyond those already in development-loop.md §6:
-
-- `Set-Content -Encoding UTF8` adds a **BOM** and corrupted two source files. Use the Write/Edit tools.
-- A sabotage that **fails to compile** is indistinguishable from a sabotage that breaks nothing — the
-  stale exe runs and prints `0 failures`. Check the build's exit code before believing a green run.
+- **Never rewrite a source or doc file with Windows PowerShell `Get-Content`/`Set-Content`.** It reads
+  BOM-less UTF-8 as ANSI and writes mojibake or a BOM; it did so twice in December 2026
+  (`version.odin`, `install.odin`). Use Python with `encoding="utf-8"` or the Edit tool.
+- A sabotage that **fails to compile** looks like a sabotage that breaks nothing: the stale exe runs
+  and prints `0 failures`. Check the build's exit code first.
 - `build.bat` prints a harmless `'vswhere.exe' is not recognized` line. It is **not** a failure.
+- **Never run `tools\drive\newtpad_drive.py kill-all`** while another session tests: it kills every
+  driven window, and their tests then fail as "no driver". Kill your own pids.
+- Two Obsidian parity runs at once collide on `%TEMP%\newtpad-drive\obsref`.
+- Sweep reds under load are often timing budgets (findtest, langfuzztest, mdperftest): rerun alone
+  before believing them.
 
 ## 1. What Newtpad is
 
@@ -179,55 +138,41 @@ multi-column sort, column filtering. **§6b onward is the accurate record; read 
 section for the most recent state** rather than a section named here, which is a pointer that goes
 stale every batch and has done so repeatedly.
 
-Verified: **229 `odin test` cases** in `src/base` (encoding, line-nav, piece tree, lossy-encoding
-detection) plus the headless modes in `test_modes.odin` — see §7 for the list that a sweep must
+Verified (2026-12-18, v0.142.0): **362 `odin test` cases** in `src/base` and **78** in `src/ui`, plus
+about 200 headless modes in `test_modes.odin` — see §7 for the list that a sweep must
 cover, and read it rather than a shorter one carried in a batch plan: `hscrolltest` was dropped from
 one such list and the seam it owns went unrun for two releases (§6bu). Wyatt daily-drives the editor,
 which is now the main source of bugs, because this environment cannot inject GUI input.
 
 ## 3. Architecture as-built
 
-Layers (dependency order): **base → platform → program**. (`renderer`/`ui` are empty stubs; the
-planned `renderer (quads)` and `ui (immediate-mode)` split hasn't been extracted — their work
-lives in `platform/{quads,text}.odin` and `program/{doc,main,find}.odin`. **The boundary that
-matters — all Win32/COM/D3D isolated in `platform`, plain-data types exposed upward — is genuinely
-clean and verified by the audit.**)
+*Rewritten 2026-12-18 (v0.142.0). The older version listed fourteen `program` files and called
+`renderer`/`ui` empty stubs; both were long false.*
 
-- `base/` (pure, no platform): `piecetable.odin` (treap piece tree + line-nav), `encoding.odin`
-  (detect/decode/encode), `lines.odin`. Tests alongside.
-- `platform/` (all Win32/COM): `window.odin` (window + input queue), `gfx.odin` (device/
-  swapchain/frame), `quads.odin` (instanced solid-quad pipeline), `text.odin` (DirectWrite +
-  ClearType glyph atlas + font fallback), `dwrite.odin` (hand-declared DirectWrite COM),
-  `file.odin` (mmap/copy open, atomic write, Save dialog), `clipboard.odin`.
-- `program/` (frame loop, documents, all UI). Fourteen files — this list was three for a long
-  time while eleven more shipped, so keep it current:
-  - `main.odin` — frame loop, input dispatch, `render_frame`, status bar, device-lost handling.
-  - `app.odin` — the tab model: slot array of `^Document` (stable addresses), MRU, activate.
-  - `doc.odin` — `Document`: buffer, cursor, selection, undo/redo, viewport, line index, wrap,
-    filter, gutter, external-change state, history helpers.
-  - `find.odin` — find/replace/regex/filter and the background search worker.
-  - `commands.odin` — the `[Command_Id]Command` table, keymap, and `command_dispatch`.
-  - `menu.odin` — menu bar, dropdowns, mnemonics, scroll resolution.
-  - `palette.odin` — Ctrl+P overlay, prefix modes, fzf-style scoring.
-  - `ui_tabs.odin` — the tab strip in the custom caption.
-  - `settings.odin` / `fontpage.odin` — Settings and Font, which are tabs, not modal takeovers.
-  - `history.odin` — the undo-history panel.
-  - `session.odin` — hot exit: `session.txt` plus per-buffer backups.
-  - `watch.odin` — external-change detection on a worker (timestamp polling, never a held handle).
-  - `links.odin` — clickable URLs and file paths: detection, resolution, safety (§6l).
-  - `test_modes.odin` — the headless harness. **Note it is `package main`, so it ships inside the
-    release exe;** moving it behind a build flag is tracked in §5.
+Layers (dependency order): **base → platform → renderer → ui → program**. All Win32/COM/D3D is in
+`platform`; plain-data types go upward. Size: about **103k lines of product code and 84k lines of
+test code** (files with `test` in the name).
 
-Key mechanisms: buffer = treap keyed by byte position (O(log n)); undo = tree clone/restore;
-one background job (line-count worker, cancel flag + atomics); frame = `gfx_begin_frame` (clear +
-reset blend) → find/selection highlight quads → text → caret/scrollbar quads → find bar/status →
-`gfx_end_frame` → `free_all(temp_allocator)`.
+| Layer | Files | What lives there |
+|---|---|---|
+| `src/base/` | ~75 (half are `_test.odin`) | Pure logic, no OS: the piece tree (`piecetable.odin`), encodings, line index, every lexer (`lex_*.odin`, `.lang` files via `lang*.odin`), CSV, the JSON/XML/CSS/HTML formatters, the HTML tokenizer and reader (`html_*.odin`), the license check (`license.odin`), the release signature check (`release_sig.odin`), `spelling.odin` (old British names read from user files), `zone_url.odin`, `host_rules.odin`, `source.odin` (block-read model). `odin test` reaches it. |
+| `src/platform/` | 25 | Win32 and COM: window and input, D3D11 (`gfx.odin`), quad and text pipelines (`quads.odin`, `text.odin`, `dwrite.odin`, `shape.odin`), files (`file.odin`, `file_source.odin`: block reads, never a mapping), clipboard, crash reports (`crash.odin`), HTTPS (`http.odin`), images, trust zones (`trust.odin`), installer and exe swap (`install.odin`), single instance, the hidden test driver (`drive.odin`). |
+| `src/renderer/` | 1 | `Draw_List` + `flush`: the chrome appends rects and glyph runs; one flush submits them. The editor and preview still draw through `platform` directly (Hearth plan batch 10). |
+| `src/ui/` | ~18 + tests | Control GEOMETRY only (no COM, no theme, no `Document`): buttons, fields, find card, footer, menus, palette, picker, question, scrollbars, sheet, split, tabs, title bar, tooltips. `odin test` reaches it. `ui` decides where things are; `program` decides how they look. |
+| `src/program/` | 81 | The app: frame loop (`main.odin`), tabs (`app.odin`), `Document` (`doc.odin`), commands and keymap (`commands.odin`, `keymap.odin`), find and find-all, Markdown and HTML views, table view, settings sheet, session, watch, links, themes, rules, update check and apply, license, install, notices and questions, and the headless harness (`test_*.odin`, behind `when NEWTPAD_TESTS`, so the release exe does not contain it). |
+
+Tools: `build.bat` (the one build script), `release.ps1`, `install.ps1`, `tools\sweep.ps1` (every
+headless mode), `tools\drive\*.py` (hidden driven-window tests: `selftest`, `seamtest`, `hcseamtest`,
+`realclicktest`, `exittest`), `tools\obsidian-ref\run.py` (Markdown parity against Obsidian),
+`tools\sign` (`newtpad-sign`: release and license keys), `tools\pdb-match.ps1`,
+`tools\archive-symbols.ps1`.
 
 ## 4. Locked decisions (do not relitigate without new evidence)
 
 Odin; D3D11 + DXGI flip-model; DirectWrite-as-rasterizer → alpha/ClearType atlas → instanced
-quads; handmade immediate-mode UI; **buffer = piece tree over copy-small / mmap-large**
-(benchmark-validated, `bench/RESULTS.md`; treap chosen over red-black — same O(log n), less
+quads; handmade immediate-mode UI; **buffer = piece tree over a private copy (small files) or block
+reads through `plat.File_Source` (UTF-8 ≥ 16 MB on a local fixed drive)** — nothing is memory-mapped
+since §6ea (benchmark-validated, `bench/RESULTS.md`; treap chosen over red-black — same O(log n), less
 code); plugins post-V1 (narrow C-ABI). Refuted claims recorded in `research/`.
 
 **HTML reader (v0.134.0, §6ev):** `.html`/`.htm`/`.xhtml` get Write / Split / Read through a shadow
@@ -16860,9 +16805,12 @@ Release exe: 2,853,888 -> 2,855,424 bytes (+1,536: the alias table and its four 
 - **`build.bat` is the one build script.** `build.bat` = debug, **console subsystem** so the
   headless modes can print. `build.bat release` = `-o:speed -subsystem:windows`, the shipped exe
   (plus `-debug -define:NEWTPAD_DEBUG=false` since v0.139.0: a matching `build\newtpad.pdb`, §6fa).
-  Append `run` to launch. Both embed `newtpad.res` (the per-monitor-v2 DPI manifest) and link
-  `guarded.obj` (the SEH shim). **A bare `odin build` omits both.** If you edit `guarded_copy.c` or
-  `newtpad.manifest`, delete the matching file in `build\` to force a rebuild.
+  Append `run` to launch. Both embed `newtpad.res` (the per-monitor-v2 DPI manifest and the version
+  resource). **A bare `odin build` omits it.** If you edit `newtpad.manifest`, delete `build\newtpad.res`
+  to force a rebuild. (`guarded.obj`, the SEH shim, was deleted in §6ea.)
+- **Sizes and times, 2026-12-18 (v0.142.0):** release exe ~2.72 MB (2,855,424 bytes at §6fd; target
+  2–3 MB), release PDB ~11.5 MB, release build ~21 s, debug build ~6.2 s (§6fa). The two figures below
+  are history.
 - Sizes as of 2026-07-19: **debug ~1.3 MB, release 0.90 MB** (target 2-3 MB). Release grew from
   0.69 MB when the headless harness expanded — `test_modes.odin` is `package main`, so every test
   mode ships inside the customer's binary. Tracked in §5.

@@ -199,9 +199,11 @@ opening them, so a sabotage cannot reach the network.
    Archive the **whole tree**, not just `src/` — `links.odin` does `#load("../../text_exts.txt")`
    and a partial archive fails for that reason alone, which looks exactly like a real failure.
 4. **Merge to `main`.**
-5. **Run `install.ps1`** — a standing instruction after every merge. Check `Get-Process newtpad`
-   first, and **never use `-Force` while it is running**: a hard kill skips the hot-exit session
-   write and loses unsaved tabs.
+5. **Install** — a standing instruction after every merge. Check `Get-Process newtpad` first.
+   *Amended 2026-12-18:* since §6ez, `install.ps1` calls `newtpad.exe --install`, refuses while
+   Newtpad runs, and has no `-Force` (a hard kill skipped the hot-exit session write and lost
+   unsaved tabs). After a release, the orchestrator copies `build\newtpad.exe` over
+   `%LOCALAPPDATA%\Newtpad\newtpad.exe` when no real Newtpad runs (docs/orchestrator-runbook.md).
 6. **Push and cut the release, every time, without asking.** Wyatt, 2026-07-29: *"just always
    put out a push and release."* Run `release.ps1` **bare** — never piped through `2>&1`, see the
    trap in §6. This replaces the old rule ("push only when Wyatt asks, every time"), which cost a
