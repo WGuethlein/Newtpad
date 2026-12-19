@@ -2910,6 +2910,21 @@ Document :: struct {
 	gen:          u64,
 	disk_stamp:   plat.File_Stamp, // the file as we last saw it
 	disk_changed: bool, // changed underneath us and we have not reconciled
+	// The byte witness (save_request's changed-on-disk stage, HANDOFF §6fe): a
+	// base.disk_hash of the RAW file bytes (BOM included, before any decode) as
+	// Newtpad last read or wrote them, and their length. A changed stamp alone
+	// does not prove changed bytes (a sync tool, a `touch`, a save of identical
+	// text); this does, for files below FILE_SOURCE_THRESHOLD. Zero is unknown,
+	// and unknown means "ask": a file-source document, a restored session tab,
+	// doc_from_content, a log that absorbed an append.
+	disk_hash:      u64,
+	disk_hash_size: i64,
+	disk_hash_ok:   bool,
+	// The disk version the user agreed to overwrite ("Save over it"): the stage
+	// passes while the file still matches it. Zeroed by a successful save and by
+	// a reload (doc_reload_forced takes a fresh document's zero); kept across a
+	// failed save, so a retry does not ask again about what was already answered.
+	save_over:      plat.File_Stamp,
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	// Bytes of the file captured at open, for doc_absorb_append to verify a
@@ -3194,6 +3209,15 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
 	// watcher would then see nothing new and never show them.
 	doc.disk_stamp = fv.stamp
+	// The byte witness, over exactly what the read took (BOM and all, before the
+	// decode): doc_save_err hashes what it writes the same way, so an unedited
+	// round trip agrees in every encoding. Only where save_disk_same_bytes can
+	// use it: a larger file is never re-read to compare.
+	if len(fv.bytes) < plat.FILE_SOURCE_THRESHOLD {
+		doc.disk_hash = base.disk_hash_bytes(fv.bytes)
+		doc.disk_hash_size = i64(len(fv.bytes))
+		doc.disk_hash_ok = true
+	}
 	doc_type_resolve(doc, .Open)
 	return true
 }
@@ -3828,12 +3852,17 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// Every byte handed to the temp file: what the file at `path` holds the
 	// instant the commit lands, and so what its stamp must say (below).
 	written: i64
+	// And their byte witness (doc.disk_hash): every slice handed to atomic_write,
+	// in order, so it is the hash of the file the commit puts at `path`.
+	wh: base.Disk_Hash
+	base.disk_hash_begin(&wh)
 	bom: [3]u8
 	if bn := base.encoding_bom(bom[:], doc.enc, doc.had_bom); bn > 0 {
 		if !plat.atomic_write(&aw, bom[:bn]) {
 			plat.atomic_write_abort(&aw)
 			return .Write
 		}
+		base.disk_hash_update(&wh, bom[:bn])
 		written += i64(bn)
 	}
 
@@ -3848,10 +3877,12 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 		wrote := false
 		if doc.enc == .UTF8 {
 			wrote = plat.atomic_write(&aw, raw[:n]) // no transcode: write as-is
+			base.disk_hash_update(&wh, raw[:n])
 			written += i64(n)
 		} else {
 			enc := base.encode_body_from_utf8(raw[:n], doc.enc)
 			wrote = plat.atomic_write(&aw, enc)
+			base.disk_hash_update(&wh, enc)
 			written += i64(len(enc))
 			delete(enc)
 		}
@@ -3903,6 +3934,11 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	doc.disk_changed = false
 	doc.disk_gone = false
 	doc.appended = 0
+	doc.disk_hash = base.disk_hash_end(&wh)
+	doc.disk_hash_size = written
+	doc.disk_hash_ok = true
+	// Whatever the user agreed to overwrite is overwritten now.
+	doc.save_over = {}
 	// The file at `path` is a new file object now (ReplaceFileW or the rename),
 	// so the buffer's original no longer aliases it and pt_read is a real
 	// witness for the next growth: the open-time snapshot describes a file that
@@ -4977,6 +5013,10 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	doc.last_block_run = 0
 	doc.disk_stamp = s0
 	doc.disk_stamp.size = old + i64(len(chunk))
+	// The witness described the file before the growth. Extending it would need
+	// the old hash state, which is not kept: unknown instead, so a save of this
+	// tab asks on a stamp change rather than trusting a stale hash.
+	doc.disk_hash_ok = false
 	verify_snap_absorbed(doc, chunk)
 	// An empty .txt log that has just started filling: the open saw too little
 	// to judge, so this append gets a look. Bounded by doc_type_append_resniffs
@@ -5053,6 +5093,10 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// here, after the read, is what used to lose an append that landed between.
 	doc.disk_changed = false
 	doc.disk_gone = false
+	// The byte witness is fresh's too (doc_move copied it), and save_over is
+	// fresh's zero: an agreement to overwrite one version does not survive
+	// reading another. Restated so no later carry can bring the old one back.
+	doc.save_over = {}
 	doc.recovered = false // freshly read; no longer a salvaged copy
 	// doc_close stopped the index and nil'd idx.th, and only app_activate starts
 	// one lazily -- which never fires again for a tab that is already active. So
