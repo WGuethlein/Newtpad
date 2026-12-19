@@ -52,15 +52,16 @@ bump".
 
 | # | Item | Owner | Notes |
 |---|---|---|---|
+| 0 | **Data loss, open since the 2026-08-04 audit: Ctrl+S never re-stats the file or reads `disk_changed`**, so a file another program rewrote is silently overwritten | Claude, next batch | docs/reported-bugs.md CRITICAL (`save_request`, `commands.odin:930`); the other 4 CRITICAL items are fixed or obsolete (verified 2026-12-18) |
 | 1 | **Replace `LICENSE.txt` before the first sale.** It is the Sustainable Use License, which lets anyone use Newtpad free forever | Wyatt decides, Claude drafts | Decision W1 in the website spec |
 | 2 | Website / licensing / sales spec: 10 open questions (renewal price first) | Wyatt | Branch `claude/spec-website-licensing-a9bfa1`, `docs/superpowers/specs/2026-12-14-website-licensing.md`; NOT merged |
 | 3 | First real update through the updater (hand check 6 of §6ez) | Wyatt | Needs the next release, 0.142.1 |
 | 4 | Back up `%USERPROFILE%\.newtpad-release` (release key, license key, symbols) | Wyatt | Losing the license key means no new keys can be signed |
 | 5 | Remaining hand checks of the installer (§6ez items 3–5) | Wyatt | Item 1 and the install itself are done |
-| 6 | Queue docs refresh (bugs list items verified against the code) | Claude | Branch `docs/queue-refresh` |
+| 6 | "V1" against "1.0.0": the website spec says the $25 price runs "until version 1.0" and phase 2 is "before V1"; Part 11 says 1.0.0 is the first sale | Wyatt | Settle in the website spec; requested-features.md §3 records it |
 | 7 | Updater: fetch and check the `.sig` before downloading the exe (red-team finding 5) | Claude | §6fc, owed |
 | 8 | Release build time: ~21 s release, ~6.2 s debug, against CLAUDE.md's ~5 s rule | Wyatt decides | §6fa: only `-use-separate-modules` gets near 5 s and it costs runtime speed; recommendation: amend the rule to debug builds |
-| 9 | Older debt: CRASH-08 (non-atomic `handling`), CRASH-09, CRASH-10, `\\?\` long paths, the palette scrollbar press | Claude | §5, reported-bugs.md |
+| 9 | Older debt: 12 HIGH items in reported-bugs.md (verified open 2026-12-18), CRASH-08 (non-atomic `handling`), CRASH-09, CRASH-10, program-level `\\?\` paths, the palette scrollbar press | Claude | §5, reported-bugs.md |
 | 10 | Features asked for: a find-all results list, multi-cursor | Ask 2–3 questions first | requested-features.md |
 | 11 | Branch `claude/dazzling-heyrovsky-819205`: 1 unmerged commit, "Hoist hl_buf out of doc_draw's row loop" (2026-07-27) | Claude | Check, then merge or delete |
 | 12 | Defender false-positive submission; code-signing account | Wyatt | requested-features.md §3 |
