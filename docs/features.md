@@ -75,8 +75,14 @@ frame the main thread acts on what it saw:
   results and bookmarks keep their meaning. (UTF-8, BOM-less buffers only.)
 - **A dirty tab is not reloaded.** The status says
   `[CHANGED ON DISK - you have unsaved edits. File > Reload to discard yours]`, and the choice is
-  yours (`File ▸ Reload from disk`, which asks first). *Limit:* `Ctrl+S` does not ask; it saves over
-  the changed file (see `reported-bugs.md`).
+  yours (`File ▸ Reload from disk`, which asks first).
+- **Save asks before it writes over a file another program changed.** `Ctrl+S` checks the file on disk
+  at the moment it saves, on a clean tab or a dirty one, so a change made since the last poll counts
+  too. The question is `<name> changed on disk`, with **Save as…** (focused) / **Save over it** /
+  **Cancel**. If the file changes again while the question is open, Save over it asks again. A new
+  timestamp over the same bytes (a sync tool, a `touch`) does not ask, for files below 16 MB, where
+  Newtpad compares a hash of the bytes; above that, any change of time or size asks. A deleted file
+  is written back without a question. Save As to another file does not ask.
 - **A deleted file** says `[FILE DELETED ON DISK - your text is still here; Save to write it back]`.
 - **A large file that changes while it is read** gives a refused read, never a crash. The tab becomes a
   copy flagged `[RECOVERED COPY - file changed on disk, not the original]`. If a large file's original
