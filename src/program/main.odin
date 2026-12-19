@@ -335,25 +335,10 @@ main :: proc() {
 		// without the sending process having written the file and the spawn having
 		// succeeded, so it is a disk fault, not a state a user reaches.
 		if h, hok := handover_read(path); hok {
+			// One construction, shared with savechangedtest (doc_from_handover says
+			// what a clean, a dirty and a vanished tab each become).
 			d := new(Document)
-			built := false
-			if !h.modified && h.path != "" {
-				// Clean tab: no bytes traveled, so reopen from the file. This is
-				// also what puts a large file back on the file source rather than
-				// leaving it as one heap copy carried across the boundary.
-				built = doc_open_into(d, h.path)
-			}
-			if !built {
-				// Dirty, untitled, or a clean file that has since gone missing. The
-				// last of those is why this is a fallback and not an else: the bytes
-				// are in the handover for a dirty tab, and for a clean one whose
-				// file vanished between the drag and the spawn there are none, which
-				// leaves an empty buffer carrying the path -- still better than no
-				// tab at all.
-				doc_from_content_into(d, h.content, h.path, h.enc) // marks it modified
-				d.had_bom, d.eol = h.had_bom, h.eol
-				if h.path != "" {d.disk_stamp = plat.file_stamp(h.path)}
-			}
+			doc_from_handover(d, &h)
 			L := d.pt.length
 			d.cursor, d.anchor, d.top = clamp(h.cursor, 0, L), clamp(h.cursor, 0, L), clamp(h.top, 0, L)
 			app_apply_view_defaults(&app, d)

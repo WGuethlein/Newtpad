@@ -377,7 +377,6 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 //   commands.odin reopen_with_encoding -- only on the branch that is about to
 //                                open the file; the recorded stamp refuses first
 //                                when it can, costing nothing
-//   main.odin the tear-off receiver -- beside the open of a handed-over dirty tab
 //   commands.odin save_request -- the changed-on-disk stage, immediately before
 //                                the write to the same path (and its read of the
 //                                file, when the stamp moved)

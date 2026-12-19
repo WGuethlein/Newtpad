@@ -93,7 +93,20 @@ doc_backup_skipped :: proc(d: ^Document) -> bool {
 // the DIRTY case (a clean buffer is never backed up because it never needs to be).
 // So the size ceiling and the byte payload answer the same question from two
 // directions, and neither is redundant.
-HANDOVER_VERSION :: "newtpad-handover 1"
+//
+// FORMAT 2 adds a third line ahead of the bytes: what the sending window knew
+// about the file on disk (HANDOFF §6fe, review round 1).
+//
+//   <stamp ok> <mtime> <size> <disk_changed> <disk_gone> <hash ok> <hash> <hash size>
+//
+// Without it a dirty tab whose file another program had changed arrived with a
+// FRESH stat and disk_changed false, and its next Ctrl+S saw no change and wrote
+// over the other program's version. A format-1 handover (an older build) has no
+// such line and reads as "nothing known": stamp not ok and no witness, which the
+// save stage asks about. `save_over` never travels: an agreement to overwrite is
+// given to one question in one window.
+HANDOVER_VERSION :: "newtpad-handover 2"
+HANDOVER_VERSION_1 :: "newtpad-handover 1"
 
 Handover :: struct {
 	path:     string,
@@ -104,6 +117,15 @@ Handover :: struct {
 	cursor:   int,
 	top:      int,
 	modified: bool,
+	// Format 2: the sender's disk state, as plain numbers.
+	stamp_ok:     bool,
+	stamp_mtime:  u64,
+	stamp_size:   i64,
+	disk_changed: bool,
+	disk_gone:    bool,
+	hash_ok:      bool,
+	hash:         u64,
+	hash_size:    i64,
 }
 
 // A fresh path for one handover, under the session directory.
@@ -156,6 +178,18 @@ handover_write :: proc(d: ^Document, path: string) -> bool {
 		1 if d.modified else 0,
 		d.path,
 	)
+	disk := fmt.tprintf(
+		"%d %d %d %d %d %d %d %d\n",
+		1 if d.disk_stamp.ok else 0,
+		d.disk_stamp.mtime,
+		d.disk_stamp.size,
+		1 if d.disk_changed else 0,
+		1 if d.disk_gone else 0,
+		1 if d.disk_hash_ok else 0,
+		d.disk_hash,
+		d.disk_hash_size,
+	)
+	head = strings.concatenate({head, disk}, context.temp_allocator)
 	body := make([]u8, len(head) + len(content), context.temp_allocator)
 	copy(body, transmute([]u8)head)
 	copy(body[len(head):], content)
@@ -174,7 +208,8 @@ handover_read :: proc(path: string, allocator := context.allocator) -> (h: Hando
 	// contain any number of newlines, so it must never be treated as lines.
 	nl1 := strings.index_byte(string(raw), '\n')
 	if nl1 < 0 {return {}, false}
-	if string(raw[:nl1]) != HANDOVER_VERSION {return {}, false}
+	ver := string(raw[:nl1])
+	if ver != HANDOVER_VERSION && ver != HANDOVER_VERSION_1 {return {}, false}
 	rest := raw[nl1 + 1:]
 	nl2 := strings.index_byte(string(rest), '\n')
 	if nl2 < 0 {return {}, false}
@@ -187,12 +222,60 @@ handover_read :: proc(path: string, allocator := context.allocator) -> (h: Hando
 	h.top = pint(meta[4])
 	h.modified = meta[5] == "1"
 	h.path = strings.clone(meta[6], allocator) if len(meta) == 7 else ""
+	payload := rest[nl2 + 1:]
+	if ver == HANDOVER_VERSION {
+		nl3 := strings.index_byte(string(payload), '\n')
+		if nl3 < 0 {return {}, false}
+		f := strings.split(string(payload[:nl3]), " ", context.temp_allocator)
+		if len(f) != 8 {return {}, false}
+		pu :: proc(s: string) -> u64 {
+			n, _ := strconv.parse_u64(s)
+			return n
+		}
+		h.stamp_ok = f[0] == "1"
+		h.stamp_mtime = pu(f[1])
+		h.stamp_size = i64(pint(f[2]))
+		h.disk_changed = f[3] == "1"
+		h.disk_gone = f[4] == "1"
+		h.hash_ok = f[5] == "1"
+		h.hash = pu(f[6])
+		h.hash_size = i64(pint(f[7]))
+		payload = payload[nl3 + 1:]
+	}
 	// Cloned out of the temp buffer: doc_from_content takes ownership of what it
 	// is given and the document outlives this frame.
-	payload := rest[nl2 + 1:]
 	h.content = make([]u8, len(payload), allocator)
 	copy(h.content, payload)
 	return h, true
+}
+
+// Build the torn-off tab a handover describes into `d` (zero). The one
+// construction, called by main.odin's receiver and by savechangedtest.
+//
+// A clean tab with a path reopens from the file: no bytes traveled, the file
+// says the same thing, and a fresh open gives it a fresh stamp and witness --
+// right by construction. A dirty or untitled tab is rebuilt from the bytes and
+// ADOPTS what the sending window knew about the file (stamp, disk_changed,
+// disk_gone, the byte witness), never a fresh stat: a change the old window had
+// seen, or one inside its poll window, is still a change here. The stamp carries
+// no file ID (the format holds none), so the watcher compares size and mtime.
+//
+// A clean tab whose file vanished between the drag and the spawn falls back to
+// an empty buffer carrying the path. That buffer is not the file, so it gets no
+// stamp and no witness: if the file comes back, Save asks.
+doc_from_handover :: proc(d: ^Document, h: ^Handover) {
+	if !h.modified && h.path != "" {
+		if doc_open_into(d, h.path) {return}
+	}
+	doc_from_content_into(d, h.content, h.path, h.enc) // marks it modified
+	d.had_bom, d.eol = h.had_bom, h.eol
+	if h.path == "" || !h.modified {return}
+	if h.stamp_ok {d.disk_stamp = plat.File_Stamp{mtime = h.stamp_mtime, size = h.stamp_size, ok = true}}
+	d.disk_changed = h.disk_changed
+	d.disk_gone = h.disk_gone
+	if h.hash_ok {
+		d.disk_hash, d.disk_hash_size, d.disk_hash_ok = h.hash, h.hash_size, true
+	}
 }
 
 @(private = "file")
