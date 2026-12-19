@@ -97,7 +97,9 @@ procedures in one place so open, save and the check cannot use different hashes.
 `test_question.odin`).
 
 - Title: `"<name> changed on disk"`
-- Body: `"Another program changed this file after Newtpad read it. Save to a new file, or save over the changed one?"`
+- Body: `"Another program changed this file on disk. Save to a new file, or save over the changed one?"`
+  (review round 1: it was "after Newtpad read it", but the question is also asked after Newtpad
+  wrote the file)
 - Buttons: `{"Save as…", "Save over it", "Cancel"}`, roles `{.Primary, .Other, .Cancel}`, keys
   `{'a','o','c'}`, destructive `{false, true, false}`, `focus = 0`, `esc = .Cancel`.
 - The question carries the stamp it asked about (`now`).
@@ -177,6 +179,28 @@ data, no destructive letter is W or S).
 
 Check the build's exit code before each sabotage run: a sabotage that does not compile runs the stale
 exe and prints `0 failures`.
+
+## Review round 1
+
+The review found the first version correct against this spec, and found the same data loss by three
+other routes. Each is fixed on this branch, with its own cases in `savechangedtest`.
+
+1. **A torn-off dirty tab.** The new window built it from content and took a fresh stat, with
+   `disk_changed` false, so a change the old window knew about (or one inside its poll window) was
+   gone and Ctrl+S overwrote. The handover (format 2) now carries the stamp, `disk_changed`,
+   `disk_gone` and the byte witness as plain numbers; `doc_from_handover` is the one construction
+   for main.odin and the test. `save_over` never travels. A format-1 handover reads as nothing
+   known (stamp not ok, no witness), which asks. A clean tab still reopens from the file.
+2. **A restored tab whose file was gone at exit.** `session_restore_stamp` adopted the live stat
+   for a record that was not ok, so a file created there while Newtpad was closed was overwritten.
+   The stamp now stays not ok: the stage asks, the watcher reports it, and a file that is still
+   gone is written back with no question (D3).
+3. **A stat that fails for a file that exists** (access denied, delete pending, a share error) was
+   read as "gone". `plat.file_stamp_why` gives the class; only not-found skips the question. Any
+   other failure asks, and "Save over it" agrees to overwrite while the stat still fails that way
+   (`save_over_unreadable`); a file that became readable and different in between is asked about
+   again. The same for `.Save_Damaged`'s continuation.
+4. **Wording.** The body no longer says "after Newtpad read it".
 
 ## Docs to change in the same branch
 

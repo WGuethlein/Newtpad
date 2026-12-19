@@ -42,6 +42,12 @@ CRITICAL item, `Ctrl+S` over a file another program changed (§6fe, v0.142.1). N
 
 ### HIGH
 
+- **Save As onto the tab's own file under another spelling skips the changed-on-disk question.**
+  `save_same_path` compares spellings (case and separators only), so an 8.3 short name, a symlink
+  or junction, or a UNC path for a mapped drive names the same file as a different path: the stage
+  in `save_request` does not run, and a file another program changed is overwritten with no
+  question. Found by the §6fe review. A fix compares file IDs (`plat.file_stamp_id` on both paths)
+  when the spellings differ. `commands.odin` `save_same_path`, `save_request`.
 - **Word navigation is uncapped.** `pt_word_left` / `pt_word_right` call `class_at`, one `pt_read`
   per byte, with no cap, on the input thread. A 4 MB base64 line is one word, so one `Ctrl+→` freezes
   the window. `base/words.odin:43-63`, called from `doc.odin:6149,6154`.
