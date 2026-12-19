@@ -378,6 +378,10 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 //                                open the file; the recorded stamp refuses first
 //                                when it can, costing nothing
 //   main.odin the tear-off receiver -- beside the open of a handed-over dirty tab
+//   commands.odin save_request -- the changed-on-disk stage, immediately before
+//                                the write to the same path (and its read of the
+//                                file, when the stamp moved)
+//   question.odin Save_Damaged's "Save over it" -- the same, one step earlier
 // and file_stamp_id's two (below). doc_open and doc_reload_forced used to be on
 // this list; they adopt the stamp the read itself took now (File_View.stamp),
 // which is also the 06-03 fix. A NEW UI-thread caller is not covered by that
