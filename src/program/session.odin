@@ -737,9 +737,16 @@ session_restore_bookmarks :: proc(d: ^Document, field: string, stamp: plat.File_
 // One open per restored dirty tab, on the UI thread, beside the read of its
 // backup (plat.file_stamp_id's caller list).
 session_restore_stamp :: proc(path: string, recorded: plat.File_Stamp) -> plat.File_Stamp {
-	// No usable record (format 1, or a tab that was never stamped): the live
-	// size and mtime, as before -- and no ID, for the same reason as below.
-	if !recorded.ok {return plat.file_stamp(path)}
+	// No usable record: the file was gone when the session was written (a dirty
+	// tab whose file had been deleted), or the line predates stamps (format 1).
+	// The stamp stays NOT OK. It used to adopt the live stat, so a file another
+	// program created at that path while Newtpad was closed looked like the one
+	// this buffer was edited against, and Ctrl+S wrote over it with no question
+	// (HANDOFF §6fe, review round 1). Not ok against a file that exists is a
+	// change: the save stage asks, and the watcher reports it (disk_changed). A
+	// file that is still gone stays not ok on both sides, so the watcher says
+	// nothing and Save writes it back, as before.
+	if !recorded.ok {return {}}
 	s := recorded
 	live := plat.file_stamp_id(path)
 	if live.ok && live.size == recorded.size && live.mtime == recorded.mtime {
