@@ -533,7 +533,7 @@ when NEWTPAD_TESTS {
 		}
 		// Esc is Cancel for every kind, and the default never loses data where a
 		// safe button exists (spec §11.5).
-		kinds := []Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Replace_Tabs}
+		kinds := []Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Save_Changed, .Replace_Tabs}
 		esc_ok, def_ok := 0, 0
 		for k in kinds {
 			a: App
@@ -1112,7 +1112,7 @@ when NEWTPAD_TESTS {
 		}
 		// No destructive letter is the letter of a chord that summons its question.
 		clash := ""
-		for kind in ([]Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged}) {
+		for kind in ([]Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Save_Changed}) {
 			a: App
 			app_new_scratch(&a)
 			q := Question{kind = kind, gen = app_active(&a).gen}
