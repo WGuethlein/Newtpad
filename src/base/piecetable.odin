@@ -1,0 +1,562 @@
+// Layer: base — a mutable text buffer as a balanced PIECE TREE (an implicit
+// treap keyed by byte position) over an immutable original + append-only add
+// arena. O(log n) insert/delete/read via split/merge; each node caches its
+// subtree byte count. Replaces the earlier linear piece list, whose insert was
+// O(n^2) for scattered edits (the frag spike). Same public API as before, so
+// the document code and the existing tests are unchanged. Undo snapshots the
+// tree by cloning it (see pt_snapshot/pt_restore).
+package base
+
+Piece :: struct {
+	from_add: bool,
+	chunk:    i32, // index into add_chunks (add pieces only)
+	start:    int, // offset within `original`, or within add_chunks[chunk]
+	len:      int,
+}
+
+Node :: struct {
+	piece:       Piece,
+	left, right: ^Node,
+	priority:    u32,
+	sub:         int, // total byte length of this subtree
+}
+
+// The add arena is a list of chunks that are allocated once and never moved,
+// resized, or freed until pt_destroy. A single insert always lands entirely in
+// one chunk, so a piece never spans chunks. This is what makes a piece tree
+// readable from a worker thread: a `[dynamic]u8` arena reallocs on append and
+// frees the old block, so any slice a reader held became dangling the moment the
+// user typed. Chunks don't move, so they don't.
+//
+// Note the header array itself is still a [dynamic] and does realloc when a
+// chunk is added — a reader must not index it concurrently. pt_view hands a
+// worker its own copy of the headers (16 bytes each, not the bytes).
+ADD_CHUNK_MIN :: 4 << 10
+ADD_CHUNK_MAX :: 1 << 20
+
+Piece_Table :: struct {
+	// The immutable original, read only through src_read (source.odin): memory,
+	// or a file read in blocks on demand. Pieces name offsets in it.
+	src:        Source,
+	// How this table's reads of `src` are issued: false for the document's own
+	// table (the main thread, through a file source's block cache), true for a
+	// worker's view (pt_view), whose sequential scans must bypass that cache.
+	stream:     bool,
+	add_chunks: [dynamic][]u8,
+	add_used:   int, // bytes used in the last chunk (only the last is ever written)
+	root:       ^Node,
+	length:     int,
+	fault:      bool, // a read out of `src` came back short (see pt_take_fault)
+}
+
+// Set on the Piece_Table whose read of `src` came back short (a file source
+// refused: the file changed underneath it, or an I/O error); the owning
+// document polls it once per frame (pt_take_fault) and reacts
+// (doc_recover_from_fault).
+//
+// This is per-table, not global: each document has its own `original`, and a
+// worker reading a pt_view gets the flag on its own copy of the struct. A global
+// would let one document's fault trigger recovery on whichever document happened
+// to be active, while the real fault went unnoticed.
+//
+// Only ever touched by the one thread reading that table, so it needs no atomic;
+// a worker mirrors it into its own atomic flag for the main thread to observe.
+pt_take_fault :: proc(pt: ^Piece_Table) -> bool {
+	f := pt.fault
+	pt.fault = false
+	return f
+}
+
+// The same flag, PEEKED rather than taken: for a caller that has just read a
+// region and has to decide whether the bytes it is holding are real, but must
+// not consume the flag -- doc_fault_pending is the one place allowed to do that,
+// because taking it is what arms the recovery. A mid-command check that took it
+// would refuse correctly and then leave the document unrecovered.
+pt_faulted :: proc(pt: ^Piece_Table) -> bool {return pt.fault}
+
+@(private = "file")
+rng: u64 = 0x243F6A8885A308D3
+
+@(private = "file")
+rprio :: proc() -> u32 {
+	rng ~= rng << 13
+	rng ~= rng >> 7
+	rng ~= rng << 17
+	return u32(rng)
+}
+
+@(private = "file")
+subbytes :: proc(n: ^Node) -> int {return n.sub if n != nil else 0}
+
+@(private = "file")
+upd :: proc(n: ^Node) {
+	if n != nil {
+		n.sub = subbytes(n.left) + n.piece.len + subbytes(n.right)
+	}
+}
+
+@(private = "file")
+mk :: proc(p: Piece) -> ^Node {
+	n := new(Node)
+	n.piece = p
+	n.priority = rprio()
+	n.sub = p.len
+	return n
+}
+
+@(private = "file")
+free_tree :: proc(t: ^Node) {
+	if t == nil {return}
+	free_tree(t.left)
+	free_tree(t.right)
+	free(t)
+}
+
+// merge two treaps: all of `a`'s bytes come before all of `b`'s.
+@(private = "file")
+merge :: proc(a, b: ^Node) -> ^Node {
+	if a == nil {return b}
+	if b == nil {return a}
+	if a.priority > b.priority {
+		a.right = merge(a.right, b)
+		upd(a)
+		return a
+	}
+	b.left = merge(a, b.left)
+	upd(b)
+	return b
+}
+
+// split so `l` holds the first `pos` bytes and `r` the rest (may split a piece).
+@(private = "file")
+split :: proc(t: ^Node, pos: int) -> (l, r: ^Node) {
+	if t == nil {return nil, nil}
+	lb := subbytes(t.left)
+	if pos <= lb {
+		a, b := split(t.left, pos)
+		t.left = b
+		upd(t)
+		return a, t
+	}
+	if pos >= lb + t.piece.len {
+		a, b := split(t.right, pos - lb - t.piece.len)
+		t.right = a
+		upd(t)
+		return t, b
+	}
+	// split point falls inside this node's piece
+	local := pos - lb
+	lp := Piece{t.piece.from_add, t.piece.chunk, t.piece.start, local}
+	rp := Piece{t.piece.from_add, t.piece.chunk, t.piece.start + local, t.piece.len - local}
+	tl, tr := t.left, t.right
+	free(t)
+	return merge(tl, mk(lp)), merge(mk(rp), tr)
+}
+
+// A table over memory: the wrapper every test and every memory document uses.
+pt_init :: proc(original: []u8) -> (pt: Piece_Table) {
+	return pt_init_src(src_from_bytes(original))
+}
+
+pt_init_src :: proc(src: Source) -> (pt: Piece_Table) {
+	pt.src = src
+	pt.add_chunks = make([dynamic][]u8, 0, 8)
+	if src.len > 0 {
+		pt.root = mk(Piece{false, 0, 0, src.len})
+		pt.length = src.len
+	}
+	return
+}
+
+pt_destroy :: proc(pt: ^Piece_Table) {
+	free_tree(pt.root)
+	for c in pt.add_chunks {delete(c)}
+	delete(pt.add_chunks)
+}
+
+// Reserve `n` contiguous bytes in the add arena, growing by a new chunk when the
+// last one can't hold them. Chunk sizes double up to ADD_CHUNK_MAX so a scratch
+// buffer doesn't pay a megabyte for one keystroke; an insert larger than the max
+// gets an exact-size chunk of its own, so an insert never spans chunks.
+@(private = "file")
+add_reserve :: proc(pt: ^Piece_Table, n: int) -> (chunk: i32, start: int) {
+	if len(pt.add_chunks) > 0 {
+		last := pt.add_chunks[len(pt.add_chunks) - 1]
+		if pt.add_used + n <= len(last) {
+			chunk, start = i32(len(pt.add_chunks) - 1), pt.add_used
+			pt.add_used += n
+			return
+		}
+	}
+	size := ADD_CHUNK_MIN
+	if len(pt.add_chunks) > 0 {
+		size = min(len(pt.add_chunks[len(pt.add_chunks) - 1]) * 2, ADD_CHUNK_MAX)
+	}
+	append(&pt.add_chunks, make([]u8, max(size, n)))
+	pt.add_used = n
+	return i32(len(pt.add_chunks) - 1), 0
+}
+
+pt_len :: proc(pt: ^Piece_Table) -> int {return pt.length}
+
+// Is the text exactly `original`, as pt_init left it? Structural and O(1): one
+// piece spanning all of it (or nothing over an empty original). Conservative --
+// an edit that happens to restore the bytes in different pieces answers false.
+pt_is_original :: proc(pt: ^Piece_Table) -> bool {
+	if pt.length != pt.src.len {return false}
+	if pt.root == nil {return pt.length == 0}
+	r := pt.root
+	return r.left == nil && r.right == nil && !r.piece.from_add && r.piece.start == 0 && r.piece.len == pt.src.len
+}
+
+pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) {
+	if len(text) == 0 {return}
+	p := clamp(pos, 0, pt.length)
+	chunk, start := add_reserve(pt, len(text))
+	copy(pt.add_chunks[chunk][start:], text)
+	l, r := split(pt.root, p)
+	pt.root = merge(merge(l, mk(Piece{true, chunk, start, len(text)})), r)
+	pt.length += len(text)
+}
+
+pt_delete :: proc(pt: ^Piece_Table, pos, count: int) {
+	p := clamp(pos, 0, pt.length)
+	n := min(count, pt.length - p)
+	if n <= 0 {return}
+	l, m := split(pt.root, p)
+	mid, r := split(m, n)
+	free_tree(mid)
+	pt.root = merge(l, r)
+	pt.length -= n
+}
+
+// One src_read per original piece, however many blocks it spans: the source
+// walks its own blocks. A short count -- the backend refused (the file changed
+// underneath it, an I/O error) -- is zero-filled here and raises pt.fault. So
+// pt_read keeps returning the full count, and the many
+// callers that ignore the count see no change; the ones that must not trust the
+// bytes peek pt_faulted.
+@(private = "file")
+read_rec :: proc(pt: ^Piece_Table, t: ^Node, pos: int, dst: []u8, d: ^int, stream: bool) {
+	if t == nil || d^ >= len(dst) {return}
+	lb := subbytes(t.left)
+	if pos < lb {
+		read_rec(pt, t.left, pos, dst, d, stream)
+	}
+	if d^ >= len(dst) {return}
+	piece_off := max(pos, lb) - lb
+	if piece_off < t.piece.len {
+		p := t.piece
+		take := min(p.len - piece_off, len(dst) - d^)
+		dsub := dst[d^:d^ + take]
+		if p.from_add {
+			copy(dsub, pt.add_chunks[p.chunk][p.start + piece_off:][:take])
+		} else if got := src_read(&pt.src, p.start + piece_off, dsub, stream); got < take {
+			for i in max(got, 0) ..< take {dsub[i] = 0}
+			pt.fault = true
+		}
+		d^ += take
+	}
+	if d^ >= len(dst) {return}
+	read_rec(pt, t.right, max(pos - lb - t.piece.len, 0), dst, d, stream)
+}
+
+// Copy up to len(dst) logical bytes starting at pos into dst; returns bytes copied.
+pt_read :: proc(pt: ^Piece_Table, pos: int, dst: []u8) -> int {
+	return pt_read_ex(pt, pos, dst, pt.stream)
+}
+
+// pt_read with the source's read mode chosen by the caller rather than by the
+// table: `stream` bypasses a file source's block cache (see Piece_Table.stream).
+pt_read_ex :: proc(pt: ^Piece_Table, pos: int, dst: []u8, stream: bool) -> int {
+	if pos < 0 || pos >= pt.length || len(dst) == 0 {
+		return 0
+	}
+	d := 0
+	read_rec(pt, pt.root, pos, dst, &d, stream)
+	return d
+}
+
+pt_collect :: proc(pt: ^Piece_Table, allocator := context.allocator) -> []u8 {
+	out := make([]u8, pt.length, allocator)
+	pt_read(pt, 0, out)
+	return out
+}
+
+// --- undo support: clone/restore the tree (nodes reference the append-only add
+// arena, which is never truncated, so a cloned old tree stays valid) ---
+
+@(private = "file")
+clone :: proc(t: ^Node) -> ^Node {
+	if t == nil {return nil}
+	n := new(Node)
+	n^ = t^
+	n.left = clone(t.left)
+	n.right = clone(t.right)
+	return n
+}
+
+pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
+
+// --- worker views ---
+
+// An immutable read-only view of the buffer as it is right now, safe to hand to
+// another thread and to keep reading while the main thread edits. Cloning the
+// tree is not sufficient on its own: pieces name bytes in `src` and in the
+// add chunks, and readers reach the chunks *through* the header array, which
+// reallocs when a chunk is added. So the view copies the tree and the headers —
+// both proportional to piece/chunk count, never to file size — while the bytes
+// themselves are aliased, because neither the source nor a chunk ever moves.
+// The Source is copied by value: a slice, or a backend pointer plus a length,
+// whose content never changes (a file source's cache is internal to it).
+//
+// The view therefore stays valid across any number of edits. It does NOT survive
+// pt_destroy (frees the chunks) or the owning document closing its file source; a worker holding one must be canceled
+// and joined before any of those.
+//
+// Views are for workers, so `stream` defaults to true: a worker's sequential
+// scan must not go through the main thread's block cache (which is not thread
+// safe, and which it would flush).
+pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator, stream := true) -> Piece_Table {
+	v: Piece_Table
+	v.src = pt.src
+	v.stream = stream
+	v.add_chunks = make([dynamic][]u8, len(pt.add_chunks), allocator)
+	copy(v.add_chunks[:], pt.add_chunks[:])
+	v.add_used = pt.add_used
+	v.root = clone(pt.root)
+	v.length = pt.length
+	return v
+}
+
+// Free a view. Releases only what pt_view allocated — the cloned tree and the
+// header array — never the chunks or the source, which the document owns.
+pt_view_destroy :: proc(v: ^Piece_Table) {
+	free_tree(v.root)
+	delete(v.add_chunks)
+	v.root = nil
+	v.length = 0
+}
+
+// Replace the tree with `root` (takes ownership), freeing the old one.
+pt_restore :: proc(pt: ^Piece_Table, root: ^Node, length: int) {
+	free_tree(pt.root)
+	pt.root = root
+	pt.length = length
+}
+
+pt_free_node_tree :: proc(root: ^Node) {free_tree(root)}
+
+// --- line navigation over the buffer (chunked scans via pt_read) ---
+
+pt_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
+	buf: [4096]u8
+	q := clamp(pos, 0, pt.length)
+	for q > 0 {
+		chunk := min(len(buf), q)
+		start := q - chunk
+		pt_read(pt, start, buf[:chunk])
+		for k := chunk - 1; k >= 0; k -= 1 {
+			if buf[k] == '\n' {
+				return start + k + 1
+			}
+		}
+		q = start
+	}
+	return 0
+}
+
+pt_line_end :: proc(pt: ^Piece_Table, pos: int) -> int {
+	buf: [4096]u8
+	p := clamp(pos, 0, pt.length)
+	for p < pt.length {
+		n := pt_read(pt, p, buf[:])
+		for k in 0 ..< n {
+			if buf[k] == '\n' {
+				return p + k
+			}
+		}
+		p += n
+	}
+	return pt.length
+}
+
+// Like pt_line_end but scans at most `cap` bytes; if no '\n' is found within
+// cap, returns pos+cap (a synthetic break). Keeps per-frame work bounded on
+// pathologically long lines (multi-GB single-line files). Rendering uses this;
+// navigation uses the uncapped pt_line_end.
+pt_line_end_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> int {
+	buf: [4096]u8
+	p := clamp(pos, 0, pt.length)
+	limit := min(pt.length, p + cap)
+	for p < limit {
+		n := pt_read(pt, p, buf[:min(len(buf), limit - p)])
+		if n == 0 {
+			break
+		}
+		for k in 0 ..< n {
+			if buf[k] == '\n' {
+				return p + k
+			}
+		}
+		p += n
+	}
+	return limit
+}
+
+// Visible end of the row [start, end): excludes a trailing CR that is part of a
+// CRLF break. `line_end` must be false at a wrap point, where a CR is ordinary
+// content rather than half a line terminator.
+//
+// This is the single definition of where a rendered row's content stops. It used
+// to exist only inside the text draw, so the caret, the selection, the wrap
+// budget and the column readout each measured one cell too far on every CRLF
+// line — a phantom cell with no glyph, because CR draws nothing while the pen
+// still advances.
+pt_row_vis_end :: proc(pt: ^Piece_Table, start, end: int, line_end: bool) -> int {
+	if end <= start || !line_end {return end}
+	// Only a CR that is genuinely half of a CRLF pair is excluded. `line_end` is
+	// also true when a row ends at EOF and at a synthetic RENDER_LINE_CAP
+	// boundary, where a trailing CR is ordinary content: stripping it there made
+	// the caret and the click stop at one offset while Ctrl+End reached another —
+	// the same two-consumers-disagree bug this helper exists to remove.
+	if end >= pt.length {return end} // ends at EOF: nothing follows the CR
+	b: [2]u8
+	if pt_read(pt, end - 1, b[:]) == 2 && b[0] == '\r' && b[1] == '\n' {return end - 1}
+	return end
+}
+
+// True when a CRLF pair begins at byte offset `at` (pt[at]=='\r' && pt[at+1]==
+// '\n'). The single test for "is this the start of a two-byte line break" --
+// doc.odin had this as four independent inline byte-pair checks (both arrow
+// keys, and two more that were missing it entirely: Delete and Backspace each
+// removed one byte of the pair and left the other, and a click-clamped
+// double-click could select the CR as if it were content). One rule, one test.
+pt_crlf_at :: proc(pt: ^Piece_Table, at: int) -> bool {
+	if at < 0 || at + 1 >= pt.length {return false}
+	b: [2]u8
+	return pt_read(pt, at, b[:]) == 2 && b[0] == '\r' && b[1] == '\n'
+}
+
+// pt_line_start, bounded, mirroring pt_line_end_cap. `exact` is false when the
+// cap was reached without finding a newline, so the returned offset is a scan
+// floor rather than a real line start and the caller must not present a column
+// derived from it as fact.
+//
+// Needed because pt_line_start scans backward to the previous newline with no
+// bound: on a minified JSON or a single-line log with the caret near the end,
+// one call walks the whole document, and the status bar made that call every
+// frame.
+pt_line_start_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> (start: int, exact: bool) {
+	buf: [4096]u8
+	q := clamp(pos, 0, pt.length)
+	floor := max(0, q - cap)
+	for q > floor {
+		chunk := min(len(buf), q - floor)
+		s := q - chunk
+		pt_read(pt, s, buf[:chunk])
+		for k := chunk - 1; k >= 0; k -= 1 {
+			if buf[k] == '\n' {
+				return s + k + 1, true
+			}
+		}
+		q = s
+	}
+	// Reaching offset 0 is a real line start; stopping at the cap is not.
+	return floor, floor == 0
+}
+
+// A byte that a row can consist entirely of and still be blank. ASCII only, and
+// deliberately: a NBSP (U+00A0) or an ideographic space is a character someone
+// typed, and a row of them is content by any reading a user would recognize --
+// "the row looks empty" is not the rule, "the row holds nothing but layout
+// whitespace" is. CR and LF are in the set because a blank row IS its terminator
+// and nothing else.
+@(private = "file")
+blank_byte :: proc(b: u8) -> bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f'
+}
+
+// The end of the last row that holds any non-blank byte, INCLUDING that row's
+// terminator -- i.e. where a select-all should stop if it is not to swallow a
+// run of trailing blank rows. Scans backward at most `cap` bytes from the buffer
+// end; `exact` is false when the cap was reached without finding content, and
+// `end` is then pt.length so an unguarded caller still gets today's
+// whole-buffer behavior rather than a selection stopping mid-tail.
+//
+// THREE THINGS THIS IS NOT, each of which is a wrong implementation someone
+// reaches for first:
+//
+//  1. It is not a backward whitespace trim. The trailing spaces of
+//     "alpha\nbeta   " are content on a content row; trimming to the last
+//     non-whitespace BYTE drops three bytes the user typed. The last non-blank
+//     byte only identifies the ROW; the answer is that row's end.
+//  2. It is not a forward scan for the first blank row. "one\n\ntwo\n\n\n" has a
+//     blank row at offset 4 that sits BETWEEN two paragraphs and is content; a
+//     forward scan stops there and loses the second paragraph. The rule is about
+//     position relative to the last content, not about blankness.
+//  3. It does not stop at the last content byte. The terminator of the last
+//     content row is included -- both bytes of a CRLF -- so a copy of an
+//     ordinary newline-terminated file is byte-identical to what it was before
+//     this existed, and only a file with a RUN of trailing blanks changes at all.
+//
+// Bounded because the scan is backward from the end with nothing else to stop
+// it: a multi-GB log whose tail is blank would walk the whole buffer on the
+// input thread, inside a keystroke, with no way for the caller to tell it had
+// been truncated. That is development-loop.md §4's Shape A, the shape this
+// codebase has produced eight times, and `exact` is the confession that shape
+// always lacked.
+pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool) {
+	buf: [4096]u8
+	q := pt.length
+	floor := max(0, q - cap) // max(): a zero or negative cap must not go below 0
+	// Absolute offset of the nearest '\n' seen ABOVE the scan head, or -1. The
+	// scan runs strictly backward, so each newline it meets is at a lower offset
+	// than the last one it recorded -- which makes the most recent record the
+	// FIRST newline after wherever the head now is, and therefore the terminator
+	// of the content row the moment the head lands on content. Absolute, not an
+	// index into `buf`: the terminator and the content byte routinely land in
+	// different 4096-byte chunks (any blank tail longer than one chunk), and a
+	// chunk-relative index is re-based by every read.
+	nl := -1
+	for q > floor {
+		chunk := min(len(buf), q - floor)
+		s := q - chunk
+		pt_read(pt, s, buf[:chunk])
+		for k := chunk - 1; k >= 0; k -= 1 {
+			b := buf[k]
+			if b == '\n' {
+				nl = s + k
+				continue // a newline is blank too; the record above is the point
+			}
+			if !blank_byte(b) {
+				// Content at s+k. Its row ends at the first newline above it, or
+				// at the buffer end when the last content row is unterminated.
+				return nl + 1 if nl >= 0 else pt.length, true
+			}
+		}
+		q = s
+	}
+	// Nothing but blanks in everything scanned. Two very different reasons, and
+	// the whole point of `exact` is to keep them apart:
+	//   floor == 0 -- the scan saw the ENTIRE buffer, so the document really is
+	//     all blank, and the answer is the whole buffer (Wyatt's decision 3: a
+	//     select-all there must not visibly do nothing). That is a fact.
+	//   floor  > 0 -- the cap ran out first. The same value is returned, but it
+	//     is a fallback, not a finding, and a caller that wants to say "trimmed"
+	//     in the UI must not say it here.
+	return pt.length, floor == 0
+}
+
+pt_next_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
+	e := pt_line_end(pt, pos)
+	return e + 1 if e < pt.length else pt.length
+}
+
+pt_prev_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
+	ls := pt_line_start(pt, pos)
+	if ls == 0 {
+		return 0
+	}
+	return pt_line_start(pt, ls - 1)
+}

@@ -1,0 +1,232 @@
+// Layer: program — external-change detection.
+//
+// the project rules requires this ("external-change detection via timestamp polling,
+// never held handles") and it was unimplemented: a file changed by another
+// program was neither noticed nor reloaded, and saving silently clobbered it.
+//
+// Polling runs on a worker because a stat on a dropped network share blocks for
+// the redirector timeout — the same reason doc_open never reads a non-fixed
+// drive through a file source (it copies the file instead). The main thread must never block on the filesystem.
+//
+// The worker copies its inputs (the project rules: "Jobs copy their inputs, work in
+// private memory, merge results once per frame"). It holds no Document pointer
+// and no borrowed path: documents are freed on close and doc.path is reallocated
+// on every save, so either would be a use-after-free.
+package main
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import plat "src:platform"
+
+WATCH_INTERVAL_MS :: 1000
+
+// Upper bound on watched files, and it is the WATCHER's budget only -- tabs
+// themselves are unlimited (app_add caps nothing) and a session restores at most
+// MAX_SESSION_TABS. This used to be spelled `MAX_TABS` over in app.odin, whose
+// own comment had to say it was "independent of the session's tab limit"
+// precisely because the name claimed otherwise; it was referenced from this one
+// line and nowhere else, and it still got read as a tab limit. The name was the
+// bug, so the constant now lives where it is used and says what it bounds.
+//
+// 64 rather than 32 so a fully restored session is covered end to end -- a file
+// that was open last time is a file the user expects to be watched.
+//
+// The cap is NOT about CPU: a stat on a local file is microseconds, and the
+// worker sleeps a second between cycles. It is about the worst case in
+// watch_worker below -- a stat "can block for many seconds on an unreachable
+// share" -- so an unbounded list of dead UNC paths would stretch a cycle without
+// limit. Raising the number therefore trades a wider covered set against a worse
+// tail, which is why this is 64 and not "no cap".
+WATCH_MAX :: 64
+
+// One watched file. `gen` guards against a slot being reused by a different
+// document while the worker is mid-stat: the result is discarded unless the
+// generation still matches.
+Watch_Entry :: struct {
+	slot:  int,
+	gen:   u64,
+	path:  string, // owned by the watcher, cloned from doc.path
+	stamp: plat.File_Stamp,
+}
+
+Watcher :: struct {
+	th:      ^thread.Thread,
+	cancel:  bool, // atomic
+	// Posted by watcher_stop to break the worker out of its between-cycles wait
+	// immediately. See watch_worker's wait and watcher_stop.
+	wake:    sync.Sema,
+	mu:      sync.Mutex, // guards `want` and `found`
+	want:    [dynamic]Watch_Entry, // what the main thread asked to watch
+	found:   [dynamic]Watch_Entry, // stamps the worker observed as changed
+	pending: bool, // atomic: `found` is non-empty
+	// What the worker's own temp arena still holds at the end of a cycle, and how
+	// many cycles it has run (both atomic; watchtest reads them -- audit 04-01).
+	temp_held: int,
+	cycles:    int,
+	// The wait between cycles; 0 is WATCH_INTERVAL_MS. Only watchtest sets it.
+	interval_ms: int,
+}
+
+// Bytes the calling thread's default temp arena holds right now; 0 when the
+// context's temp allocator is something else.
+watch_temp_used :: proc() -> int {
+	ta := context.temp_allocator
+	if ta.procedure != runtime.default_temp_allocator_proc || ta.data == nil {return 0}
+	return int((^runtime.Default_Temp_Allocator)(ta.data).arena.total_used)
+}
+
+watcher_start :: proc(w: ^Watcher) {
+	w.th = thread.create_and_start_with_data(w, watch_worker)
+}
+
+// Cancel and join. The post is what makes the join cheap: without it the worker
+// only notices `cancel` when its next sleep slice expires, which measured a
+// median 18-27 ms and a worst case of 58 ms on the exit path -- for a thread
+// whose entire remaining job is to notice a flag and return.
+//
+// The store must precede the post: the worker rechecks `cancel` after waking,
+// and a post observed before the store would send it round for another full
+// cycle of stats.
+watcher_stop :: proc(w: ^Watcher) {
+	if w.th == nil {return}
+	intrinsics.atomic_store(&w.cancel, true)
+	sync.sema_post(&w.wake)
+	thread.join(w.th)
+	thread.destroy(w.th)
+	w.th = nil
+	sync.mutex_lock(&w.mu)
+	for e in w.want {delete(e.path)}
+	for e in w.found {delete(e.path)}
+	delete(w.want)
+	delete(w.found)
+	sync.mutex_unlock(&w.mu)
+}
+
+// Publish the current watch list. Called once per frame from the main thread;
+// paths are cloned so the worker never aliases doc.path (freed on save/close).
+watcher_publish :: proc(w: ^Watcher, app: ^App) {
+	if w.th == nil {return}
+	sync.mutex_lock(&w.mu)
+	defer sync.mutex_unlock(&w.mu)
+	for e in w.want {delete(e.path)}
+	clear(&w.want)
+
+	// One publisher for a slot, so the cap check and the clone cannot diverge
+	// between the two passes below.
+	add :: proc(w: ^Watcher, app: ^App, slot: int) {
+		if slot < 0 || slot >= len(app.docs) {return}
+		d := app.docs[slot]
+		if d == nil || d.path == "" || len(w.want) >= WATCH_MAX {return}
+		append(&w.want, Watch_Entry{slot = slot, gen = d.gen, path = strings.clone(d.path), stamp = d.disk_stamp})
+	}
+
+	// THE ACTIVE DOCUMENT FIRST, before the cap can be spent on anything else.
+	//
+	// This used to walk slots in order and take the first WATCH_MAX with a path,
+	// which meant the cap fell on whichever tabs happened to sit in high slots --
+	// silently, with no indicator and no reload prompt. "Never lock the user's
+	// file" (the project rules) is what makes timestamp polling the whole safety
+	// mechanism here, so a file dropping out of it is not cosmetic.
+	//
+	// A cap has to fall somewhere, but it must not fall on the file being looked
+	// at: an external change to the ACTIVE document is the case where missing it
+	// costs the most, because that is the buffer the user is about to save over.
+	// Publishing it first makes that impossible regardless of its slot. The rest
+	// still fill in slot order -- recency would be better still, but App keeps no
+	// MRU list today and inventing one for this would be a bigger change than the
+	// problem warrants.
+	add(w, app, app.active)
+	for _, slot in app.docs {
+		if slot == app.active {continue} // published above; a second entry would double-stat it
+		add(w, app, slot)
+	}
+}
+
+// Drain what the worker saw. Returns entries whose stamp differs from the one
+// the main thread published; the caller re-resolves the slot before acting.
+watcher_take :: proc(w: ^Watcher, out: ^[dynamic]Watch_Entry) {
+	if w.th == nil || !intrinsics.atomic_load(&w.pending) {return}
+	sync.mutex_lock(&w.mu)
+	defer sync.mutex_unlock(&w.mu)
+	for e in w.found {append(out, e)} // path ownership transfers to the caller
+	clear(&w.found)
+	intrinsics.atomic_store(&w.pending, false)
+}
+
+// The worker's one decision: is `now` a change from the stamp we were given?
+// Through plat.file_stamp_same, never ==. The poll's cheap stat has no file ID
+// and a document's baseline usually has one (taken through the open's handle),
+// and == would call every such tab changed on every poll -- telling the user to
+// reload away the work hot exit had just restored. Its own proc so diskstamptest
+// asks the exact question the worker does.
+watch_stamp_changed :: proc(now, seen: plat.File_Stamp) -> bool {
+	return !plat.file_stamp_same(now, seen)
+}
+
+// One poll of one file, exactly as the worker makes it: the CHEAP stat first
+// (no handle of ours -- plat.file_stamp says why, with the measurement), and the
+// file's identity through a handle only once that has ALREADY seen a change, so
+// the merge's identity gate (doc_absorb_append) has an ID to compare. A file
+// that has not changed is never opened by the poll. Its own proc so the tests
+// drive the poll the product runs.
+watch_poll :: proc(path: string, seen: plat.File_Stamp) -> (now: plat.File_Stamp, changed: bool) {
+	now = plat.file_stamp(path)
+	if !watch_stamp_changed(now, seen) {return now, false}
+	if now.ok && !plat.file_stamp_has_id(now) {
+		if id := plat.file_stamp_id(path); id.ok {now = id}
+	}
+	return now, watch_stamp_changed(now, seen)
+}
+
+@(private = "file")
+watch_worker :: proc(data: rawptr) {
+	w := (^Watcher)(data)
+	local: [dynamic]Watch_Entry
+	defer delete(local)
+	for !intrinsics.atomic_load(&w.cancel) {
+		// Copy the request list, then stat with the lock released — a stat can
+		// block for many seconds on an unreachable share and must not hold the
+		// main thread out of the mutex while it does.
+		sync.mutex_lock(&w.mu)
+		for e in local {delete(e.path)}
+		clear(&local)
+		for e in w.want {append(&local, Watch_Entry{e.slot, e.gen, strings.clone(e.path), e.stamp})}
+		sync.mutex_unlock(&w.mu)
+
+		for &e in local {
+			if intrinsics.atomic_load(&w.cancel) {break}
+			now, changed := watch_poll(e.path, e.stamp)
+			if !changed {continue}
+			sync.mutex_lock(&w.mu)
+			append(&w.found, Watch_Entry{e.slot, e.gen, strings.clone(e.path), now})
+			sync.mutex_unlock(&w.mu)
+			intrinsics.atomic_store(&w.pending, true)
+			e.stamp = now // don't re-report the same change every cycle
+		}
+
+		// THIS THREAD'S temp arena, every cycle (audit 04-01). plat.file_stamp's
+		// wide path goes on context.temp_allocator, and the frame loop's free_all
+		// frees only the MAIN thread's -- this one belongs to the worker and nothing
+		// freed it, so it grew ~54 B per stat forever: about 63 MB a day with six
+		// tabs open. Nothing temp-allocated outlives a cycle (paths are cloned to
+		// the heap, stamps are values).
+		free_all(context.temp_allocator)
+		intrinsics.atomic_store(&w.temp_held, watch_temp_used())
+		intrinsics.atomic_add(&w.cycles, 1)
+
+		// Wait out the poll interval, but wake instantly when watcher_stop posts.
+		//
+		// This used to be twenty 50 ms sleeps with a cancel check between them, so
+		// shutdown paid whatever was left of the current slice -- a measured 18-27 ms
+		// median, 58 ms worst, purely waiting for a sleep to end. It also woke this
+		// thread 20 times a second forever to test one flag. One signaled wait is
+		// both faster to cancel and one wakeup per second instead of twenty.
+		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms
+		sync.sema_wait_with_timeout(&w.wake, time.Duration(ms) * time.Millisecond)
+	}
+	for e in local {delete(e.path)}
+}
