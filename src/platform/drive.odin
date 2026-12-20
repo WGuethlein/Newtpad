@@ -1012,8 +1012,11 @@ when NEWTPAD_TESTS {
 		events:  [dynamic]Drive_Event,
 		tripped: int, // tripwires hit since start: must stay 0
 		dialogs: [dynamic]Drive_Answer, // the oracle's FIFO
-		clip:    string, // the virtual clipboard
-		clip_ok: bool, // something has been put on it
+		// The virtual clipboard, as the real one holds it: the CF_UNICODETEXT
+		// block (terminator included) and the private exact block (nil if none).
+		clip_text:  []u16,
+		clip_exact: []u8,
+		clip_ok:    bool, // something has been put on it
 	}
 	@(private)
 	g_side: Drive_Side
@@ -1201,20 +1204,62 @@ when NEWTPAD_TESTS {
 
 	// --- the virtual clipboard ---
 
-	// What a driven Ctrl+C left, for the `clipboard get` command.
+	// What another program reads from the virtual clipboard (CF_UNICODETEXT, up
+	// to its first 0): what a driven Ctrl+C left, for the `clipboard get` command.
 	drive_clip_get :: proc(allocator := context.allocator) -> (text: string, ok: bool) {
 		sync.mutex_lock(&g_side.mu)
 		defer sync.mutex_unlock(&g_side.mu)
-		return strings.clone(g_side.clip, allocator), g_side.clip_ok
+		if !g_side.clip_ok {return "", false}
+		t, tok := clipboard_text_from_block(g_side.clip_text, allocator)
+		return t, tok
 	}
 
-	// The `clipboard set` command: what a driven Ctrl+V will paste.
+	// Another program set the text (the `clipboard set` command): like a real
+	// copy elsewhere it empties the clipboard first, so Newtpad's private block
+	// goes too.
 	drive_clip_set :: proc(text: string) {
+		units, _, ok := clipboard_payload(text, context.temp_allocator)
+		if !ok {units = {0}}
+		drive_clip_set_blocks(units, nil)
+	}
+
+	// What SetClipboardData would leave after an EmptyClipboard: exactly these
+	// blocks. clipboard_set_text_nuls' virtual branch hands over the blocks the
+	// real path would give GlobalAlloc; a test may hand over a malformed one.
+	drive_clip_set_blocks :: proc(text: []u16, exact: []u8) {
 		sync.mutex_lock(&g_side.mu)
 		defer sync.mutex_unlock(&g_side.mu)
-		delete(g_side.clip, runtime.heap_allocator())
-		g_side.clip = strings.clone(text, runtime.heap_allocator())
+		a := runtime.heap_allocator()
+		delete(g_side.clip_text, a)
+		delete(g_side.clip_exact, a)
+		g_side.clip_text = slice_clone_u16(text, a)
+		g_side.clip_exact = nil
+		if exact != nil {
+			g_side.clip_exact = make([]u8, len(exact), a)
+			copy(g_side.clip_exact, exact)
+		}
 		g_side.clip_ok = true
+	}
+
+	// Copies of both blocks, as a paste would find them. `has` false: nothing
+	// was ever put on the virtual clipboard.
+	drive_clip_blocks :: proc(allocator := context.allocator) -> (text: []u16, exact: []u8, has: bool) {
+		sync.mutex_lock(&g_side.mu)
+		defer sync.mutex_unlock(&g_side.mu)
+		if !g_side.clip_ok {return nil, nil, false}
+		text = slice_clone_u16(g_side.clip_text, allocator)
+		if g_side.clip_exact != nil {
+			exact = make([]u8, len(g_side.clip_exact), allocator)
+			copy(exact, g_side.clip_exact)
+		}
+		return text, exact, true
+	}
+
+	@(private = "file")
+	slice_clone_u16 :: proc(s: []u16, a: runtime.Allocator) -> []u16 {
+		out := make([]u16, len(s), a)
+		copy(out, s)
+		return out
 	}
 
 	// The real clipboard's change counter: reading it touches nothing. The test

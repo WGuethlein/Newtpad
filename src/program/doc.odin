@@ -1055,7 +1055,10 @@ status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	// A dirty buffer too large to auto-back-up: unsaved edits are not
 	// crash-protected until saved (backing it up would freeze/OOM the app).
 	nobackup := "  [LARGE FILE - unsaved edits are NOT auto-backed up; Save to keep them]" if doc_backup_skipped(doc) else ""
-	return fmt.tprintf("%s%s%s%s%s%s", recovered, disk, status_pin_text(doc), indexing, atlas, nobackup)
+	// The last backup write of these edits failed (session_save, spec A2). Only
+	// while modified: a save to the file makes the backup unnecessary.
+	failed := "  [NOT BACKED UP - Newtpad could not write a backup of your unsaved edits (retrying); Save to keep them]" if doc.modified && doc.backup_failed else ""
+	return fmt.tprintf("%s%s%s%s%s%s%s", recovered, disk, status_pin_text(doc), indexing, atlas, nobackup, failed)
 }
 
 // The pin's part of that run (doc_pin_poll): its progress while it copies, and
@@ -1079,7 +1082,7 @@ status_pin_text :: proc(doc: ^Document) -> string {
 // Whether anything in that run is a warning rather than progress.
 status_warn :: proc(doc: ^Document, text: ^plat.Text) -> bool {
 	refused, _ := doc_pin_refused(doc)
-	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused
+	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused || (doc.modified && doc.backup_failed)
 }
 
 // Height of the footer along the bottom (footer.odin). Document rows must stop
@@ -2872,10 +2875,16 @@ Document :: struct {
 	// The same cache for the SELECTION's line span (doc_sel_line_count). The bar is
 	// produced by the draw every frame and by the hit-test on a press, and the scan
 	// behind it is capped rather than free -- see SEL_LINE_CAP.
-	sel_lines_lo:  int,
-	sel_lines_hi:  int,
-	sel_lines_len: int, // pt.length the count was taken at; an edit invalidates it
-	sel_lines:     int, // 0 = not computed / beyond the cap
+	// One walk fills both numbers (doc_sel_measure). Keyed on the range, the
+	// length and offset_epoch: a same-length Replace All or an undo that restores
+	// both endpoints moves no endpoint and no length, but bumps the epoch.
+	sel_lines_lo:    int,
+	sel_lines_hi:    int, // past the cap, lo + SEL_LINE_CAP + 1: the count then reads only the first cap bytes
+	sel_lines_len:   int, // pt.length the count was taken at; an edit invalidates it
+	sel_lines_epoch: u64,
+	sel_lines_valid: bool,
+	sel_lines:       int, // 0 = beyond the cap
+	sel_chars:       int, // characters, line breaks counting none; past the cap, those of the first SEL_LINE_CAP bytes
 	// Same for the column, which was neither cached nor capped and cost an
 	// uncapped backward scan per frame. Keyed on length too, so an edit that
 	// leaves the caret where it is still invalidates.
@@ -2960,10 +2969,41 @@ Document :: struct {
 	pin_failed_at:  time.Tick,
 	pin_failed_rev: u64,
 	pin_retries:    int,
-	// session_save's last good backup of this buffer, as backup index + 1 (0 =
-	// none). A save whose collect faulted keeps that one rather than writing
-	// zeros over it (06-06).
+	// This document's backup file number + 1 (0 = none taken yet). Taken once and
+	// kept for the document's life: backup files follow documents, not tab
+	// positions (session.odin, "backup numbers").
 	backup_slot:  int,
+	// That file holds a good backup of this buffer -- as of `backup_rev`. A save
+	// whose write fails or whose collect faults keeps naming it (older edits beat
+	// none); a clean buffer clears it (the sweep takes the file).
+	backup_good:  bool,
+	backup_rev:   u64,
+	// The byte count written to (or read back from) that file. A save that would
+	// write nothing new first checks the file still has it: another program may
+	// have deleted, emptied or replaced it (review round 3, A1).
+	backup_size:  i64,
+	// The last session_save needed a backup of this buffer and could not write it
+	// (spec A2): the footer warns and the autosave retries. False after a good
+	// backup and for a buffer that needs none (clean, or over BACKUP_MAX).
+	backup_failed: bool,
+	// Per-document backoff (review round 2, F3): after a failed write this tab is
+	// not written again before `backup_retry_at`; the wait doubles from
+	// BACKUP_RETRY_S up to BACKUP_RETRY_MAX_S, and a good write resets it. Every
+	// other tab keeps the normal autosave cadence.
+	backup_retry_at: time.Tick,
+	backup_retry_s:  f64,
+	// A tab reopened from the Recovered folder (spec A4, D2): the file it came
+	// from (heap), deleted by session_save once this tab's own backup is on disk
+	// and named by session.txt, then cleared. And its title, "Recovered - <name>"
+	// (heap), which doc_display_name shows while the tab has no path.
+	recovered_file:  string,
+	recovered_title: string,
+	// The Recovered file as it was read (size, mtime, file ID): it is deleted only
+	// while it is still that exact file (recovered_release).
+	recovered_stamp: plat.File_Stamp,
+	// `revision` when the tab was opened: until it moves, the Recovered file holds
+	// this text and the tab needs no backup of its own (review round 2, O1).
+	recovered_rev:   u64,
 	nl_delta:   int,
 	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
 	// once while open, which is what makes the FOLLOWING cell mean something.
@@ -3487,6 +3527,11 @@ doc_close :: proc(doc: ^Document) {
 	if doc.path_owned {
 		delete(doc.path)
 	}
+	// Freed, never deleted from disk here: a close at exit is not a decision
+	// about the text (session_save deletes it once a backup holds the text).
+	delete(doc.recovered_file)
+	delete(doc.recovered_title)
+	doc.recovered_file, doc.recovered_title = "", ""
 	plat.file_close(&doc.fv)
 	// Last: every worker that reads it is joined above (index, search), and
 	// file_source_close cancels and joins the pin itself before it lets go.
@@ -3823,7 +3868,7 @@ doc_pin_refused :: proc(d: ^Document) -> (refused: bool, why: plat.Pin_Fail) {
 }
 
 // Save the buffer to `path`, re-encoded to the file's original encoding
-// (UTF-16 files round-trip; UTF-8 keeps/omits its BOM as opened). Atomic write.
+// (UTF-16 and UTF-8 alike keep or omit their BOM as opened). Atomic write.
 doc_save :: proc(doc: ^Document, path: string) -> bool {
 	return doc_save_err(doc, path) == .None
 }
@@ -3846,9 +3891,12 @@ when NEWTPAD_TESTS {
 
 doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// Over the file a file source reads, with history to keep: secure the
-	// original first (doc_pin_settle). Not for Save As elsewhere: that leaves the
-	// original where it is.
-	if doc.fsrc != nil && save_same_path(path, doc.path) && (len(doc.undo) > 0 || len(doc.redo) > 0) {
+	// original first (doc_pin_settle). Not for Save As to another file: that
+	// leaves the original where it is. "Another file" by identity, not spelling
+	// (save_same_file, data safety spec A1): an alias skipped the pin, and the
+	// replace then took away the file object the source reads by ID. The history
+	// test first, so only a file-source document with history pays the opens.
+	if doc.fsrc != nil && (len(doc.undo) > 0 || len(doc.redo) > 0) && save_same_file(doc, path) != .Different {
 		_ = doc_pin_settle(doc)
 	}
 	aw, ok := plat.atomic_write_begin(path)
@@ -3861,6 +3909,16 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// in order, so it is the hash of the file the commit puts at `path`.
 	wh: base.Disk_Hash
 	base.disk_hash_begin(&wh)
+	// A BOM-less UTF-16 document keeps its bytes only when the next open will
+	// read them as the same encoding. When it would not (a short file, a start
+	// in Cyrillic, Greek or CJK, often one the user reopened as UTF-16 by hand),
+	// the BOM goes in, or the next open shows mojibake and a save then damages it.
+	if !doc.had_bom && (doc.enc == .UTF16LE || doc.enc == .UTF16BE) {
+		probe: [base.UTF16_BOM_PROBE]u8
+		pn := base.pt_read(&doc.pt, 0, probe[:min(len(probe), doc.pt.length)])
+		if pn < doc.pt.length {if a := base.utf8_complete_len(probe[:pn]); a > 0 {pn = a}}
+		if base.utf16_needs_bom(probe[:pn], doc.enc) {doc.had_bom = true}
+	}
 	bom: [3]u8
 	if bn := base.encoding_bom(bom[:], doc.enc, doc.had_bom); bn > 0 {
 		if !plat.atomic_write(&aw, bom[:bn]) {
@@ -4179,6 +4237,37 @@ count_newlines :: proc(doc: ^Document, pos, count: int) -> (c: int) {
 		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), remaining)])
 		if n == 0 {break}
 		for k in 0 ..< n {if buf[k] == '\n' {c += 1}}
+		p += n
+		remaining -= n
+	}
+	return
+}
+
+// The status bar's character count over [pos, pos+count), and the newlines in the
+// same pass. One character is one Right-arrow step: the walk advances exactly as
+// next_rune does (rune_size_lead of the byte it lands on), so this cannot become a
+// second definition of a character. A step that starts on \r or \n counts none,
+// which covers LF, CRLF (doc_cursor_right's two-byte step lands on both) and a
+// lone CR. A step that starts before the end and runs past it counts, as the
+// arrow press that crosses the end would.
+@(private = "file")
+count_sel_chars :: proc(doc: ^Document, pos, count: int) -> (chars, newlines: int) {
+	buf: [4096]u8
+	p, remaining := pos, count
+	skip := 0 // bytes of a step that began in an earlier chunk
+	for remaining > 0 {
+		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), remaining)])
+		if n == 0 {break}
+		for k in 0 ..< n {
+			b := buf[k]
+			if b == '\n' {newlines += 1}
+			if skip > 0 {
+				skip -= 1
+				continue
+			}
+			skip = rune_size_lead(b) - 1
+			if b != '\n' && b != '\r' {chars += 1}
+		}
 		p += n
 		remaining -= n
 	}
@@ -6034,32 +6123,44 @@ doc_line_offset :: proc(doc: ^Document, n: int) -> int {
 // budget) rising with the selection, which makes the drag O(n^2) overall and puts
 // back the exact scan block.odin removed.
 //
-// 256 KiB is ~1/16th of that. A selection past it reports its BYTE count and no
-// line count, which is doc_cursor_line's contract -- omit what you cannot state
-// rather than print a bounded scan's answer as though it saw everything
-// (development-loop §4, Shape A).
+// 256 KiB is ~1/16th of that. A selection past it counts the characters of its
+// first SEL_LINE_CAP bytes and no lines, and the bar says `N+ selected`: a lower
+// bound that says it is one (the filter view's convention), never a number that
+// looks exact and is not (development-loop §4, Shape A). Its byte length would be
+// free, but it is a different unit, so showing it there would change the meaning
+// of the number at the cap.
 SEL_LINE_CAP :: 256 * 1024
 
-// MEMOIZED ON THE RANGE AND THE BUFFER LENGTH. The length term is what
-// doc_cursor_col's cache three procs up carries and doc_cursor_line's does not:
-// "keyed on length too, so an edit that leaves the caret where it is still
-// invalidates". Without it, an undo that restores both endpoints, or a same-length
-// Replace All, leaves a stale line count on screen.
-doc_sel_line_count :: proc(doc: ^Document) -> int {
+// The selection's size for §13's `42 selected, 3 lines`: CHARACTERS, a line
+// break counting none (the owner's decision, 2026-12-19; it printed hi - lo, so
+// a CRLF counted 2 and an emoji 4). `exact` is false past SEL_LINE_CAP, and then
+// `chars` covers only the first SEL_LINE_CAP bytes and `lines` is 0.
+//
+// MEMOIZED ON THE RANGE, THE BUFFER LENGTH AND offset_epoch. The length alone
+// missed a same-length Replace All, or an undo that restores both endpoints.
+// Past the cap the key's hi is clamped, so a drag that grows a huge selection
+// does not rescan on every frame: the answer then depends only on lo.
+doc_sel_measure :: proc(doc: ^Document) -> (chars, lines: int, exact: bool) {
 	lo, hi := doc_sel_range(doc)
-	if hi <= lo {return 0}
-	if hi - lo > SEL_LINE_CAP {return 0}
-	if lo != doc.sel_lines_lo || hi != doc.sel_lines_hi || doc.sel_lines_len != doc.pt.length || doc.sel_lines == 0 {
-		doc.sel_lines_lo, doc.sel_lines_hi = lo, hi
-		doc.sel_lines_len = doc.pt.length
-		// A selection ending exactly on a newline spans the lines it covers, not
-		// one more: `abc\n` selected whole is ONE line, and the trailing \n is that
-		// line's terminator rather than evidence of a second.
-		n := count_newlines(doc, lo, hi - lo)
-		if hi > lo && byte_at(doc, hi - 1) == '\n' {n -= 1}
-		doc.sel_lines = 1 + max(0, n)
+	if hi <= lo {return 0, 0, true}
+	exact = hi - lo <= SEL_LINE_CAP
+	key_hi := hi if exact else lo + SEL_LINE_CAP + 1
+	if !doc.sel_lines_valid || lo != doc.sel_lines_lo || key_hi != doc.sel_lines_hi || doc.sel_lines_len != doc.pt.length || doc.sel_lines_epoch != doc.offset_epoch {
+		doc.sel_lines_valid = true
+		doc.sel_lines_lo, doc.sel_lines_hi = lo, key_hi
+		doc.sel_lines_len, doc.sel_lines_epoch = doc.pt.length, doc.offset_epoch
+		c, n := count_sel_chars(doc, lo, min(hi - lo, SEL_LINE_CAP))
+		doc.sel_chars = c
+		doc.sel_lines = 0
+		if exact {
+			// A selection ending exactly on a newline spans the lines it covers, not
+			// one more: `abc\n` selected whole is ONE line, and the trailing \n is
+			// that line's terminator rather than evidence of a second.
+			if byte_at(doc, hi - 1) == '\n' {n -= 1}
+			doc.sel_lines = 1 + max(0, n)
+		}
 	}
-	return doc.sel_lines
+	return doc.sel_chars, doc.sel_lines, exact
 }
 
 // 1-based cell column of the caret within its line, or 0 when the line start is
@@ -6380,23 +6481,29 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 	return string(buf[:]), .Ok, lines
 }
 
-// What filter_sel_text would produce, counted rather than copied: its byte length
-// and line count, for the status bar's `42 selected, 3 lines` (§13). The SAME
-// walk, so the count on screen is the size of what Ctrl+C puts on the clipboard.
-// `exact` is false past `limit` bytes -- the walk stops there rather than scan a
-// Ctrl+A over a huge list every frame -- and the bar then says `N+`.
-filter_sel_measure :: proc(doc: ^Document, limit := SEL_LINE_CAP) -> (bytes, lines: int, exact: bool) {
+// The filter selection's size for the status bar's `42 selected, 3 lines` (§13):
+// the same rule as doc_sel_measure, CHARACTERS with line breaks counting none,
+// over the listed rows only. The SAME walk as filter_sel_text, so the rows counted
+// are the rows Ctrl+C copies; what the copy adds between them (each row's
+// terminator, and the `--` line over a gap) is not text the user selected and
+// counts none. `exact` is false past `limit` bytes of the copy -- the walk stops
+// there rather than scan a Ctrl+A over a huge list every frame -- and the bar then
+// says `N+`, N the characters seen so far. `listed` is false when no listed row
+// is in the selection (the bar then shows no cell).
+filter_sel_measure :: proc(doc: ^Document, limit := SEL_LINE_CAP) -> (chars, lines: int, exact, listed: bool) {
 	lo, hi, ok := filter_sel_range(doc)
-	if !ok || lo >= hi {return 0, 0, true}
-	n, res, l := filter_sel_walk(doc, lo, hi, limit, nil)
-	if res == .Too_Large {return limit, 0, false}
-	return n, l, res == .Ok
+	if !ok || lo >= hi {return 0, 0, true, false}
+	n, res, l := filter_sel_walk(doc, lo, hi, limit, nil, nil, &chars)
+	if res == .Too_Large {return chars, 0, false, true}
+	return chars, l, res == .Ok, n > 0 || l > 0
 }
 
 // The one walk behind the copy and the count. Appends to `out` when it is not
-// nil; either way returns the bytes produced, so far as `limit` allows.
+// nil; either way returns the bytes produced, so far as `limit` allows. `chars`,
+// when not nil, receives the characters of the selected row segments (see
+// filter_sel_measure), including the part of a row that crossed `limit`.
 @(private = "file")
-filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, unread: ^int = nil) -> (total: int, res: Filter_Copy, lines: int) {
+filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, unread: ^int = nil, chars: ^int = nil) -> (total: int, res: Filter_Copy, lines: int) {
 	// ONLY LISTED ROWS are ever emitted. The walk starts at the row whose line
 	// holds `lo` -- or, when `lo` is not on a listed line (a stale selection whose
 	// line left the list: an append that grew it past the match, a re-run that
@@ -6455,7 +6562,17 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 		gap_pending, unread_pending = false, 0
 		first = false
 		if n := end - start; n > 0 {
-			if total + n > limit {return total, .Too_Large, 0}
+			if total + n > limit {
+				if chars != nil && limit > total {
+					c, _ := count_sel_chars(doc, start, limit - total)
+					chars^ += c
+				}
+				return total, .Too_Large, 0
+			}
+			if chars != nil {
+				c, _ := count_sel_chars(doc, start, n)
+				chars^ += c
+			}
 			if out != nil {
 				at := len(out)
 				resize(out, at + n)

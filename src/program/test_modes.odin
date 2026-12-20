@@ -55,13 +55,14 @@ when NEWTPAD_TESTS {
 	// than exit codes and must keep working -- this adds a channel, it does not
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
-	mode_done :: proc(name: string, bad: int) -> bool {
+	// `note` follows "all ok" on the last line (samefiletest: " (2 skipped)").
+	mode_done :: proc(name: string, bad: int, note := "") -> bool {
 		bad := bad + mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
 		}
-		fmt.printfln("%s: all ok", name)
+		fmt.printfln("%s: all ok%s", name, note)
 		return true
 	}
 
@@ -6003,6 +6004,27 @@ when NEWTPAD_TESTS {
 			_, eres, _ := filter_sel_text(d)
 			filter_copy(&k.app, d, &win)
 			li_chk(&bad, eres == .Empty && k.app.notice == "", fmt.tprintf("an empty selection is a silent no-op (%v, notice %q)", eres, k.app.notice))
+			{
+				// Data safety 1, A6: a filtered crash log is where NULs are
+				// likeliest. The copy carries them whole and says so once.
+				kn: Fk_Doc
+				fk_open(&kn, "a x match\nfiller\nb x \x00\x00 match\n", "x", true, 3)
+				defer app_destroy(&kn.app)
+				filter_select_all(kn.doc)
+				want, _, _ := filter_sel_text(kn.doc, FILTER_COPY_MAX, context.temp_allocator)
+				shown, _ := strings.replace_all(want, "\x00", "\u2400", context.temp_allocator)
+				filter_copy(&kn.app, kn.doc, &win)
+				other, _ := plat.drive_clip_get(context.temp_allocator)
+				back, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+				note := "Copied. 2 NUL characters show as \u2400 in other programs; a paste in Newtpad keeps them."
+				li_chk(&bad, strings.count(want, "\x00") == 2 && other == shown && back == want && kn.app.notice == note, fmt.tprintf("a copy with NULs: other programs read %q, Newtpad pastes them back %v, note %q", other, back == want, kn.app.notice))
+				// Partial AND with NULs: one note says both.
+				kn.doc.find.truncated = true
+				filter_copy(&kn.app, kn.doc, &win)
+				both := "Copied 2 lines. The filter stopped at the match limit, so there can be more. 2 NUL characters show as \u2400 in other programs; a paste in Newtpad keeps them."
+				li_chk(&bad, kn.app.notice == both, fmt.tprintf("a partial copy with NULs: one note %q", kn.app.notice))
+				kn.doc.find.truncated = false
+			}
 			// A truncated list: the copy and the banner tell the same story.
 			d.find.truncated = true
 			note := filter_copy_notice(d, 7)
@@ -6480,7 +6502,10 @@ when NEWTPAD_TESTS {
 		s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
 		_, cnt, acc = cells(&k, t)
 		cf := strings.fields(cnt, context.temp_allocator)
-		li_chk(bad, acc && len(cf) == 4 && cf[0] == fmt.tprintf("%d", len(s)) && cf[2] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE size, what Ctrl+C copies: %d bytes, %d lines (%q)", len(s), n, cnt))
+		// Characters of what Ctrl+C copies, its line breaks counting none (the
+		// fixture is ASCII, and this selection crosses no gap, so no `--`).
+		nc := len(s) - strings.count(s, "\n")
+		li_chk(bad, acc && len(cf) == 4 && cf[0] == fmt.tprintf("%d", nc) && cf[2] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE characters, what Ctrl+C copies less its line breaks: %d, %d lines (%q)", nc, n, cnt))
 		li_chk(bad, len(s) < r7.line_start + 3 - (r5.line_start + 4), "...which is smaller than the raw byte span (the hidden lines are not in it)")
 		filter_sel_clear(d)
 		ln, cnt, acc = cells(&k, t)
@@ -6496,6 +6521,214 @@ when NEWTPAD_TESTS {
 		ln, _, _ = cells(&k, t)
 		f = strings.fields(ln, context.temp_allocator)
 		li_chk(bad, len(f) == 4 && f[1] == "3,", fmt.tprintf("leaving the filter, the bar is the document caret's again (%q)", ln))
+	}
+
+	// `selcounttest`: §13's `42 selected, 3 lines` counts CHARACTERS, a line break
+	// counting none (the owner's decision, 2026-12-19). It printed hi - lo, so
+	// `abc` + `de` across a CRLF read 7 where the user sees 5 letters.
+	@(private = "file")
+	sc_doc :: proc(s: string) -> Document {
+		c := make([]u8, len(s))
+		copy(c, transmute([]u8)s)
+		return doc_from_content(c, "sc.txt", .UTF8)
+	}
+
+	@(private = "file")
+	sc_cell :: proc(d: ^Document, lo, hi: int) -> string {
+		d.anchor, d.cursor = lo, hi
+		return footer_selection_text(d)
+	}
+
+	@(private = "file")
+	sc_want :: proc(chars, lines: int) -> string {
+		// footer.odin's frpad, spelled out: a test that called it could not see it break.
+		pad :: proc(n, w: int) -> string {
+			digits := fmt.tprintf("%d", n)
+			s := digits
+			for k := len(digits); k < w; k += 1 {s = strings.concatenate({STATUS_FIGURE_SPACE, s}, context.temp_allocator)}
+			return s
+		}
+		return fmt.tprintf("%s selected, %s lines", pad(chars, 4), pad(lines, 2))
+	}
+
+	// Right-arrow presses from lo until the caret reaches hi, through the real
+	// movement procedure, minus the presses that started on a line break. The
+	// count's definition of a character is "one of these", so this is the oracle
+	// for every case whose number depends on how the caret steps.
+	@(private = "file")
+	sc_arrow_steps :: proc(d: ^Document, lo, hi: int) -> int {
+		d.anchor, d.cursor = lo, lo
+		n := 0
+		for d.cursor < hi {
+			one: [1]u8
+			base.pt_read(&d.pt, d.cursor, one[:])
+			before := d.cursor
+			doc_cursor_right(d, true)
+			if d.cursor == before {break}
+			if one[0] != '\n' && one[0] != '\r' {n += 1}
+		}
+		return n
+	}
+
+	@(private = "file")
+	sel_count_test_run :: proc() {
+		bad := 0
+		fmt.println("-- characters, not bytes; line breaks count none --")
+		{
+			d := sc_doc("abc\nde")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == sc_want(5, 2), fmt.tprintf("LF `abc` + `de`: %q (want %q)", got, sc_want(5, 2)))
+			got = sc_cell(&d, 0, 4)
+			li_chk(&bad, got == sc_want(3, 1), fmt.tprintf("...ending exactly on the line break: %q (want %q)", got, sc_want(3, 1)))
+		}
+		{
+			d := sc_doc("abc\r\nde")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == sc_want(5, 2), fmt.tprintf("CRLF `abc` + `de`: %q (want %q)", got, sc_want(5, 2)))
+			got = sc_cell(&d, 0, 5)
+			li_chk(&bad, got == sc_want(3, 1), fmt.tprintf("...ending exactly on the CRLF: %q (want %q)", got, sc_want(3, 1)))
+			got = sc_cell(&d, 2, 4)
+			li_chk(&bad, got == sc_want(1, 1), fmt.tprintf("...`c` and the CR alone: %q (want %q)", got, sc_want(1, 1)))
+		}
+		{
+			d := sc_doc("x\ry")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == sc_want(2, 1), fmt.tprintf("a lone CR counts none: %q (want %q)", got, sc_want(2, 1)))
+		}
+		fmt.println("-- one per caret step --")
+		Case :: struct {
+			label, text: string,
+			want:        int, // -1: whatever the caret steps (asserted against sc_arrow_steps)
+		}
+		cases := []Case {
+			{"`é` (2 bytes)", "é", 1},
+			{"an emoji (4 bytes)", "😀", 1},
+			{"a tab", "\t", 1},
+			{"an invalid byte", "\xFF", 1},
+			{"`aé😀b`", "aé😀b", 4},
+			{"a ZWJ family", "👨\u200d👩\u200d👧", -1},
+			{"a flag", "🇺🇸", -1},
+			{"a letter + combining mark", "e\u0301", -1},
+			{"a skin-tone emoji", "👍🏽", -1},
+		}
+		for c in cases {
+			d := sc_doc(c.text)
+			defer doc_close(&d)
+			steps := sc_arrow_steps(&d, 0, d.pt.length)
+			want := c.want if c.want >= 0 else steps
+			got := sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == sc_want(want, 1) && want == steps, fmt.tprintf("%s, %d bytes: %q (want %d, the caret takes %d steps)", c.label, d.pt.length, got, want, steps))
+		}
+		{
+			// Mixed, across lines and CRLF: the count equals the arrow's presses.
+			d := sc_doc("é\t😀\r\n👍🏽 x\n\xFFz\ne\u0301")
+			defer doc_close(&d)
+			steps := sc_arrow_steps(&d, 0, d.pt.length)
+			got := sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == sc_want(steps, 4), fmt.tprintf("a mixed four-line selection reads %q, the arrow's %d steps", got, steps))
+		}
+		fmt.println("-- only line breaks --")
+		{
+			d := sc_doc("\n\n\nx")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, 3)
+			li_chk(&bad, got == sc_want(0, 3), fmt.tprintf("three empty lines: %q (want %q)", got, sc_want(0, 3)))
+		}
+		{
+			d := sc_doc("\r\n\r\nx")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, 4)
+			li_chk(&bad, got == sc_want(0, 2), fmt.tprintf("two empty CRLF lines: %q (want %q)", got, sc_want(0, 2)))
+		}
+		fmt.println("-- the cache follows the selection and the document --")
+		{
+			d := sc_doc("abcdef")
+			defer doc_close(&d)
+			got := sc_cell(&d, 1, 3)
+			li_chk(&bad, got == sc_want(2, 1), fmt.tprintf("[1,3) of `abcdef`: %q", got))
+			got = sc_cell(&d, 0, 3)
+			li_chk(&bad, got == sc_want(3, 1), fmt.tprintf("...moved to [0,3): %q (want %q)", got, sc_want(3, 1)))
+			// The read just above is what the edit must invalidate: same range next.
+			d.anchor, d.cursor = 0, 0
+			doc_insert_text(&d, transmute([]u8)string("é"), .Type)
+			got = sc_cell(&d, 0, 3) // the same range, now `éa`
+			li_chk(&bad, got == sc_want(2, 1), fmt.tprintf("...typed `é` at the start, [0,3) again: %q (want %q)", got, sc_want(2, 1)))
+		}
+		{
+			// Same length, same range: only the epoch can tell.
+			d := sc_doc("abcd")
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, 4)
+			li_chk(&bad, got == sc_want(4, 1), fmt.tprintf("[0,4) of `abcd`: %q", got))
+			d.anchor, d.cursor = 1, 2
+			doc_insert_text(&d, transmute([]u8)string("\n"), .Type) // `a\ncd`, still 4 bytes
+			got = sc_cell(&d, 0, 4)
+			li_chk(&bad, got == sc_want(3, 2), fmt.tprintf("...`b` replaced by a line break, [0,4) again: %q (want %q)", got, sc_want(3, 2)))
+		}
+		fmt.println("-- SEL_LINE_CAP --")
+		{
+			// Two bytes past the cap are `é`s: a scan past the cap would count more
+			// than the cap's own characters.
+			c := make([]u8, SEL_LINE_CAP + 8)
+			for i in 0 ..< SEL_LINE_CAP {c[i] = 'a'}
+			for i := SEL_LINE_CAP; i < len(c); i += 2 {c[i], c[i + 1] = 0xC3, 0xA9}
+			d := doc_from_content(c, "cap.txt", .UTF8)
+			defer doc_close(&d)
+			got := sc_cell(&d, 0, SEL_LINE_CAP - 1)
+			li_chk(&bad, got == sc_want(SEL_LINE_CAP - 1, 1), fmt.tprintf("one byte under the cap: %q", got))
+			got = sc_cell(&d, 0, SEL_LINE_CAP)
+			li_chk(&bad, got == sc_want(SEL_LINE_CAP, 1), fmt.tprintf("at the cap, still exact: %q", got))
+			want := fmt.tprintf("%d+ selected", SEL_LINE_CAP)
+			got = sc_cell(&d, 0, SEL_LINE_CAP + 2)
+			li_chk(&bad, got == want, fmt.tprintf("one character over: %q (want %q, the cap's characters and no more)", got, want))
+			got = sc_cell(&d, 0, d.pt.length)
+			li_chk(&bad, got == want, fmt.tprintf("...and over by four: %q (want %q -- the scan stopped at the cap)", got, want))
+			// Not asserted: the bytes the scan read. pt_read has no counter; the
+			// bound shows in the number, which grows if the scan passes the cap.
+		}
+		fmt.println("-- the filter view: listed rows only, the copy's joins and `--` count none --")
+		{
+			sb := strings.builder_make(context.temp_allocator)
+			strings.write_string(&sb, "first hit é\n")
+			for i in 0 ..< 12 {fmt.sbprintf(&sb, "filler %d\n", i)}
+			strings.write_string(&sb, "second hit 😀\n")
+			for i in 0 ..< 4 {fmt.sbprintf(&sb, "tail %d\n", i)}
+			src := strings.to_string(sb)
+			k: Fk_Doc
+			fk_open(&k, src, "hit", true, 200)
+			defer app_destroy(&k.app)
+			d := k.doc
+			d.find.show_context = true
+			// The two match rows, and the gap between their context.
+			ra, rb, gaps := -1, -1, 0
+			for ri in 0 ..< filter_row_count(d) {
+				r, _ := filter_row_at(d, ri)
+				if r.kind == .Match {if ra < 0 {ra = ri} else {rb = ri}}
+				if r.kind == .Gap && ra >= 0 && rb < 0 {gaps += 1}
+			}
+			li_chk(&bad, ra >= 0 && rb > ra && gaps == 1, fmt.tprintf("precondition: two match rows (%d, %d) with one gap between (%d)", ra, rb, gaps))
+			want_c, want_l := 0, 0
+			for ri in ra ..= rb {
+				r, _ := filter_row_at(d, ri)
+				if r.kind == .Gap {continue}
+				line := src[r.line_start:]
+				line = line[:strings.index_byte(line, '\n')]
+				want_c += utf8.rune_count(line)
+				want_l += 1
+			}
+			r0, _ := filter_row_at(d, ra)
+			r1, _ := filter_row_at(d, rb)
+			filter_sel_set(d, r0.line_start, false)
+			filter_sel_set(d, r1.line_start + len("second hit 😀"), true)
+			s, _, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			li_chk(&bad, strings.contains(s, "\n--\n"), "precondition: the copy carries the gap's `--` line")
+			got := footer_selection_text(d)
+			li_chk(&bad, got == sc_want(want_c, want_l), fmt.tprintf("the filter selection reads %q (want %q; the copy is %d bytes)", got, sc_want(want_c, want_l), len(s)))
+		}
+		mode_done("selcounttest", bad)
 	}
 
 	@(private = "file")
@@ -9620,6 +9853,9 @@ when NEWTPAD_TESTS {
 		}
 		path := dm_path("golden file with spaces.txt")
 		plat.file_write_atomic(path, transmute([]u8)string("golden\n"))
+		// The backup number is the document's own, not its position: lowest free in
+		// this store, which earlier parts of this mode have used (session.odin).
+		bnum := -1
 		{
 			a: App
 			defer app_destroy(&a)
@@ -9627,14 +9863,15 @@ when NEWTPAD_TESTS {
 			ok: bool
 			d^, ok = doc_open(path)
 			app_add(&a, d)
-			doc_insert_text(d, transmute([]u8)string("abc")) // dirty: backup 0, cursor 3
+			doc_insert_text(d, transmute([]u8)string("abc")) // dirty: a backup, cursor 3
 			chk(bad, ok && session_save(&a), "precondition: saved a session with one dirty tab")
+			bnum = d.backup_slot - 1
 		}
 		dir, _ := session_dir()
 		data, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", dir), context.temp_allocator)
 		lines := strings.split_lines(string(data), context.temp_allocator)
 		st := plat.file_stamp(path)
-		golden := fmt.tprintf("3 3 0 0 %d 0 %d %d 0 %d 0 0 - 0 %s", int(base.Encoding.UTF8), st.mtime, st.size, int(base.Line_Ending.LF), path)
+		golden := fmt.tprintf("3 3 0 0 %d %d %d %d 0 %d 0 0 - 0 %s", int(base.Encoding.UTF8), bnum, st.mtime, st.size, int(base.Line_Ending.LF), path)
 		chk(bad, len(lines) >= 3 && lines[0] == "newtpad-session 6" && lines[1] == "active 0", fmt.tprintf("header: %q", lines[0] if len(lines) > 0 else ""))
 		got := lines[2] if len(lines) > 2 else ""
 		chk(bad, got == golden, "the tab line is the golden line" if got == golden else fmt.tprintf("the tab line is the golden line\n         got  %q\n         want %q", got, golden))
@@ -11355,9 +11592,10 @@ when NEWTPAD_TESTS {
 			doc_select_all(&d)
 			got := doc_selected_text(&d, context.temp_allocator)
 			li_chk(bad, got == "alpha\nbeta\n", fmt.tprintf("Copy takes %q", got))
-			// The status bar's "N selected" is literally hi - lo (main.odin).
-			lo, hi := doc_sel_range(&d)
-			li_chk(bad, hi - lo == 11, fmt.tprintf("the status bar reads \"%d selected\" of %d bytes", hi - lo, d.pt.length))
+			// The status bar counts the trimmed selection's characters, line breaks
+			// counting none: `alpha` + `beta`, not the blank tail's rows.
+			nc, nl, _ := doc_sel_measure(&d)
+			li_chk(bad, nc == 9 && nl == 2, fmt.tprintf("the status bar reads \"%d selected, %d lines\" of %d bytes", nc, nl, d.pt.length))
 		}
 		{
 			// Cut / Backspace. THE data-loss seam: a select-all that is right in
@@ -27461,6 +27699,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
 		chk(&bad, set_ok && got_ok && got == "clipboardrealtest ✓", fmt.tprintf("real set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
 		chk(&bad, plat.drive_clipboard_sequence() != seq0, "GetClipboardSequenceNumber moved: the write really reached the OS clipboard")
+		// A6: the half the virtual clipboard cannot see, GlobalAlloc and
+		// SetClipboardData of both blocks. Newtpad's paste gets the NUL back from
+		// the private format; CF_UNICODETEXT alone, as another program reads it,
+		// has U+2400 there.
+		nul_ok, nuls, _ := plat.clipboard_set_text_nuls(nil, "a\x00b")
+		nul_back, nul_back_ok := plat.clipboard_get_text(nil, context.temp_allocator)
+		std, std_ok := plat.clipboard_real_standard_text(nil, context.temp_allocator)
+		chk(&bad, nul_ok && nuls == 1 && nul_back_ok && nul_back == "a\x00b" && std_ok && std == "a\u2400b", fmt.tprintf("a NUL round-trips: set %v (%d), Newtpad's paste %q, CF_UNICODETEXT %q", nul_ok, nuls, nul_back, std))
 		chk(&bad, plat.clipboard_real_opens() >= 2, fmt.tprintf("the real path counts its OpenClipboard calls (%d), so the guard can see one", plat.clipboard_real_opens()))
 		return bad
 	}
@@ -29972,7 +30218,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// Every failure must produce a non-empty, specific message. A blank or
 			// generic one is the same bug in a different place.
-			for e in ([]plat.Write_Error{.Create_Temp, .Write, .Replace}) {
+			for e in ([]plat.Write_Error{.Create_Temp, .Write, .Replace, .Flush}) {
 				msg := plat.write_error_text(e, good)
 				ok := len(msg) > 20
 				fmt.printfln("  text(%-12v) %d chars %s", e, len(msg), "OK" if ok else "FAIL")
@@ -40989,22 +41235,32 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			body := make([dynamic]u8, 0, (1 << 20) + 60000)
 			for len(body) < (1 << 20) + 40000 {append(&body, ..transmute([]u8)string("abc中def漢"))}
 			content := body[:]
+			// The expected file is written out by hand (a BOM literal, then the
+			// unit's bytes repeated), not by base.encode_from_utf8: that encoder had
+			// the save's own BOM bug (A5), so comparing one against the other could
+			// never see it. The encoder is still checked against the same literal.
 			Case :: struct {
 				e:    base.Encoding,
 				bom:  bool,
 				name: string,
+				head: string, // the BOM, by hand
+				unit: string, // "abc中def漢" in this encoding, by hand
 			}
-			for c in ([]Case{{.UTF8, false, "utf8"}, {.UTF8, true, "utf8bom"}, {.UTF16LE, true, "utf16le"}, {.UTF16BE, true, "utf16be"}, {.CP1252, false, "cp1252"}}) {
+			LE_UNIT :: "a\x00b\x00c\x00\x2d\x4ed\x00e\x00f\x00\x22\x6f"
+			BE_UNIT :: "\x00a\x00b\x00c\x4e\x2d\x00d\x00e\x00f\x6f\x22"
+			U8_UNIT :: "abc\xe4\xb8\xaddef\xe6\xbc\xa2"
+			for c in ([]Case{{.UTF8, false, "utf8", "", U8_UNIT}, {.UTF8, true, "utf8bom", "\xef\xbb\xbf", U8_UNIT}, {.UTF16LE, true, "utf16le", "\xff\xfe", LE_UNIT}, {.UTF16BE, true, "utf16be", "\xfe\xff", BE_UNIT}, {.UTF16LE, false, "utf16le-nobom", "", LE_UNIT}, {.UTF16BE, false, "utf16be-nobom", "", BE_UNIT}, {.CP1252, false, "cp1252", "", "abc?def?"}}) {
 				dup := make([]u8, len(content)) // doc_from_content takes ownership
 				copy(dup, content)
 				doc := doc_from_content(dup, "", c.e)
 				doc.had_bom = c.bom
 				path := fmt.tprintf("%s\\npstream_%s.bin", dir, c.name)
 				err := doc_save_err(&doc, path)
-				ref := base.encode_from_utf8(content, c.e, c.bom, context.temp_allocator)
+				ref := strings.concatenate({c.head, strings.repeat(c.unit, len(content) / len(U8_UNIT), context.temp_allocator)}, context.temp_allocator)
+				enc_ref := base.encode_from_utf8(content, c.e, c.bom, context.temp_allocator)
 				on_disk, _ := os.read_entire_file(path, context.temp_allocator)
-				ok := err == .None && string(on_disk) == string(ref)
-				fmt.printfln("  %-8s streamed=%d ref=%d match=%v %s", c.name, len(on_disk), len(ref), string(on_disk) == string(ref), "OK" if ok else "FAIL")
+				ok := len(content) % len(U8_UNIT) == 0 && err == .None && string(on_disk) == ref && string(enc_ref) == ref
+				fmt.printfln("  %-13s streamed=%d ref=%d match=%v encoder=%v %s", c.name, len(on_disk), len(ref), string(on_disk) == ref, string(enc_ref) == ref, "OK" if ok else "FAIL")
 				if !ok {bad += 1}
 				doc_close(&doc)
 				os.remove(path)
@@ -41052,6 +41308,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !ok {bad += 1}
 				os.remove(path)
 			}
+			plat.atomic_commit_fault = nil
+			save_stream_flush_rows(&bad, dir)
 			return mode_done("savestreamtest", bad)
 		}
 
@@ -52457,7 +52715,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sd.anchor, sd.cursor = 0, 11 // "alpha\nbeta\n"
 				L2 := doc_footer_layout(&a, &sd, &mt, W, H)
 				sc := footer_cell_of(&L2, .Selection)
-				want := fmt.tprintf("%s%s11 selected, %s2 lines", fs, fs, fs)
+				// Characters, line breaks counting none: `alpha` + `beta` is 9.
+				want := fmt.tprintf("%s%s%s9 selected, %s2 lines", fs, fs, fs, fs)
 				sb_chk(&bad, sc != nil && sc.role == .Accent && sc.label == want, fmt.tprintf("the selection cell, in accent, carries both numbers in their slots: %q", sc.label if sc != nil else ""))
 				sb_chk(&bad, sc != nil && L2.nleft >= 1 && L2.cells[0].kind == .Selection, "...on the left side")
 				{
@@ -59775,6 +60034,42 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("savechangedtest")
 			return mode_done("savechangedtest", save_changed_test())
 		}
+		// `newtpad samefiletest` -- one-argument, sweepable (data safety batch 1,
+		// spec A1): Save As onto the tab's own file under another spelling is the
+		// same file, by identity. The body is in test_samefile.odin.
+		if os.args[1] == "samefiletest" {
+			require_scratch_session("samefiletest")
+			bad, note := same_file_test()
+			return mode_done("samefiletest", bad, note)
+		}
+		// `newtpad bomtest` -- one-argument, sweepable (data safety 1, A5): a file
+		// keeps or omits its BOM as opened. The body is in test_bom.odin.
+		if os.args[1] == "bomtest" {
+			require_scratch_session("bomtest")
+			return mode_done("bomtest", bom_test())
+		}
+		// `newtpad clipnultest` -- one-argument, sweepable (data safety 1, A6): Copy
+		// and Cut carry every character, NULs included. Virtual clipboard only. The
+		// body is in test_clipnul.odin.
+		if os.args[1] == "clipnultest" {
+			require_scratch_session("clipnultest")
+			return mode_done("clipnultest", clip_nul_test())
+		}
+		// `newtpad backupfailtest` -- one-argument, sweepable (data safety batch 1,
+		// A2): a failed backup write is said, keeps the last good backup and is
+		// retried. The body is in test_backupfail.odin.
+		if os.args[1] == "backupfailtest" {
+			require_scratch_session("backupfailtest")
+			return mode_done("backupfailtest", backup_fail_test())
+		}
+		// `newtpad orphanbackuptest` -- one-argument, sweepable (data safety batch
+		// 1, A4): an unsaved text that cannot be restored at a start is moved to
+		// the Recovered folder and comes back, never deleted. The body is in
+		// test_orphanbackup.odin.
+		if os.args[1] == "orphanbackuptest" {
+			require_scratch_session("orphanbackuptest")
+			return mode_done("orphanbackuptest", orphan_backup_test())
+		}
 		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
 		// the command line arrives in UTF-8, in-process and through a real child
 		// (`cmdlinechild`, below). The body is in test_cmdline.odin.
@@ -59992,6 +60287,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// keyboard: editor parity, sparse steps, routing, read-only.
 		if os.args[1] == "filterkeytest" {
 			filter_key_test_run()
+			return true
+		}
+
+		// `newtpad selcounttest` -- one-argument, sweepable. The status bar's
+		// selection count: characters, line breaks counting none.
+		if os.args[1] == "selcounttest" {
+			sel_count_test_run()
 			return true
 		}
 

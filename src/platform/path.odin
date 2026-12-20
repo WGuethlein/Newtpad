@@ -278,6 +278,33 @@ file_delete :: proc(path: string) -> bool {
 	return bool(win.DeleteFileW(wide_path(path)))
 }
 
+// The PC's local clock now: year, month, day, hour, minute, second. The UTC
+// time if the conversion fails. Names a rescued backup in the Recovered folder.
+local_clock :: proc() -> [6]int {
+	ft: win.FILETIME
+	win.GetSystemTimeAsFileTime(&ft)
+	utc, loc: win.SYSTEMTIME
+	if !win.FileTimeToSystemTime(&ft, &utc) {return {}}
+	if !win.SystemTimeToTzSpecificLocalTime(nil, &utc, &loc) {loc = utc}
+	return {int(loc.year), int(loc.month), int(loc.day), int(loc.hour), int(loc.minute), int(loc.second)}
+}
+
+when NEWTPAD_TESTS {
+	// Hold `path` open the way another program does: with no sharing at all (an
+	// exclusive open), or with share-delete only (reads refused, a rename or a
+	// delete allowed). orphanbackuptest's locks; the program layer calls no Win32.
+	file_hold_for_test :: proc(path: string, share_delete: bool) -> (h: rawptr, ok: bool) {
+		share: u32 = win.FILE_SHARE_DELETE if share_delete else 0
+		fh := win.CreateFileW(wide_path(path), win.GENERIC_READ, share, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
+		if fh == win.INVALID_HANDLE_VALUE {return nil, false}
+		return rawptr(fh), true
+	}
+
+	file_release_for_test :: proc(h: rawptr) {
+		if h != nil {win.CloseHandle(win.HANDLE(h))}
+	}
+}
+
 // The names (not paths) directly inside `path`, excluding "." and "..". Used by
 // the torn-off-window store sweep, which has to enumerate a directory whose
 // contents nothing else knows about.
@@ -335,6 +362,27 @@ lock_handle: win.HANDLE = win.INVALID_HANDLE_VALUE
 // what the lock above is for.
 process_id :: proc() -> u32 {
 	return u32(win.GetCurrentProcessId())
+}
+
+// Whether a process with this id is running. A reused pid answers yes, so a
+// caller may only use it to WAIT (keep a file for later), never to take
+// something away from a live process.
+process_alive :: proc(pid: u32) -> bool {
+	SYNCHRONIZE :: 0x00100000
+	h := win.OpenProcess(SYNCHRONIZE, false, pid)
+	if h == nil {
+		// Access denied means it exists (another user's process).
+		return win.GetLastError() == win.ERROR_ACCESS_DENIED
+	}
+	defer win.CloseHandle(h)
+	return win.WaitForSingleObject(h, 0) == win.WAIT_TIMEOUT
+}
+
+// The system clock now, in the units of File_Stamp.mtime (100 ns since 1601).
+file_time_now :: proc() -> u64 {
+	ft: win.FILETIME
+	win.GetSystemTimeAsFileTime(&ft)
+	return (u64(ft.dwHighDateTime) << 32) | u64(ft.dwLowDateTime)
 }
 
 lock_hold :: proc(path: string) -> bool {

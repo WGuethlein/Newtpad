@@ -624,6 +624,9 @@ exe_cleanup_beside :: proc(target: string) -> int {
 // Move this running exe out of the way (uninstall: the one file that cannot be
 // deleted while it runs) to `dest`. Same volume as %TEMP% is the usual case;
 // MOVEFILE_COPY_ALLOWED is NOT used -- a copy would leave the original in place.
+// Also the session rescue's move of a backup to the Recovered folder
+// (session.odin recovered_move): a rename needs no read, so it works on a file
+// another program holds open with share-delete, and it never replaces a file.
 file_move :: proc(from, to: string) -> bool {
 	return move_file(from, to)
 }

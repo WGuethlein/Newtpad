@@ -41,6 +41,9 @@ Notice_Id :: enum u8 {
 	License_Reminder, // license.odin: once a day, at a save, after 14 days
 	License_Result, // a key entered, refused or removed
 	More_Errors, // the waiting queue was full of Errors: the rest folded into one
+	Backup_Failed, // session.odin backup_notice_settle: a tab's backup could not be written
+	Recovered_Opened, // session_start_restore: texts reopened from the Recovered folder
+	Recovered_Stuck, // ...and the ones there that could not be opened
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the

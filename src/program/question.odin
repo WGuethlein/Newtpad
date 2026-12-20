@@ -84,11 +84,12 @@ Question :: struct {
 	// Payload, per kind.
 	enc:      base.Encoding, // Reopen_Encoding: the encoding asked for; Lossy: the document's
 	lost:     int, // Lossy_Encoding: characters with no form in `enc`
-	// Lossy_Encoding only: where the save writes when that is NOT the document's
-	// own path (a Save As target the document cannot give back). Heap-owned, the
-	// exact bytes, never truncated; "" means the document's path, read from the
-	// document by gen when the answer runs (question_save_path). Freed with the
-	// question (question_free). No other kind carries a path.
+	// Lossy_Encoding, Save_Damaged, Save_Changed: where the save writes when that
+	// is NOT the document's own path string (a Save As target the document cannot
+	// give back; for the two Save_ kinds, another spelling of the document's own
+	// file, data safety spec A1). Heap-owned, the exact bytes, never truncated;
+	// "" means the document's path, read from the document by gen when the answer
+	// runs (question_save_path). Freed with the question (question_free).
 	target:   string,
 	after:    Save_After,
 	total:    int, // Replace_Tabs
@@ -264,6 +265,20 @@ question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
 	return nil, -1
 }
 
+// The name a save question's title gives the file: the picked path's file name
+// when the question carries one (another spelling of the tab's file, or a file
+// whose identity could not be read: data safety spec A1), so the user reads the
+// name they chose; else the tab's display name.
+question_file_name :: proc(q: ^Question, tab_name: string) -> string {
+	if q.target != "" {
+		// The last component by hand: filepath.base reads `\\.\C:\dir\f` as a
+		// volume name and gives the whole path back.
+		if i := strings.last_index_any(q.target, `\/`); i >= 0 && i + 1 < len(q.target) {return q.target[i + 1:]}
+		return q.target
+	}
+	return tab_name
+}
+
 @(optimization_mode = "favor_size")
 question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	d, _ := question_doc(app, q)
@@ -314,12 +329,16 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.focus = 0 // UTF-8 keeps every character
 	case .Save_Damaged:
 		v.oracle = "confirm_question"
+		name = question_file_name(q, name)
+		if d != nil {v.name = name}
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Newtpad could not keep a copy of the file before it changed, so parts of this tab may be missing. Save to a new file, or save over the changed one?"
 		set(&v, {"Save as…", "Save over it", "Cancel"}, {.Primary, .Other, .Cancel}, {'a', 'o', 'c'}, {false, true, false})
 		v.focus = 0 // a new file overwrites nothing
 	case .Save_Changed:
 		v.oracle = "confirm_question"
+		name = question_file_name(q, name)
+		if d != nil {v.name = name}
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Another program changed this file on disk. Save to a new file, or save over the changed one?"
 		if q.unreadable {
@@ -705,14 +724,18 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// Asks again only if the user picked the same file after all.
 			save_request(app, d, np, w, q.after)
 		case .Other:
-			// Asked only for a save onto the document's own file (save_same_path),
-			// and the question carries no path: the document's, read now.
-			// "Save over the changed one" also answers the changed-on-disk stage:
-			// the user agreed to overwrite the file as it is now, so that stage
-			// does not ask a second question about the same fact.
-			s, why := plat.file_stamp_why(d.path)
+			// Asked only for a save onto the document's own file (save_same_file):
+			// the path the user picked when it was another spelling of it (an
+			// alias, or an identity that could not be read), else the document's,
+			// read now. The stat is of the file the save writes, so the agreement
+			// below is about that file. "Save over the changed one" also answers
+			// the changed-on-disk stage: the user agreed to overwrite the file as
+			// it is now, so that stage does not ask a second question about the
+			// same fact.
+			p := question_save_path(q, d)
+			s, why := plat.file_stamp_why(p)
 			d.save_over, d.save_over_unreadable = s, !s.ok && why == .Other
-			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
+			save_request(app, d, p, w, q.after, skip_damaged = true)
 		case .Cancel, .None:
 		}
 	case .Save_Changed:
@@ -765,6 +788,11 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 // stay discarded (§6ed).
 close_now :: proc(app: ^App, slot: int) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
+	// A Recovered tab the user closed (session.odin recovered_open): the answer
+	// discarded the text or it is saved, so its copy in the Recovered folder goes
+	// too, or it would come back at every start. Only here: a tear-off and the
+	// exit close through app_close, and keep it.
+	if app.docs[slot].recovered_file != "" {recovered_release(app, app.docs[slot])}
 	closed_push(app, app.docs[slot])
 	app_close(app, slot)
 }

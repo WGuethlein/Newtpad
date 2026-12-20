@@ -67,10 +67,11 @@ looks_utf8 :: proc(data: []u8) -> bool {
 // Sniff the encoding. Returns it plus the BOM length to skip.
 //
 // Without a BOM there are three candidates and all three matter in practice:
-// UTF-8 (the common case), UTF-16 (PowerShell's `>` redirection writes BOM-less
-// UTF-16LE), and Windows-1252 (anything produced by older Windows tools). Getting
-// this wrong is not cosmetic — a CP1252 file read as UTF-8 renders as garbage and
-// is written back as garbage on save, corrupting the user's file.
+// UTF-8 (the common case), UTF-16 (programs that write it with the BOM turned
+// off; PowerShell 5's `>` is not one of them, it writes FF FE), and
+// Windows-1252 (anything produced by older Windows tools). Getting this wrong
+// is not cosmetic — a CP1252 file read as UTF-8 renders as garbage and is
+// written back as garbage on save, corrupting the user's file.
 detect_encoding :: proc(data: []u8) -> (enc: Encoding, bom_len: int) {
 	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
 		return .UTF8, 3
@@ -414,21 +415,42 @@ utf8_complete_len :: proc(buf: []u8) -> int {
 	return n if i + size <= n else i
 }
 
-// The BOM for `enc` (UTF-8 only when add_bom), written into `dst`; returns the
-// byte count. Used to emit the BOM once before a streamed body.
+// The BOM for `enc` when add_bom, for every encoding that has one, written into
+// `dst`; returns the byte count. Used to emit the BOM once before a streamed body.
+// A BOM-less UTF-16 file stays BOM-less: that keeps the user's bytes. Where the
+// next open would read it as something else, doc_save_err sets add_bom first
+// (utf16_needs_bom).
 encoding_bom :: proc(dst: []u8, enc: Encoding, add_bom: bool) -> int {
 	switch enc {
 	case .UTF8:
 		if add_bom {dst[0], dst[1], dst[2] = 0xEF, 0xBB, 0xBF;return 3}
 	case .UTF16LE:
-		dst[0], dst[1] = 0xFF, 0xFE
-		return 2
+		if add_bom {dst[0], dst[1] = 0xFF, 0xFE;return 2}
 	case .UTF16BE:
-		dst[0], dst[1] = 0xFE, 0xFF
-		return 2
+		if add_bom {dst[0], dst[1] = 0xFE, 0xFF;return 2}
 	case .CP1252:
 	}
 	return 0
+}
+
+// How much of the start of the UTF-8 text utf16_needs_bom encodes: enough that
+// the encoded bytes fill detect_encoding's SNIFF window even when every
+// character is 3 bytes of UTF-8 and 2 of UTF-16.
+UTF16_BOM_PROBE :: 2 * SNIFF
+
+// Would a BOM-less UTF-16 file whose text starts with `head` reopen as `enc`?
+// `head` is the start of the UTF-8 text, whole runes, at least UTF16_BOM_PROBE
+// bytes when the text has that many. True when the open's own detection,
+// given those encoded bytes, would answer anything else: a short file (under
+// 8 byte pairs), one whose start is Cyrillic, Greek or CJK (too few NULs), one
+// that starts with U+FEFF (read as a BOM and dropped), or an empty one (which
+// opens as UTF-8). Such a file is saved with a BOM; one detection reads right
+// keeps its bytes (data safety 1, A5 review).
+utf16_needs_bom :: proc(head: []u8, enc: Encoding) -> bool {
+	if enc != .UTF16LE && enc != .UTF16BE {return false}
+	body := encode_body_from_utf8(head, enc, context.temp_allocator)
+	got, bom := detect_encoding(body)
+	return got != enc || bom != 0
 }
 
 // Encode UTF-8 `data` to `enc` with NO BOM — for streaming a large file chunk by
@@ -470,8 +492,9 @@ encode_body_from_utf8 :: proc(data: []u8, enc: Encoding, allocator := context.al
 	return make([]u8, 0, allocator)
 }
 
-// bytes (with a BOM prepended if add_bom); UTF-16 transcodes and always writes a
-// BOM. Always returns a freshly-allocated buffer the caller owns.
+// Encode UTF-8 `data` to `enc` as whole-file bytes, the BOM prepended only if
+// add_bom (UTF-8 and UTF-16 alike; CP1252 has none). Always returns a
+// freshly-allocated buffer the caller owns.
 encode_from_utf8 :: proc(data: []u8, enc: Encoding, add_bom: bool, allocator := context.allocator) -> []u8 {
 	if enc == .UTF8 {
 		if add_bom {
@@ -499,7 +522,7 @@ encode_from_utf8 :: proc(data: []u8, enc: Encoding, add_bom: bool, allocator := 
 
 	le := enc == .UTF16LE
 	b := make([dynamic]u8, 0, len(data) * 2 + 2, allocator)
-	put_u16(&b, 0xFEFF, le) // BOM
+	if add_bom {put_u16(&b, 0xFEFF, le)}
 	i := 0
 	for i < len(data) {
 		r, sz := utf8.decode_rune(data[i:])

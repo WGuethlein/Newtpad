@@ -161,6 +161,7 @@ Command_Id :: enum u8 {
 	Keys_Edit,
 	Rules_Edit,
 	Open_Logs_Folder,
+	Open_Recovered_Folder,
 	Open_Themes_Folder,
 	Open_Languages_Folder,
 	// help
@@ -448,6 +449,7 @@ command_table := [Command_Id]Command {
 	.Keys_Edit                = {"Edit Keybindings…", "View", .Active},
 	.Rules_Edit               = {"Edit Color Rules…", "View", .Active},
 	.Open_Logs_Folder         = {"Open Logs Folder", "View", .Active},
+	.Open_Recovered_Folder    = {"Open Recovered Folder", "View", .Active},
 	.Open_Themes_Folder       = {"Open Themes Folder", "View", .Active},
 	.Open_Languages_Folder    = {"Open Languages Folder", "View", .Active},
 	// The only command in the product that touches the network, and the title
@@ -888,6 +890,8 @@ save_error_text :: proc(err: plat.Write_Error, path: string) -> string {
 		return fmt.tprintf("Could not save %s. Not all of it could be written; the disk may be full.", name)
 	case .Replace:
 		return fmt.tprintf("Could not save %s. Another program may have the file open; your changes are not saved.", name)
+	case .Flush:
+		return fmt.tprintf("Could not save %s. The disk or network share did not confirm the write; the file on disk was not changed.", name)
 	case .Source_Changed:
 		return fmt.tprintf("Could not save %s. The original changed on disk while saving; nothing was written. Use Save as.", name)
 	case .None:
@@ -906,11 +910,45 @@ save_error_text :: proc(err: plat.Write_Error, path: string) -> string {
 // stops being true, have doc_save_err report the loss instead.
 // Do two paths name the same file, as far as their spelling can tell? Case and
 // separator insensitive (NTFS and ReFS are case-insensitive by default). Not
-// a resolution of links or 8.3 names.
+// a resolution of links or 8.3 names: it is save_same_file's no-I/O first step,
+// and a "no" from it alone is not a "different file".
 save_same_path :: proc(a, b: string) -> bool {
 	na, _ := strings.replace_all(a, "/", "\\", context.temp_allocator)
 	nb, _ := strings.replace_all(b, "/", "\\", context.temp_allocator)
 	return strings.equal_fold(na, nb)
+}
+
+Same_File :: enum u8 {
+	Different,
+	Same,
+	Unknown, // identity could not be read: every caller treats it as Same
+}
+
+// Is `path` the document's own file, however it is spelled (an 8.3 name, a
+// mapped drive for a UNC path, a junction, a hard link, \\?\, `..`)? Data safety
+// spec A1: a Save As onto the tab's own file under another spelling skipped the
+// changed-on-disk question, the damaged-original question and the pin settle.
+// By FILE IDENTITY (volume serial + file ID). The order of the steps bounds the
+// opens: 0 for the tab's own spelling, 1 for a new name or a target on another
+// volume, 2 only when the target exists on the volume the tab's file was last
+// seen on (or the tab's stamp has no ID).
+save_same_file :: proc(doc: ^Document, path: string) -> Same_File {
+	if doc.path == "" {return .Different}
+	if save_same_path(path, doc.path) {return .Same}
+	t, why := plat.file_identity_why(path)
+	if why == .Not_Found {return .Different} // nothing there to overwrite
+	if !t.ok || !plat.file_stamp_has_id(t) {return .Unknown}
+	if plat.file_stamp_has_id(doc.disk_stamp) {
+		// A rename-over stays on its volume, so another volume proves "another
+		// file". The recorded ID alone cannot prove it on the same volume: another
+		// program's atomic save gave the file at doc.path a new ID.
+		if t.vol != doc.disk_stamp.vol {return .Different}
+		if t.id == doc.disk_stamp.id {return .Same}
+	}
+	o, why2 := plat.file_identity_why(doc.path)
+	if why2 == .Not_Found {return .Different} // the tab's file is gone; the target is another
+	if !o.ok || !plat.file_stamp_has_id(o) {return .Unknown}
+	return .Same if o.vol == t.vol && o.id == t.id else .Different
 }
 
 // Is the file on disk the version the user agreed to overwrite ("Save over
@@ -928,11 +966,12 @@ save_over_matches :: proc(over: plat.File_Stamp, over_unreadable: bool, now: pla
 // can prove it: a witness, the same size, below FILE_SOURCE_THRESHOLD (a larger
 // file is not read whole to compare), a read of exactly that many bytes, and an
 // equal hash. Every other case is false, which asks: a guard whose unknown case
-// is its unsafe case is not a guard.
-save_disk_same_bytes :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
+// is its unsafe case is not a guard. `path` is the file the save writes and
+// `now` was taken from: the document's own, possibly under another spelling.
+save_disk_same_bytes :: proc(doc: ^Document, now: plat.File_Stamp, path: string) -> bool {
 	if !doc.disk_hash_ok || !now.ok {return false}
 	if now.size != doc.disk_hash_size || now.size >= plat.FILE_SOURCE_THRESHOLD {return false}
-	b, ok := plat.file_read_all(doc.path, context.temp_allocator)
+	b, ok := plat.file_read_all(path, context.temp_allocator)
 	if !ok || i64(len(b)) != doc.disk_hash_size {return false}
 	return base.disk_hash_bytes(b) == doc.disk_hash
 }
@@ -959,17 +998,24 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
 	table_edit_settle(doc)
+	// Is the target the document's own file, however it is spelled? Asked once,
+	// by file identity (save_same_file; data safety spec A1): a Save As dialog
+	// hands back its own spelling, and an 8.3 name, a mapped drive, a junction or
+	// a hard link passed a string compare as "another file". Unknown is Same:
+	// the stages below decide whether to ask, and their unknown cases ask.
+	own := save_same_file(doc, path)
+	// Another spelling of the same (or maybe the same) file: the question carries
+	// the path the user picked, and "Save over it" writes there, not to doc.path.
+	alias := own != .Different && !save_same_path(path, doc.path)
+	question_target := path if alias else ""
 	// The original changed on disk under unsaved edits before it was secured
 	// (block-read spec section 4, src_damaged): writing back over it is asked, not
-	// assumed. Save As to another path is not -- it overwrites nothing of theirs.
-	// The same file, however the path is spelled: Windows paths are
-	// case-insensitive, and a Save As dialog hands back its own spelling. An
-	// exact compare let "Save As" onto the same file under a different case skip
-	// the question.
-	if !skip_damaged && doc.src_damaged && save_same_path(path, doc.path) {
+	// assumed. Save As to another file is not -- it overwrites nothing of theirs.
+	if !skip_damaged && doc.src_damaged && own != .Different {
 		if app == nil {return .Failed}
-		// No path travels: the answer saves over the document's own file, read then.
-		question_ask(app, Question{kind = .Save_Damaged, after = after}, doc)
+		// The document's own path does not travel (the answer reads it then); an
+		// alias does.
+		question_ask(app, Question{kind = .Save_Damaged, after = after, target = question_target}, doc)
 		return .Asked
 	}
 	// Another program changed the file since Newtpad read or wrote it (HANDOFF
@@ -979,7 +1025,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// stat'd NOW. Only a save onto the document's own file: Save As elsewhere
 	// asked about its target in the system dialog. No skip flag: a "Save over it"
 	// answer re-enters with save_over set, and this stage stats again.
-	if doc.path != "" && save_same_path(path, doc.path) {
+	if own != .Different {
 		// A stat on the UI thread, beside the write to the same path that follows
 		// (plat.file_stamp's list of such callers). WITH its failure class: only a
 		// file that is NOT FOUND may be written back without a question (spec D3).
@@ -991,14 +1037,14 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 			// file_stamp_same, never ==: `now` carries no file ID.
 			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
 			if changed && !save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable) {
-				if !unreadable && save_disk_same_bytes(doc, now) {
+				if !unreadable && save_disk_same_bytes(doc, now, path) {
 					// A new timestamp over the same bytes (a sync tool, a touch, a
 					// save of identical text): nothing of theirs to lose.
 					doc.disk_stamp = now
 					doc.disk_changed = false
 				} else {
 					if app == nil {return .Failed}
-					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable}, doc)
+					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable, target = question_target}, doc)
 					return .Asked
 				}
 			}
@@ -2084,12 +2130,48 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 	case .Unreadable:
 		app_error(app, "Could not copy: part of the file could not be read")
 	case .Ok:
-		if !plat.clipboard_set_text(w.hwnd if w != nil else nil, s) {
-			app_error(app, "Could not copy: the clipboard did not accept the text")
+		ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd if w != nil else nil, s)
+		if !ok {
+			app_error(app, clip_fail_text(why, false))
 			return
 		}
-		if note := filter_copy_notice(doc, lines, unread); note != "" {app_note(app, note)}
+		// One note per copy: a partial copy and NUL characters can both apply
+		// (a filtered crash log is where NULs are likeliest).
+		note := filter_copy_notice(doc, lines, unread)
+		if nul := clip_nul_text(nuls, false); nul != "" {
+			note = nul if note == "" else fmt.tprintf("%s %s", note, strings.trim_prefix(nul, "Copied. "))
+		}
+		if note != "" {app_note(app, note)}
 	}
+}
+
+// Why a Copy or Cut did not reach the clipboard, in the user's terms. A Cut
+// that failed deleted nothing, and says so.
+clip_fail_text :: proc(why: plat.Clip_Set_Fail, cut: bool) -> string {
+	#partial switch why {
+	case .Too_Large:
+		return "The selection is too large to copy. Nothing was deleted." if cut else "The selection is too large to copy."
+	case .Exact:
+		return "Could not cut: the clipboard did not take the NUL characters in the selection. Nothing was deleted" if cut else "Could not copy: the clipboard did not take the NUL characters in the selection"
+	}
+	return "Could not cut: the clipboard could not be written. Nothing was deleted" if cut else "Could not copy: the clipboard did not accept the text"
+}
+
+// Said once per Copy or Cut whose text holds NUL characters: other programs
+// get the symbol in their place (the Windows clipboard cannot carry a NUL), and
+// a paste in Newtpad gets them back (data safety 1, A6).
+clip_nul_note :: proc(app: ^App, nuls: int, cut: bool) {
+	if t := clip_nul_text(nuls, cut); t != "" {app_note(app, t)}
+}
+
+// The note's words; "" when there is no NUL.
+clip_nul_text :: proc(nuls: int, cut: bool) -> string {
+	if nuls <= 0 {return ""}
+	verb := "Cut" if cut else "Copied"
+	if nuls == 1 {
+		return fmt.tprintf("%s. 1 NUL character shows as ␀ in other programs; a paste in Newtpad keeps it.", verb)
+	}
+	return fmt.tprintf("%s. %d NUL characters show as ␀ in other programs; a paste in Newtpad keeps them.", verb, nuls)
 }
 
 // A copy that succeeded but is not the whole story says so, in the same words
@@ -2211,7 +2293,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Palette_Prev, .Palette_Backspace, .Tab_New, .Tab_Open, .Tab_Close, .Tab_Next, .Tab_Prev, .Exit, .Menu_Close, .Menu_Next,
 	     .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Settings_Open, .Settings_File_Edit,
 	     .Settings_Pick, .Theme_Edit, .Keys_Edit, .Rules_Edit,
-	     .Open_Logs_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Update_Install, .Update_Restart, .Install_Newtpad, .Install_Decline, .License_Enter, .License_Remove, .License_Buy, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
+	     .Open_Logs_Folder, .Open_Recovered_Folder, .Open_Themes_Folder, .Open_Languages_Folder, .Check_For_Updates, .Update_Install, .Update_Restart, .Install_Newtpad, .Install_Decline, .License_Enter, .License_Remove, .License_Buy, .Font_Open, .Zoom_In, .Zoom_Out, .Zoom_Reset, .History_Open, .History_Close, .History_Next, .History_Prev:
 		return .Pass
 	// Opens a menu and moves nothing: the editor menu's anchor is read through
 	// doc_view_caret, and the filter list gets no menu until its own (owed, C6).
@@ -2564,7 +2646,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// block_selection_rects uses to pick between the two draws.
 		if block_active(doc) {
 			if s, ok := block_text(doc, t); ok {
-				if s != "" {plat.clipboard_set_text(w.hwnd, s)}
+				if s != "" {
+					if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+						clip_nul_note(app, nuls, false)
+					} else {
+						app_error(app, clip_fail_text(why, false))
+					}
+				}
 			} else {
 				// Refuse rather than put a partial rectangle on the
 				// clipboard while reporting success -- either a row could
@@ -2576,11 +2664,25 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// The return value used to be dropped, so a clipboard that refused
 			// the text (05-04's invalid UTF-8 makes that reachable) was a Ctrl+C
 			// that silently did nothing. Filter-selection spec §4.
-			if !plat.clipboard_set_text(w.hwnd, s) {app_error(app, "Could not copy: the clipboard did not accept the text")}
+			if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+				clip_nul_note(app, nuls, false)
+			} else {
+				app_error(app, clip_fail_text(why, false))
+			}
 		}
 	case .Cut:
 		if block_active(doc) {
 			if s, ok := block_text(doc, t); ok {
+				// Delete only what reached the clipboard: a refused copy used to
+				// fall through to the delete below (data safety 1, A6).
+				if s != "" {
+					cok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s)
+					if !cok {
+						app_error(app, clip_fail_text(why, true))
+						return
+					}
+					clip_nul_note(app, nuls, true)
+				}
 				// block_cut_delete runs even when s == "" (a single
 				// all-short row has nothing to copy) -- it always clears
 				// the block on a non-refusal, empty rectangle or not, so a
@@ -2588,7 +2690,6 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				// other path does. Gating the delete on s != "" left an
 				// all-short single-row rectangle live after Cut (block.odin,
 				// block_cut_delete's own comment).
-				if s != "" {plat.clipboard_set_text(w.hwnd, s)}
 				if !block_cut_delete(doc, t) {
 					// Refuses only if something changed between block_text's
 					// own check above and this call -- report it rather than
@@ -2605,10 +2706,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// neither place -- data loss on a path as ordinary as another app
 			// holding the clipboard for a moment, or a stray high byte making the
 			// UTF-16 conversion refuse.
-			if plat.clipboard_set_text(w.hwnd, s) {
+			if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
 				doc_backspace(doc) // deletes the selection
+				clip_nul_note(app, nuls, true)
 			} else {
-				app_error(app, "Could not cut: the clipboard could not be written. Nothing was deleted")
+				app_error(app, clip_fail_text(why, true))
 			}
 		}
 	case .Paste:
@@ -3435,6 +3537,14 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			}
 		} else {
 			app_note(app, "Could not open the logs folder.")
+		}
+	case .Open_Recovered_Folder:
+		// Unsaved texts Newtpad could not restore at a start (session.odin, spec
+		// A4). Newtpad's own folder, never a path from document text, so
+		// path_auto_readable does not apply. Created first: the command is in the
+		// palette before anything was ever rescued.
+		if dir, ok := recovered_dir(); !ok || !plat.shell_open_folder(dir) {
+			app_note(app, "Could not open the Recovered folder.")
 		}
 	// --- the tab strip's context menu ---
 	//

@@ -9,6 +9,7 @@ package platform
 import "core:fmt"
 import "core:strings"
 import win "core:sys/windows"
+import base "src:base"
 
 // Not in core:sys/windows; hand-declared.
 foreign import kernel32_fs "system:Kernel32.lib"
@@ -381,6 +382,10 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 //                                immediately before the write to the same path
 //                                (and its read of the file, when the stamp moved)
 //   question.odin Save_Damaged's "Save over it" -- the same, one step earlier
+//   commands.odin save_same_file -- file_identity_why on a Save As target, just
+//                                before the write that opens it anyway; a second
+//                                open of the tab's own file only when the target
+//                                exists on that file's volume (spec A1)
 // and file_stamp_id's two (below). doc_open and doc_reload_forced used to be on
 // this list; they adopt the stamp the read itself took now (File_View.stamp),
 // which is also the 06-03 fix. A NEW UI-thread caller is not covered by that
@@ -459,7 +464,7 @@ file_stamp_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
 // UI-thread callers, each beside a blocking operation on the same path (the
 // argument file_stamp's list makes): doc.odin doc_save_err, immediately after
 // writing it; session.odin session_restore, once per restored dirty tab, beside
-// the read of its backup.
+// the read of its backup. Its twin file_identity_why (below) has its own.
 when NEWTPAD_TESTS {
 	// How many times file_stamp_id has opened a handle: diskstamptest asserts the
 	// watcher's poll of an unchanged file adds none. Not atomic -- the tests that
@@ -481,6 +486,64 @@ file_stamp_id :: proc(path: string) -> File_Stamp {
 	if h == win.INVALID_HANDLE_VALUE {return File_Stamp{}}
 	defer win.CloseHandle(h)
 	return handle_stamp(h)
+}
+
+when NEWTPAD_TESTS {
+	// Forces file_identity_why to fail with `identity_fail_class` for this one
+	// path (case-insensitive), so samefiletest can reach "exists, identity
+	// unreadable" (data safety spec A1, cases 11-12). "" = off.
+	identity_fail_path:  string
+	identity_fail_class: Stamp_Fail
+}
+
+// file_stamp_id, plus why it failed. For save_same_file: a target that is NOT
+// FOUND is another file (nothing there to overwrite); any other failure is
+// "cannot tell", which the caller treats as the same file. Counts in
+// stamp_id_opens like file_stamp_id.
+//
+// A UI-thread caller (file_stamp's argument): commands.odin save_same_file, on
+// the Save As target just before the write to it opens it anyway, and on the
+// tab's own file only when the target exists on the volume the tab's file was
+// last seen on (spec A1, "The cost").
+file_identity_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
+	when NEWTPAD_TESTS {
+		stamp_id_opens += 1
+		if identity_fail_path != "" && strings.equal_fold(identity_fail_path, path) {return {}, identity_fail_class}
+	}
+	h := win.CreateFileW(
+		wide_path(path),
+		win.FILE_READ_ATTRIBUTES,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_FLAG_BACKUP_SEMANTICS,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {
+		e := win.GetLastError()
+		return {}, .Not_Found if e == win.ERROR_FILE_NOT_FOUND || e == win.ERROR_PATH_NOT_FOUND else .Other
+	}
+	defer win.CloseHandle(h)
+	s := handle_stamp(h)
+	if !s.ok {return s, .Other}
+	return s, .None
+}
+
+when NEWTPAD_TESTS {
+	// samefiletest's fixtures. The program layer does not call Win32.
+	file_hard_link_for_test :: proc(link, existing: string) -> bool {
+		return bool(win.CreateHardLinkW(wide_path(link), wide_path(existing), nil))
+	}
+	// The 8.3 short form of an existing path, as GetShortPathNameW gives it. Equal
+	// to the input when the volume makes no short names.
+	short_path_for_test :: proc(path: string) -> (string, bool) {
+		wp := win.utf8_to_wstring(path, context.temp_allocator)
+		buf: [1024]u16
+		n := win.GetShortPathNameW(wp, win.wstring(&buf[0]), u32(len(buf)))
+		if n == 0 || int(n) >= len(buf) {return "", false}
+		s, err := win.utf16_to_utf8(buf[:n], context.temp_allocator)
+		return s, err == nil
+	}
 }
 
 // A file opened for reading, share-everything, for as long as one operation
@@ -706,8 +769,10 @@ atomic_write_free :: proc(aw: ^Atomic_Write) {
 
 // Flush for durability (a rename committing while the bytes are still in cache
 // would leave a zero-length file after a power loss, with the original already
-// gone), then replace the target. ReplaceFileW keeps the original's ACLs,
-// attributes, creation time and alternate data streams (Zone.Identifier); it
+// gone), then replace the target. A failed flush or close stops the commit
+// (Write_Error.Flush) and leaves the target as it was. ReplaceFileW keeps the
+// original's ACLs, attributes, creation time and alternate data streams
+// (Zone.Identifier); it
 // needs the target to exist, so a first save falls through to the rename.
 // ReplaceFileW as a named operation. Extracted so the long-path round-trip can
 // ask it directly whether it accepts an extended-length path: atomic_write_commit
@@ -739,6 +804,23 @@ when NEWTPAD_TESTS {
 	atomic_commit_fault: proc(step: string, attempt: int) -> u32
 	// How many attempts the last commit made at each step, for the same test.
 	atomic_commit_attempts: [2]int
+	// savestreamtest's flush rows (spec A3). atomic_flush_readonly swaps the temp's
+	// handle for a read-only one before the flush, so the REAL FlushFileBuffers
+	// fails (error 5) on a real handle. atomic_close_fault reports the real
+	// CloseHandle as failed after it ran: no fixture makes a close fail after a
+	// good flush. Both false outside the rows that set them.
+	atomic_flush_readonly: bool
+	atomic_close_fault:    bool
+	// Reports the flush as failed with ERROR_INVALID_FUNCTION (the volume's driver
+	// does not implement flush), after the real call ran.
+	atomic_flush_unsupported: bool
+}
+
+// The flush errors that mean "this driver has no flush", not "the data did not
+// land": ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50).
+@(private = "file")
+flush_unsupported :: proc(e: win.DWORD) -> bool {
+	return e == win.ERROR_INVALID_FUNCTION || e == win.ERROR_NOT_SUPPORTED
 }
 
 @(private = "file")
@@ -747,11 +829,42 @@ commit_retryable :: proc(e: u32) -> bool {
 }
 
 atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
-	win.FlushFileBuffers(aw.h)
-	win.CloseHandle(aw.h)
+	when NEWTPAD_TESTS {
+		if atomic_flush_readonly {
+			win.CloseHandle(aw.h)
+			aw.h = win.CreateFileW(wide_path(aw.tmp), win.GENERIC_READ, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, 0, nil)
+		}
+	}
+	// Both results decide the commit (spec A3). The flush is where a full disk or
+	// a dropped share says no to data the writes left in the cache; a commit past
+	// it put a short or zero-filled file in place of the original and said
+	// "Saved". A close that fails after a good flush (a redirector's deferred
+	// write error, or a bad handle) leaves the temp unconfirmed and maybe still
+	// open, so it is the same answer: no commit, the target untouched.
+	flushed := bool(win.FlushFileBuffers(aw.h))
+	flush_err: win.DWORD = 0 if flushed else win.GetLastError()
+	when NEWTPAD_TESTS {
+		if atomic_flush_unsupported {
+			flushed = false
+			flush_err = win.ERROR_INVALID_FUNCTION
+		}
+	}
+	if !flushed && flush_unsupported(flush_err) {
+		// A driver that does not implement flush (some RAM disks, user-mode file
+		// systems, shared folders): it was never a durability promise there, and
+		// refusing would fail every save on that volume. Commit as before A3.
+		base.log_info("flush not supported (error %d) for %s; committing without it", flush_err, aw.dst)
+		flushed = true
+	}
+	closed := bool(win.CloseHandle(aw.h))
+	when NEWTPAD_TESTS {if atomic_close_fault {closed = false}}
 	wtmp := wide_path(aw.tmp)
 	wdst := wide_path(aw.dst)
 	defer atomic_write_free(aw)
+	if !flushed || !closed {
+		win.DeleteFileW(wtmp) // best effort: may fail when the close did not take
+		return .Flush
+	}
 	when NEWTPAD_TESTS {atomic_commit_attempts = {}}
 	// One step, retried: true on success, else the last error.
 	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string) -> (ok: bool) {
@@ -973,6 +1086,10 @@ Write_Error :: enum {
 	Create_Temp, // couldn't create the temp file (permissions, missing directory)
 	Write, // the write itself failed (disk full)
 	Replace, // couldn't replace the target — usually another process holds it open
+	// The device or the share did not confirm the data (FlushFileBuffers or the
+	// temp's CloseHandle failed). Checked before the commit: the target is
+	// untouched (spec A3).
+	Flush,
 	// The document's own original could not be read back while the save
 	// streamed it (its file source refused: the file changed underneath it, or
 	// an I/O error), so what would have been written holds zeros.
@@ -989,6 +1106,8 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 		return strings.concatenate({"Could not write all data to\n", path, "\n\nThe disk may be full."}, context.temp_allocator)
 	case .Replace:
 		return strings.concatenate({"Could not replace\n", path, "\n\nAnother program may have the file open. Your changes have NOT been saved."}, context.temp_allocator)
+	case .Flush:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe disk or network share did not confirm the data. The file was not changed."}, context.temp_allocator)
 	case .Source_Changed:
 		return strings.concatenate({"The original file changed on disk while saving\n", path, "\n\nNothing was written; use Save As."}, context.temp_allocator)
 	case .None:

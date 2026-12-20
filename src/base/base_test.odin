@@ -1,5 +1,6 @@
 package base
 
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -134,6 +135,86 @@ test_encode_roundtrip :: proc(t: ^testing.T) {
 	defer delete(u8b)
 	testing.expect(t, u8b[0] == 0xEF && u8b[1] == 0xBB && u8b[2] == 0xBF)
 	testing.expect_value(t, string(u8b[3:]), orig)
+}
+
+// A5 b1: a BOM only when asked for, UTF-16 like UTF-8. The expected bytes are
+// literals, so the product's encoder is never its own oracle.
+@(test)
+test_encoding_bom_only_when_asked :: proc(t: ^testing.T) {
+	Row :: struct {
+		enc:  Encoding,
+		add:  bool,
+		want: string,
+	}
+	rows := []Row {
+		{.UTF16LE, false, ""},
+		{.UTF16BE, false, ""},
+		{.UTF16LE, true, "\xff\xfe"},
+		{.UTF16BE, true, "\xfe\xff"},
+		{.UTF8, false, ""},
+		{.UTF8, true, "\xef\xbb\xbf"},
+		{.CP1252, true, ""},
+	}
+	for r in rows {
+		dst: [3]u8
+		n := encoding_bom(dst[:], r.enc, r.add)
+		testing.expectf(t, string(dst[:n]) == r.want, "encoding_bom(%v, add_bom=%v) = %v, want %v", r.enc, r.add, dst[:n], transmute([]u8)r.want)
+	}
+}
+
+// A5 b2: the whole-file reference encoder agrees: no BOM unless asked for.
+@(test)
+test_encode_from_utf8_no_bom :: proc(t: ^testing.T) {
+	src := transmute([]u8)string("hi\r\n")
+	le := encode_from_utf8(src, .UTF16LE, false, context.temp_allocator)
+	testing.expectf(t, string(le) == "h\x00i\x00\r\x00\n\x00", "UTF-16 LE, add_bom=false: %v", le)
+	be := encode_from_utf8(src, .UTF16BE, false, context.temp_allocator)
+	testing.expectf(t, string(be) == "\x00h\x00i\x00\r\x00\n", "UTF-16 BE, add_bom=false: %v", be)
+	leb := encode_from_utf8(src, .UTF16LE, true, context.temp_allocator)
+	testing.expectf(t, string(leb) == "\xff\xfeh\x00i\x00\r\x00\n\x00", "UTF-16 LE, add_bom=true: %v", leb)
+}
+
+// A5 review: a BOM-less UTF-16 save keeps its bytes only where the next open
+// reads them as the same encoding.
+@(test)
+test_utf16_needs_bom :: proc(t: ^testing.T) {
+	latin := strings.repeat("hello world, a line of log text\r\n", 300, context.temp_allocator) // ~10 KB
+	cyr := strings.repeat("привет мир ", 400, context.temp_allocator) // ~8 KB of UTF-8
+	greek := strings.repeat("καλημέρα κόσμε ", 300, context.temp_allocator)
+	cjk := strings.repeat("你好世界日志", 300, context.temp_allocator)
+	Row :: struct {
+		name: string,
+		text: string,
+		enc:  Encoding,
+		want: bool,
+	}
+	rows := []Row {
+		{"4 pairs hi\\r\\n, LE", "hi\r\n", .UTF16LE, true},
+		{"4 pairs hi\\r\\n, BE", "hi\r\n", .UTF16BE, true},
+		{"long Latin, LE", latin, .UTF16LE, false},
+		{"long Latin, BE", latin, .UTF16BE, false},
+		{"Cyrillic first, LE", strings.concatenate({cyr, latin}, context.temp_allocator), .UTF16LE, true},
+		{"Greek first, BE", strings.concatenate({greek, latin}, context.temp_allocator), .UTF16BE, true},
+		{"CJK first, LE", strings.concatenate({cjk, latin}, context.temp_allocator), .UTF16LE, true},
+		// 1500 Cyrillic characters typed at the top of a Latin file: 3000 of the
+		// window's 4096 bytes have no NUL, so the parity test fails.
+		{"Latin, Cyrillic typed at the top, LE", strings.concatenate({strings.repeat("ж", 1500, context.temp_allocator), latin}, context.temp_allocator), .UTF16LE, true},
+		{"Latin, one Cyrillic word at the top, LE", strings.concatenate({"привет ", latin}, context.temp_allocator), .UTF16LE, false},
+		// An empty BOM-less file opens as UTF-8.
+		{"empty, LE", "", .UTF16LE, true},
+		// U+FEFF as the first character would be read as a BOM and dropped.
+		{"starts with U+FEFF, LE", strings.concatenate({"\uFEFF", latin}, context.temp_allocator), .UTF16LE, true},
+		{"UTF-8 never", "hi\r\n", .UTF8, false},
+		{"Windows-1252 never", "hi\r\n", .CP1252, false},
+	}
+	for r in rows {
+		head := transmute([]u8)r.text
+		if len(head) > UTF16_BOM_PROBE {head = head[:utf8_complete_len(head[:UTF16_BOM_PROBE])]}
+		got := utf16_needs_bom(head, r.enc)
+		testing.expectf(t, got == r.want, "%s: utf16_needs_bom = %v, want %v", r.name, got, r.want)
+	}
+	// The probe fills the open's window even for 3-byte characters.
+	#assert(UTF16_BOM_PROBE * 2 / 3 >= SNIFF)
 }
 
 @(test)

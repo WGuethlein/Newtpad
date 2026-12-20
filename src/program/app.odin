@@ -86,6 +86,11 @@ App :: struct {
 	notice_gen:     u64, // the tab the notice's actions run on (0: the active one)
 	notice_acts:    [2]Notice_Action,
 	notice_n_acts:  int,
+	// The one card of a backup-failure episode is up (backup_notice_settle,
+	// decision D1: one card for the whole app, not one per tab), and its gen.
+	backup_card:     bool,
+	backup_card_gen: u64,
+	backup_card_n:   int, // how many tabs the card describes
 	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error (spec §11.6)
 	// The footer's "Saved" (spec §11.6: a plain save shows no card).
 	saved_started:  time.Tick,
@@ -528,6 +533,8 @@ doc_display_name :: proc(d: ^Document) -> string {
 	if d.path != "" {
 		return filepath.base(d.path)
 	}
+	// A text reopened from the Recovered folder (session.odin recovered_open).
+	if d.recovered_title != "" {return d.recovered_title}
 	return "Untitled"
 }
 

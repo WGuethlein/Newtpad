@@ -296,23 +296,16 @@ main :: proc() {
 	defer langs_destroy()
 	defer perf_mark("exit: app_destroy done")
 	perf_mark("start: keymap+rules_load")
-	had_session := primary && session_exists()
-	// Restore is opt-out. Note the sweep guard below still protects the backups
-	// when it is off: they belong to tabs we chose not to adopt, so turning
-	// restore off hides the old session rather than destroying it.
-	restored := primary && app.settings.restore_session && session_restore(&app)
+	// Restore, adopt dead torn-off windows, rescue the backups no tab took, and
+	// reopen the Recovered folder (session_start_restore says why each, in this
+	// order). Only the primary: a torn-off window's store is its own. Note the
+	// sweep guard below still protects the backups when restore is off: they
+	// belong to tabs we chose not to adopt, so turning restore off hides the old
+	// session rather than destroying it.
+	start: Start_Restore
+	if primary {start = session_start_restore(&app, app.settings.restore_session)}
+	had_session, restored := start.had_session, start.restored
 	perf_mark("start: session_restore")
-	// Tabs from torn-off windows that died without cleaning up. Only the primary
-	// does this, and only after its own restore, so the adopted tabs land after
-	// the ones that were already there. Independent of restore_session: those tabs
-	// are unsaved work whose window is gone, and the only other place they exist is
-	// a directory this launch is about to delete.
-	if primary {
-		if n := session_adopt_orphans(&app); n > 0 {
-			restored = true // ...so the backup sweep below does not delete what we just adopted
-			perf_mark("start: adopted orphaned windows")
-		}
-	}
 	// A session we couldn't load still owns its backups; don't sweep them.
 	session_can_sweep := !had_session || restored
 	// The crash handler saves the user's work; give it the App and the same
@@ -323,6 +316,10 @@ main :: proc() {
 	// dragged into it has to be backed up like anyone else's.
 	owns_store := primary || detach
 	diag_bind_app(&app, owns_store, session_can_sweep)
+	// A torn-off tab is in memory only: handover_read has deleted the file it
+	// came in. Its first backup is written on the first frame, not ~2 s later
+	// (review round 2, O4).
+	handed_over := false
 	if detach {
 		// A torn-off tab: the whole document arrived in a file, because it may be
 		// dirty or untitled and a path alone could not carry it. `path` is the
@@ -343,6 +340,7 @@ main :: proc() {
 			d.cursor, d.anchor, d.top = clamp(h.cursor, 0, L), clamp(h.cursor, 0, L), clamp(h.top, 0, L)
 			app_apply_view_defaults(&app, d)
 			app_activate(&app, app_add(&app, d))
+			handed_over = true
 		}
 	} else if path != "" {
 		if !app_open_path(&app, path) {
@@ -438,12 +436,18 @@ main :: proc() {
 	defer delete(disk_changes)
 
 	// Debounced session autosave: save ~2s after input settles (crash safety).
-	session_dirty := false
+	// Dirty from the start when tabs came back that only memory holds: reopened
+	// Recovered texts (their file goes once their backup is written) and adopted
+	// torn-off tabs (their old store is already gone).
+	session_dirty := start.opened > 0 || start.adopted > 0 || handed_over
+	save_now := handed_over // the first pass runs at once, whatever the input
 	last_input := app_now()
 	// The forced snapshot while typing never settles (see the autosave below).
 	dirty_tracked := false
 	dirty_since := app_now()
 	last_snapshot_s := 0.0
+	// When the autosave runs only for a retry, or not at all (autosave_due).
+	sched: Autosave_Sched
 	scrollbar_drag := false
 	hscrollbar_drag := false
 	md_preview_drag := false
@@ -504,7 +508,10 @@ main :: proc() {
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
 			// idle by definition while the user waits for the answer.
-			polling := session_dirty || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
+			// A session kept dirty only to retry a failed backup does not poll: the
+			// 1 s wait still reaches the retry, and 5 wakes a second for the length
+			// of a full disk would be a cost of its own.
+			polling := (session_dirty && sched.txt_hold == {}) || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
 			idle := 200 if polling else 1000
 			// The caret blink is the ONE timer in this app (UI spec §10), so it
 			// shortens this sleep to the next phase change and to nothing else --
@@ -1840,13 +1847,27 @@ main :: proc() {
 			dirty_since = app_now()
 		}
 		overdue := time.duration_seconds(app_since(dirty_since)) > max(SESSION_SNAPSHOT_MAX_S, 100 * last_snapshot_s)
-		if owns_store && session_dirty && (time.duration_seconds(app_since(last_input)) > 2 || overdue) {
+		if owns_store && autosave_due(session_dirty, time.duration_seconds(app_since(last_input)), overdue || save_now, sched, time.tick_now()) {
+			save_now = false
 			t_snap := time.tick_now()
-			session_save(&app, session_can_sweep)
+			session_retry_pinned() // a backup no tab took: moved when it can be (spec A4)
+			// Each failing tab waits for its own retry time; every other tab is
+			// written as usual (review round 2, F3).
+			txt_ok := session_save(&app, session_can_sweep, now = t_snap)
 			last_snapshot_s = time.duration_seconds(time.tick_since(t_snap))
-			session_dirty = false
-			dirty_tracked = false
+			autosave_after(&sched, &app, txt_ok, time.tick_now())
+			if txt_ok {
+				session_dirty = false
+				dirty_tracked = false
+			}
 		}
+		if sched.txt_hold != {} {session_txt_held_flag(&app)}
+		// The one card for failed backups, or its removal (spec A2, D1): every
+		// frame, so a Save of the failing tab takes it down at once, not at the
+		// next autosave. A loop over the tabs; no I/O.
+		backup_notice_settle(&app)
+		// Nothing failing any more (the user saved those tabs): no retry is due.
+		if sched.retry_at != {} && !session_backup_failing(&app) {sched.retry_at = {}}
 		when NEWTPAD_TESTS {
 			if g_driver.on {
 				// NAMED fields, every one: all eight are bools, so a positional
@@ -1887,6 +1908,7 @@ main :: proc() {
 	// not own the store has nothing to persist to, and the commit costs nothing.
 	app_settle_cell_edits(&app)
 	if owns_store {
+		session_retry_pinned()
 		session_save(&app, session_can_sweep) // hot-exit: persist tabs + unsaved buffers
 	}
 	// The store itself stays on disk -- the save above is what makes closing a
@@ -3847,6 +3869,48 @@ resize_temp_end :: proc(arena: ^runtime.Arena) {
 // for the 2 s debounce. Chosen against the measured cost (questiontest R9: about
 // 0.75 ms per dirty MB in a debug build, ~100 ms at the 128 MB backup cap).
 SESSION_SNAPSHOT_MAX_S :: 10.0
+
+// How long after a failed backup write that tab is first tried again (spec A2,
+// D1). Each retry that fails doubles it, up to BACKUP_RETRY_MAX_S (review C7): a
+// disk that stays full costs one write per FAILED tab every 5 minutes. A success
+// resets it. Per document (review round 2, F3): a stuck tab never holds back the
+// others, which keep the normal autosave cadence. A session.txt that cannot be
+// written backs off the whole pass the same way, since nothing is durable then.
+BACKUP_RETRY_S :: 10.0
+BACKUP_RETRY_MAX_S :: 300.0
+
+// The interval after a failed retry. Pure, so backupfailtest can ask it.
+backup_retry_next :: proc(s: f64) -> f64 {
+	return min(s * 2, BACKUP_RETRY_MAX_S)
+}
+
+// The autosave's schedule beyond the edits themselves.
+Autosave_Sched :: struct {
+	retry_at:    time.Tick, // the earliest failing tab's retry time (zero: none)
+	txt_hold:    time.Tick, // no pass before this: the last session.txt write failed
+	txt_retry_s: f64, // that hold's interval, doubling like a tab's
+}
+
+// Whether the autosave runs this frame. Pure, so backupfailtest can ask it. New
+// edits run on the normal cadence (2 s idle, or overdue); a failing tab's retry
+// time runs a pass of its own; a failed session.txt holds every pass back.
+autosave_due :: proc(dirty: bool, idle_s: f64, overdue: bool, s: Autosave_Sched, now: time.Tick) -> bool {
+	if s.txt_hold != {} && time.tick_diff(s.txt_hold, now) < 0 {return false}
+	if dirty && (idle_s > 2 || overdue) {return true}
+	return s.retry_at != {} && time.tick_diff(s.retry_at, now) >= 0
+}
+
+// After a pass: the next retry time, and the whole-pass hold when session.txt
+// failed. Shared by the main loop and backupfailtest's simulation.
+autosave_after :: proc(s: ^Autosave_Sched, a: ^App, txt_ok: bool, now: time.Tick) {
+	if txt_ok {
+		s.txt_hold, s.txt_retry_s = {}, 0
+	} else {
+		s.txt_retry_s = BACKUP_RETRY_S if s.txt_retry_s == 0 else backup_retry_next(s.txt_retry_s)
+		s.txt_hold = time.tick_add(now, time.Duration(s.txt_retry_s * f64(time.Second)))
+	}
+	s.retry_at = session_next_retry(a)
+}
 
 // Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): the
 // hot-exit snapshot, written synchronously from the window proc. Windows may end the

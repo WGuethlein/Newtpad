@@ -285,24 +285,28 @@ footer_position_slot :: proc(doc: ^Document, text: ^plat.Text) -> string {
 }
 
 // The selection cell's text, or "" with no selection: `42 selected, 3 lines`.
+// The number is CHARACTERS, line breaks counting none (doc_sel_measure), so a
+// selection of only line breaks reads `0 selected, 3 lines`: the cell still says
+// a selection exists, and the lines are what it holds.
 footer_selection_text :: proc(doc: ^Document) -> string {
+	nc, nl: int
+	exact: bool
 	if filter_list_owns(doc) {
-		nb, nl, exact := filter_sel_measure(doc)
-		if nb <= 0 {return ""}
-		switch {
-		case !exact:
-			return fmt.tprintf("%s+ selected", frpad(fmt.tprintf("%d", nb), 4))
-		case nl > 0:
-			return fmt.tprintf("%s selected, %s lines", frpad(fmt.tprintf("%d", nb), 4), frpad(fmt.tprintf("%d", nl), 2))
-		}
-		return fmt.tprintf("%s selected", frpad(fmt.tprintf("%d", nb), 4))
+		listed: bool
+		nc, nl, exact, listed = filter_sel_measure(doc)
+		if !listed {return ""}
+	} else {
+		lo, hi := doc_sel_range(doc)
+		if hi <= lo {return ""}
+		nc, nl, exact = doc_sel_measure(doc)
 	}
-	lo, hi := doc_sel_range(doc)
-	if hi <= lo {return ""}
-	if nl := doc_sel_line_count(doc); nl > 0 {
-		return fmt.tprintf("%s selected, %s lines", frpad(fmt.tprintf("%d", hi - lo), 4), frpad(fmt.tprintf("%d", nl), 2))
+	switch {
+	case !exact:
+		return fmt.tprintf("%s+ selected", frpad(fmt.tprintf("%d", nc), 4))
+	case nl > 0:
+		return fmt.tprintf("%s selected, %s lines", frpad(fmt.tprintf("%d", nc), 4), frpad(fmt.tprintf("%d", nl), 2))
 	}
-	return fmt.tprintf("%s selected", frpad(fmt.tprintf("%d", hi - lo), 4))
+	return fmt.tprintf("%s selected", frpad(fmt.tprintf("%d", nc), 4))
 }
 
 // The file's size as the Info cell says it, or "" for an empty buffer.
