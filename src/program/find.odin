@@ -2195,7 +2195,10 @@ find_prev :: proc(doc: ^Document) {
 // entirely). The genuine choke point is here, not the dispatcher: every path
 // that can reach a buffer mutation through find must go through one of these
 // two procs, so clearing here is the one place that actually guarantees it.
-find_replace_current :: proc(doc: ^Document) {
+//
+// `faulted`: the `$` expansion's read was refused (a file source whose file
+// changed on disk). Nothing was changed; the caller says so.
+find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	if block_active(doc) {block_clear(doc)}
 	f := &doc.find
 	if f.current < 0 || f.current >= len(f.matches) {
@@ -2205,11 +2208,14 @@ find_replace_current :: proc(doc: ^Document) {
 	// BEFORE the edit, not inside doc_replace_sel's wake: doc_replace_sel ends in
 	// find_invalidate -> search_stop, which frees search.query -- the pattern the
 	// expansion has to be re-matched with.
+	had := subst_fault_begin(doc)
 	rep := find_replacement_for(doc, m, f.match_len[f.current])
+	if subst_fault_end(doc, had) {return true}
 	doc.anchor = m
 	doc.cursor = m + f.match_len[f.current]
 	doc_replace_sel(doc, rep) // handles an empty replacement as a delete
 	find_recompute(doc)
+	return false
 }
 
 // The bytes to splice in for the match at [m, m+mlen): f.replace as typed, or
@@ -2287,12 +2293,39 @@ find_keep_set :: proc(matches, lens: []int, out: []int) -> int {
 // replacement has since moved -- survives to eat whatever Ctrl+X or the next
 // keystroke touches next.
 find_replace_all :: proc(doc: ^Document) -> (replaced: int, complete: bool) {
+	replaced, complete, _ = find_replace_all_ex(doc)
+	return
+}
+
+// A refused read zero-fills what it could not get and still returns the full
+// count, so a `$1` expanded from a refused range would splice zeros into the
+// document as a real edit. The replacements are built with any earlier fault set
+// aside; if a read raised it, the replace refuses and changes nothing. The earlier
+// flag is put back either way, so the frame's recovery still sees it.
+@(private = "file")
+subst_fault_begin :: proc(doc: ^Document) -> (had: bool) {
+	had = doc.pt.fault
+	doc.pt.fault = false
+	return
+}
+
+// true when a read since subst_fault_begin was refused.
+@(private = "file")
+subst_fault_end :: proc(doc: ^Document, had: bool) -> (refused: bool) {
+	refused = doc.pt.fault
+	doc.pt.fault = refused || had
+	return
+}
+
+// find_replace_all plus `faulted`: a `$` expansion's read was refused and nothing
+// was replaced (see subst_fault_begin).
+find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, faulted: bool) {
 	if block_active(doc) {block_clear(doc)}
 	f := &doc.find
 	s := &doc.search
 	n := len(f.matches)
 	complete = intrinsics.atomic_load(&doc.search.done) && !f.truncated
-	if n == 0 {return 0, complete}
+	if n == 0 {return 0, complete, false}
 
 	// OVERLAPPING MATCHES ARE DROPPED BEFORE ANYTHING IS WRITTEN.
 	//
@@ -2318,7 +2351,7 @@ find_replace_all :: proc(doc: ^Document) -> (replaced: int, complete: bool) {
 	// everywhere else for the same reason.
 	keep := make([]int, n, context.temp_allocator)
 	kept := find_keep_set(f.matches, f.match_len, keep)
-	if kept == 0 {return 0, complete}
+	if kept == 0 {return 0, complete, false}
 
 	// EVERY EXPANSION IS COMPUTED BEFORE THE FIRST SPLICE, IN MATCH ORDER,
 	// AGAINST THE UNTOUCHED BUFFER. Two independent reasons, either one on its
@@ -2346,11 +2379,13 @@ find_replace_all :: proc(doc: ^Document) -> (replaced: int, complete: bool) {
 	if use_sub {
 		blob = make([dynamic]u8, 0, kept * (len(f.replace) + 8), context.temp_allocator)
 		ends = make([]int, kept, context.temp_allocator)
+		had := subst_fault_begin(doc)
 		for j in 0 ..< kept {
 			i := keep[j]
 			find_subst_one(&sub, &doc.pt, f.matches[i], f.match_len[i], f.replace[:], &blob)
 			ends[j] = len(blob)
 		}
+		if subst_fault_end(doc, had) {return 0, complete, true}
 	}
 
 	// Applied last->first so the offsets ahead of each edit are still the ones
@@ -2373,7 +2408,7 @@ find_replace_all :: proc(doc: ^Document) -> (replaced: int, complete: bool) {
 	}
 	doc_batch_end(doc, kept)
 	find_recompute(doc)
-	return kept, complete
+	return kept, complete, false
 }
 
 // Highlight rectangles for visible matches (dim; behind text and the selection).

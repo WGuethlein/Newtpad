@@ -146,7 +146,8 @@ main :: proc() {
 	// needed: the session is saved and the log is closed by now. `gui_run` is set
 	// after diag_init, so --version and the headless modes still return normally.
 	gui_run := false
-	defer if gui_run {plat.process_exit_hard(0)}
+	gui_exit_code := 0 // 0 but for a start with no graphics (STARTUP_GFX_EXIT)
+	defer if gui_run {plat.process_exit_hard(u32(gui_exit_code))}
 	perf_init()
 	defer perf_dump()
 
@@ -226,10 +227,12 @@ main :: proc() {
 	if !primary && !detach && plat.instance_send_open(path) {
 		return
 	}
-	// A torn-off window keeps its own session store, so the unsaved work that was
-	// just dragged into it is backed up exactly like anyone else's. Claimed before
-	// anything reads session_dir() -- the sweep and the restore both do.
-	if detach {session_use_window_store()}
+	// The store this process writes, before anything reads session_dir() -- the
+	// sweep and the restore both do. The main store goes to the primary that also
+	// takes its lock; a torn-off window, a second launch whose hand-off failed, and
+	// a primary in another Windows session of this account each keep a store of
+	// their own (session_take_store), so two live processes never write one.
+	main_store, other_session := session_take_store(primary, detach)
 	perf_mark("start: instance_claim")
 
 	window := plat.window_create("Newtpad", dw, dh, dx, dy)
@@ -241,30 +244,21 @@ main :: proc() {
 	if primary {plat.instance_mark_primary(window)}
 	perf_mark("start: window_create")
 
-	gfx, ok := plat.gfx_init(window)
-	if !ok {
-		fmt.eprintln("Newtpad: failed to initialize graphics")
+	// The device (hardware, else the software one), the swap chain and both
+	// pipelines. No graphics at all is a message box and exit code 4, never a
+	// silent exit (startup_gfx.odin). Before any session is read or written.
+	gfx, text, quad_pipe, gfx_fail := startup_graphics(window)
+	if gfx_fail.step != .None {
+		gui_exit_code = startup_graphics_fail(gfx_fail)
 		return
 	}
-	perf_mark("start: gfx_init")
 	// The preview's image decoder refuses this thread (markdown_images.odin).
 	plat.image_set_main_thread()
 
-	text, tok := plat.text_init(&gfx)
-	if !tok {
-		fmt.eprintln("Newtpad: failed to initialize text pipeline")
-		return
-	}
-	perf_mark("start: text_init")
-
-	quad_pipe, qok := plat.quads_init(&gfx)
-	if !qok {
-		fmt.eprintln("Newtpad: failed to initialize quad pipeline")
-		return
-	}
-	perf_mark("start: quads_init")
-
-	session_sweep_tmp() // clear orphan atomic-write temp files from a prior crash
+	// Clear orphan atomic-write temp files from a prior crash: in this process's
+	// own store only. With none, session_dir() is the main store, whose temp files
+	// are its owner's, being written now (review round 2, item 5).
+	session_sweep_own_tmp(main_store)
 	perf_mark("start: session_sweep_tmp")
 
 	// Restore the session FIRST, then open any file from the command line as an
@@ -298,23 +292,45 @@ main :: proc() {
 	perf_mark("start: keymap+rules_load")
 	// Restore, adopt dead torn-off windows, rescue the backups no tab took, and
 	// reopen the Recovered folder (session_start_restore says why each, in this
-	// order). Only the primary: a torn-off window's store is its own. Note the
+	// order). Only the main store's owner: any other store is a window's own. Note the
 	// sweep guard below still protects the backups when restore is off: they
 	// belong to tabs we chose not to adopt, so turning restore off hides the old
 	// session rather than destroying it.
 	start: Start_Restore
-	if primary {start = session_start_restore(&app, app.settings.restore_session)}
+	if main_store {start = session_start_restore(&app, app.settings.restore_session)}
+	// Newtpad is also open in another Windows session of this account (D8). This
+	// window adopts the stores of windows that are gone (its own earlier one, after
+	// a close or a crash), as the main store's owner does: unsaved work, whatever
+	// the Restore setting says (spec C5.2 points 3-5).
+	if other_session {
+		crash: Emerg_Adopt
+		// Counted in `start`: an adopted tab is in memory only (its old store is
+		// gone), so the first autosave must not wait for input (session_dirty).
+		start.adopted = session_adopt_orphans(&app, &crash)
+		note := OTHER_COMPUTER_NOTE if session_other_computer else OTHER_SESSION_NOTE
+		// This window does not reopen the shared Recovered folder (emergency_note
+		// says why): a text sent there is named, with the way to it.
+		if cn := emergency_note(crash, false); cn != "" {note = fmt.tprintf("%s %s", cn, note)}
+		if crash.outcome == .Stale {
+			notice_post(&app, note, .Info, .Other_Session, {{"Open folder", .Open_Recovered_Folder, ""}})
+		} else {
+			notice_post(&app, note, .Info, .Other_Session)
+		}
+	}
 	had_session, restored := start.had_session, start.restored
 	perf_mark("start: session_restore")
 	// A session we couldn't load still owns its backups; don't sweep them.
 	session_can_sweep := !had_session || restored
-	// The crash handler saves the user's work; give it the App and the same
-	// sweep policy the exit save uses (but it always saves with sweep off).
-	// `owns_store` rather than `primary`: a torn-off window is not the primary
-	// instance -- it must never touch the shared session -- but it does own a store
-	// of its own (session_use_window_store), and the unsaved work that was just
-	// dragged into it has to be backed up like anyone else's.
-	owns_store := primary || detach
+	// The crash handler saves the user's work (the crash journal of this
+	// process's store); give it the App and the same sweep policy the exit save
+	// uses. A window store is backed up like the main one: the unsaved work that
+	// was just dragged into a torn-off window, or typed into a second session's.
+	// Every process owns a store now (session_take_store); `main_store` says
+	// which kind.
+	owns_store := main_store || session_owns_window_store()
+	// No store could be locked (session_use_window_store): nothing backs this
+	// window's tabs up, so it says so rather than lose them at the close.
+	if !owns_store {notice_error(&app, NO_STORE_NOTE, .No_Store)}
 	diag_bind_app(&app, owns_store, session_can_sweep)
 	// A torn-off tab is in memory only: handover_read has deleted the file it
 	// came in. Its first backup is written on the first frame, not ~2 s later
@@ -479,6 +495,10 @@ main :: proc() {
 	//  2. The show has to happen after render_frame's present, not before it,
 	//     or the flash is exactly back.
 	first_frame := true
+	// A device recovered this frame (device_recover): draw the next one without
+	// waiting for input. gfx_losses bounds how often (gfx_loss_decide).
+	redraw_now := false
+	gfx_losses: Gfx_Losses
 
 	// The updater and the installer at start (installer/updater spec §5.2, §6.1,
 	// §7.3), the primary only: the old exe a previous update left, one quiet
@@ -503,7 +523,7 @@ main :: proc() {
 		// on disk still surfaces within the watcher's own ~1 s cadence).
 		drive_busy := false // a driven command in flight spins like a held drag
 		when NEWTPAD_TESTS {drive_busy = drive_wants_frame(&g_driver)}
-		if !first_frame && !(window.mouse_down || app.tab_drag) && !drive_busy {
+		if !first_frame && !redraw_now && !(window.mouse_down || app.tab_drag) && !drive_busy {
 			d0 := app_active(&app)
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
@@ -533,8 +553,15 @@ main :: proc() {
 			// throttle: no message arrives when any of them ends.
 			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
+		} else {
+			// gfxlosttest: the wait was skipped for the recovery and nothing else.
+			when NEWTPAD_TESTS {if redraw_now && !first_frame && !(window.mouse_down || app.tab_drag) && !drive_busy {g_test_recover_redraws += 1}}
 		}
+		redraw_now = false
 		plat.window_pump_events(window)
+		// No store: nothing is kept at the close, so a modified tab is asked about
+		// first (Save / Discard), and the window closes when they are answered.
+		if window.should_close && !owns_store && nostore_close_request(&app, window) {window.should_close = false}
 		// Decoded preview images become textures here, once per frame, before any draw.
 		md_images_merge(&gfx)
 		// Trusted servers (§6ey): the safe list, the zone answers, the network image
@@ -1671,6 +1698,7 @@ main :: proc() {
 			question_pump(&app, window)
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
 		}
+		if !owns_store {nostore_close_settle(&app, window)}
 		// The notice card's clock: the pause under the pointer, and the expiry.
 		notice_tick(&app, notice_hovered(&app, window, &text))
 
@@ -1798,24 +1826,32 @@ main :: proc() {
 			perf_mark("start: FIRST PRESENT")
 			plat.window_show(window) // see first_frame above: after the present, never before
 			perf_mark("start: window_show")
+			// About's Graphics line, and the one-time note when drawing is in
+			// software (owner decision D1). After the show: a note on a window
+			// nobody can see yet would time out unread.
+			gfx_about_set(&app, &gfx)
+			gfx_software_note(&app, &gfx)
 		}
 
-		// The GPU went away mid-frame (driver update, TDR, eGPU unplug, an RDP
-		// session change). Every D3D object is invalid now, so nothing can be drawn
-		// again in this process. Present's result used to be discarded, which left
-		// a permanently frozen window still holding every unsaved buffer, with no
-		// message and no way to get the text back.
-		//
-		// Get the work onto disk FIRST -- the session backups are the only copy of
-		// a dirty buffer -- then say what happened, then leave. Recreating the
-		// device and every dependent resource (atlas, shaders, both pipelines) is
-		// the nicer answer and is deliberately not attempted here: it cannot be
-		// exercised in this environment, and an untested recovery path that runs
-		// only during a GPU fault is a worse failure than a clean exit.
+		// The GPU went away (driver update, TDR, eGPU unplug, an RDP session
+		// change), here or in a resize repaint. Every D3D object is invalid now.
+		// Make them all again and keep going, the tabs as they are (owner decision
+		// D3, device_recover); the next frame draws at once.
+		if plat.gfx_is_lost(&gfx) {
+			action := gfx_loss_decide(&gfx_losses, time.tick_now(), plat.gfx_software_requested())
+			redraw_now = device_recover(&app, &gfx, &text, &quad_pipe, action)
+		}
+		// Recovery failed, or the device keeps failing: get the work onto disk
+		// FIRST -- the session backups are the only copy of a dirty buffer -- then
+		// say what happened, then leave. Present's result used to be discarded,
+		// which left a permanently frozen window still holding every unsaved
+		// buffer, with no message and no way to get the text back.
 		if plat.gfx_is_lost(&gfx) {
 			reason := plat.gfx_lost_reason(&gfx)
 			app_settle_cell_edits(&app) // an open cell's text is unsaved work too
-			saved := primary && session_save(&app, session_can_sweep)
+			// owns_store, as the autosave below: a torn-off window owns a store of
+			// its own, and `primary` skipped its save (spec C1.4 point 4).
+			saved := owns_store && session_save(&app, session_can_sweep)
 			tail :=
 				"Your open tabs and unsaved changes have been saved, and will be restored when you start Newtpad again." if saved else "Newtpad could not save your session, so unsaved changes may be lost."
 			plat.message_error(window.hwnd, fmt.tprintf("Newtpad has to close because %s.\n\n%s", reason, tail))
@@ -1915,6 +1951,7 @@ main :: proc() {
 	// torn-off window safe -- and only the lock is dropped, which is what tells the
 	// next primary it may adopt these tabs. See session_release_window_store.
 	session_release_window_store()
+	session_release_main_store()
 	perf_mark("exit: session_save")
 	// The user's work is on disk. What is left is the teardown in the defers above
 	// (thread joins in app_destroy, watcher_stop, the device): if any of it hangs,
@@ -3170,6 +3207,9 @@ hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
 @(optimization_mode = "favor_size")
 render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	gfx, text, quad_pipe, window := rc.gfx, rc.text, rc.quads, rc.window
+	// Nothing on a lost device: after a failed recovery there is no context to
+	// draw through (on_resize's comment). The second guard, for any caller.
+	if plat.gfx_is_lost(gfx) {return}
 	px, char_w, line_h := rc.px, rc.char_w, rc.line_h
 	doc := app_active(rc.app)
 	// Before ANY geometry below reads CHROME_TOP. A resize repaints through this
@@ -3958,6 +3998,12 @@ on_resize :: proc "contextless" (user: rawptr) {
 	// with the window: content outside the viewport, hit-tests that disagree with
 	// the draw (the project rules Shape B), until the next resize that happens to succeed.
 	plat.gfx_resize(rc.gfx, rc.window.width, rc.window.height)
+	// A lost device draws nothing. After a FAILED recovery there is no context at
+	// all, and the save-and-close box's modal loop still delivers WM_SIZE (a
+	// restore from minimized, the display change of the same driver update):
+	// render_frame would Map through a nil context. The frame loop recovers or
+	// closes; a resize repaint never does either.
+	if plat.gfx_is_lost(rc.gfx) {return}
 	arena: runtime.Arena
 	scratch, ok := resize_temp_begin(&arena)
 	// Out of memory before the repaint even starts: skip the CONTENT repaint this

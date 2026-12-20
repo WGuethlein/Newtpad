@@ -1044,7 +1044,7 @@ theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
 // degrade correctly when the directory doesn't exist. See themes_dir_ensure
 // for the one place that genuinely needs the directory to be there.
 themes_dir :: proc() -> (string, bool) {
-	dir, ok := session_dir()
+	dir, ok := session_root()
 	if !ok {
 		return "", false
 	}

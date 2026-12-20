@@ -80,6 +80,10 @@ exit_restart_fire :: proc "contextless" () {
 	// must never start.
 	if !intrinsics.atomic_exchange(&restart_armed, false) {return}
 	instance_release()
+	// The main store's lock is not let go here: main.odin did, with the hot-exit
+	// save (session_release_main_store), which every exit path runs before this
+	// one -- "Restart now" closes the window the ordinary way. One release per
+	// exit path; exittest.py holds it (the lock is free during a teardown hang).
 	si: win.STARTUPINFOW
 	si.cb = size_of(si)
 	pi: win.PROCESS_INFORMATION

@@ -6,10 +6,13 @@
 // caret, selection, scroll and view. Ctrl+Shift+T pops the newest and reopens the
 // file FROM DISK: an untitled tab, or the unsaved edits of one the user chose to
 // discard, are gone on purpose -- keeping discarded text would make "Don't Save"
-// a lie. CLOSED_MAX entries, per window.
+// a lie. CLOSED_MAX entries, one stack for every window of this user.
 //
-// It persists in the window's session store as its own file, `closed.txt`, and
-// NOT as a section of session.txt. That is the §6dn rule ("an older build must
+// It persists in the session ROOT (session_root, beside session.txt of the main
+// store) as its own file, `closed.txt`, shared by every process: a torn-off
+// window and a second session's window read and write the same file, and the
+// last writer wins (paths and carets only, never text). It is NOT a section of
+// session.txt. That is the §6dn rule ("an older build must
 // not lose tabs"): every session reader since format 1 takes each line after
 // `active` as a TAB and keeps any with six or more fields, so a section of
 // "closed" lines would come back as phantom tabs in the build a user downgrades
@@ -133,7 +136,7 @@ closed_file :: proc() -> (string, bool) {
 	when NEWTPAD_TESTS {
 		if headless_store_refused() {return "", false}
 	}
-	dir, ok := session_dir()
+	dir, ok := session_root()
 	if !ok {return "", false}
 	return strings.concatenate({dir, "\\closed.txt"}, context.temp_allocator), true
 }

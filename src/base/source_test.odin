@@ -11,6 +11,10 @@ Fake_Src :: struct {
 	bytes:   []u8,
 	block:   int,
 	limit:   int, // bytes at or past this offset are refused (a short read); max(int) = none
+	// A refused WINDOW [refuse_lo, refuse_hi); equal values = none. A read that
+	// runs into it stops at refuse_lo; a read that starts inside it gets 0. A read
+	// that starts past it is clean, as a file source's refusal is per block.
+	refuse_lo, refuse_hi: int,
 	calls:   int, // src_read -> backend calls
 	blocks:  [dynamic]int, // every block touched, in order
 	streams: int, // calls made with stream = true
@@ -25,9 +29,11 @@ fake_read :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {
 	for done < len(dst) {
 		at := off + done
 		if at >= f.limit {break}
+		if at >= f.refuse_lo && at < f.refuse_hi {break}
 		blk := at / f.block
 		within := at % f.block
 		take := min(f.block - within, len(dst) - done, f.limit - at)
+		if at < f.refuse_lo && f.refuse_hi > f.refuse_lo {take = min(take, f.refuse_lo - at)}
 		append(&f.blocks, blk)
 		copy(dst[done:][:take], f.bytes[blk * f.block + within:][:take])
 		done += take
@@ -219,4 +225,215 @@ stride_hashes_offer :: proc(t: ^testing.T) {
 	v, _ := stride_hash_get(&s, 0)
 	testing.expect_value(t, v, u64(10))
 	testing.expect(t, stride_hash_offer(&s, 7, 1), "out of range: agrees, changes nothing")
+}
+
+// --- line scanners over a refused read (crash/start-up spec C4) ---
+//
+// A refused range reads back as zeros with pt.fault raised. Zeros hold no '\n'
+// and are not blank, so a scanner that ignores the flag walks past them and
+// answers with a confident wrong position. Each case below fails on such a
+// scanner: the value it would return differs from the floor, and its flag says
+// exact. The buffer is SCAN_BUF (4096) bytes per read, so the cases name the
+// chunk the refusal lands in.
+
+@(private = "file")
+scan_text :: proc(n: int, fill: u8, at: []int = nil, put: u8 = '\n') -> []u8 {
+	b := make([]u8, n)
+	for i in 0 ..< n {b[i] = fill}
+	for i in at {b[i] = put}
+	return b
+}
+
+@(private = "file")
+refusing_pt :: proc(f: ^Fake_Src, text: []u8, lo, hi: int) -> Piece_Table {
+	f^ = Fake_Src{bytes = text, block = 512, limit = max(int), refuse_lo = lo, refuse_hi = hi}
+	return pt_init_src(fake_source(f))
+}
+
+@(private = "file")
+expect_pair :: proc(t: ^testing.T, what: string, got: int, got_b: bool, want: int, want_b: bool, loc := #caller_location) {
+	testing.expectf(t, got == want && got_b == want_b, "%s: expected (%d, %v), got (%d, %v)", what, want, want_b, got, got_b, loc = loc)
+}
+
+// "a\n" + b's, refused [1000, 2000). The true line start is 2; today the scan
+// walks over the zeros to it and calls that exact.
+@(test)
+scan_line_start_cap_refused :: proc(t: ^testing.T) {
+	text := scan_text(5002, 'b', {1})
+	text[0] = 'a'
+	defer delete(text)
+	f: Fake_Src
+	pt := refusing_pt(&f, text, 1000, 2000)
+	defer {pt_destroy(&pt); delete(f.blocks)}
+
+	// The first chunk [404, 4500) runs into the refusal: nothing below 4500 is
+	// known, so the floor is the chunk's high end, the caret's own offset.
+	s, ex := pt_line_start_cap(&pt, 4500, 8192)
+	expect_pair(t, "refused in the first chunk", s, ex, 4500, false)
+	testing.expect(t, pt_faulted(&pt), "pt_faulted still true: the scanner peeks, the frame's recovery takes")
+
+	// A longer line: the first chunk [3904, 8000) is clean and holds no newline;
+	// the second runs into the refusal. The floor is 3904, not 2, not 0.
+	text2 := scan_text(10002, 'b', {1})
+	defer delete(text2)
+	f2: Fake_Src
+	pt2 := refusing_pt(&f2, text2, 1000, 2000)
+	defer {pt_destroy(&pt2); delete(f2.blocks)}
+	s, ex = pt_line_start_cap(&pt2, 8000, 1 << 20)
+	expect_pair(t, "refused in the second chunk", s, ex, 3904, false)
+	testing.expect(t, pt_faulted(&pt2), "pt_faulted still true")
+
+	// The refusal covers offset 0: today the zeros reach the buffer start, which
+	// is a real line start, so today says (0, true).
+	f3: Fake_Src
+	pt3 := refusing_pt(&f3, text2, 0, 2000)
+	defer {pt_destroy(&pt3); delete(f3.blocks)}
+	s, ex = pt_line_start_cap(&pt3, 8000, 1 << 20)
+	expect_pair(t, "refused at offset 0", s, ex, 3904, false)
+
+	// Uncapped forms: the same floor, never 0.
+	f4: Fake_Src
+	pt4 := refusing_pt(&f4, text2, 1000, 2000)
+	defer {pt_destroy(&pt4); delete(f4.blocks)}
+	s, ex = pt_line_start_ex(&pt4, 8000)
+	expect_pair(t, "pt_line_start_ex", s, ex, 3904, false)
+	testing.expect_value(t, pt_line_start(&pt4, 8000), 3904)
+	s, ex = pt_prev_line_start_ex(&pt4, 8000)
+	testing.expect(t, !ex, "pt_prev_line_start_ex: unknown")
+	testing.expect(t, s != 0, "pt_prev_line_start never answers 0 from zeros")
+}
+
+// "abc\n" + 6000 blanks + "\n\n": the content row ends at 4. Refused
+// [1000, 1100): the first backward chunk is clean blanks, the second meets the
+// zeros, which are not blank -- today that is "content" and an exact wrong end.
+@(test)
+scan_content_end_cap_refused :: proc(t: ^testing.T) {
+	text := scan_text(6006, ' ', {3, 6004, 6005})
+	copy(text, "abc")
+	defer delete(text)
+	f: Fake_Src
+	pt := refusing_pt(&f, text, 1000, 1100)
+	defer {pt_destroy(&pt); delete(f.blocks)}
+	e, ex := pt_content_end_cap(&pt, 1 << 20)
+	expect_pair(t, "pt_content_end_cap", e, ex, 6006, false)
+	testing.expect(t, pt_faulted(&pt), "pt_faulted still true")
+}
+
+// A newline far ahead, the refusal between: the end is the low end of the chunk
+// that met the refusal, flagged, never the newline past the zeros.
+@(test)
+scan_line_end_cap_refused :: proc(t: ^testing.T) {
+	text := scan_text(10000, 'x', {3000})
+	defer delete(text)
+	f: Fake_Src
+	pt := refusing_pt(&f, text, 1000, 2000)
+	defer {pt_destroy(&pt); delete(f.blocks)}
+	e, ex := pt_line_end_cap_ex(&pt, 0, 8192)
+	expect_pair(t, "refused in the first chunk", e, ex, 0, false)
+	testing.expect(t, pt_faulted(&pt), "pt_faulted still true")
+
+	text2 := scan_text(10000, 'x', {6000})
+	defer delete(text2)
+	f2: Fake_Src
+	pt2 := refusing_pt(&f2, text2, 5000, 5500)
+	defer {pt_destroy(&pt2); delete(f2.blocks)}
+	e, ex = pt_line_end_cap_ex(&pt2, 0, 8192)
+	expect_pair(t, "refused in the second chunk", e, ex, 4096, false)
+	testing.expect_value(t, pt_line_end_cap(&pt2, 0, 8192), 4096)
+	e, ex = pt_line_end_ex(&pt2, 0)
+	expect_pair(t, "pt_line_end_ex", e, ex, 4096, false)
+	testing.expect_value(t, pt_line_end(&pt2, 0), 4096)
+	e, ex = pt_next_line_start_ex(&pt2, 0)
+	testing.expect(t, !ex, "pt_next_line_start_ex: unknown")
+	testing.expect(t, e != 6001, "pt_next_line_start never answers from past the zeros")
+
+	// No refusal: a cap hit is not a line end, the buffer end and a newline are.
+	f3: Fake_Src
+	pt3 := refusing_pt(&f3, text2, 0, 0)
+	defer {pt_destroy(&pt3); delete(f3.blocks)}
+	e, ex = pt_line_end_cap_ex(&pt3, 0, 8192)
+	expect_pair(t, "clean, newline found", e, ex, 6000, true)
+	e, ex = pt_line_end_cap_ex(&pt3, 0, 100)
+	expect_pair(t, "clean, cap hit", e, ex, 100, false)
+	e, ex = pt_line_end_cap_ex(&pt3, 6001, 1 << 20)
+	expect_pair(t, "clean, buffer end", e, ex, 10000, true)
+}
+
+// A refused tail of a 1 MB line: the uncapped scan stops after the chunk that
+// met it, two backend calls, not a walk to the end on the input thread.
+@(test)
+scan_line_end_refused_tail_is_bounded :: proc(t: ^testing.T) {
+	text := scan_text(1 << 20, 'x')
+	defer delete(text)
+	f: Fake_Src
+	pt := refusing_pt(&f, text, 5000, 1 << 20)
+	defer {pt_destroy(&pt); delete(f.blocks)}
+	e, ex := pt_line_end_ex(&pt, 0)
+	expect_pair(t, "refused tail", e, ex, 4096, false)
+	testing.expectf(t, f.calls == 2, "a refused tail costs one chunk past the clean one: expected 2 backend calls, got %d", f.calls)
+}
+
+// A fault left by an earlier read must neither be cleared by a scan nor make a
+// clean scan unknown; a scan that meets its own refusal is still unknown.
+@(test)
+scan_earlier_fault :: proc(t: ^testing.T) {
+	text := scan_text(10000, 'x', {100, 9000})
+	defer delete(text)
+	f: Fake_Src
+	pt := refusing_pt(&f, text, 5000, 5500)
+	defer {pt_destroy(&pt); delete(f.blocks)}
+	pt.fault = true // raised by some read earlier in the frame
+	s, ex := pt_line_start_cap(&pt, 300, 8192)
+	expect_pair(t, "clean scan after an earlier fault", s, ex, 101, true)
+	testing.expect(t, pt_faulted(&pt), "the earlier fault is still raised after a clean scan")
+	e, eex := pt_line_end_cap_ex(&pt, 101, 8192)
+	expect_pair(t, "clean forward scan after an earlier fault", e, eex, 4096 + 101, false)
+	testing.expect(t, pt_faulted(&pt), "...and after a refused one")
+}
+
+// No refusal: every scanner agrees with a byte-by-byte reference at every
+// offset, over a file-shaped source with an edit in it (two original pieces and
+// an add piece).
+@(test)
+scan_clean_matches_reference :: proc(t: ^testing.T) {
+	src := "ab\ncd\r\n\n  efg\nhij   \n\n\nk"
+	f := Fake_Src{bytes = transmute([]u8)src, block = 3, limit = max(int)}
+	defer delete(f.blocks)
+	pt := pt_init_src(fake_source(&f))
+	defer pt_destroy(&pt)
+	pt_insert(&pt, 9, transmute([]u8)string("Z\nY"))
+	all := pt_collect(&pt)
+	defer delete(all)
+	L := len(all)
+	for pos in 0 ..= L {
+		ls := pos
+		for ls > 0 && all[ls - 1] != '\n' {ls -= 1}
+		le := pos
+		for le < L && all[le] != '\n' {le += 1}
+		s, sk := pt_line_start_ex(&pt, pos)
+		expect_pair(t, "pt_line_start_ex", s, sk, ls, true)
+		s2, s2x := pt_line_start_cap(&pt, pos, 1 << 20)
+		expect_pair(t, "pt_line_start_cap", s2, s2x, ls, true)
+		e, ek := pt_line_end_ex(&pt, pos)
+		expect_pair(t, "pt_line_end_ex", e, ek, le, true)
+		e2, e2x := pt_line_end_cap_ex(&pt, pos, 1 << 20)
+		expect_pair(t, "pt_line_end_cap_ex", e2, e2x, le, true)
+		n, nk := pt_next_line_start_ex(&pt, pos)
+		expect_pair(t, "pt_next_line_start_ex", n, nk, le + 1 if le < L else L, true)
+		testing.expect_value(t, pt_next_line_start(&pt, pos), le + 1 if le < L else L)
+		pl := 0
+		if ls > 0 {
+			pl = ls - 1
+			for pl > 0 && all[pl - 1] != '\n' {pl -= 1}
+		}
+		p, pk := pt_prev_line_start_ex(&pt, pos)
+		expect_pair(t, "pt_prev_line_start_ex", p, pk, pl, true)
+	}
+	ce, cex := pt_content_end_cap(&pt, 1 << 20)
+	ref := L
+	for ref > 0 && (all[ref - 1] == ' ' || all[ref - 1] == '\n') {ref -= 1}
+	for ref < L && all[ref] != '\n' {ref += 1}
+	if ref < L {ref += 1}
+	expect_pair(t, "pt_content_end_cap", ce, cex, ref, true)
+	testing.expect(t, !pt_faulted(&pt), "no refusal, no fault")
 }

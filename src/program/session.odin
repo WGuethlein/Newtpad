@@ -316,19 +316,162 @@ pint :: proc(s: string) -> int {
 @(private = "file")
 session_dir_override: string
 
-session_use_window_store :: proc() {
+// False when no store could be locked: then this process has none (session_dir
+// is the root, which it does not own, and main.odin's owns_store is false), and
+// says so. It never writes a store whose lock it does not hold: a store without
+// its lock held reads as a dead window's, and the next start adopts it, LIVE
+// (review item 9).
+session_use_window_store :: proc() -> bool {
 	base_dir, ok := session_root()
-	if !ok {return}
-	plat.dir_create(pjoin({base_dir, "windows"}))
-	dir := window_store_pick(pjoin({base_dir, "windows"}), fmt.tprintf("%d", plat.process_id()))
-	plat.dir_create(dir)
-	session_dir_override = strings.clone(dir)
-	// Held open for the life of the process. It is what tells a later launch
-	// whether this window is still alive: the pid in the directory name cannot,
-	// because pids are reused, and a store adopted from a LIVE window would move
-	// its tabs out from under it.
-	plat.lock_hold(pjoin({dir, "lock"}))
+	if !ok {return false}
+	windows := pjoin({base_dir, "windows"})
+	plat.dir_create(windows)
+	stem := fmt.tprintf("%d", plat.process_id())
+	for _ in 0 ..< WINDOW_STORE_NAMES {
+		dir := window_store_pick(windows, stem)
+		plat.dir_create(dir)
+		// Held open for the life of the process. It is what tells a later launch
+		// whether this window is still alive: the pid in the directory name cannot,
+		// because pids are reused, and a store adopted from a LIVE window would move
+		// its tabs out from under it. Tried again for a moment (a scanner can hold
+		// the new file), then under the next name.
+		for try in 0 ..< WINDOW_STORE_TRIES {
+			held := plat.lock_hold(pjoin({dir, "lock"}))
+			when NEWTPAD_TESTS {
+				if g_window_lock_fail > 0 {
+					g_window_lock_fail -= 1
+					if held {plat.lock_release()}
+					held = false
+				}
+			}
+			if held {
+				session_dir_override = strings.clone(dir)
+				return true
+			}
+			if try + 1 < WINDOW_STORE_TRIES {time.sleep(WINDOW_STORE_STEP_MS * time.Millisecond)}
+		}
+		base.log_warn("session: the lock of window store %s could not be taken; trying another name", dir)
+	}
+	base.log_error("session: no window store could be locked; this window's unsaved tabs are not backed up")
+	return false
 }
+
+when NEWTPAD_TESTS {
+	// storeclaimtest S7: lock_hold failures to inject, one per try.
+	g_window_lock_fail: int
+}
+
+WINDOW_STORE_NAMES :: 3
+WINDOW_STORE_TRIES :: 3
+WINDOW_STORE_STEP_MS :: 50
+
+// What a window says when it has no store (session_use_window_store failed).
+NO_STORE_NOTE :: "Newtpad could not set up a place to keep this window's unsaved changes. Save your work before you close this window."
+
+// Take the main store for this process (spec C5: two live processes never
+// write the same store). `busy`: another live NEWTPAD owns it -- open in another
+// Windows session of this account, whose single-instance mutex this one cannot
+// see. main.odin then gives this process a window store of its own, and says so.
+//
+// Any program can hold the lock file for a moment (a scanner, a backup tool,
+// the indexer): that is not another Newtpad, and treating it as one hid the
+// user's session behind a false note (review P6). So the claim is tried again
+// for MAIN_LOCK_TRY_MS, and `busy` needs proof: the owner file names a process
+// (pid and start time) that is still running. Without it the window still gets
+// a store of its own (the lock is not ours), with a log line and no note.
+// An owner on another computer (one Newtpad folder used from two computers) is
+// taken as alive at once: its pid cannot be checked from here, and waiting
+// would only delay every start (`session_other_computer` picks the note).
+session_claim_main_store :: proc() -> (ok: bool, busy: bool) {
+	root, rok := session_root()
+	if !rok {return false, false}
+	lp, op := pjoin({root, "lock"}), pjoin({root, MAIN_LOCK_OWNER})
+	tries := MAIN_LOCK_TRY_MS / MAIN_LOCK_STEP_MS
+	for i := 0;; i += 1 {
+		got, held := plat.main_lock_claim(lp)
+		if got {
+			pid := plat.process_id()
+			t, _ := plat.process_start_time(pid)
+			plat.file_write_atomic(op, transmute([]u8)fmt.tprintf("%d %d %s\n", pid, t, plat.computer_name()))
+			return true, false
+		}
+		if !held {return false, false}
+		alive, remote := session_lock_owner_alive(op)
+		if alive {
+			session_other_computer = remote
+			return false, true
+		}
+		if i >= tries {break}
+		time.sleep(MAIN_LOCK_STEP_MS * time.Millisecond)
+	}
+	base.log_warn("session: the main store's lock is held by a program that is not a running Newtpad")
+	return false, false
+}
+
+MAIN_LOCK_OWNER :: "lock.owner"
+MAIN_LOCK_TRY_MS :: 500
+MAIN_LOCK_STEP_MS :: 100
+
+// The main store's owner is on another computer (session_claim_main_store).
+session_other_computer: bool
+
+// Whether the owner file names a running process: the pid, AND the start time
+// that process had when it wrote the file (a reused pid has another), on this
+// computer. One named on another computer counts as alive (`remote`): the lock
+// is held, and nothing here can see that computer's processes. Used only to
+// choose the note, never to take anything from anyone: the lock decides that.
+@(private = "file")
+session_lock_owner_alive :: proc(path: string) -> (alive, remote: bool) {
+	raw, ok := plat.file_read_all(path, context.temp_allocator)
+	if !ok {return}
+	f := strings.fields(strings.trim_space(string(raw)), context.temp_allocator)
+	if len(f) != 2 && len(f) != 3 {return}
+	if len(f) == 3 {
+		me := plat.computer_name()
+		if me != "" && !strings.equal_fold(f[2], me) {return true, true}
+	}
+	pid, pok := strconv.parse_u64(f[0])
+	t, tok := strconv.parse_u64(f[1])
+	if !pok || !tok || pid == 0 || t == 0 {return}
+	now, live := plat.process_start_time(u32(pid))
+	return live && now == t, false
+}
+
+// Release it at exit, after the hot-exit save, and with the crash journal's
+// handle: the next owner adopts and cuts that journal.
+session_release_main_store :: proc() {
+	if !plat.main_lock_held() {return}
+	emergency_close()
+	plat.main_lock_release()
+}
+
+// Whether this process writes a window store of its own (torn off, or the main
+// store is another live process's).
+session_owns_window_store :: proc() -> bool {return session_dir_override != ""}
+
+// Which store this process writes, decided once at start, before anything reads
+// session_dir(). The main store needs the single-instance claim (`primary`, per
+// Windows session) AND the main store's lock (per user, across sessions): a
+// primary in a second Windows session finds the lock held and gets a window
+// store of its own, and says so (`other_session`, D8). A torn-off window always
+// has its own; so does a second launch whose hand-off failed, which used to run
+// with no store at all and lose its unsaved work when it closed.
+session_take_store :: proc(primary, detach: bool) -> (main_store, other_session: bool) {
+	if !detach && primary {
+		busy: bool
+		main_store, busy = session_claim_main_store()
+		if main_store {return true, false}
+		other_session = busy
+		if !busy {base.log_warn("session: the main store could not be taken; this window keeps its own store")}
+	}
+	session_use_window_store()
+	return false, other_session
+}
+
+// What a second Windows session's window says at its start (owner's decision D8).
+OTHER_SESSION_NOTE :: "Newtpad is also open in another Windows session of your account. This window keeps its own tabs; they are not lost when you close it."
+// ...and when the owner is on another computer that uses the same Newtpad folder.
+OTHER_COMPUTER_NOTE :: "Newtpad is also open on another computer that uses your Newtpad folder. This window keeps its own tabs; they are not lost when you close it."
 
 // A folder under `windows` that no store uses: `<pid>`, or `<pid>-2`, `<pid>-3`
 // ... when a window that died left a store under the same pid (pids are
@@ -354,7 +497,10 @@ window_store_pick :: proc(windows, stem: string) -> string {
 // them. lock_try takes the lock only if nobody holds it, which on Windows is
 // exactly "the owning process is gone" -- the handle dies with the process even
 // on a hard kill, which is the case this exists for.
-session_adopt_orphans :: proc(a: ^App) -> int {
+// `crash`, when given, is told what the dead windows' crash journals held: a
+// store's journal is adopted into it first (emergency_adopt), so a torn-off
+// window that crashed comes back with the work its journal saved.
+session_adopt_orphans :: proc(a: ^App, crash: ^Emerg_Adopt = nil) -> int {
 	root, ok := session_root()
 	if !ok {return 0}
 	wdir := pjoin({root, "windows"})
@@ -363,7 +509,11 @@ session_adopt_orphans :: proc(a: ^App) -> int {
 	adopted := 0
 	for name in names {
 		d := pjoin({wdir, name})
-		if !plat.lock_try(pjoin({d, "lock"})) {continue} // still open in a live window
+		lk := orphan_claim(d)
+		if lk == nil {continue} // a live window's, or another adopter's
+		defer plat.lock_drop(lk)
+		ea, ekeep := emergency_adopt(d)
+		if crash != nil {emergency_merge(crash, ea)}
 		rep: Restore_Report
 		if session_restore(a, d, &rep) {adopted += 1}
 		// REMOVED ONLY WHEN NO BACKUP IN IT IS LEFT WITHOUT A HOME (spec A4).
@@ -391,9 +541,38 @@ session_adopt_orphans :: proc(a: ^App) -> int {
 		pinned := session_rescue_backups(d, rep.held[:], rep.lost[:])
 		// A tab this window was tearing off when it died (A6).
 		_, hkept := handover_rescue(d, g_handover_rescue_age_s)
-		if len(pinned) == 0 && hkept == 0 {plat.dir_remove_all(d)}
+		if len(pinned) == 0 && hkept == 0 && !ekeep {
+			// Empty it while the claim is held (everything but the lock goes), then
+			// let go and remove the rest: see orphan_claim.
+			plat.dir_remove_all(d)
+			plat.lock_drop(lk)
+			lk = nil
+			// storeclaimtest S5: a second adopter, exactly here.
+			when NEWTPAD_TESTS {if g_adopt_dropped_hook != nil {g_adopt_dropped_hook(d)}}
+			plat.dir_remove_all(d)
+		}
 	}
 	return adopted
+}
+
+when NEWTPAD_TESTS {
+	g_adopt_dropped_hook: proc(dir: string)
+}
+
+// Claim the dead window store `dir` for this process alone (spec C5.2 point 5).
+// lock_try only says nobody held its lock a moment ago, and two adopters (the
+// main store's owner and a second Windows session's window, starting together)
+// could both restore it. The claim is that same lock, TAKEN and held until the
+// adoption is done: a live window holds it, so does a live adopter, and the
+// handle dies with either. The adopter empties the store before it lets go
+// (session_adopt_orphans), so a second adopter that takes the lock in the
+// moment before the folder is removed finds nothing to restore. nil: not ours.
+//
+// Not a rename of the folder (the spec's first design): Windows refuses to
+// rename a folder while another program holds a file in it, and a scanner
+// holding a backup is a case the adoption must still handle (orphanbackuptest 3).
+orphan_claim :: proc(dir: string) -> rawptr {
+	return plat.lock_take(pjoin({dir, "lock"}))
 }
 
 // --- backup numbers, and backups no tab could take (spec A4) ------------------
@@ -464,6 +643,13 @@ Store_State :: struct {
 	// start at NUMBER_BASE_UNKNOWN until this process commits a session.txt.
 	named_unknown: bool,
 	named_retried: bool,
+	// The session.txt this process last committed, or found when it took the
+	// store: its sequence (the `seq` line) and its stamp. The crash journal
+	// records them, and its adoption converts the journal only over that same
+	// session.txt (emergency.odin).
+	seq:        u64,
+	txt:        plat.File_Stamp,
+	txt_exists: bool,
 }
 
 // Where new backup numbers start while an unreadable session.txt may name any
@@ -484,6 +670,38 @@ session_store_reset :: proc(dir: string) {
 	clear(&g_store.named_old)
 	g_store.named_unknown, g_store.named_retried = false, false
 	g_store.dir = strings.clone(dir)
+	g_store.seq, g_store.txt, g_store.txt_exists = session_txt_base(dir)
+}
+
+// `dir`\session.txt's sequence and stamp, and whether it exists.
+session_txt_base :: proc(dir: string) -> (seq: u64, stamp: plat.File_Stamp, exists: bool) {
+	sp := pjoin({dir, "session.txt"})
+	if ex, _ := plat.path_exists(sp); !ex {return}
+	stamp = plat.file_stamp(sp)
+	data, ok := plat.file_read_all(sp, context.temp_allocator)
+	if ok {seq = session_txt_seq(data)}
+	return seq, stamp, true
+}
+
+// The `seq <n>` line of a session.txt, 0 when it has none (an older build's).
+// A line of two fields: every reader skips a line of fewer than six, so an
+// older build reads this file unchanged.
+session_txt_seq :: proc(data: []u8) -> u64 {
+	s := string(data)
+	for line in strings.split_lines_iterator(&s) {
+		if strings.has_prefix(line, "seq ") {
+			n, _ := strconv.parse_u64(strings.trim_space(line[4:]))
+			return n
+		}
+	}
+	return 0
+}
+
+// What the crash journal records as its base: read straight from the store
+// state, with no allocation and no environment lookup (session_store would do
+// both), because the crash filter calls it.
+session_store_base :: proc "contextless" () -> (seq: u64, stamp: plat.File_Stamp, exists: bool) {
+	return g_store.seq, g_store.txt, g_store.txt_exists
 }
 
 session_store :: proc() -> ^Store_State {
@@ -827,6 +1045,7 @@ Start_Restore :: struct {
 	had_session: bool,
 	restored:    bool, // this store's own session came back (adoption does not count)
 	adopted:     int, // torn-off windows' stores adopted
+	crash:       Emerg_Adopt, // what the crash journals of this start held (emergency.odin)
 	opened:      int, // tabs reopened from the Recovered folder
 	stuck:       int, // files there that could not be opened
 	more:        int, // files there left for want of room in the tab strip
@@ -838,6 +1057,9 @@ Start_Restore :: struct {
 // `restore` is the Restore session setting.
 session_start_restore :: proc(a: ^App, restore: bool) -> (r: Start_Restore) {
 	dir, _ := session_dir()
+	// The crash journal first: a crash's work goes into this store's backups and
+	// session.txt, which everything below reads (spec C2.2, "Next start").
+	r.crash, _ = emergency_adopt(dir, !restore)
 	session_store_reset(dir)
 	g_read_budget_ms = START_READ_BUDGET_MS
 	defer g_read_budget_ms = 0
@@ -849,7 +1071,7 @@ session_start_restore :: proc(a: ^App, restore: bool) -> (r: Start_Restore) {
 	// setting: those tabs are unsaved work whose window is gone. Adoption does not
 	// count as a restore of THIS store (review DA2): it licensed the sweep of the
 	// main store's old backups with restore off.
-	r.adopted = session_adopt_orphans(a)
+	r.adopted = session_adopt_orphans(a, &r.crash)
 	st := session_store()
 	switch {
 	case restore && rep.read:
@@ -889,7 +1111,18 @@ session_start_restore :: proc(a: ^App, restore: bool) -> (r: Start_Restore) {
 		msg := fmt.tprintf("%d unsaved text%s could not be opened. %s kept in %s.", r.stuck, "" if r.stuck == 1 else "s", "It is" if r.stuck == 1 else "They are", rdir)
 		notice_error(a, msg, .Recovered_Stuck, {{"Open folder", .Open_Recovered_Folder, ""}})
 	}
-	if r.opened > 0 || r.more > 0 {
+	if note := emergency_note(r.crash); note != "" {
+		// The crash is the news (D4); what the Recovered folder gave back rides
+		// along, in one card: a second Info would replace the first.
+		also := fmt.tprintf(" Newtpad also reopened %d unsaved text%s from the Recovered folder.", r.opened, "" if r.opened == 1 else "s") if r.opened > 0 && r.crash.outcome != .Stale else ""
+		tail := fmt.tprintf(" %d more unsaved text%s %s in the Recovered folder.", r.more, "" if r.more == 1 else "s", "is" if r.more == 1 else "are") if r.more > 0 else ""
+		msg := fmt.tprintf("%s%s%s", note, also, tail)
+		if r.more > 0 {
+			notice_post(a, msg, .Info, .Crash_Recovered, {{"Open folder", .Open_Recovered_Folder, ""}})
+		} else {
+			notice_post(a, msg, .Info, .Crash_Recovered)
+		}
+	} else if r.opened > 0 || r.more > 0 {
 		head := fmt.tprintf("Newtpad reopened %d unsaved text%s it could not restore last time.", r.opened, "" if r.opened == 1 else "s") if r.opened > 0 else ""
 		tail := fmt.tprintf("%d more unsaved text%s %s in the Recovered folder.", r.more, "" if r.more == 1 else "s", "is" if r.more == 1 else "are") if r.more > 0 else ""
 		msg := strings.trim_space(fmt.tprintf("%s %s", head, tail))
@@ -915,6 +1148,7 @@ session_start_restore :: proc(a: ^App, restore: bool) -> (r: Start_Restore) {
 // primary adopts it and deletes it then.
 session_release_window_store :: proc() {
 	if session_dir_override == "" {return}
+	emergency_close() // before its adopter may remove the store
 	plat.lock_release()
 }
 
@@ -949,6 +1183,13 @@ backup_path :: proc(backups: string, i: int) -> string {
 
 // Remove orphan atomic-write temp files (file_write_atomic uses "<path>.newtpad~")
 // left by a crash mid-write. Bounded scan; runs once at startup.
+// session_sweep_tmp, in this process's own store only. With no store,
+// session_dir() is the main store, whose temp files are its owner's, being
+// written now (review round 2, item 5).
+session_sweep_own_tmp :: proc(main_store: bool) {
+	if main_store || session_owns_window_store() {session_sweep_tmp()}
+}
+
 session_sweep_tmp :: proc() {
 	dir, ok := session_dir()
 	if !ok {
@@ -1028,6 +1269,134 @@ session_exists :: proc() -> bool {
 		return false
 	}
 	ex, _ := plat.path_exists(pjoin({dir, "session.txt"}));return ex
+}
+
+// --- one session.txt line --------------------------------------------------
+//
+// The fields of one tab's line, as numbers and bytes. session_save fills one
+// from a Document; the crash journal (emergency.odin) records the same fields
+// at a crash and its adoption fills one from the record. Both then write the
+// line through session_line_encode: one encoder, so the two routes to
+// session.txt cannot drift (spec C2.2, "Why one producer for the line").
+Session_Line :: struct {
+	cursor, anchor, top: int,
+	// 2 = field wrap (HANDOFF §6dy). No format bump: an older build reads
+	// `!= 0` and gets word wrap, a safe degradation.
+	wrap:        int,
+	enc:         int,
+	backup:      int, // the tab's backup file number, -1 for none
+	mtime:       u64,
+	size:        i64,
+	bom:         bool,
+	eol:         int,
+	md_mode:     int,
+	table:       bool,
+	bookmarks:   []int, // the first SESSION_BOOKMARKS_MAX are written
+	// The user's ANSWER, not the resolved bool. Persisting the resolution
+	// would freeze a guess into a decision: a file whose heuristic answer
+	// was "headerless" would come back as though a person had said so, and
+	// would then teach the family default and never be re-judged when its
+	// contents changed. Auto restores as Auto and is decided again.
+	header_mode: int,
+	path:        string,
+}
+
+session_line_of :: proc(d: ^Document, backup: int) -> Session_Line {
+	return Session_Line {
+		cursor = d.cursor,
+		anchor = d.anchor,
+		top = d.top,
+		wrap = 2 if d.field_wrap else (1 if d.wrap else 0),
+		enc = int(d.enc),
+		backup = backup,
+		mtime = d.disk_stamp.mtime,
+		size = d.disk_stamp.size,
+		bom = d.had_bom,
+		eol = int(d.eol),
+		md_mode = int(d.md_mode),
+		table = d.table,
+		bookmarks = d.bookmarks[:],
+		header_mode = int(d.table_header_mode),
+		path = d.path,
+	}
+}
+
+// A buffer size that session_line_encode never overruns for `l`.
+session_line_cap :: proc(l: ^Session_Line) -> int {
+	return 16 * 21 + min(len(l.bookmarks), SESSION_BOOKMARKS_MAX) * 21 + len(l.path) + 2
+}
+
+// Write `l` as one session.txt line (format 6, with its newline) into `out`,
+// with no allocation. Returns the bytes written; a line that does not fit is
+// cut at len(out) (session_line_cap gives a size that always fits).
+//
+//   <cursor> <anchor> <top> <wrap> <enc> <backup> <mtime> <size> <bom> <eol>
+//   <md_mode> <table> <bookmarks> <header_mode> <path...>
+//
+// Bookmarks are comma-separated with NO SPACES, which is the load-bearing part:
+// the path is still "the rest of the line", so every field ahead of it has to
+// be a single token or every later split index moves. "-" for an empty set is
+// NOT load-bearing (strings.split_n emits an empty part for a doubled
+// separator); it is there so a human reading session.txt sees a field rather
+// than a gap.
+session_line_encode :: proc(l: ^Session_Line, out: []u8) -> int {
+	n := 0
+	put :: proc(out: []u8, n: ^int, s: string) {
+		for i in 0 ..< len(s) {
+			if n^ >= len(out) {return}
+			out[n^] = s[i]
+			n^ += 1
+		}
+	}
+	dec :: proc(out: []u8, n: ^int, v: i64) {
+		tmp: [24]u8
+		k := 0
+		neg := v < 0
+		u := u64(-v) if neg else u64(v)
+		for {
+			tmp[k] = u8('0' + u % 10)
+			k += 1
+			u /= 10
+			if u == 0 {break}
+		}
+		if neg {tmp[k] = '-';k += 1}
+		for i := k - 1; i >= 0; i -= 1 {put(out, n, string(tmp[i:i + 1]))}
+	}
+	udec :: proc(out: []u8, n: ^int, v: u64) {
+		tmp: [24]u8
+		k := 0
+		u := v
+		for {
+			tmp[k] = u8('0' + u % 10)
+			k += 1
+			u /= 10
+			if u == 0 {break}
+		}
+		for i := k - 1; i >= 0; i -= 1 {put(out, n, string(tmp[i:i + 1]))}
+	}
+	dec(out, &n, i64(l.cursor));put(out, &n, " ")
+	dec(out, &n, i64(l.anchor));put(out, &n, " ")
+	dec(out, &n, i64(l.top));put(out, &n, " ")
+	dec(out, &n, i64(l.wrap));put(out, &n, " ")
+	dec(out, &n, i64(l.enc));put(out, &n, " ")
+	dec(out, &n, i64(l.backup));put(out, &n, " ")
+	udec(out, &n, l.mtime);put(out, &n, " ")
+	dec(out, &n, l.size);put(out, &n, " ")
+	put(out, &n, "1 " if l.bom else "0 ")
+	dec(out, &n, i64(l.eol));put(out, &n, " ")
+	dec(out, &n, i64(l.md_mode));put(out, &n, " ")
+	put(out, &n, "1 " if l.table else "0 ")
+	if len(l.bookmarks) == 0 {put(out, &n, "-")}
+	for b, i in l.bookmarks {
+		if i >= SESSION_BOOKMARKS_MAX {break}
+		if i > 0 {put(out, &n, ",")}
+		dec(out, &n, i64(b))
+	}
+	put(out, &n, " ")
+	dec(out, &n, i64(l.header_mode));put(out, &n, " ")
+	put(out, &n, l.path)
+	put(out, &n, "\n")
+	return n
 }
 
 // `sweep_backups` deletes the backup files the new session.txt does not name,
@@ -1188,45 +1557,18 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 		// the placeholder breaks nothing). It is here so a human reading
 		// session.txt sees a field rather than a gap, and so a field appended
 		// after it later is unambiguous by eye.
-		bm := strings.builder_make(context.temp_allocator)
-		for b, i in d.bookmarks {
-			if i >= SESSION_BOOKMARKS_MAX {break}
-			if i > 0 {strings.write_byte(&bm, ',')}
-			strings.write_int(&bm, b)
-		}
-		bm_field := strings.to_string(bm)
-		if bm_field == "" {bm_field = "-"}
-
-		fmt.sbprintf(
-			&tb,
-			"%d %d %d %d %d %d %d %d %d %d %d %d %s %d %s\n",
-			d.cursor,
-			d.anchor,
-			d.top,
-			// 2 = field wrap (HANDOFF §6dy). No format bump: an older build reads
-			// `!= 0` and gets word wrap, a safe degradation.
-			2 if d.field_wrap else (1 if d.wrap else 0),
-			int(d.enc),
-			backup_idx,
-			d.disk_stamp.mtime,
-			d.disk_stamp.size,
-			1 if d.had_bom else 0,
-			int(d.eol),
-			int(d.md_mode),
-			1 if d.table else 0,
-			bm_field,
-			// The user's ANSWER, not the resolved bool. Persisting the resolution
-			// would freeze a guess into a decision: a file whose heuristic answer
-			// was "headerless" would come back as though a person had said so, and
-			// would then teach the family default and never be re-judged when its
-			// contents changed. Auto restores as Auto and is decided again.
-			int(d.table_header_mode),
-			d.path,
-		)
+		// ONE encoder for the line (session_line_encode), shared with the crash
+		// journal's adoption, so the two routes to session.txt cannot drift.
+		ln := session_line_of(d, backup_idx)
+		lb := make([]u8, session_line_cap(&ln), context.temp_allocator)
+		strings.write_bytes(&tb, lb[:session_line_encode(&ln, lb)])
 		ti += 1
 	}
 
-	body := fmt.tprintf("newtpad-session 6\nactive %d\n%s", active_idx, strings.to_string(tb))
+	// The sequence: newer than any session.txt this process has seen here, and
+	// the crash journal's base (emergency.odin).
+	seq := max(plat.file_time_now(), st.seq + 1)
+	body := fmt.tprintf("newtpad-session 6\nactive %d\n%sseq %d\n", active_idx, strings.to_string(tb), seq)
 	sp := pjoin({dir, "session.txt"})
 	if !plat.file_write_atomic(sp, transmute([]u8)body) {
 		// The backups just written are named by nothing on disk: the old
@@ -1236,6 +1578,7 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 		for d in tried {d.backup_failed = true}
 		return false
 	}
+	st.seq, st.txt, st.txt_exists = seq, plat.file_stamp(sp), true
 	clear(&st.committed)
 	append(&st.committed, ..named[:])
 	// The old session.txt is replaced: what it named binds nothing any more.

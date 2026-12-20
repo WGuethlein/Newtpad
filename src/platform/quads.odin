@@ -255,6 +255,26 @@ quads_init :: proc(gfx: ^Gfx) -> (qp: Quad_Pipeline, ok: bool) {
 	return qp, true
 }
 
+// Release the pipeline's device objects (a lost device: gfx_recover). The struct
+// is zero afterwards; quads_init makes it again. Returns how many it released.
+quads_release :: proc(qp: ^Quad_Pipeline) -> (n: int) {
+	rel :: proc(p: ^^$T, n: ^int) {
+		if p^ != nil {
+			p^->Release()
+			p^ = nil
+			n^ += 1
+		}
+	}
+	rel(&qp.vs, &n)
+	rel(&qp.ps, &n)
+	rel(&qp.layout, &n)
+	rel(&qp.instances, &n)
+	rel(&qp.constants, &n)
+	rel(&qp.blend, &n)
+	qp^ = {}
+	return
+}
+
 // Upload the quad list and draw it all in a single instanced call.
 // Draw-call and instance-stream accounting lives in draw_trace.odin.
 quads_draw :: proc(gfx: ^Gfx, qp: ^Quad_Pipeline, quads: []Quad) {

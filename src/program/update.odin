@@ -611,7 +611,7 @@ Update_Persist :: struct {
 
 @(private = "file")
 update_state_path :: proc() -> (string, bool) {
-	dir, ok := session_dir()
+	dir, ok := session_root()
 	if !ok {return "", false}
 	return fmt.tprintf("%s%cupdate-state.txt", dir, '\\'), true
 }

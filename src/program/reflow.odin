@@ -216,6 +216,12 @@ reflow_join :: proc(t: ^plat.Text, lines: []Reflow_Line, indent: string, cols: i
 	}
 }
 
+// See line_unresolved (linecmd.odin): a refused read is .Faulted, not "too long".
+@(private = "file")
+reflow_unresolved :: proc(doc: ^Document) -> Reflow_Result {
+	return .Faulted if base.pt_faulted(&doc.pt) else .Unresolved
+}
+
 // Unwrap (cols <= 0) or reflow (cols > 0) the paragraph at the caret, or every
 // paragraph the selection touches.
 //
@@ -232,7 +238,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 
 	// Line-align the region, exactly as doc_sort_lines does.
 	lo, lo_exact := base.pt_line_start_cap(&doc.pt, sel_lo, REFLOW_MAX_BYTES)
-	if !lo_exact {return .Unresolved}
+	if !lo_exact {return reflow_unresolved(doc)}
 	end_pos := sel_hi
 	{
 		// byte_at is file-private to doc.odin and this is its only use here, so the
@@ -243,11 +249,11 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 		}
 	}
 	last_start, last_exact := base.pt_line_start_cap(&doc.pt, end_pos, REFLOW_MAX_BYTES)
-	if !last_exact {return .Unresolved}
+	if !last_exact {return reflow_unresolved(doc)}
 	// `hi` is the last line's CONTENT end: a CRLF line's '\r' is terminator, not
 	// content (line_span_cap), and `hi_term` is how many bytes that terminator is.
 	hi, hi_term, span_ok := line_span_cap(&doc.pt, last_start, REFLOW_MAX_BYTES)
-	if !span_ok {return .Unresolved}
+	if !span_ok {return reflow_unresolved(doc)}
 
 	// The caret's own line, when it is blank or structural, is not "in a
 	// paragraph" and must not grow into its neighbors: the walk below asks only
@@ -269,9 +275,9 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	if !doc_has_sel(doc) {
 		for lo > 0 {
 			ps, pe := base.pt_line_start_cap(&doc.pt, lo - 1, REFLOW_MAX_BYTES)
-			if !pe {return .Unresolved}
+			if !pe {return reflow_unresolved(doc)}
 			pl, _, pok := line_span_cap(&doc.pt, ps, REFLOW_MAX_BYTES)
-			if !pok {return .Unresolved}
+			if !pok {return reflow_unresolved(doc)}
 			prev := make([]u8, pl - ps, context.temp_allocator)
 			if base.pt_read(&doc.pt, ps, prev) != len(prev) {return .Faulted}
 			if reflow_block_start(string(prev)) {break}
@@ -286,7 +292,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 		for hi_term > 0 {
 			ns := hi + hi_term
 			nl, nterm, nok := line_span_cap(&doc.pt, ns, REFLOW_MAX_BYTES)
-			if !nok {return .Unresolved}
+			if !nok {return reflow_unresolved(doc)}
 			next := make([]u8, nl - ns, context.temp_allocator)
 			if base.pt_read(&doc.pt, ns, next) != len(next) {return .Faulted}
 			if reflow_block_start(string(next)) {break}

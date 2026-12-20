@@ -340,68 +340,146 @@ pt_view_destroy :: proc(v: ^Piece_Table) {
 
 // Replace the tree with `root` (takes ownership), freeing the old one.
 pt_restore :: proc(pt: ^Piece_Table, root: ^Node, length: int) {
-	free_tree(pt.root)
+	// The new tree in place first, the old one freed after: at no point does
+	// pt.root name freed nodes (the crash journal reads it from another thread).
+	old := pt.root
 	pt.root = root
 	pt.length = length
+	free_tree(old)
 }
 
 pt_free_node_tree :: proc(root: ^Node) {free_tree(root)}
 
 // --- line navigation over the buffer (chunked scans via pt_read) ---
+//
+// A REFUSED READ. A file source that refuses a range (the file changed on disk,
+// an I/O error) reads back as zeros with pt.fault raised (read_rec). Zeros hold
+// no '\n' and are not blank, so a scanner that ignored the flag walked over them
+// and answered with a confident wrong position: an earlier line start, offset 0,
+// a newline past the zeros, a NUL taken for content. Every scanner below checks
+// the flag after each read and stops at the first refused chunk, reporting
+// "unknown" (exact/known = false) with a FLOOR:
+//
+//   - a backward scan returns the refused chunk's HIGH end: every byte from
+//     there up to `pos` was really read and holds no newline, so the true answer
+//     is at or below it;
+//   - a forward scan returns the refused chunk's LOW end: every byte from `pos`
+//     up to there was really read, so the true answer is at or above it.
+//
+// The scanner cannot tell where inside the chunk the zeros begin, so the floor is
+// chunk-grained. The one-result forms return the same floor: never 0 and never
+// pt.length unless that is what was read. A COMMAND that edits or selects from
+// the answer must use a two-result form and refuse on unknown; a VIEW may draw
+// one frame from the floor (doc_fault_pending reloads right after).
+//
+// The flag is PEEKED, never taken: the frame's recovery must still see it. A
+// flag raised before the scan (by an earlier read this frame) is set aside for
+// the scan and put back after it, so the scan answers for its own reads only and
+// a clean scan stays exact.
 
-pt_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
-	buf: [4096]u8
+@(private = "file")
+SCAN_BUF :: 4096
+
+// Set aside an earlier fault so the scan sees only its own reads; scan_end puts
+// it back. Without this, one refused read anywhere would make every later scan in
+// the frame unknown, and a refused scan could not tell it was refused.
+@(private = "file")
+scan_begin :: proc(pt: ^Piece_Table) -> (had: bool) {
+	had = pt.fault
+	pt.fault = false
+	return
+}
+
+@(private = "file")
+scan_end :: proc(pt: ^Piece_Table, had: bool) {pt.fault = pt.fault || had}
+
+// The start of the line holding `pos`; `known` is false when a read was refused,
+// and `start` is then the floor described above.
+pt_line_start_ex :: proc(pt: ^Piece_Table, pos: int) -> (start: int, known: bool) {
+	had := scan_begin(pt)
+	defer scan_end(pt, had)
+	buf: [SCAN_BUF]u8
 	q := clamp(pos, 0, pt.length)
 	for q > 0 {
 		chunk := min(len(buf), q)
-		start := q - chunk
-		pt_read(pt, start, buf[:chunk])
+		s := q - chunk
+		pt_read(pt, s, buf[:chunk])
+		if pt.fault {return q, false}
 		for k := chunk - 1; k >= 0; k -= 1 {
 			if buf[k] == '\n' {
-				return start + k + 1
+				return s + k + 1, true
 			}
 		}
-		q = start
+		q = s
 	}
-	return 0
+	return 0, true
 }
 
-pt_line_end :: proc(pt: ^Piece_Table, pos: int) -> int {
-	buf: [4096]u8
+pt_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
+	s, _ := pt_line_start_ex(pt, pos)
+	return s
+}
+
+// The '\n' ending the line holding `pos`, or pt.length; `known` is false when a
+// read was refused, and `end` is then the floor described above. A refused tail
+// costs one chunk, not a walk to the buffer end.
+pt_line_end_ex :: proc(pt: ^Piece_Table, pos: int) -> (end: int, known: bool) {
+	had := scan_begin(pt)
+	defer scan_end(pt, had)
+	buf: [SCAN_BUF]u8
 	p := clamp(pos, 0, pt.length)
 	for p < pt.length {
 		n := pt_read(pt, p, buf[:])
+		if pt.fault {return p, false}
 		for k in 0 ..< n {
 			if buf[k] == '\n' {
-				return p + k
+				return p + k, true
 			}
 		}
 		p += n
 	}
-	return pt.length
+	return pt.length, true
+}
+
+pt_line_end :: proc(pt: ^Piece_Table, pos: int) -> int {
+	e, _ := pt_line_end_ex(pt, pos)
+	return e
 }
 
 // Like pt_line_end but scans at most `cap` bytes; if no '\n' is found within
 // cap, returns pos+cap (a synthetic break). Keeps per-frame work bounded on
-// pathologically long lines (multi-GB single-line files). Rendering uses this;
-// navigation uses the uncapped pt_line_end.
-pt_line_end_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> int {
-	buf: [4096]u8
+// pathologically long lines (multi-GB single-line files).
+//
+// `exact` is true only when `end` is a real line end: a '\n', or the buffer
+// end. It is false at the synthetic cap break and on a refused read (where `end`
+// is the floor described above). A caller that edits from the answer uses this
+// form and refuses on false; draw and hit-test code uses pt_line_end_cap, which
+// returns the same `end`.
+pt_line_end_cap_ex :: proc(pt: ^Piece_Table, pos, cap: int) -> (end: int, exact: bool) {
+	had := scan_begin(pt)
+	defer scan_end(pt, had)
+	buf: [SCAN_BUF]u8
 	p := clamp(pos, 0, pt.length)
 	limit := min(pt.length, p + cap)
 	for p < limit {
 		n := pt_read(pt, p, buf[:min(len(buf), limit - p)])
+		if pt.fault {return p, false}
 		if n == 0 {
 			break
 		}
 		for k in 0 ..< n {
 			if buf[k] == '\n' {
-				return p + k
+				return p + k, true
 			}
 		}
 		p += n
 	}
-	return limit
+	return limit, limit >= pt.length
+}
+
+pt_line_end_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> int {
+	e, _ := pt_line_end_cap_ex(pt, pos, cap)
+	return e
 }
 
 // Visible end of the row [start, end): excludes a trailing CR that is part of a
@@ -439,22 +517,27 @@ pt_crlf_at :: proc(pt: ^Piece_Table, at: int) -> bool {
 }
 
 // pt_line_start, bounded, mirroring pt_line_end_cap. `exact` is false when the
-// cap was reached without finding a newline, so the returned offset is a scan
-// floor rather than a real line start and the caller must not present a column
-// derived from it as fact.
+// cap was reached without finding a newline, or when a read was refused (the
+// floor is then the refused chunk's high end; see the block comment above
+// pt_line_start_ex). Either way the returned offset is a scan floor rather than
+// a real line start, and the caller must not present a column derived from it
+// as fact or edit from it.
 //
 // Needed because pt_line_start scans backward to the previous newline with no
 // bound: on a minified JSON or a single-line log with the caret near the end,
 // one call walks the whole document, and the status bar made that call every
 // frame.
 pt_line_start_cap :: proc(pt: ^Piece_Table, pos, cap: int) -> (start: int, exact: bool) {
-	buf: [4096]u8
+	had := scan_begin(pt)
+	defer scan_end(pt, had)
+	buf: [SCAN_BUF]u8
 	q := clamp(pos, 0, pt.length)
 	floor := max(0, q - cap)
 	for q > floor {
 		chunk := min(len(buf), q - floor)
 		s := q - chunk
 		pt_read(pt, s, buf[:chunk])
+		if pt.fault {return q, false}
 		for k := chunk - 1; k >= 0; k -= 1 {
 			if buf[k] == '\n' {
 				return s + k + 1, true
@@ -480,9 +563,10 @@ blank_byte :: proc(b: u8) -> bool {
 // The end of the last row that holds any non-blank byte, INCLUDING that row's
 // terminator -- i.e. where a select-all should stop if it is not to swallow a
 // run of trailing blank rows. Scans backward at most `cap` bytes from the buffer
-// end; `exact` is false when the cap was reached without finding content, and
-// `end` is then pt.length so an unguarded caller still gets today's
-// whole-buffer behavior rather than a selection stopping mid-tail.
+// end; `exact` is false when the cap was reached without finding content, or
+// when a read was refused (zeros are not blank, so a refused range would read as
+// content), and `end` is then pt.length so an unguarded caller still gets
+// today's whole-buffer behavior rather than a selection stopping mid-tail.
 //
 // THREE THINGS THIS IS NOT, each of which is a wrong implementation someone
 // reaches for first:
@@ -507,7 +591,9 @@ blank_byte :: proc(b: u8) -> bool {
 // codebase has produced eight times, and `exact` is the confession that shape
 // always lacked.
 pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool) {
-	buf: [4096]u8
+	had := scan_begin(pt)
+	defer scan_end(pt, had)
+	buf: [SCAN_BUF]u8
 	q := pt.length
 	floor := max(0, q - cap) // max(): a zero or negative cap must not go below 0
 	// Absolute offset of the nearest '\n' seen ABOVE the scan head, or -1. The
@@ -523,6 +609,7 @@ pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool
 		chunk := min(len(buf), q - floor)
 		s := q - chunk
 		pt_read(pt, s, buf[:chunk])
+		if pt.fault {return pt.length, false}
 		for k := chunk - 1; k >= 0; k -= 1 {
 			b := buf[k]
 			if b == '\n' {
@@ -548,15 +635,30 @@ pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool
 	return pt.length, floor == 0
 }
 
+// The start of the line after the one holding `pos`, or pt.length. On a refused
+// read `known` is false and the value is one past pt_line_end_ex's floor: the
+// next line starts no earlier than that.
+pt_next_line_start_ex :: proc(pt: ^Piece_Table, pos: int) -> (next: int, known: bool) {
+	e, k := pt_line_end_ex(pt, pos)
+	return e + 1 if e < pt.length else pt.length, k
+}
+
 pt_next_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
-	e := pt_line_end(pt, pos)
-	return e + 1 if e < pt.length else pt.length
+	n, _ := pt_next_line_start_ex(pt, pos)
+	return n
+}
+
+// The start of the line before the one holding `pos` (0 on the first line). On
+// a refused read `known` is false and the value is pt_line_start_ex's floor for
+// whichever of the two scans was refused.
+pt_prev_line_start_ex :: proc(pt: ^Piece_Table, pos: int) -> (prev: int, known: bool) {
+	ls, k := pt_line_start_ex(pt, pos)
+	if !k {return ls, false}
+	if ls == 0 {return 0, true}
+	return pt_line_start_ex(pt, ls - 1)
 }
 
 pt_prev_line_start :: proc(pt: ^Piece_Table, pos: int) -> int {
-	ls := pt_line_start(pt, pos)
-	if ls == 0 {
-		return 0
-	}
-	return pt_line_start(pt, ls - 1)
+	p, _ := pt_prev_line_start_ex(pt, pos)
+	return p
 }

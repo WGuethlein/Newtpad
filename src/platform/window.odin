@@ -16,6 +16,8 @@ foreign kernel32_extra {
 @(default_calling_convention = "system")
 foreign user32_extra {
 	GetDoubleClickTime :: proc() -> u32 ---
+	ShutdownBlockReasonCreate :: proc(hwnd: win.HWND, reason: win.LPCWSTR) -> win.BOOL ---
+	ShutdownBlockReasonDestroy :: proc(hwnd: win.HWND) -> win.BOOL ---
 	MsgWaitForMultipleObjectsEx :: proc(nCount: win.DWORD, pHandles: ^win.HANDLE, dwMilliseconds: win.DWORD, dwWakeMask: win.DWORD, dwFlags: win.DWORD) -> win.DWORD ---
 }
 QS_ALLINPUT :: 0x04FF
@@ -641,6 +643,10 @@ Window :: struct {
 	// the program writes its session snapshot before Windows can end the process.
 	on_end_session:   proc "contextless" (user: rawptr, ending: bool),
 	end_session_user: rawptr,
+	// Set by the program each frame: unsaved text that nothing keeps (a window
+	// with no store). A logoff is then refused with a reason, and the close
+	// questions are raised; Windows lets the user end the session anyway.
+	end_session_block: bool,
 	// input, drained once per frame by the program
 	scroll_delta:  int, // mouse-wheel lines this frame (+down / -up)
 	key_events:    [64]Key_Event,
@@ -1125,9 +1131,15 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// its session snapshot NOW, synchronously (the process may be ended at any
 		// point after this returns), and says yes. No dialog is ever raised from here
 		// -- Windows shows "this app is preventing shutdown" for one that blocks.
+		if w.end_session_block {
+			ShutdownBlockReasonCreate(hwnd, win.L("Newtpad has unsaved changes that are not backed up."))
+			w.should_close = true // the program asks about each tab
+			return 0
+		}
 		if w.on_end_session != nil {w.on_end_session(w.end_session_user, false)}
 		return 1
 	case win.WM_ENDSESSION:
+		if wparam == 0 {ShutdownBlockReasonDestroy(hwnd)} // the session goes on
 		// wParam TRUE: the session really is ending. Flush once more -- anything
 		// typed between the query and now -- and return; the process can be ended
 		// as soon as this returns.

@@ -365,6 +365,9 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		}
 	case .About:
 		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
+		// The adapter Newtpad draws with, and "software" when it is (owner
+		// decision D1): what a support answer asks first.
+		if g := gfx_about_text(app); g != "" {sm_row(m, "Graphics", g)}
 		// The Updates row says where the updater is (update_about): checking,
 		// available, downloading, installed and waiting for a restart.
 		note, label, _ := update_about(app)

@@ -5172,6 +5172,21 @@ table_edit_anchored :: proc(doc: ^Document, rows: int) -> bool {
 @(private = "file")
 table_edit_line_intact :: proc(doc: ^Document) -> bool {
 	if doc.table_edit_line < 0 || doc.table_edit_line > doc.pt.length {return false}
+	// A refused read is not short: it comes back full length, zero-filled, and the
+	// scan stops at the same floor every time while the refusal lasts. So a snapshot
+	// taken at that floor matches it, and a cell crossing the floor would be spliced
+	// as [s, floor), leaving the old tail. Any refused read in this check fails it.
+	// An earlier fault is set aside and put back, so the frame's recovery sees it.
+	had := doc.pt.fault
+	doc.pt.fault = false
+	intact := table_edit_line_matches(doc)
+	refused := doc.pt.fault
+	doc.pt.fault = refused || had
+	return intact && !refused
+}
+
+@(private = "file")
+table_edit_line_matches :: proc(doc: ^Document) -> bool {
 	e := base.pt_line_end_cap(&doc.pt, doc.table_edit_line, RENDER_LINE_CAP)
 	n := e - doc.table_edit_line
 	if n != len(doc.table_edit_snap) {return false}

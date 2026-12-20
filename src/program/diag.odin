@@ -78,10 +78,15 @@ diag_init :: proc() {
 
 // Give the crash handler what it needs to save the user's work. Called from main
 // once the App exists.
+//
+// A process that owns a store also opens that store's crash journal here: the
+// handle the crash filter writes through (emergency.odin). After the start's
+// restore, which adopted any journal a crash left.
 diag_bind_app :: proc(app: ^App, primary, sweep: bool) {
 	g_diag.app = app
 	g_diag.primary = primary
 	g_diag.sweep = sweep
+	if primary {emergency_prepare(app)}
 }
 
 @(private = "file")
@@ -115,20 +120,26 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 }
 
 // Save-the-user's-work hook, run from the crash handler before the process dies.
-// Never sweeps backups (a half-corrupt App must not delete files), and flushes
-// the log so the last breadcrumbs reach disk.
+// Never sweeps backups (a half-corrupt App must not delete files). It no longer
+// flushes or closes the log: that took g_diag.mu, which the faulting thread may
+// hold (the sink), and the file's writes are already in the OS's cache, which
+// outlives the process.
+//
+// The save is the crash journal, not session_save: session_save allocates, opens
+// paths and was measured waiting for a heap another thread held (spec C2.1).
+// emergency_write takes no lock and allocates nothing; the next start converts
+// the journal into backups and session.txt (emergency_adopt).
 @(private = "file")
 diag_on_fatal :: proc() {
 	if g_diag.primary && g_diag.app != nil {
-		session_save(g_diag.app, false) // sweep=false: never delete backups on a crash
+		emergency_write(g_diag.app)
 	}
-	sync.mutex_lock(&g_diag.mu)
-	if g_diag.logf_ok {
-		os.flush(g_diag.logf)
-		os.close(g_diag.logf)
-		g_diag.logf_ok = false
-	}
-	sync.mutex_unlock(&g_diag.mu)
+}
+
+when NEWTPAD_TESTS {
+	// Take and keep the log sink's lock, for crashsavetest's child (`crashtest
+	// diaglock`): a fault while it is held is a case the filter must survive.
+	diag_hold_lock_for_test :: proc() {sync.mutex_lock(&g_diag.mu)}
 }
 
 // An Odin context with the crash-reporter assertion hook installed, for the
@@ -150,9 +161,21 @@ diag_context :: proc "contextless" () -> runtime.Context {
 // instruction, which the platform unhandled-exception filter catches and turns
 // into a full dump + report + save + message -- the same path as a hardware
 // fault, so panics and access violations get identical treatment.
+//
+// The reason goes into the crash report's own fixed buffer FIRST, by byte copy:
+// an assertion inside the logger, the allocator or the temp arena must not need
+// any of them to be reported. The log line follows with log_try, which drops
+// the line rather than wait on a lock this thread may already hold.
 diag_assert_fail :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
-	base.log_error("%s: %s (%s:%d:%d)", prefix, message, loc.file_path, loc.line, loc.column)
-	plat.crash_note(fmt.tprintf("%s: %s", prefix, message))
+	plat.crash_note(prefix, reset = true)
+	plat.crash_note(": ")
+	plat.crash_note(message)
+	plat.crash_note(" (")
+	plat.crash_note(loc.file_path)
+	plat.crash_note(":")
+	plat.crash_note_int(int(loc.line))
+	plat.crash_note(")")
+	base.log_try(.Error, "%s: %s (%s:%d:%d)", prefix, message, loc.file_path, loc.line, loc.column)
 	intrinsics.trap()
 }
 

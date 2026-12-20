@@ -549,6 +549,18 @@ md_images_forget :: proc(doc: ^Document) {
 	}
 }
 
+// The device was lost (device_recover): every texture and the pipeline belonged
+// to it. The entries go, as eviction drops them, and are decoded again when next
+// laid out. A pending one stays: its job finds it and uploads to the new device.
+md_images_device_lost :: proc() {
+	for i := len(g_md_imgs) - 1; i >= 0; i -= 1 {
+		if g_md_imgs[i].state != .Pending {md_img_drop(i)}
+	}
+	plat.image_pipeline_release(&g_md_img_pipe)
+	g_md_img_pipe_tried = false
+	g_md_img_gen += 1
+}
+
 // The texture bytes the cache holds, for mdimagetest.
 md_images_bytes :: proc() -> int {
 	n := 0

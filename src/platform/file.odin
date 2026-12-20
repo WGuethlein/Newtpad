@@ -1055,17 +1055,32 @@ when NEWTPAD_TESTS {
 	// errors; only a caller that opts in gets silence.
 	message_error_silent: bool
 	message_error_set_silent :: proc(v: bool) {message_error_silent = v}
+
+	// NEWTPAD_TEST_MSGFILE, temp-allocated, or "".
+	@(private = "file")
+	msgfile_env :: proc() -> string {
+		buf: [1024]u16
+		n := win.GetEnvironmentVariableW(win.L("NEWTPAD_TEST_MSGFILE"), &buf[0], u32(len(buf)))
+		if n == 0 || n >= u32(len(buf)) {return ""}
+		s, err := win.wstring_to_utf8_alloc(win.wstring(raw_data(buf[:])), int(n), context.temp_allocator)
+		return s if err == nil else ""
+	}
 }
 
 // Report a failure the user must know about. Release builds are -subsystem:windows,
 // so anything printed to stderr is discarded — a failed save reported that way is
 // indistinguishable from a successful one.
 //
-// ONE CALLER LEFT since Hearth batch 7 (HANDOFF §6el): the GPU-lost exit in
-// main.odin, which runs when the renderer that draws the in-app notice is dead --
-// the same reason crash.odin keeps its box. Every other failure is a notice.
+// TWO CALLERS since Hearth batch 7 (HANDOFF §6el): the GPU-lost exit in main.odin,
+// and a start with no graphics at all (program/startup_gfx.odin). Both run when
+// there is no renderer to draw the in-app notice -- the same reason crash.odin
+// keeps its box. Every other failure is a notice.
 message_error :: proc(owner: win.HWND, text: string) {
 	when NEWTPAD_TESTS {
+		// A child process's box, for its parent test (gfxfailtest): the driver
+		// records dialogs in memory, and a box raised before the driver's pipe is
+		// up, in a process that then exits, can be read no other way.
+		if mf := msgfile_env(); mf != "" {file_write_atomic(mf, transmute([]u8)text)}
 		// Driven: recorded (events.dialogs), never shown. Before the silent
 		// check so a driven run still sees that the error happened.
 		if g_drive.on {

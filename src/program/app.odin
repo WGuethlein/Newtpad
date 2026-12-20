@@ -97,6 +97,9 @@ App :: struct {
 	saved_on:       bool,
 	// The question dialog's queue (question.odin, Hearth batch 7).
 	question:       Question_State,
+	// A window with no store is closing once its tabs' questions are answered
+	// (nostore_close_request).
+	nostore_closing: bool,
 	// The link an Open_Network question is about (trust.odin): its text lives here,
 	// never in the question's POD payload.
 	net_link:       Net_Link,
@@ -109,6 +112,11 @@ App :: struct {
 	// File-backed tabs the user closed, oldest first (recent.odin): Ctrl+Shift+T
 	// pops the newest. Persisted beside session.txt as closed.txt.
 	closed:         [dynamic]Closed_Tab,
+	// About's Graphics line (gfx_about_set, startup_gfx.odin): the adapter, and
+	// whether it is software. Copied, not a pointer to the Gfx: the sheet reads
+	// the App only. Empty until main sets it (the headless modes leave it so).
+	gfx_about:      [192]u8,
+	gfx_about_len:  int,
 }
 
 // A short-lived status-bar message's display window. Wall-clock, not a frame

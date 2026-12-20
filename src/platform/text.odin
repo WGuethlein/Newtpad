@@ -437,6 +437,7 @@ Text :: struct {
 	// atlas + cache
 	atlas:     ^d3d.ITexture2D,
 	atlas_srv: ^d3d.IShaderResourceView,
+	atlas_gen: u64, // bumped by every atlas texture made (text_atlas_gen)
 	atlas_w:   i32, // current atlas dimensions (grows; see atlas_relieve)
 	atlas_h:   i32,
 	pack_x:    i32,
@@ -1096,29 +1097,96 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	if !text_load_faces(&t) {
 		return
 	}
-
-	// --- atlas texture + SRV ---
-	if !atlas_create(gfx, &t, ATLAS_START) {
+	if !text_device_init(gfx, &t, ATLAS_START) {
 		return
+	}
+	return t, true
+}
+
+// Release every DEVICE object the text pipeline holds -- the atlas and its view,
+// shaders, layout, blend, sampler, buffers -- and nothing else: the DirectWrite
+// faces, the metrics and every cache of advances and cells are not device objects
+// and survive a lost device (gfx_recover). Idempotent. Returns how many it released.
+text_device_release :: proc(t: ^Text) -> (n: int) {
+	rel :: proc(p: ^^$T, n: ^int) {
+		if p^ != nil {
+			p^->Release()
+			p^ = nil
+			n^ += 1
+		}
+	}
+	rel(&t.atlas_srv, &n)
+	rel(&t.atlas, &n)
+	rel(&t.vs, &n)
+	rel(&t.ps, &n)
+	rel(&t.layout, &n)
+	rel(&t.blend, &n)
+	rel(&t.sampler, &n)
+	rel(&t.instances, &n)
+	rel(&t.constants, &n)
+	return
+}
+
+// The device objects again, on a new device, at the size the atlas had (it
+// had grown for a reason). The glyph cache held UVs into the old atlas, so it
+// is emptied: every glyph is rasterized again on demand.
+text_device_restore :: proc(gfx: ^Gfx, t: ^Text) -> bool {
+	dim := t.atlas_w if t.atlas_w > 0 else ATLAS_START
+	clear(&t.cache) // atlas_create resets the packer
+	t.atlas_full = false
+	t.drawing, t.want_relief, t.relieved_this_frame = false, false, false
+	return text_device_init(gfx, t, dim)
+}
+
+when NEWTPAD_TESTS {
+	// Fill the whole atlas with half coverage (devicelosttest). A texture made
+	// with no data holds whatever memory it got: on the RTX 4090 here a new
+	// atlas came back holding the old one's glyphs, so a recovery that kept the
+	// glyph cache's stale UVs drew the right frame by luck. Poisoned, a stale UV
+	// draws a gray box; every glyph rasterized after this overwrites its own rect.
+	text_test_poison_atlas :: proc(gfx: ^Gfx, t: ^Text) {
+		n := int(t.atlas_w) * int(t.atlas_h) * 4
+		buf := make([]u8, n, context.temp_allocator)
+		for i in 0 ..< n {buf[i] = 0x80}
+		gfx.ctx->UpdateSubresource((^d3d.IResource)(t.atlas), 0, nil, raw_data(buf), u32(t.atlas_w * 4), 0)
+	}
+}
+
+// The atlas generation: bumped by every atlas texture made. A test reads it to
+// see that a recovery made a new one.
+text_atlas_gen :: proc(t: ^Text) -> u64 {return t.atlas_gen}
+
+@(private = "file")
+text_device_init :: proc(gfx: ^Gfx, t: ^Text, atlas_dim: i32) -> bool {
+	ok := text_device_init_inner(gfx, t, atlas_dim)
+	if !ok {text_device_release(t)} // nothing half-made survives a failure
+	return ok
+}
+
+@(private = "file")
+text_device_init_inner :: proc(gfx: ^Gfx, t: ^Text, atlas_dim: i32) -> bool {
+	// --- atlas texture + SRV ---
+	if !atlas_create(gfx, t, atlas_dim) {
+		return false
 	}
 
 	// --- shaders + input layout ---
 	vs_blob, vs_ok := compile_shader(TEXT_HLSL, "vs_main", "vs_5_0")
 	if !vs_ok {
-		return
+		return false
 	}
 	defer vs_blob->Release()
 	ps_blob, ps_ok := compile_shader(TEXT_HLSL, "ps_main", "ps_5_0")
 	if !ps_ok {
-		return
+		return false
 	}
 	defer ps_blob->Release()
 
 	if hr := gfx.device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nil, &t.vs); !win.SUCCEEDED(hr) {
-		return
+		return false
 	}
 	if hr := gfx.device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(), nil, &t.ps); !win.SUCCEEDED(hr) {
-		return
+		return false
 	}
 
 	layout := [?]d3d.INPUT_ELEMENT_DESC {
@@ -1130,7 +1198,7 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	}
 	if hr := gfx.device->CreateInputLayout(raw_data(layout[:]), u32(len(layout)), vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), &t.layout); !win.SUCCEEDED(hr) {
 		fmt.eprintfln("CreateInputLayout(text) failed: 0x%X", u32(hr))
-		return
+		return false
 	}
 
 	// --- straight alpha blend for grayscale glyphs: final = text*cov + dst*(1-cov) ---
@@ -1146,7 +1214,7 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	rt.RenderTargetWriteMask = 0x0F
 	if hr := gfx.device->CreateBlendState(&blend_desc, &t.blend); !win.SUCCEEDED(hr) {
 		fmt.eprintfln("CreateBlendState failed: 0x%X", u32(hr))
-		return
+		return false
 	}
 
 	// --- point sampler (glyphs blit 1:1; clamp) ---
@@ -1159,7 +1227,7 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	}
 	if hr := gfx.device->CreateSamplerState(&samp_desc, &t.sampler); !win.SUCCEEDED(hr) {
 		fmt.eprintfln("CreateSamplerState failed: 0x%X", u32(hr))
-		return
+		return false
 	}
 
 	// --- instance + constant buffers ---
@@ -1171,7 +1239,7 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	}
 	if hr := gfx.device->CreateBuffer(&inst_desc, nil, &t.instances); !win.SUCCEEDED(hr) {
 		fmt.eprintfln("CreateBuffer(text instances) failed: 0x%X", u32(hr))
-		return
+		return false
 	}
 	const_desc := d3d.BUFFER_DESC {
 		ByteWidth      = 16,
@@ -1181,10 +1249,10 @@ text_init :: proc(gfx: ^Gfx) -> (t: Text, ok: bool) {
 	}
 	if hr := gfx.device->CreateBuffer(&const_desc, nil, &t.constants); !win.SUCCEEDED(hr) {
 		fmt.eprintfln("CreateBuffer(text constants) failed: 0x%X", u32(hr))
-		return
+		return false
 	}
 
-	return t, true
+	return true
 }
 
 // Width of one grid cell at size px (the primary monospace 'x' advance), rounded
@@ -1898,6 +1966,7 @@ atlas_create :: proc(gfx: ^Gfx, t: ^Text, dim: i32) -> bool {
 	if t.atlas_srv != nil {t.atlas_srv->Release()}
 	if t.atlas != nil {t.atlas->Release()}
 	t.atlas, t.atlas_srv = tex, srv
+	t.atlas_gen += 1
 	t.atlas_w, t.atlas_h = dim, dim
 	t.pack_x, t.pack_y, t.shelf_h = 0, 0, 0
 	return true

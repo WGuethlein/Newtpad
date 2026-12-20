@@ -104,6 +104,10 @@ Settings :: struct {
 	// start, ask GitHub for the latest version. On by default (owner decision 2,
 	// 2026-12-13); the manual "Check for updates" works either way.
 	update_auto:     bool,
+	// The one-time "drawing without graphics acceleration" note has been shown
+	// (owner decision D1, gfx_software_note). No settings row: over Remote Desktop
+	// every start is software, and a note at each one would be noise.
+	gfx_note_shown:  bool,
 	// Field wrap, remembered per TYPE (not per family like the two above): the
 	// FILE_TYPES store keys -- "log", "syslog", "lang:<id>" -- that open
 	// field-wrapped, comma-joined, most recently set first, at most
@@ -319,7 +323,9 @@ settings_default :: proc() -> Settings {
 }
 
 settings_path :: proc() -> (string, bool) {
-	dir, ok := session_dir() // honors NEWTPAD_SESSION_DIR, so tests stay isolated
+	// The root, not this process's store: settings are shared by every window,
+	// a torn-off one or another Windows session's (spec C5.4).
+	dir, ok := session_root() // honors NEWTPAD_SESSION_DIR, so tests stay isolated
 	if !ok {
 		return "", false
 	}
@@ -457,6 +463,8 @@ settings_load :: proc() -> Settings {
 			s.remember_views = parts[1] == "1"
 		case "update_auto":
 			s.update_auto = parts[1] == "1"
+		case "gfx_note_shown":
+			s.gfx_note_shown = parts[1] == "1"
 		case "field_wrap_types":
 			s.field_wrap_types = field_wrap_types_normalize(parts[1])
 		case "trusted_servers":
@@ -500,7 +508,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	if s.split_frac == 0 {s.split_frac = SPLIT_DEFAULT}
 	s.split_frac = clamp(s.split_frac, SPLIT_MIN, SPLIT_MAX)
 	body := fmt.tprintf(
-		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\nhtml_remote_images %d\nhtml_default %d\ntrusted_servers %s\nupdate_auto %d\n",
+		"newtpad-settings 1\nrestore_session %d\nmenu_bar_row %d\nwrap_default %d\nfont_size %d\nzoom_pct %d\ntab_width %d\nreflow_col %d\nfont_family %s\nfont_style %d\nlink_style %d\nsplit_frac %.4f\nmd_default %d\ntable_default %d\ntable_header_mode %d\nmd_column %d\nremember_views %d\ncaret_blink %d\ncurrent_line %d\ngutter %d\npreview_font %s\ntheme_name %s\nfield_wrap_types %s\nhtml_remote_images %d\nhtml_default %d\ntrusted_servers %s\nupdate_auto %d\ngfx_note_shown %d\n",
 		1 if s.restore_session else 0,
 		1 if s.menu_own_row else 0,
 		1 if s.wrap_default else 0,
@@ -527,6 +535,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 		int(s.html_default),
 		s.trusted_servers,
 		1 if s.update_auto else 0,
+		1 if s.gfx_note_shown else 0,
 	)
 	return strings.clone(body, allocator)
 }

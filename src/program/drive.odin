@@ -890,6 +890,14 @@ when NEWTPAD_TESTS {
 			if phase != "query" && phase != "end" {drive_fail(c, "bad_args", "endsession needs \"phase\": query or end");break}
 			yes := plat.drive_end_session(w, phase == "end")
 			c.extra = fmt.aprintf(",\"answered\":%v", yes)
+		case "crash":
+			// A real access violation on the main thread, through the real crash
+			// filter (storeclaimtest.py: the crash journal of a main or a window
+			// store). No reply: the process ends. Windows' own crash box is off,
+			// and the filter is silent in a driven run.
+			plat.crash_no_error_box_for_test()
+			p := cast(^int)(uintptr(0))
+			intrinsics.volatile_store(p, 42)
 		case "clock":
 			// Advance the virtual clock (app_now). The frame this command is
 			// answered after already runs on the new time: an autosave debounce,
@@ -942,6 +950,17 @@ when NEWTPAD_TESTS {
 			if !has || !ok {drive_fail(c, "bad_args", "high_contrast needs \"on\": true|false");break}
 			g_high_contrast, g_hc_colors = on, HC_NIGHT_SKY
 			w.contrast_changed = true
+		case "gfx_lost":
+			// The graphics device lost (crash and start-up spec C1.4 point 4): the
+			// next `n` presents report DXGI_ERROR_DEVICE_REMOVED, as a driver update
+			// or a TDR makes Present answer. "recover": false turns recovery off, so
+			// the loss takes the save-and-close path (the torn-off window's case).
+			n, ok := jint(obj, "n", 1)
+			if !ok || n < 1 || n > 10 {drive_fail(c, "bad_args", "gfx_lost \"n\" must be 1..10");break}
+			rec, rok := jbool(obj, "recover", true)
+			if !rok {drive_fail(c, "bad_args", "recover must be a bool");break}
+			plat.g_test_present_lost = int(n)
+			g_test_no_recover = !rec
 		case "preview":
 			// The preview's block tree; computed at frame_end like `layout`.
 		case "layout":
@@ -2166,6 +2185,12 @@ when NEWTPAD_TESTS {
 		jkv_s(b, "ns", d.args.ns)
 		jkv_s(b, "pipe", d.pipe_name)
 		jkv_s(b, "session_dir", d.session_dir)
+		// Which store this process writes (spec C5): the main one, a window's own
+		// (torn off, or Newtpad open in another Windows session), or none.
+		jkv_s(b, "store", "main" if plat.main_lock_held() else ("window" if session_owns_window_store() else "none"))
+		sd, _ := session_dir()
+		jkv_s(b, "store_dir", sd)
+		jkv_s(b, "notice", rc.app.notice)
 		fmt.sbprintf(b, ",\"stalled_clients\":%d,\"dialogs_pending\":%d", d.pipe.stalled, plat.drive_dialog_pending())
 		x, y, _, _ := plat.window_screen_rect(w)
 		fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"visible\":%v,\"hidden\":%v}}", x, y, w.width, w.height, w.dpi, plat.window_is_visible(w), plat.drive_is_hidden())
@@ -2202,6 +2227,7 @@ when NEWTPAD_TESTS {
 			// mouse_down -- so they are reported live only while the button is held.
 			fmt.sbprintf(b, ",\"drags\":{{\"vscroll\":%v,\"hscroll\":%v,\"preview\":%v,\"divider\":%v,\"col_resize\":%v,\"menu_scroll\":%v,\"md_sel\":%v,\"filter_sel\":%v,\"tab\":%v,\"select\":%v,\"block_alt\":%v}}", dr.vscroll, dr.hscroll, dr.preview, dr.divider, dr.col_resize, dr.menu_scroll, dr.md_sel, dr.filter_sel, app.tab_drag, f.sel_dragging && w.mouse_down, f.block_alt && w.mouse_down)
 			fmt.sbprintf(b, ",\"click_count\":%d", w.mouse_count)
+			fmt.sbprintf(b, ",\"recover_redraws\":%d", g_test_recover_redraws)
 			jkv_s(b, "title", plat.window_get_title(w))
 			strings.write_byte(b, '}')
 		}

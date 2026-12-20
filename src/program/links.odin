@@ -782,12 +782,16 @@ link_at_cursor :: proc(doc: ^Document, allocator := context.temp_allocator) -> (
 	if doc == nil {return "", {}, false}
 	at, aok := doc_view_point(doc)
 	if !aok {return "", {}, false}
-	start := base.pt_line_start(&doc.pt, at)
+	// A refused read (a file source whose file changed on disk) gives no link:
+	// a line cut short at the zeros could name a different target.
+	start, sk := base.pt_line_start_ex(&doc.pt, at)
+	if !sk {return "", {}, false}
 	end := base.pt_line_end_cap(&doc.pt, start, LINK_SCAN_CAP)
 	n := end - start
 	if n <= 0 {return "", {}, false}
 	buf := make([]u8, n, allocator)
 	got := base.pt_read(&doc.pt, start, buf)
+	if base.pt_faulted(&doc.pt) {return "", {}, false}
 	text := string(buf[:got])
 	if len(text) > 0 && text[len(text) - 1] == '\r' {text = text[:len(text) - 1]}
 	hit, found := links_at(links_scan(text, allocator), at - start)
@@ -1033,8 +1037,9 @@ link_activate :: proc(app: ^App, txt: ^plat.Text, t: Link_Target) -> bool {
 	}
 	if t.line > 0 {
 		d := app_active(app)
-		if d != nil {
-			doc_goto_line(d, t.line)
+		// A line that cannot be found (a refused read) leaves the caret, and no
+		// column is applied from wherever it was.
+		if d != nil && doc_goto_line(d, t.line) {
 			if t.col > 1 {
 				// The column is 1-based cells (what the status bar reports), not
 				// bytes: on a CJK/tab line those differ, so a byte offset landed the

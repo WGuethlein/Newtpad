@@ -133,6 +133,61 @@ log_each :: proc(emit: proc(rawptr, ^Log_Entry), user: rawptr) {
 	}
 }
 
+// log_each for the crash reporter, which must never wait on this lock: the
+// faulting thread may be the one holding it, and then log_each waits forever
+// (spec C2.1, reproduced). Takes the lock only if it is free; otherwise reads
+// the ring without it. A line torn by a writer is clamped to LOG_LINE_MAX, so a
+// bad read costs one garbled line, never a hang or a read past the entry.
+// `locked` says which of the two it did.
+log_each_try :: proc(emit: proc(rawptr, ^Log_Entry), user: rawptr) -> (locked: bool) {
+	locked = sync.mutex_try_lock(&g_log.mu)
+	defer if locked {sync.mutex_unlock(&g_log.mu)}
+	start := g_log.head
+	if start < 0 || start >= LOG_RING {start = 0}
+	for i in 0 ..< LOG_RING {
+		e := &g_log.ring[(start + i) % LOG_RING]
+		if e.seq == 0 {continue}
+		if e.len < 0 || e.len > LOG_LINE_MAX {e.len = LOG_LINE_MAX}
+		emit(user, e)
+	}
+	return
+}
+
+// The retained and total line counts, for the crash reporter: the same rule as
+// log_each_try (never wait on the lock).
+log_counts_try :: proc() -> (retained: int, total: u64) {
+	locked := sync.mutex_try_lock(&g_log.mu)
+	total = g_log.seq
+	if locked {sync.mutex_unlock(&g_log.mu)}
+	return min(int(total), LOG_RING), total
+}
+
+// log() for a path that may run while this lock is already held -- an assertion
+// failure inside the logger itself (diag_assert_fail): the line is dropped
+// rather than waited for, and the sink (which takes its own lock) is not called.
+// The ring is enough: the crash report folds it in.
+log_try :: proc(level: Log_Level, format: string, args: ..any) {
+	if level < g_log.min_level {return}
+	buf: [LOG_LINE_MAX]u8
+	msg := fmt.bprintf(buf[:], format, ..args)
+	if len(msg) > LOG_LINE_MAX {msg = msg[:LOG_LINE_MAX]}
+	if !sync.mutex_try_lock(&g_log.mu) {return}
+	t_ms := 0.0
+	if g_log.started {t_ms = time.duration_milliseconds(time.tick_since(g_log.start))}
+	seq := g_log.seq + 1
+	g_log.seq = seq
+	e := &g_log.ring[g_log.head]
+	e.seq, e.t_ms, e.level, e.len = seq, t_ms, level, len(msg)
+	copy(e.text[:], transmute([]u8)msg)
+	g_log.head = (g_log.head + 1) % LOG_RING
+	sync.mutex_unlock(&g_log.mu)
+}
+
+// Take and keep the ring's lock, for crashsavetest's child (`crashtest
+// loglock`): a fault while the lock is held is the case the crash filter must
+// survive. Never called by the product.
+log_hold_lock_for_test :: proc() {sync.mutex_lock(&g_log.mu)}
+
 // Retained-line count (for tests / diagnostics headers).
 log_retained :: proc() -> int {
 	sync.mutex_lock(&g_log.mu)

@@ -472,7 +472,7 @@ keymap_reject_total :: proc(km: Keymap) -> (n: int) {
 // the same session_dir(), so NEWTPAD_SESSION_DIR redirects this too and the
 // headless modes never touch the real store.
 keymap_path :: proc() -> (string, bool) {
-	dir, ok := session_dir()
+	dir, ok := session_root()
 	if !ok {
 		return "", false
 	}

@@ -297,8 +297,10 @@ block_step_lines :: proc(doc: ^Document, from, d: int) -> (start: int, ok: bool)
 // is computed from the raw end BEFORE the peel.
 @(private = "file")
 block_row_end :: proc(doc: ^Document, line_start: int) -> (row_end: int, truncated: bool) {
-	raw := base.pt_line_end_cap(&doc.pt, line_start, BLOCK_ROW_CAP)
-	truncated = raw == line_start + BLOCK_ROW_CAP && raw < doc.pt.length
+	// !exact: the cap was reached, or a read was refused (raw is then the last
+	// clean offset, not a row end). Both mean "the row may go on past raw".
+	raw, exact := base.pt_line_end_cap_ex(&doc.pt, line_start, BLOCK_ROW_CAP)
+	truncated = !exact
 	row_end = base.pt_row_vis_end(&doc.pt, line_start, raw, !truncated)
 	return
 }

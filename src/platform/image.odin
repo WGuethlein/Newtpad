@@ -367,6 +367,21 @@ image_pipeline_init :: proc(gfx: ^Gfx) -> (ip: Image_Pipeline, ok: bool) {
 // Draw one image texture stretched over (x, y, w, h), in pixels, showing texture
 // rows v0..v1 (0..1): a block the pane admits only the top of is cropped, not
 // squashed and not drawn past its admitted height.
+// Release the pipeline's device objects (a lost device: gfx_recover). Zero after.
+image_pipeline_release :: proc(ip: ^Image_Pipeline) {
+	rel :: proc(p: ^^$T) {
+		if p^ != nil {p^->Release();p^ = nil}
+	}
+	rel(&ip.vs)
+	rel(&ip.ps)
+	rel(&ip.layout)
+	rel(&ip.instances)
+	rel(&ip.constants)
+	rel(&ip.sampler)
+	rel(&ip.blend)
+	ip^ = {}
+}
+
 image_draw :: proc(gfx: ^Gfx, ip: ^Image_Pipeline, it: ^Image_Tex, x, y, w, h: f32, v0: f32 = 0, v1: f32 = 1) {
 	if ip == nil || !ip.ok || it == nil || it.srv == nil || w <= 0 || h <= 0 {return}
 	ctx := gfx.ctx

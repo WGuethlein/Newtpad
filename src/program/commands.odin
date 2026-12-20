@@ -1240,6 +1240,36 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	close_now(app, slot)
 }
 
+// A window with no store (session_use_window_store failed) keeps nothing at its
+// close: no backup, no session, no crash journal. So its close first asks about
+// each modified tab, as closing that tab does, and returns true when it asked:
+// the window stays open until the answers are in (nostore_close_settle).
+nostore_close_request :: proc(app: ^App, w: ^plat.Window) -> bool {
+	asked := false
+	for d, i in app.docs {
+		if d != nil && close_needs_prompt(d) {
+			request_close_tab(app, i, w)
+			asked = true
+		}
+	}
+	if asked {app.nostore_closing = true}
+	return asked
+}
+
+// Once per frame, after the questions: every modified tab was saved or discarded,
+// so the window closes. One that is still modified was canceled: it stays open.
+nostore_close_settle :: proc(app: ^App, w: ^plat.Window) {
+	if w != nil {
+		dirty := false
+		for d in app.docs {if d != nil && d.modified {dirty = true}}
+		w.end_session_block = dirty
+	}
+	if !app.nostore_closing || question_active(app) {return}
+	app.nostore_closing = false
+	for d in app.docs {if d != nil && d.modified {return}}
+	if w != nil {w.should_close = true}
+}
+
 // The user overlay (keys.txt, see keymap.odin) is consulted FIRST; only a chord
 // it does not mention falls through to default_bindings. The second return
 // value is load-bearing: an overlay entry whose command is .None means the user
@@ -1671,7 +1701,7 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 		return
 	}
 	if !all {
-		find_replace_current(doc)
+		if find_replace_current(doc) {app_note(app, REPLACE_FAULTED_NOTE)}
 		return
 	}
 	// Find in All Tabs: one question for the whole operation, with the number
@@ -1714,9 +1744,16 @@ replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 	app_note(app, note)
 }
 
+// A `$` group could not be read: the file changed on disk (find_replace_all_ex).
+REPLACE_FAULTED_NOTE :: "Replace was not done. The file changed on disk while it was read."
+
 @(private = "file")
 replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
-	replaced, complete := find_replace_all(doc)
+	replaced, complete, faulted := find_replace_all_ex(doc)
+	if faulted {
+		if app != nil {app_note(app, REPLACE_FAULTED_NOTE)}
+		return
+	}
 	// Say so when the pass could not have seen the whole document. The
 	// alternative -- replacing a prefix in silence -- looks exactly like
 	// replacing everything, so a half-finished rename reads as a finished one
@@ -2042,7 +2079,7 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 		// untitled one). Write is the text editor: from the grid it leaves it.
 		if m == .Off && doc.table {
 			leave_table_view(doc)
-			doc.top = base.pt_line_start(&doc.pt, doc.top)
+			doc_top_to_line_start(doc)
 		}
 		return
 	}
@@ -2053,7 +2090,7 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 		// ever splice, and the fitted widths would be reused against
 		// content that has moved on.
 		leave_table_view(doc)
-		doc.top = base.pt_line_start(&doc.pt, doc.top)
+		doc_top_to_line_start(doc)
 	}
 	doc.md_mode = m
 	// Split makes doc_wraps true, so it changes what a rectangle's
@@ -3036,7 +3073,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		} else {
 			doc.wrap = !doc.wrap
 		}
-		doc.top = base.pt_line_start(&doc.pt, doc.top) // re-anchor top to a logical line start
+		doc_top_to_line_start(doc) // re-anchor top to a logical line start
 		// Wrap changes what a rectangle's (line, cell) pair even means -- a
 		// visual row stops being one logical line -- so a live block cannot
 		// survive the toggle, the same reason the gesture itself refuses
@@ -3062,7 +3099,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// `doc.wrap` is left alone: it is the user's word-wrap choice underneath,
 		// which turning field wrap off returns to.
 		doc.field_wrap = !doc.field_wrap
-		doc.top = base.pt_line_start(&doc.pt, doc.top)
+		doc_top_to_line_start(doc)
 		if block_active(doc) {block_clear(doc)}
 		// The filter view's row offset is in the old rows; filter_clamp_top settles
 		// the top on a real row next frame.
@@ -3104,7 +3141,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				// rectangle, cleared just above for both directions.
 				doc.md_mode = .Off
 				doc.table_delim = table_choose_delim(doc)
-				doc.top = base.pt_line_start(&doc.pt, doc.top)
+				doc_top_to_line_start(doc)
 				doc.table_hscroll_px = 0 // the grid always opens at its left edge
 				// BEFORE the widths, not after: table_compute_widths excludes line 0
 				// from its type decision only when line 0 is a header, so it has to
@@ -3530,7 +3567,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// entry and no mention anywhere in the UI -- the audit found a working
 		// feature nobody could reach. diag_init creates this directory on every
 		// launch, so the miss below is a real failure, not a first-run case.
-		if dir, ok := session_dir(); ok {
+		if dir, ok := session_root(); ok {
 			logs, _ := filepath.join({dir, "logs"}, context.temp_allocator)
 			if !plat.shell_open_folder(logs) {
 				app_note(app, "Could not open the logs folder.")
@@ -3701,7 +3738,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// and was unreachable: Ctrl+Enter matched no Binding row, so the branch
 			// never ran. It is .Find_Replace_All now -- a command with a chord, a
 			// palette entry and a button.
-			find_replace_current(doc)
+			if find_replace_current(doc) {app_note(app, REPLACE_FAULTED_NOTE)}
 		} else {
 			find_step(app, doc, !ev.shift)
 		}

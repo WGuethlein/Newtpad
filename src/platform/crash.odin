@@ -6,32 +6,52 @@
 // so a "random" crash arrives with the sequence that led to it. Then it tells
 // the user their work was saved and where the report is.
 //
-// The filter is `proc "system"`, so it runs without an Odin context and cannot
-// assume the heap is intact -- it establishes a default context but leans on the
-// stack (a fixed report buffer, Win32 file writes) and pure-Win32 dump calls, so
-// it still works when the heap is the thing that got corrupted.
+// THE FILTER RUNS IN A BROKEN PROCESS, and is split in two for that reason
+// (spec C2.2). The SAVE runs on the faulting thread and must succeed whatever
+// state the process is in: it takes no lock, calls no allocator (neither the
+// heap nor the temp allocator), formats nothing with fmt, and opens no path --
+// everything it needs (the journal's handle, buffers, the main thread's handle)
+// was prepared at arm time. The REPORT (dump, .txt, message box) runs on a
+// helper thread created at arm time, and may fail or hang: the filter gives it
+// 20 s and then ends the process, because the work is already on disk. Before
+// this split the filter took the log lock first and waited forever when the
+// faulting thread held it, and the save waited for the heap (reproduced).
 package platform
 
+import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
-import "core:strings"
 import base "src:base"
 import win "core:sys/windows"
 
-// GetTickCount64 isn't in the Odin bindings; it only names the crash files.
+// GetTickCount64 and GetSystemTime aren't in the Odin bindings. (drive.odin
+// uses GetTickCount64 too.)
 foreign import kernel32 "system:Kernel32.lib"
 @(default_calling_convention = "system")
 foreign kernel32 {
 	GetTickCount64 :: proc() -> u64 ---
+	GetSystemTime :: proc(st: ^win.SYSTEMTIME) ---
 }
+foreign import user32_crash "system:User32.lib"
+@(default_calling_convention = "system")
+foreign user32_crash {
+	EnumThreadWindows :: proc(tid: win.DWORD, fn: proc "system" (hwnd: win.HWND, lp: win.LPARAM) -> win.BOOL, lp: win.LPARAM) -> win.BOOL ---
+}
+
+// The longest crash directory the filter can name a file in, in UTF-16 units.
+@(private = "file")
+CRASH_PATH_MAX :: 1024
 
 @(private = "file")
 Crash_State :: struct {
 	dir:      string, // where .dmp/.txt land (heap-cloned, lives for the process)
 	version:  string,
-	on_fatal: proc(), // save-the-user's-work hook (best-effort)
+	on_fatal: proc(), // save-the-user's-work hook: must not allocate or lock
 	installed: bool,
-	handling:  bool, // re-entrancy guard: a fault inside the handler must not loop
+	// CRASH-08: the thread id that handles the crash, 0 while none does. Taken
+	// with a compare-and-swap; a plain bool let two threads that faulted at once
+	// both pass the check, and the second one's EXECUTE_HANDLER ended the process
+	// under the first one's save.
+	owner:     u32,
 	silent:    bool, // suppress the message box (headless crash tests)
 	// Everything the issue URL needs that is knowable BEFORE the fault, captured
 	// at arm time so the filter does not have to ask the OS anything. `ver` is
@@ -54,6 +74,35 @@ Crash_State :: struct {
 	// filter must not allocate to redact.
 	home:      [260]u8,
 	home_len:  int,
+	// The crash directory twice, as UTF-16, prepared at arm time: `dir_w` in the
+	// long-path form the file opens use, `dir_show` as the user wrote it, for the
+	// message box. The helper appends the file name in place.
+	dir_w:     [CRASH_PATH_MAX]u16,
+	dir_w_len: int,
+	dir_show:  [CRASH_PATH_MAX]u16,
+	dir_show_len: int,
+	// The main thread, so a worker that faults can stop it before the save reads
+	// the documents it edits (spec C2.2 step 2).
+	main_tid:    u32,
+	main_thread: win.HANDLE,
+	// The helper thread and its two events: `go` wakes it, `reported` says the
+	// dump and the report are written.
+	helper:     win.HANDLE,
+	helper_tid: u32,
+	go:         win.HANDLE,
+	reported:   win.HANDLE,
+	// The fault, as the filter saw it, for the helper.
+	code:      u32,
+	addr:      uintptr,
+	info:      ^win.EXCEPTION_POINTERS,
+	fault_tid: u32,
+	frames:    [48]uintptr, // captured on the faulting thread; the helper's own stack says nothing
+	nframes:   int,
+	// What a panic or an assert said (diag_assert_fail), copied byte by byte.
+	note:      [512]u8,
+	note_len:  int,
+	// The report's full path, as the helper named it, for the message box.
+	txt_w:     [CRASH_PATH_MAX + 64]u16,
 }
 
 // The exe's image base, size and PE timestamp, read from its own headers.
@@ -70,7 +119,7 @@ crash_module_info :: proc() -> (base_addr, size: uintptr, stamp: u32) {
 }
 
 // `addr` as an offset into the exe's image, if it is inside it.
-crash_rva :: proc(addr: uintptr) -> (rva: uintptr, ok: bool) {
+crash_rva :: proc "contextless" (addr: uintptr) -> (rva: uintptr, ok: bool) {
 	if g_crash.mod_base == 0 || addr < g_crash.mod_base || addr - g_crash.mod_base >= g_crash.mod_size {return}
 	return addr - g_crash.mod_base, true
 }
@@ -79,7 +128,7 @@ crash_rva :: proc(addr: uintptr) -> (rva: uintptr, ok: bool) {
 // written as the literal "%USERPROFILE%", into `out` (allocation-free). The
 // report's log lines carry paths -- the crash directory, a session directory --
 // and the account name in them is the user's, not ours to publish.
-crash_redact :: proc(s: string, out: []u8) -> string {
+crash_redact :: proc "contextless" (s: string, out: []u8) -> string {
 	home := string(g_crash.home[:g_crash.home_len])
 	REPL := "%USERPROFILE%"
 	n := 0
@@ -97,7 +146,7 @@ crash_redact :: proc(s: string, out: []u8) -> string {
 }
 
 @(private = "file")
-crash_eq_fold :: proc(a, b: string) -> bool {
+crash_eq_fold :: proc "contextless" (a, b: string) -> bool {
 	if len(a) != len(b) {return false}
 	for i in 0 ..< len(a) {
 		x, y := a[i], b[i]
@@ -117,14 +166,140 @@ crash_set_silent :: proc(v: bool) {g_crash.silent = v}
 @(private = "file")
 g_crash: Crash_State
 
+// --- the report's appender: no heap, no fmt ---------------------------------
+//
+// The report is written by hand into a fixed buffer. fmt was the last thing in
+// the crash path that could allocate (a width or a type it does not format in
+// place) and it is not needed for a dozen numbers. Overflow is remembered, not
+// written past.
+
+Crash_Buf :: struct {
+	b:    []u8,
+	n:    int,
+	full: bool, // something did not fit
+}
+
+crash_buf_str :: proc "contextless" (c: ^Crash_Buf, s: string) {
+	for i in 0 ..< len(s) {
+		if c.n >= len(c.b) {c.full = true;return}
+		c.b[c.n] = s[i]
+		c.n += 1
+	}
+}
+
+crash_buf_byte :: proc "contextless" (c: ^Crash_Buf, x: u8) {
+	if c.n >= len(c.b) {c.full = true;return}
+	c.b[c.n] = x
+	c.n += 1
+}
+
+// `v` in decimal, at least `width` wide, padded on the left with spaces.
+crash_buf_dec :: proc "contextless" (c: ^Crash_Buf, v: i64, width := 0) {
+	tmp: [24]u8
+	n := 0
+	neg := v < 0
+	u := u64(-v) if neg else u64(v)
+	for {
+		tmp[n] = u8('0' + u % 10)
+		n += 1
+		u /= 10
+		if u == 0 {break}
+	}
+	if neg {tmp[n] = '-';n += 1}
+	for _ in n ..< width {crash_buf_byte(c, ' ')}
+	for i := n - 1; i >= 0; i -= 1 {crash_buf_byte(c, tmp[i])}
+}
+
+// `v` in lowercase hex, at least `width` digits, padded with zeros (fmt's %x
+// and %0Nx).
+crash_buf_hex :: proc "contextless" (c: ^Crash_Buf, v: u64, width := 0) {
+	DIG := "0123456789abcdef"
+	tmp: [16]u8
+	n := 0
+	u := v
+	for {
+		tmp[n] = DIG[u & 15]
+		n += 1
+		u >>= 4
+		if u == 0 {break}
+	}
+	for _ in n ..< width {crash_buf_byte(c, '0')}
+	for i := n - 1; i >= 0; i -= 1 {crash_buf_byte(c, tmp[i])}
+}
+
+// `v` with one decimal, right-aligned in `width` (fmt's %N.1f for the log's
+// millisecond stamps).
+crash_buf_f1 :: proc "contextless" (c: ^Crash_Buf, v: f64, width: int) {
+	x := v if v > 0 else 0
+	if x > 1e15 {x = 1e15}
+	t := u64(x * 10 + 0.5)
+	tmp: [24]u8
+	n := 0
+	tmp[n] = u8('0' + t % 10)
+	n += 1
+	tmp[n] = '.'
+	n += 1
+	t /= 10
+	for {
+		tmp[n] = u8('0' + t % 10)
+		n += 1
+		t /= 10
+		if t == 0 {break}
+	}
+	for _ in n ..< width {crash_buf_byte(c, ' ')}
+	for i := n - 1; i >= 0; i -= 1 {crash_buf_byte(c, tmp[i])}
+}
+
+crash_buf_string :: proc "contextless" (c: ^Crash_Buf) -> string {return string(c.b[:c.n])}
+
+// Append an ASCII or UTF-8 string to a UTF-16 buffer (ASCII only is widened
+// exactly; the texts here are ours and ASCII).
+@(private = "file")
+wbuf_ascii :: proc "contextless" (b: []u16, n: ^int, s: string) {
+	for i in 0 ..< len(s) {
+		if n^ >= len(b) - 1 {return}
+		b[n^] = u16(s[i])
+		n^ += 1
+	}
+}
+
+@(private = "file")
+wbuf_wide :: proc "contextless" (b: []u16, n: ^int, w: []u16) {
+	for x in w {
+		if x == 0 {return}
+		if n^ >= len(b) - 1 {return}
+		b[n^] = x
+		n^ += 1
+	}
+}
+
+// Copy a NUL-terminated wide string into fixed storage; its length, or -1 if it
+// did not fit.
+@(private = "file")
+wcopy_fixed :: proc(dst: []u16, src: win.wstring) -> int {
+	if src == nil {return -1}
+	p := ([^]u16)(src)
+	n := 0
+	for p[n] != 0 {
+		if n >= len(dst) - 1 {return -1}
+		dst[n] = p[n]
+		n += 1
+	}
+	dst[n] = 0
+	return n
+}
+
 // Arm crash handling. `crash_dir` is where reports are written (created by the
-// caller); `version` is stamped into every report; `on_fatal` saves open work.
-// Call once, early -- before the window exists is fine.
+// caller); `version` is stamped into every report; `on_fatal` saves open work
+// and must follow the filter's rules (no allocation, no lock). Call once, early,
+// ON THE MAIN THREAD -- before the window exists is fine. A second call updates
+// the directory, the version and the hook (tests re-arm).
 crash_install :: proc(crash_dir: string, version: string, on_fatal: proc()) {
-	g_crash.dir = strings.clone(crash_dir) // must outlive every frame's temp arena
-	g_crash.version = strings.clone(version)
+	delete(g_crash.dir)
+	delete(g_crash.version)
+	g_crash.dir = clone_str(crash_dir) // must outlive every frame's temp arena
+	g_crash.version = clone_str(version)
 	g_crash.on_fatal = on_fatal
-	g_crash.installed = true
 
 	// The two things the issue URL needs that the filter should not have to go
 	// and get: the OS version, and a URL-safe copy of the product version. Doing
@@ -172,8 +347,32 @@ crash_install :: proc(crash_dir: string, version: string, on_fatal: proc()) {
 		}
 	}
 
-	win.SetUnhandledExceptionFilter(crash_filter)
+	// The paths, now: the filter may not convert one (path parsing allocates).
+	g_crash.dir_w_len = max(wcopy_fixed(g_crash.dir_w[:], wide_path(crash_dir)), 0)
+	g_crash.dir_show_len = max(wcopy_fixed(g_crash.dir_show[:], win.utf8_to_wstring(crash_dir, context.temp_allocator)), 0)
+
+	if !g_crash.installed {
+		g_crash.installed = true
+		g_crash.main_tid = u32(win.GetCurrentThreadId())
+		self := win.GetCurrentProcess()
+		win.DuplicateHandle(self, win.GetCurrentThread(), self, &g_crash.main_thread, 0, win.FALSE, win.DUPLICATE_SAME_ACCESS)
+		g_crash.go = win.CreateEventW(nil, win.FALSE, win.FALSE, nil)
+		g_crash.reported = win.CreateEventW(nil, win.TRUE, win.FALSE, nil)
+		if g_crash.go != nil && g_crash.reported != nil {
+			tid: win.DWORD
+			g_crash.helper = win.CreateThread(nil, 0, crash_helper, nil, 0, &tid)
+			g_crash.helper_tid = u32(tid)
+		}
+		win.SetUnhandledExceptionFilter(crash_filter)
+	}
 	base.log_info("crash handler armed; reports -> %s", crash_dir)
+}
+
+@(private = "file")
+clone_str :: proc(s: string) -> string {
+	b := make([]u8, len(s))
+	copy(b, s)
+	return string(b)
 }
 
 // Where "Report it" sends the browser. A constant: the URL's host and path are
@@ -194,129 +393,222 @@ CRASH_ISSUE_BASE :: "https://github.com/WGuethlein/Newtpad/issues/new"
 // running inside an exception filter would be new machinery guarding against a
 // case that cannot arise.
 //
-// Allocation-free: it formats into the caller's buffer exactly the way
-// write_report formats into its fixed backing, so a corrupt heap does not stop
-// the user being able to report the crash that corrupted it.
-crash_issue_url :: proc(code: u32, addr: uintptr, out: []u8) -> string {
+// Allocation-free: it appends into the caller's buffer exactly the way the
+// report does, so a corrupt heap does not stop the user being able to report
+// the crash that corrupted it.
+crash_issue_url :: proc "contextless" (code: u32, addr: uintptr, out: []u8) -> string {
 	ver := string(g_crash.ver[:g_crash.ver_len])
 	if ver == "" {ver = "unknown"}
-	s := fmt.bprintf(
-		out,
-		"%s?title=Crash%%3A%%20%s&body=" +
-		"Newtpad%%20%s%%20crashed.%%0A%%0A" +
-		"Exception%%3A%%20%s%%20(0x%x)%%0A" +
-		"Address%%3A%%200x%x%%0A" +
-		"Windows%%3A%%20%d.%d%%20build%%20%d%%0A%%0A" +
-		"What%%20I%%20was%%20doing%%3A%%20%%0A%%0A" +
-		"A%%20text%%20report%%20and%%20a%%20crash%%20dump%%20are%%20in%%20the%%20Newtpad%%20crashes%%20folder%%20" +
-		"on%%20my%%20machine.%%20Nothing%%20was%%20sent%%20automatically.%%20" +
-		// CRASH-05/06: the dump holds heap memory -- document text -- and is too
-		// big for an issue anyway. Say so instead of asking for it.
-		"Attach%%20the%%20text%%20report%%20here%%20if%%20you%%20want.%%20" +
-		"The%%20dump%%20can%%20hold%%20text%%20from%%20open%%20files%%3A%%20do%%20not%%20post%%20it%%20publicly.",
-		CRASH_ISSUE_BASE,
-		exception_name(code),
-		ver,
-		exception_name(code),
-		code,
-		addr,
-		g_crash.os_major,
-		g_crash.os_minor,
-		g_crash.os_build,
-	)
-	// bprintf truncates silently once the buffer is full, and a truncated URL is
-	// a URL that means something other than what it says. Refuse instead.
-	if len(s) >= len(out) {return ""}
-	return s
+	c := Crash_Buf{b = out}
+	crash_buf_str(&c, CRASH_ISSUE_BASE)
+	crash_buf_str(&c, "?title=Crash%3A%20")
+	crash_buf_str(&c, exception_name(code))
+	crash_buf_str(&c, "&body=Newtpad%20")
+	crash_buf_str(&c, ver)
+	crash_buf_str(&c, "%20crashed.%0A%0AException%3A%20")
+	crash_buf_str(&c, exception_name(code))
+	crash_buf_str(&c, "%20(0x")
+	crash_buf_hex(&c, u64(code))
+	crash_buf_str(&c, ")%0AAddress%3A%200x")
+	crash_buf_hex(&c, u64(addr))
+	crash_buf_str(&c, "%0AWindows%3A%20")
+	crash_buf_dec(&c, i64(g_crash.os_major))
+	crash_buf_str(&c, ".")
+	crash_buf_dec(&c, i64(g_crash.os_minor))
+	crash_buf_str(&c, "%20build%20")
+	crash_buf_dec(&c, i64(g_crash.os_build))
+	crash_buf_str(&c, "%0A%0AWhat%20I%20was%20doing%3A%20%0A%0A")
+	crash_buf_str(&c, "A%20text%20report%20and%20a%20crash%20dump%20are%20in%20the%20Newtpad%20crashes%20folder%20")
+	crash_buf_str(&c, "on%20my%20machine.%20Nothing%20was%20sent%20automatically.%20")
+	// CRASH-05/06: the dump holds heap memory -- document text -- and is too
+	// big for an issue anyway. Say so instead of asking for it.
+	crash_buf_str(&c, "Attach%20the%20text%20report%20here%20if%20you%20want.%20")
+	crash_buf_str(&c, "The%20dump%20can%20hold%20text%20from%20open%20files%3A%20do%20not%20post%20it%20publicly.")
+	// A truncated URL is a URL that means something other than what it says.
+	// Refuse instead (and leave room, as the fmt version did, for no terminator).
+	if c.full || c.n >= len(out) {return ""}
+	return crash_buf_string(&c)
 }
 
-// Report a fatal condition we detected ourselves (a panic/assert routes here
-// before trapping) so the reason is captured even though there is no hardware
-// exception record yet. Writes the text report + saves work; the subsequent trap
-// still produces the minidump through the filter below.
-crash_note :: proc(reason: string) {
-	base.log_error("FATAL: %s", reason)
+// Record what a panic or an assert said, so the report's header carries it.
+// Called by diag_assert_fail before it traps: a byte copy into fixed storage,
+// no lock and no allocation, so an assertion inside the logger or the
+// allocator still reaches the report. Parts are appended; `reset` starts over.
+crash_note :: proc "contextless" (part: string, reset := false) {
+	if reset {g_crash.note_len = 0}
+	for i in 0 ..< len(part) {
+		if g_crash.note_len >= len(g_crash.note) {return}
+		g_crash.note[g_crash.note_len] = part[i]
+		g_crash.note_len += 1
+	}
 }
+
+crash_note_int :: proc "contextless" (v: int) {
+	tmp: [24]u8
+	c := Crash_Buf{b = tmp[:]}
+	crash_buf_dec(&c, i64(v))
+	crash_note(crash_buf_string(&c))
+}
+
+// How long the filter waits for the helper's dump and report before it ends the
+// process. The work is in the journal by then; this only bounds a hang in
+// dbghelp, the loader or the heap.
+CRASH_HELPER_BUDGET_MS :: 20_000
+// How long, after the report, the message box has to appear. A box that does
+// not (MessageBoxW needs the heap too) is not waited for.
+@(private = "file")
+CRASH_BOX_APPEAR_MS :: 10_000
 
 @(optimization_mode = "favor_size")
 @(private = "file")
 crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
+	// 1. One handler at a time (CRASH-08). Another thread already handling it:
+	//    this one sleeps for good -- returning would end the process under the
+	//    first one's save. This thread already handling it: a fault inside the
+	//    filter; die, and the journal's trailer (written last) says whether the
+	//    save got that far.
+	me := u32(win.GetCurrentThreadId())
+	if prev, won := intrinsics.atomic_compare_exchange_strong(&g_crash.owner, 0, me); !won {
+		if prev == me {return win.EXCEPTION_EXECUTE_HANDLER}
+		for {win.Sleep(win.INFINITE)}
+	}
 	context = runtime.default_context()
-	if g_crash.handling {return win.EXCEPTION_EXECUTE_HANDLER} // second fault: just die
-	g_crash.handling = true
 
-	code: u32 = 0
-	addr: uintptr = 0
+	g_crash.info = info
+	g_crash.fault_tid = me
 	if info != nil && info.ExceptionRecord != nil {
-		code = u32(info.ExceptionRecord.ExceptionCode)
-		addr = uintptr(info.ExceptionRecord.ExceptionAddress)
+		g_crash.code = u32(info.ExceptionRecord.ExceptionCode)
+		g_crash.addr = uintptr(info.ExceptionRecord.ExceptionAddress)
+	}
+	// The handler-side backtrace, here and not in the helper: only this thread's
+	// stack runs through the fault.
+	{
+		fr: [48]win.PVOID
+		n := win.RtlCaptureStackBackTrace(0, 48, &fr[0], nil)
+		for i in 0 ..< int(n) {g_crash.frames[i] = uintptr(fr[i])}
+		g_crash.nframes = int(n)
 	}
 
-	// Stamp a base name shared by the .dmp and .txt so they pair up. No wall clock
-	// in this environment's Odin build path is guaranteed, so use the process tick
-	// count -- unique enough within a machine's uptime, and monotonic.
-	stamp := GetTickCount64()
-	dmp := fmt.tprintf("%s\\crash-%d.dmp", g_crash.dir, stamp)
-	txt := fmt.tprintf("%s\\crash-%d.txt", g_crash.dir, stamp)
+	// 2. A worker faulted: stop the main thread before the save reads the
+	//    documents it edits. Workers are not stopped: they read views.
+	if me != g_crash.main_tid && g_crash.main_thread != nil {win.SuspendThread(g_crash.main_thread)}
 
-	// 1. Minidump first: pure Win32, no locks, most likely to succeed. Captures the
-	//    true fault stack regardless of what else goes wrong -- taken before any log
-	//    call so a lock the faulting thread already held can't cost us the dump.
-	write_minidump(dmp, info)
-
-	// 2. Record the fault in the breadcrumb ring so the report below shows it.
-	base.log_error("unhandled exception %s at 0x%x", exception_name(code), addr)
-
-	// 3. Save the user's work. Best-effort; if the heap is wrecked this may fail,
-	//    which is why the dump went first.
+	// 3. Save the user's work (the journal). Bounded, no lock, no heap.
 	if g_crash.on_fatal != nil {g_crash.on_fatal()}
 
-	// 4. Human-readable report with the breadcrumb trail.
-	write_report(txt, code, addr, info)
-
-	// 5. Tell the user, and give them something to do about it. The old MB_OK
-	//    named a path and stopped there, which meant the report existed and
-	//    nothing ever reached us.
-	//
-	//    MessageBoxW rather than TaskDialogIndirect, which would have real button
-	//    labels: the task dialog needs a comctl32 v6 activation context and a
-	//    30-field struct, and this is an exception filter. Every line in this
-	//    procedure is chosen for how little it depends on the process still being
-	//    healthy, and MessageBoxW is already proven to work here. The three
-	//    buttons are labeled in the body text instead.
-	// A driven process never shows this box -- and so never reaches the browser
-	// or Explorer behind its buttons -- whatever crash_set_silent was told:
-	// structural here rather than an event, because this is an exception filter
-	// and the process is ending. The client sees the pipe close (`crashed`).
-	silent := g_crash.silent
-	when NEWTPAD_TESTS {
-		if g_drive.on {silent = true}
-	}
-	if !silent {
-		msg := fmt.tprintf(
-			"Newtpad hit a problem and has to close.\n\n" +
-			"Your open tabs and unsaved changes have been saved and will be restored next launch.\n\n" +
-			"A crash report was written to:\n%s\n\n" +
-			"The .txt report can be attached to an issue (your user folder is written as %%USERPROFILE%%). The .dmp file next to it can hold text from your open files: do not attach it to a public issue.\n\n" +
-			"Yes\t- report this on GitHub (opens your browser; nothing is sent automatically)\n" +
-			"No\t- open the folder containing the report\n" +
-			"Cancel\t- just close",
-			txt,
-		)
-		switch win.MessageBoxW(nil, win.utf8_to_wstring(msg), win.L("Newtpad"), MB_YESNOCANCEL | win.MB_ICONERROR) {
-		case ID_YES:
-			// The URL carries the version, the OS build and the exception -- and
-			// nothing else. See crash_issue_url: `txt` above is deliberately not
-			// among its arguments.
-			ubuf: [1024]u8
-			if url := crash_issue_url(code, addr, ubuf[:]); url != "" {
-				shell_open_url(url)
+	// 4. The dump, the report and the message, on the helper, time-boxed.
+	if g_crash.helper != nil {
+		win.SetEvent(g_crash.go)
+		if win.WaitForSingleObject(g_crash.reported, CRASH_HELPER_BUDGET_MS) != win.WAIT_OBJECT_0 {
+			// 5. The helper hangs (dbghelp, the loader, the heap). The user sees
+			//    nothing, but the work is on disk and the next start says so.
+			win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
+		}
+		if !crash_silent() {
+			// The box: waited for as long as the user reads it, but only once it
+			// is really up -- a box stuck before it appears is a hang, not a
+			// question.
+			waited := 0
+			for {
+				if win.WaitForSingleObject(g_crash.helper, 100) == win.WAIT_OBJECT_0 {break}
+				waited += 100
+				if crash_helper_has_window() {
+					win.WaitForSingleObject(g_crash.helper, win.INFINITE)
+					break
+				}
+				if waited >= CRASH_BOX_APPEAR_MS {
+					win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
+				}
 			}
-		case ID_NO:
-			shell_open_folder(g_crash.dir)
 		}
 	}
+	// 6.
 	return win.EXCEPTION_EXECUTE_HANDLER
+}
+
+// A driven process never shows the box -- and so never reaches the browser or
+// Explorer behind its buttons -- whatever crash_set_silent was told: structural
+// here rather than an event, because this is an exception filter and the
+// process is ending. The client sees the pipe close (`crashed`).
+@(private = "file")
+crash_silent :: proc "contextless" () -> bool {
+	when NEWTPAD_TESTS {
+		if g_drive.on {return true}
+	}
+	return g_crash.silent
+}
+
+@(private = "file")
+crash_helper_has_window :: proc "contextless" () -> bool {
+	found := false
+	EnumThreadWindows(win.DWORD(g_crash.helper_tid), proc "system" (hwnd: win.HWND, lp: win.LPARAM) -> win.BOOL {
+		if win.IsWindowVisible(hwnd) {
+			(^bool)(uintptr(lp))^ = true
+			return win.FALSE
+		}
+		return win.TRUE
+	}, win.LPARAM(uintptr(&found)))
+	return found
+}
+
+// The helper thread: parked from arm time on `go`, it runs once, after a fault.
+@(private = "file")
+crash_helper :: proc "system" (_: rawptr) -> win.DWORD {
+	win.WaitForSingleObject(g_crash.go, win.INFINITE)
+	context = runtime.default_context()
+	crash_helper_run()
+	return 0
+}
+
+@(private = "file")
+crash_helper_run :: proc() {
+	code, addr, info := g_crash.code, g_crash.addr, g_crash.info
+	txt, dmp, named := crash_open_pair()
+	if named {
+		// The report without symbol names first: dbghelp is the part most likely
+		// to hang (it allocates and is not thread-safe), so it runs last, over a
+		// report that is already on disk.
+		crash_write_report(txt, code, addr, info, false)
+		crash_write_minidump(dmp, info)
+		crash_write_report(txt, code, addr, info, true)
+		win.CloseHandle(txt)
+		win.CloseHandle(dmp)
+	}
+	win.SetEvent(g_crash.reported)
+	if crash_silent() {return}
+
+	// Tell the user, and give them something to do about it. The old MB_OK
+	// named a path and stopped there, which meant the report existed and
+	// nothing ever reached us.
+	//
+	// MessageBoxW rather than TaskDialogIndirect, which would have real button
+	// labels: the task dialog needs a comctl32 v6 activation context and a
+	// 30-field struct, and this is an exception filter. The three buttons are
+	// labeled in the body text instead.
+	msg: [CRASH_PATH_MAX + 1024]u16
+	n := 0
+	wbuf_ascii(msg[:], &n, "Newtpad hit a problem and has to close.\n\n" +
+		"Your open tabs and unsaved changes have been saved and will be restored next launch.\n\n" +
+		"A crash report was written to:\n")
+	if named {wbuf_wide(msg[:], &n, g_crash.txt_w[:])} else {wbuf_ascii(msg[:], &n, "(the report could not be written)")}
+	wbuf_ascii(msg[:], &n, "\n\n" +
+		"The .txt report can be attached to an issue (your user folder is written as %USERPROFILE%). The .dmp file next to it can hold text from your open files: do not attach it to a public issue.\n\n" +
+		"Yes\t- report this on GitHub (opens your browser; nothing is sent automatically)\n" +
+		"No\t- open the folder containing the report\n" +
+		"Cancel\t- just close")
+	msg[n] = 0
+	switch win.MessageBoxW(nil, cast(win.wstring)&msg[0], win.L("Newtpad"), MB_YESNOCANCEL | win.MB_ICONERROR) {
+	case ID_YES:
+		// The URL carries the version, the OS build and the exception -- and
+		// nothing else. See crash_issue_url: the report's path is deliberately
+		// not among its arguments.
+		ubuf: [1024]u8
+		if url := crash_issue_url(code, addr, ubuf[:]); url != "" {
+			shell_open_url(url)
+		}
+	case ID_NO:
+		shell_open_folder(g_crash.dir)
+	}
 }
 
 // MessageBoxW constants; file.odin's copies are @(private="file").
@@ -327,44 +619,82 @@ ID_YES :: 6
 @(private = "file")
 ID_NO :: 7
 
-// NOT wide_path, here or in the report writer below: this runs inside the
-// unhandled-exception filter, and the fewer moving parts between the fault and
-// the bytes on disk, the better. The exclusion stands -- but not for the reason
-// it used to give, and it is a known hole rather than a free one.
-//
-// **The crash directory is already user-configurable.** `session_dir()`
-// (program/session.odin) honors NEWTPAD_SESSION_DIR and `diag_init` derives
-// `<dir>\crashes` from it, so an override long enough to push these paths past
-// MAX_PATH produces a crash file plain CreateFileW cannot open, and the artifact
-// the crash suite exists to produce is lost with no diagnostic at all. In
-// practice the hole opens one step earlier still: the `os.make_directory` that
-// would have created `<dir>\crashes` is core:os's registry-dependent long-path
-// path, so the directory is not there either. Nobody has hit this -- the override
-// is a test affordance and %APPDATA%\Newtpad\crashes is short -- but "always
-// short" is now an assumption about how the program is invoked, not a fact.
-//
-// The "less machinery in the filter" half is weaker than it reads, too: the
-// `win.utf8_to_wstring` calls below allocate from the **heap**, inside a filter
-// whose entire premise is that the heap may be corrupt. `wide_path` would put
-// that work on the temp allocator instead, which is not obviously worse. Whether
-// to switch is a call for the crash-reporting work, not a drive-by; recorded here
-// so it is weighed rather than rediscovered.
+// The report's and the dump's files, named crash-YYYYMMDD-HHMMSS-<pid> from the
+// UTC clock (CRASH-10: the tick count named nothing a person could place, and
+// CREATE_ALWAYS let a second crash in the same tick overwrite the first). Both
+// are opened CREATE_NEW; a name that is taken gets -2 .. -9. No allocation: the
+// name is stamped into the wide directory prepared at arm time.
 @(private = "file")
-write_minidump :: proc(path: string, info: ^win.EXCEPTION_POINTERS) {
-	h := win.CreateFileW(
-		win.utf8_to_wstring(path),
-		win.GENERIC_WRITE,
-		0,
-		nil,
-		win.CREATE_ALWAYS,
-		win.FILE_ATTRIBUTE_NORMAL,
-		nil,
-	)
-	if h == win.INVALID_HANDLE_VALUE {return}
-	defer win.CloseHandle(h)
+crash_open_pair :: proc "contextless" () -> (txt, dmp: win.HANDLE, ok: bool) {
+	if g_crash.dir_w_len == 0 {return}
+	st: win.SYSTEMTIME
+	GetSystemTime(&st)
+	stem: [64]u8
+	c := Crash_Buf{b = stem[:]}
+	crash_buf_str(&c, "\\crash-")
+	crash_buf_dec_zero(&c, int(st.year), 4)
+	crash_buf_dec_zero(&c, int(st.month), 2)
+	crash_buf_dec_zero(&c, int(st.day), 2)
+	crash_buf_str(&c, "-")
+	crash_buf_dec_zero(&c, int(st.hour), 2)
+	crash_buf_dec_zero(&c, int(st.minute), 2)
+	crash_buf_dec_zero(&c, int(st.second), 2)
+	crash_buf_str(&c, "-")
+	crash_buf_dec(&c, i64(win.GetCurrentProcessId()))
+	base_len := c.n
+	for k in 1 ..= 9 {
+		c.n = base_len
+		if k > 1 {crash_buf_str(&c, "-");crash_buf_dec(&c, i64(k))}
+		stem_s := crash_buf_string(&c)
+		tw, dw: [CRASH_PATH_MAX + 64]u16
+		tn, dn := 0, 0
+		wbuf_wide(tw[:], &tn, g_crash.dir_w[:g_crash.dir_w_len])
+		wbuf_ascii(tw[:], &tn, stem_s)
+		wbuf_ascii(tw[:], &tn, ".txt")
+		tw[tn] = 0
+		wbuf_wide(dw[:], &dn, g_crash.dir_w[:g_crash.dir_w_len])
+		wbuf_ascii(dw[:], &dn, stem_s)
+		wbuf_ascii(dw[:], &dn, ".dmp")
+		dw[dn] = 0
+		t := win.CreateFileW(cast(win.wstring)&tw[0], win.GENERIC_WRITE, 0, nil, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, nil)
+		if t == win.INVALID_HANDLE_VALUE {
+			if win.GetLastError() == win.ERROR_FILE_EXISTS {continue}
+			return
+		}
+		d := win.CreateFileW(cast(win.wstring)&dw[0], win.GENERIC_WRITE, 0, nil, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, nil)
+		if d == win.INVALID_HANDLE_VALUE {
+			e := win.GetLastError()
+			win.CloseHandle(t)
+			win.DeleteFileW(cast(win.wstring)&tw[0])
+			if e == win.ERROR_FILE_EXISTS {continue}
+			return
+		}
+		// The message names the report as the user wrote the folder.
+		sn := 0
+		wbuf_wide(g_crash.txt_w[:], &sn, g_crash.dir_show[:g_crash.dir_show_len])
+		wbuf_ascii(g_crash.txt_w[:], &sn, stem_s)
+		wbuf_ascii(g_crash.txt_w[:], &sn, ".txt")
+		g_crash.txt_w[sn] = 0
+		return t, d, true
+	}
+	return
+}
 
+@(private = "file")
+crash_buf_dec_zero :: proc "contextless" (c: ^Crash_Buf, v, width: int) {
+	tmp: [24]u8
+	t := Crash_Buf{b = tmp[:]}
+	crash_buf_dec(&t, i64(v))
+	for _ in t.n ..< width {crash_buf_byte(c, '0')}
+	crash_buf_str(c, crash_buf_string(&t))
+}
+
+@(private = "file")
+crash_write_minidump :: proc "contextless" (h: win.HANDLE, info: ^win.EXCEPTION_POINTERS) {
 	mei := win.MINIDUMP_EXCEPTION_INFORMATION {
-		ThreadId          = win.GetCurrentThreadId(),
+		// The FAULTING thread: this runs on the helper, and the dump must say
+		// whose stack the exception record belongs to.
+		ThreadId          = win.DWORD(g_crash.fault_tid),
 		ExceptionPointers = info,
 		ClientPointers    = win.FALSE,
 	}
@@ -375,26 +705,41 @@ write_minidump :: proc(path: string, info: ^win.EXCEPTION_POINTERS) {
 	win.MiniDumpWriteDump(win.GetCurrentProcess(), win.GetCurrentProcessId(), h, dump_type, mei_ptr, nil, nil)
 }
 
+// The .txt report, written over `h` from its start. `symbols` adds dbghelp's
+// names to the addresses (see crash_helper_run for why that is a second pass).
 @(private = "file")
-write_report :: proc(path: string, code: u32, addr: uintptr, info: ^win.EXCEPTION_POINTERS) {
+crash_write_report :: proc(h: win.HANDLE, code: u32, addr: uintptr, info: ^win.EXCEPTION_POINTERS, symbols: bool) {
 	// Fixed backing store: no heap allocation, so a corrupt heap can't stop the
 	// report. Big enough for the header + the whole log ring at LOG_LINE_MAX.
 	backing: [64 * 1024]u8
-	b := strings.builder_from_bytes(backing[:])
+	b := Crash_Buf{b = backing[:]}
 
-	fmt.sbprintf(&b, "Newtpad crash report\n")
-	fmt.sbprintf(&b, "version:   %s\n", g_crash.version)
+	crash_buf_str(&b, "Newtpad crash report\n")
+	crash_buf_str(&b, "version:   ");crash_buf_str(&b, g_crash.version);crash_buf_str(&b, "\n")
 	// CRASH-02: what a release report needs to be resolved against its PDB --
 	// the image base (ASLR), its size, and the PE timestamp that names the build.
-	fmt.sbprintf(&b, "module:    base 0x%x size 0x%x timestamp 0x%08x\n", g_crash.mod_base, g_crash.mod_size, g_crash.mod_stamp)
-	fmt.sbprintf(&b, "exception: %s (0x%x)\n", exception_name(code), code)
-	fmt.sbprintf(&b, "address:   0x%x", addr)
-	if rva, in_exe := crash_rva(addr); in_exe {fmt.sbprintf(&b, "  rva 0x%x", rva)}
-	nb: [512]u8
-	if name, off, ok := symbolize(addr, nb[:]); ok {
-		fmt.sbprintf(&b, "  %s +0x%x", name, off)
+	crash_buf_str(&b, "module:    base 0x");crash_buf_hex(&b, u64(g_crash.mod_base))
+	crash_buf_str(&b, " size 0x");crash_buf_hex(&b, u64(g_crash.mod_size))
+	crash_buf_str(&b, " timestamp 0x");crash_buf_hex(&b, u64(g_crash.mod_stamp), 8)
+	crash_buf_str(&b, "\n")
+	crash_buf_str(&b, "exception: ");crash_buf_str(&b, exception_name(code))
+	crash_buf_str(&b, " (0x");crash_buf_hex(&b, u64(code));crash_buf_str(&b, ")\n")
+	if g_crash.note_len > 0 {
+		red: [512 + 64]u8
+		crash_buf_str(&b, "assertion: ");crash_buf_str(&b, crash_redact(string(g_crash.note[:g_crash.note_len]), red[:]));crash_buf_str(&b, "\n")
 	}
-	fmt.sbprintf(&b, "\n")
+	crash_buf_str(&b, "thread:    ");crash_buf_dec(&b, i64(g_crash.fault_tid))
+	crash_buf_str(&b, " (main " if g_crash.fault_tid == g_crash.main_tid else " (worker; main ")
+	crash_buf_dec(&b, i64(g_crash.main_tid));crash_buf_str(&b, ")\n")
+	crash_buf_str(&b, "address:   0x");crash_buf_hex(&b, u64(addr))
+	if rva, in_exe := crash_rva(addr); in_exe {crash_buf_str(&b, "  rva 0x");crash_buf_hex(&b, u64(rva))}
+	nb: [512]u8
+	if symbols {
+		if name, off, ok := symbolize(addr, nb[:]); ok {
+			crash_buf_str(&b, "  ");crash_buf_str(&b, name);crash_buf_str(&b, " +0x");crash_buf_hex(&b, off)
+		}
+	}
+	crash_buf_str(&b, "\n")
 
 	// CRASH-03: for an access violation (or an in-page error), the operation and
 	// the DATA address -- poison, a small integer and a stale heap pointer each
@@ -409,73 +754,74 @@ write_report :: proc(path: string, code: u32, addr: uintptr, info: ^win.EXCEPTIO
 			case 8:
 				op = "execute"
 			}
-			fmt.sbprintf(&b, "access:    %s at 0x%x\n", op, uintptr(er.ExceptionInformation[1]))
+			crash_buf_str(&b, "access:    ");crash_buf_str(&b, op);crash_buf_str(&b, " at 0x")
+			crash_buf_hex(&b, u64(uintptr(er.ExceptionInformation[1])));crash_buf_str(&b, "\n")
 		} else if er.NumberParameters > 0 {
-			fmt.sbprintf(&b, "params:   ")
+			crash_buf_str(&b, "params:   ")
 			for i in 0 ..< min(int(er.NumberParameters), len(er.ExceptionInformation)) {
-				fmt.sbprintf(&b, " 0x%x", uintptr(er.ExceptionInformation[i]))
+				crash_buf_str(&b, " 0x");crash_buf_hex(&b, u64(uintptr(er.ExceptionInformation[i])))
 			}
-			fmt.sbprintf(&b, "\n")
+			crash_buf_str(&b, "\n")
 		}
 	}
 	if info != nil && info.ContextRecord != nil {
 		c := info.ContextRecord
-		fmt.sbprintf(&b, "\nregisters:\n")
-		fmt.sbprintf(&b, "  rax 0x%016x  rbx 0x%016x  rcx 0x%016x  rdx 0x%016x\n", c.Rax, c.Rbx, c.Rcx, c.Rdx)
-		fmt.sbprintf(&b, "  rsi 0x%016x  rdi 0x%016x  rbp 0x%016x  rsp 0x%016x\n", c.Rsi, c.Rdi, c.Rbp, c.Rsp)
-		fmt.sbprintf(&b, "  r8  0x%016x  r9  0x%016x  r10 0x%016x  r11 0x%016x\n", c.R8, c.R9, c.R10, c.R11)
-		fmt.sbprintf(&b, "  r12 0x%016x  r13 0x%016x  r14 0x%016x  r15 0x%016x\n", c.R12, c.R13, c.R14, c.R15)
-		fmt.sbprintf(&b, "  rip 0x%016x  eflags 0x%08x", c.Rip, c.EFlags)
-		if rva, in_exe := crash_rva(uintptr(c.Rip)); in_exe {fmt.sbprintf(&b, "  rip rva 0x%x", rva)}
-		fmt.sbprintf(&b, "\n")
-	}
-
-	// Handler-side backtrace. The fault stack proper is in the .dmp; this at least
-	// names nearby frames when symbols are present.
-	frames: [48]win.PVOID
-	n := win.RtlCaptureStackBackTrace(0, 48, &frames[0], nil)
-	fmt.sbprintf(&b, "\nbacktrace (handler; see .dmp for the fault stack):\n")
-	fnb: [512]u8
-	for i in 0 ..< int(n) {
-		a := uintptr(frames[i])
-		fmt.sbprintf(&b, "  0x%x", a)
-		if rva, in_exe := crash_rva(a); in_exe {fmt.sbprintf(&b, "  newtpad+0x%x", rva)}
-		if name, off, ok := symbolize(a, fnb[:]); ok {
-			fmt.sbprintf(&b, "  %s +0x%x", name, off)
+		reg :: proc(b: ^Crash_Buf, name: string, v: u64) {
+			crash_buf_str(b, name);crash_buf_str(b, " 0x");crash_buf_hex(b, v, 16)
 		}
-		fmt.sbprintf(&b, "\n")
+		crash_buf_str(&b, "\nregisters:\n")
+		crash_buf_str(&b, "  ");reg(&b, "rax", c.Rax);reg(&b, "  rbx", c.Rbx);reg(&b, "  rcx", c.Rcx);reg(&b, "  rdx", c.Rdx);crash_buf_str(&b, "\n")
+		crash_buf_str(&b, "  ");reg(&b, "rsi", c.Rsi);reg(&b, "  rdi", c.Rdi);reg(&b, "  rbp", c.Rbp);reg(&b, "  rsp", c.Rsp);crash_buf_str(&b, "\n")
+		crash_buf_str(&b, "  ");reg(&b, "r8 ", c.R8);reg(&b, "  r9 ", c.R9);reg(&b, "  r10", c.R10);reg(&b, "  r11", c.R11);crash_buf_str(&b, "\n")
+		crash_buf_str(&b, "  ");reg(&b, "r12", c.R12);reg(&b, "  r13", c.R13);reg(&b, "  r14", c.R14);reg(&b, "  r15", c.R15);crash_buf_str(&b, "\n")
+		crash_buf_str(&b, "  ");reg(&b, "rip", c.Rip)
+		crash_buf_str(&b, "  eflags 0x");crash_buf_hex(&b, u64(c.EFlags), 8)
+		if rva, in_exe := crash_rva(uintptr(c.Rip)); in_exe {crash_buf_str(&b, "  rip rva 0x");crash_buf_hex(&b, u64(rva))}
+		crash_buf_str(&b, "\n")
 	}
 
-	// The breadcrumb trail: the last LOG_RING lines, oldest first.
-	// The NEWEST lines, not the oldest: the ring holds LOG_RING entries and 64 KB
-	// does not, and the old oldest-first fill stopped when the buffer did -- so a
-	// busy session's report kept the start-up lines and dropped the ones just
-	// before the fault (CRASH-04).
-	REPORT_LINES :: 160
-	ex := Report_Emit{b = &b, skip = max(base.log_retained() - REPORT_LINES, 0)}
-	fmt.sbprintf(&b, "\nlog (last %d of %d retained, %d total):\n", base.log_retained() - ex.skip, base.log_retained(), base.log_total())
-	base.log_each(report_emit_line, &ex)
+	// Handler-side backtrace, captured on the faulting thread. The fault stack
+	// proper is in the .dmp; this at least names nearby frames when symbols are
+	// present.
+	crash_buf_str(&b, "\nbacktrace (handler; see .dmp for the fault stack):\n")
+	fnb: [512]u8
+	for i in 0 ..< g_crash.nframes {
+		a := g_crash.frames[i]
+		crash_buf_str(&b, "  0x");crash_buf_hex(&b, u64(a))
+		if rva, in_exe := crash_rva(a); in_exe {crash_buf_str(&b, "  newtpad+0x");crash_buf_hex(&b, u64(rva))}
+		if symbols {
+			if name, off, ok := symbolize(a, fnb[:]); ok {
+				crash_buf_str(&b, "  ");crash_buf_str(&b, name);crash_buf_str(&b, " +0x");crash_buf_hex(&b, off)
+			}
+		}
+		crash_buf_str(&b, "\n")
+	}
 
-	// One write, one handle.
-	s := strings.to_string(b)
-	h := win.CreateFileW(
-		win.utf8_to_wstring(path),
-		win.GENERIC_WRITE,
-		0,
-		nil,
-		win.CREATE_ALWAYS,
-		win.FILE_ATTRIBUTE_NORMAL,
-		nil,
-	)
-	if h == win.INVALID_HANDLE_VALUE {return}
-	defer win.CloseHandle(h)
+	// The breadcrumb trail: the NEWEST lines, not the oldest: the ring holds
+	// LOG_RING entries and 64 KB does not, and the old oldest-first fill stopped
+	// when the buffer did -- so a busy session's report kept the start-up lines
+	// and dropped the ones just before the fault (CRASH-04). Read without
+	// waiting on the ring's lock: the faulting thread may hold it.
+	REPORT_LINES :: 160
+	retained, total := base.log_counts_try()
+	ex := Report_Emit{b = &b, skip = max(retained - REPORT_LINES, 0)}
+	crash_buf_str(&b, "\nlog (last ");crash_buf_dec(&b, i64(retained - ex.skip))
+	crash_buf_str(&b, " of ");crash_buf_dec(&b, i64(retained))
+	crash_buf_str(&b, " retained, ");crash_buf_dec(&b, i64(total));crash_buf_str(&b, " total):\n")
+	if !base.log_each_try(report_emit_line, &ex) {crash_buf_str(&b, "  (the log was locked at the crash; read without the lock)\n")}
+
+	// One write, from the start of the file.
+	s := crash_buf_string(&b)
+	zero: win.LARGE_INTEGER
+	win.SetFilePointerEx(h, zero, nil, win.FILE_BEGIN)
 	written: win.DWORD
 	win.WriteFile(h, raw_data(s), u32(len(s)), &written, nil)
+	win.SetEndOfFile(h)
 }
 
 @(private = "file")
 Report_Emit :: struct {
-	b:    ^strings.Builder,
+	b:    ^Crash_Buf,
 	skip: int,
 }
 
@@ -484,11 +830,13 @@ report_emit_line :: proc(user: rawptr, e: ^base.Log_Entry) {
 	ex := (^Report_Emit)(user)
 	if ex.skip > 0 {ex.skip -= 1;return}
 	b := ex.b
-	// Guard the shared builder: once the fixed backing is full, stop appending
-	// (sbprintf would keep trying). Leave room for the closing.
-	if strings.builder_len(b^) >= cap(b.buf) - 300 {return}
+	// Once the fixed backing is nearly full, stop appending. Leave room for the
+	// closing.
+	if b.n >= len(b.b) - 300 {return}
 	red: [base.LOG_LINE_MAX * 2]u8
-	fmt.sbprintf(b, "  [%9.1fms] %s %s\n", e.t_ms, base.log_level_name(e.level), crash_redact(string(e.text[:e.len]), red[:]))
+	crash_buf_str(b, "  [");crash_buf_f1(b, e.t_ms, 9);crash_buf_str(b, "ms] ")
+	crash_buf_str(b, base.log_level_name(e.level));crash_buf_str(b, " ")
+	crash_buf_str(b, crash_redact(string(e.text[:e.len]), red[:]));crash_buf_str(b, "\n")
 }
 
 // --- symbolization (best-effort; needs a PDB alongside the exe) -------------
@@ -524,13 +872,23 @@ symbolize :: proc(addr: uintptr, out: []u8) -> (name: string, offset: u64, ok: b
 	return nm, u64(disp), true
 }
 
-@(private = "file")
-exception_name :: proc(code: u32) -> string {
+// The name of an exception code, from a fixed set of A-Z_ literals (the issue
+// URL depends on that). CRASH-10 added the bounds and float codes and the
+// delay-load failure.
+exception_name :: proc "contextless" (code: u32) -> string {
 	switch code {
 	case 0xC0000005:
 		return "ACCESS_VIOLATION"
+	case 0xC0000006:
+		return "IN_PAGE_ERROR"
 	case 0xC000001D:
 		return "ILLEGAL_INSTRUCTION"
+	case 0xC000008C:
+		return "ARRAY_BOUNDS_EXCEEDED"
+	case 0xC000008E:
+		return "FLT_DIVIDE_BY_ZERO"
+	case 0xC0000090:
+		return "FLT_INVALID_OPERATION"
 	case 0xC0000094:
 		return "INT_DIVIDE_BY_ZERO"
 	case 0xC0000095:
@@ -543,6 +901,64 @@ exception_name :: proc(code: u32) -> string {
 		return "BREAKPOINT"
 	case 0xC0000374:
 		return "HEAP_CORRUPTION"
+	case 0xC0000409:
+		return "STACK_BUFFER_OVERRUN"
+	case 0xC06D007E:
+		return "DELAYLOAD_MODULE_NOT_FOUND"
 	}
 	return "EXCEPTION"
+}
+
+when NEWTPAD_TESTS {
+	// crashsavetest: two report pairs opened at once must get two names, and
+	// neither may overwrite the other (CRASH-10). Returns each pair's report
+	// path as the message would show it; the handles are closed.
+	crash_open_pair_for_test :: proc(allocator := context.temp_allocator) -> (txt_name: string, ok: bool) {
+		t, d, named := crash_open_pair()
+		if !named {return "", false}
+		win.CloseHandle(t)
+		win.CloseHandle(d)
+		n := 0
+		for g_crash.txt_w[n] != 0 {n += 1}
+		s, err := win.wstring_to_utf8(cast(win.wstring)&g_crash.txt_w[0], n, allocator)
+		return s, err == nil
+	}
+	// The crash note as the report will print it.
+	crash_note_for_test :: proc() -> string {return string(g_crash.note[:g_crash.note_len])}
+
+	// Wait for a child started by process_start_for_test: its exit code and
+	// whether it exited inside `ms`. A child that did not is ended (it is the
+	// test's own). Closes the handle either way.
+	process_wait_code_for_test :: proc(h: rawptr, ms: u32) -> (code: u32, exited: bool) {
+		if h == nil {return}
+		defer win.CloseHandle(win.HANDLE(h))
+		if win.WaitForSingleObject(win.HANDLE(h), ms) != win.WAIT_OBJECT_0 {
+			win.TerminateProcess(win.HANDLE(h), PROCESS_KILLED_CODE)
+			win.WaitForSingleObject(win.HANDLE(h), 5000)
+			return PROCESS_KILLED_CODE, false
+		}
+		c: win.DWORD
+		win.GetExitCodeProcess(win.HANDLE(h), &c)
+		return u32(c), true
+	}
+	// Whether the child is still running (no wait).
+	process_running_for_test :: proc(h: rawptr) -> bool {
+		return h != nil && win.WaitForSingleObject(win.HANDLE(h), 0) == win.WAIT_TIMEOUT
+	}
+
+	// `crashtest heaplock`: hold the process heap's lock, the way a thread inside
+	// HeapAlloc does, so the crash filter's save can be shown not to need it.
+	heap_lock_for_test :: proc() -> bool {return bool(HeapLock(win.GetProcessHeap()))}
+	heap_unlock_for_test :: proc() {HeapUnlock(win.GetProcessHeap())}
+
+	// `crashtest`: no Windows error box for a crash child, whatever happens to
+	// the filter (SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX).
+	crash_no_error_box_for_test :: proc() {SetErrorMode(0x0001 | 0x0002)}
+}
+
+@(default_calling_convention = "system")
+foreign kernel32 {
+	HeapLock :: proc(heap: win.HANDLE) -> win.BOOL ---
+	HeapUnlock :: proc(heap: win.HANDLE) -> win.BOOL ---
+	SetErrorMode :: proc(mode: win.UINT) -> win.UINT ---
 }

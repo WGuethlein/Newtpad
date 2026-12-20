@@ -108,9 +108,18 @@ doc_view_apply :: proc(doc: ^Document, v: Doc_View) {
 	// landed mid-line would render a partial first row. The toggles re-anchor
 	// for the same reason.
 	if doc.md_mode != .Off || doc.table {
-		doc.top = base.pt_line_start(&doc.pt, doc.top)
+		doc_top_to_line_start(doc)
 	}
 	// Field wrap: only on text, and not under a view that refuses it (the grid,
 	// either markdown view -- the toggle refuses there too).
 	doc.field_wrap = v.field_wrap && doc.kind == .Text && !doc.table && doc.md_mode == .Off
+}
+
+// Move doc.top back to the start of its logical line, for the views that scroll
+// by whole lines (both markdown views, the grid, a wrap toggle). On a refused
+// read the line start is not known: the top stays where it was, rather than
+// jumping to a scan floor or to the top of the file, and the frame's
+// doc_fault_pending recovery reloads right after.
+doc_top_to_line_start :: proc(doc: ^Document) {
+	if ls, ok := base.pt_line_start_ex(&doc.pt, doc.top); ok {doc.top = ls}
 }

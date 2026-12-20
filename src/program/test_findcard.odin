@@ -350,7 +350,7 @@ when NEWTPAD_TESTS {
 			fc_chk(&bad, find_headroom(d) > 0 && TOP_INSET >= find_headroom(d), fmt.tprintf("%s: line 1 cannot scroll, so the card asks for headroom (%.0f, inset %.0f)", label, find_headroom(d), TOP_INSET))
 			// The next hit is far from the card (line 3, column 0): the headroom
 			// the first one asked for goes, rather than pushing the view down for good.
-			l3 := doc_line_offset(d, 2)
+			l3, _ := doc_line_offset(d, 2)
 			d.anchor, d.cursor = l3, l3 + 4
 			_ = find_card_clear(d, t, V.card, px, char_w, H)
 			fc_chk(&bad, find_headroom(d) == 0, fmt.tprintf("%s: a later hit clear of the card gives the headroom back (%.0f)", label, find_headroom(d)))

@@ -44,6 +44,10 @@ Notice_Id :: enum u8 {
 	Backup_Failed, // session.odin backup_notice_settle: a tab's backup could not be written
 	Recovered_Opened, // session_start_restore: texts reopened from the Recovered folder
 	Recovered_Stuck, // ...and the ones there that could not be opened
+	Crash_Recovered, // session_start_restore: the last run crashed; its journal was adopted (D4)
+	Other_Session, // main.odin: Newtpad is open in another Windows session of this account (D8)
+	No_Store, // main.odin: no store could be locked for this window; its tabs are not backed up
+	Gfx_Software, // startup_gfx.odin: drawing in software, said once ever (owner decision D1)
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the
@@ -69,17 +73,43 @@ Notice_Waiting :: struct {
 
 NOTICE_WAIT_MAX :: 8
 
-// Show a notice now, or queue it behind an Error that is showing.
+// The start-up notes that are said once and never again: the crash, the other
+// session, software drawing. An ordinary notice must not replace one (review
+// round 2, Z2: "Not opened: 1 file could not be read." used to take the crash
+// note's place); it waits behind it, and an Error goes first while the note
+// waits. Nor does one replace a notice that is showing: it waits for it. Its own
+// time starts again when it shows.
+notice_is_once :: proc(id: Notice_Id) -> bool {
+	#partial switch id {
+	case .Crash_Recovered, .Other_Session, .Gfx_Software:
+		return true
+	}
+	return false
+}
+
+// Show a notice now, or queue it behind an Error or a one-time note that is
+// showing.
 notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.None, acts: []Notice_Action = nil, gen: u64 = 0) {
 	if a == nil {return}
-	if app_error_active(a) {
+	once_showing := app_notice_active(a) && notice_is_once(a.notice_id)
+	if once_showing && kind == .Error {
+		// The Error shows now; the note goes back to the front of the queue.
+		wt := Notice_Waiting{text = a.notice, kind = a.notice_kind, id = a.notice_id, gen = a.notice_gen, n = a.notice_n_acts}
+		for k in 0 ..< a.notice_n_acts {wt.acts[k] = a.notice_acts[k]}
+		a.notice = "" // the queue owns the text now
+		inject_at(&a.notice_wait, 0, wt)
+		notice_show(a, msg, kind, id, acts, gen)
+		return
+	}
+	if app_error_active(a) || once_showing || (notice_is_once(id) && app_notice_active(a)) {
 		if len(a.notice_wait) >= NOTICE_WAIT_MAX {
-			// Full. An Error is never the one dropped: the oldest Info or Success
-			// goes first. Full of Errors, an Info is dropped instead, and a further
-			// Error folds into the last slot, which becomes "And N more errors."
+			// Full. An Error is never the one dropped, nor a one-time note: the
+			// oldest other Info or Success goes first. Full of those, an Info is
+			// dropped instead, and a further Error folds into the last slot, which
+			// becomes "And N more errors."
 			evict := -1
 			for w, i in a.notice_wait {
-				if w.kind != .Error {evict = i;break}
+				if w.kind != .Error && !notice_is_once(w.id) {evict = i;break}
 			}
 			if evict >= 0 {
 				delete(a.notice_wait[evict].text)
@@ -87,7 +117,11 @@ notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.Non
 			} else if kind != .Error {
 				return
 			} else {
-				last := &a.notice_wait[len(a.notice_wait) - 1]
+				// The last Error slot; a one-time note is never the one folded.
+				li := len(a.notice_wait) - 1
+				for li >= 0 && a.notice_wait[li].kind != .Error {li -= 1}
+				if li < 0 {return}
+				last := &a.notice_wait[li]
 				last.more = max(last.more, 1) + 1
 				delete(last.text)
 				last^ = Notice_Waiting{text = fmt.aprintf("And %d more errors.", last.more), kind = .Error, id = .More_Errors, more = last.more}
@@ -121,6 +155,16 @@ notice_show :: proc(a: ^App, msg: string, kind: Notice_Kind, id: Notice_Id, acts
 		a.notice_acts[k] = act
 		a.notice_n_acts = k + 1
 	}
+	// Recorded when it is really on screen, not when it is posted: a note still
+	// waiting when the window closes is offered again at the next start.
+	if id == .Gfx_Software {gfx_note_recorded(a)}
+}
+
+// Whether a notice with this id is showing or waiting.
+notice_pending :: proc(a: ^App, id: Notice_Id) -> bool {
+	if a.notice != "" && a.notice_id == id {return true}
+	for w in a.notice_wait {if w.id == id {return true}}
+	return false
 }
 
 // An Error notice with actions.

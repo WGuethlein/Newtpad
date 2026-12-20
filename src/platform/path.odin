@@ -378,6 +378,38 @@ process_alive :: proc(pid: u32) -> bool {
 	return win.WaitForSingleObject(h, 0) == win.WAIT_TIMEOUT
 }
 
+// When the running process `pid` started (FILETIME units), or ok = false when no
+// such process runs (or this user cannot ask it). With the pid it names exactly
+// one process: a reused pid has a later start.
+process_start_time :: proc(pid: u32) -> (t: u64, ok: bool) {
+	SYNCHRONIZE :: 0x00100000
+	PROCESS_QUERY_LIMITED_INFORMATION :: 0x1000
+	h := win.OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if h == nil {return}
+	defer win.CloseHandle(h)
+	if win.WaitForSingleObject(h, 0) != win.WAIT_TIMEOUT {return} // exited
+	c, e, k, u: win.FILETIME
+	if !win.GetProcessTimes(h, &c, &e, &k, &u) {return}
+	return (u64(c.dwHighDateTime) << 32) | u64(c.dwLowDateTime), true
+}
+
+foreign import kernel32_name "system:Kernel32.lib"
+@(default_calling_convention = "system")
+foreign kernel32_name {
+	GetComputerNameW :: proc(buf: win.LPWSTR, size: ^win.DWORD) -> win.BOOL ---
+}
+
+// This computer's NetBIOS name, or "" when Windows cannot say. Two computers can
+// share one Newtpad folder (a roaming or redirected %APPDATA%): a pid in the
+// main store's owner file means nothing on another one.
+computer_name :: proc(allocator := context.temp_allocator) -> string {
+	buf: [64]u16
+	n := win.DWORD(len(buf))
+	if !GetComputerNameW(&buf[0], &n) {return ""}
+	s, err := win.utf16_to_utf8(buf[:n], allocator)
+	return s if err == nil else ""
+}
+
 // The system clock now, in the units of File_Stamp.mtime (100 ns since 1601).
 file_time_now :: proc() -> u64 {
 	ft: win.FILETIME
@@ -407,6 +439,55 @@ lock_release :: proc() {
 	lock_handle = win.INVALID_HANDLE_VALUE
 }
 
+// --- the main store's lock (crash and start-up batch, spec C5) -----------------
+//
+// Held for the life of the process that owns the main session store, so that
+// two live processes never write it. The single-instance mutex cannot say
+// this: it is per Windows logon session (`Local\`), and one account can be
+// logged on twice (the console and Remote Desktop) with Newtpad in each.
+// Liveness is the handle, as with a window store's lock: it dies with its
+// process, on a hard kill too, and a pid cannot say the same.
+@(private = "file")
+main_lock_handle: win.HANDLE = win.INVALID_HANDLE_VALUE
+
+ERROR_SHARING_VIOLATION :: 32
+
+// Take the main store's lock at `path`. `busy` is true when another live
+// process holds it (the file is open without sharing); any other failure (no
+// folder, no access) is neither ok nor busy.
+main_lock_claim :: proc(path: string) -> (ok: bool, busy: bool) {
+	if main_lock_handle != win.INVALID_HANDLE_VALUE {return true, false}
+	h := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, 0, nil, win.OPEN_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
+	if h == win.INVALID_HANDLE_VALUE {
+		e := win.GetLastError()
+		return false, e == ERROR_SHARING_VIOLATION
+	}
+	main_lock_handle = h
+	return true, false
+}
+
+// Release it: at exit, with the hot-exit save (session_release_main_store), so
+// the next start -- an update's successor too -- can take it.
+main_lock_release :: proc "contextless" () {
+	if main_lock_handle == win.INVALID_HANDLE_VALUE {return}
+	win.CloseHandle(main_lock_handle)
+	main_lock_handle = win.INVALID_HANDLE_VALUE
+}
+
+main_lock_held :: proc "contextless" () -> bool {return main_lock_handle != win.INVALID_HANDLE_VALUE}
+
+// Take the lock at `path` and keep it until lock_drop: an adopter holds a dead
+// window's store this way while it restores it. nil when it is held, or cannot
+// be made.
+lock_take :: proc(path: string) -> rawptr {
+	h := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, 0, nil, win.OPEN_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
+	return nil if h == win.INVALID_HANDLE_VALUE else rawptr(h)
+}
+
+lock_drop :: proc(h: rawptr) {
+	if h != nil {win.CloseHandle(win.HANDLE(h))}
+}
+
 // Can this lock be taken? True means nobody holds it -- the owning process is
 // gone -- and the handle is closed again immediately, because the caller wants
 // the ANSWER and not the lock.
@@ -420,6 +501,80 @@ lock_try :: proc(path: string) -> bool {
 	if h == win.INVALID_HANDLE_VALUE {return false}
 	win.CloseHandle(h)
 	return true
+}
+
+// --- the crash journal's file (program/emergency.odin) ------------------------
+//
+// Opened once, while the process is healthy, and then written only through the
+// handle: a crash filter may not convert a path (that allocates). Newtpad's own
+// file in its own store, so "never lock the user's file" does not apply. It is
+// shared for everything: an adopter reads and cuts it, and after an update's
+// restart the successor opens it while the old process may still hold it (one
+// owner at a time is the main store's lock, not this handle).
+
+// Open `path` for writing, created if missing, cut to zero bytes.
+journal_open :: proc(path: string) -> (h: rawptr, ok: bool) {
+	hh := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
+	if hh == win.INVALID_HANDLE_VALUE {return nil, false}
+	win.SetEndOfFile(hh)
+	return rawptr(hh), true
+}
+
+journal_close :: proc(h: rawptr) {
+	if h != nil {win.CloseHandle(win.HANDLE(h))}
+}
+
+// Back to the start of the file. No allocation, no lock.
+journal_rewind :: proc "contextless" (h: rawptr) -> bool {
+	zero: win.LARGE_INTEGER
+	return bool(win.SetFilePointerEx(win.HANDLE(h), zero, nil, win.FILE_BEGIN))
+}
+
+// Write all of `b` at the file position. No allocation, no lock.
+journal_write :: proc "contextless" (h: rawptr, b: []u8) -> bool {
+	off := 0
+	for off < len(b) {
+		n: win.DWORD
+		chunk := min(len(b) - off, 1 << 30)
+		if !win.WriteFile(win.HANDLE(h), raw_data(b[off:]), u32(chunk), &n, nil) || n == 0 {return false}
+		off += int(n)
+	}
+	return true
+}
+
+// End the file at the current position and flush it to the disk.
+journal_finish :: proc "contextless" (h: rawptr) -> bool {
+	ok := bool(win.SetEndOfFile(win.HANDLE(h)))
+	return bool(win.FlushFileBuffers(win.HANDLE(h))) && ok
+}
+
+// Cut an existing file to zero bytes (an adopted journal). False if it could not
+// be opened or cut; a missing file is true.
+file_truncate :: proc(path: string) -> bool {
+	if ex, _ := path_exists(path); !ex {return true}
+	h := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
+	if h == win.INVALID_HANDLE_VALUE {return false}
+	defer win.CloseHandle(h)
+	ok := bool(win.SetEndOfFile(h))
+	win.FlushFileBuffers(h)
+	return ok
+}
+
+when NEWTPAD_TESTS {
+	// Hold `path` open, readable by others, without sharing delete, so a rename
+	// over it fails (a test's stand-in for a stop before that rename).
+	// file_release_for_test releases it.
+	// Set or clear the read-only attribute (storeclaimtest's lock that cannot
+	// be taken for a reason other than another holder).
+	file_readonly_for_test :: proc(path: string, on: bool) -> bool {
+		FILE_ATTRIBUTE_READONLY :: 0x1
+		return bool(win.SetFileAttributesW(wide_path(path), FILE_ATTRIBUTE_READONLY if on else win.FILE_ATTRIBUTE_NORMAL))
+	}
+
+	file_hold_readable_for_test :: proc(path: string) -> rawptr {
+		h := win.CreateFileW(wide_path(path), win.GENERIC_READ, win.FILE_SHARE_READ, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
+		return nil if h == win.INVALID_HANDLE_VALUE else rawptr(h)
+	}
 }
 
 // The last Win32 error, for a caller that wants to report *why* an operation

@@ -73,19 +73,27 @@ line_map_offset :: proc(edits: []Line_Edit, p: int, sticky := false) -> int {
 	return p + d
 }
 
+// A line scan that could not resolve: too long, or a read was refused. The
+// scanners report both as "not exact"; the note must say which, because "a line
+// is too long" is false when the file changed on disk mid-read.
+@(private = "file")
+line_unresolved :: proc(doc: ^Document) -> Line_Result {
+	return .Faulted if base.pt_faulted(&doc.pt) else .Unresolved
+}
+
 // The region a line command acts on: [lo, hi) from the first line's start to the
 // last line's CONTENT end (terminator excluded), and that terminator's length.
 line_cmd_region :: proc(doc: ^Document) -> (lo, hi, term: int, res: Line_Result) {
 	sel_lo, sel_hi := doc_sel_range(doc)
 	l, lo_exact := base.pt_line_start_cap(&doc.pt, sel_lo, LINE_CMD_MAX_BYTES)
-	if !lo_exact {return 0, 0, 0, .Unresolved}
+	if !lo_exact {return 0, 0, 0, line_unresolved(doc)}
 	// Column 0 of the next line is not that line (VS Code's rule).
 	end_pos := sel_hi
 	if sel_hi > sel_lo && end_pos > l && doc_byte(doc, end_pos - 1) == '\n' {end_pos -= 1}
 	last, last_exact := base.pt_line_start_cap(&doc.pt, end_pos, LINE_CMD_MAX_BYTES)
-	if !last_exact {return 0, 0, 0, .Unresolved}
+	if !last_exact {return 0, 0, 0, line_unresolved(doc)}
 	h, tl, ok := line_span_cap(&doc.pt, last, LINE_CMD_MAX_BYTES)
-	if !ok {return 0, 0, 0, .Unresolved}
+	if !ok {return 0, 0, 0, line_unresolved(doc)}
 	if h - l > LINE_CMD_MAX_BYTES {return 0, 0, 0, .Too_Big}
 	return l, h, tl, .Ok
 }
@@ -213,7 +221,7 @@ doc_join_lines :: proc(doc: ^Document) -> Line_Result {
 			if term == 0 {return .No_Line_Below}
 			nxt := hi + term
 			e, _, ok := line_span_cap(&doc.pt, nxt, LINE_CMD_MAX_BYTES)
-			if !ok {return .Unresolved}
+			if !ok {return line_unresolved(doc)}
 			last = e
 		}
 	}

@@ -426,7 +426,7 @@ rules_row_spans_of :: proc(r: ^Color_Rules, row: []u8, out: []plat.Text_Span) ->
 // session.txt under the same session_dir(), so NEWTPAD_SESSION_DIR redirects
 // this too and the headless modes never touch the real store.
 rules_path :: proc() -> (string, bool) {
-	dir, ok := session_dir()
+	dir, ok := session_root()
 	if !ok {
 		return "", false
 	}

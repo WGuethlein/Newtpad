@@ -306,6 +306,7 @@ when NEWTPAD_TESTS {
 		{"filtertest", "usage: newtpad <file> filtertest <query>"},
 		{"findtest", "usage: newtpad <file> findtest <query> [rx]"},
 		{"cmdlinechild", "usage: newtpad cmdlinechild <path> <hex> (cmdlinetest starts it)"},
+		{"storeclaimchild", "usage: newtpad storeclaimchild <hold_ms> (storeclaimtest starts it)"},
 	}
 
 	// Every dispatch arm in `text`, with what its line demands of the argument
@@ -5654,9 +5655,15 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, !strings.contains(rep, "resignation-letter") && !strings.contains(rep, "Documents"), "an opened file's path is not logged")
 		li_chk(&bad, strings.contains(rep, "open file (29 bytes)"), "...its size is")
 
-		fmt.println("-- CRASH-07: the hot-exit save ran --")
+		fmt.println("-- CRASH-07: the crash journal ran, and the next start adopts it --")
+		// The filter writes the journal, not session.txt (spec C2.2); the next
+		// start converts it into session.txt and the backups.
+		_, sess0 := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)
+		li_chk(&bad, sess0 != nil, "the crash handler did not run session_save (no session.txt before the next start)")
+		ea, _ := emergency_adopt(dir)
+		li_chk(&bad, ea.outcome == .Adopted, fmt.tprintf("the next start adopted the journal (%v)", ea.outcome))
 		sess, serr := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)
-		li_chk(&bad, serr == nil && len(sess) > 0, "session.txt was written by the crash handler")
+		li_chk(&bad, serr == nil && len(sess) > 0, "session.txt was written from the journal")
 		bk, berr := os.read_entire_file(fmt.tprintf("%s%cbackups%cbackup-0", dir, '\\', '\\'), context.temp_allocator)
 		li_chk(&bad, berr == nil && string(bk) == "crash-survivor: unsaved text\n", fmt.tprintf("the dirty tab's text is in its backup (%q)", string(bk)))
 
@@ -41016,8 +41023,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "crashtest" {
 			kind := os.args[2] if len(os.args) > 2 else "panic"
 			plat.crash_set_silent(true) // no message box in a headless run
+			plat.crash_no_error_box_for_test() // nor Windows' own, whatever the filter does
 			diag_init()
 			context = diag_context()
+			app: ^App
 			// A PRIMARY App with a dirty untitled tab, bound the way main binds it,
 			// so the fault runs the hot-exit save (CRASH-07: without this,
 			// diag_on_fatal skipped session_save and the crash suite never tested
@@ -41029,7 +41038,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Long lines, so the ring holds far more than the report's 64 KB.
 				pad := strings.repeat("x", 200, context.temp_allocator)
 				for i in 0 ..< base.LOG_RING + 100 {base.log_info("filler %d %s", i, pad)}
-				app := new(App)
+				app = new(App)
 				d := new(Document)
 				d^ = doc_from_content(transmute([]u8)strings.clone("crash-survivor: unsaved text\n"), "", .UTF8)
 				d.modified = true
@@ -41051,6 +41060,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			base.log_info("crashtest about to trigger %q", kind)
 			base.log_info("breadcrumb: pretend the user opened a file and typed")
+			// crashsavetest's kinds (test_crashsave.odin) need the bound App.
+			if app != nil {crashtest_kind(kind, app)}
 			switch kind {
 			case "null":
 				// Volatile: a plain store through null is undefined behavior, and under
@@ -47051,6 +47062,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// objects -- and that gfx_create_rtv survives a failed GetBuffer, which used
 		// to Release through a nil pointer.
 		if os.args[1] == "devicelosttest" {
+			require_scratch_session("devicelosttest") // a recovery onto WARP saves the note's flag
 			window := plat.window_create("Newtpad devicelost", 640, 480)
 			gfx, ok := plat.gfx_init(window)
 			if !ok {fmt.eprintln("devicelosttest: gfx init failed");return true}
@@ -47086,6 +47098,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("  lost    -> %v %s", plat.gfx_is_lost(&gfx), "OK" if plat.gfx_is_lost(&gfx) else "FAIL")
 			if st2 != .Lost || !plat.gfx_is_lost(&gfx) {bad += 1}
 			fmt.printfln("  reason  -> %q", plat.gfx_lost_reason(&gfx))
+
+			// ...and then made again, the tabs as they were (D3): test_gfx.odin.
+			device_recover_rows(&bad)
 
 			return mode_done("devicelosttest", bad)
 		}
@@ -60042,6 +60057,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad, note := same_file_test()
 			return mode_done("samefiletest", bad, note)
 		}
+		// `newtpad scanfaulttest` -- one-argument, sweepable (crash and start-up
+		// batch, spec C4): line commands, caret moves and view re-anchors over a
+		// refused read. The body is in test_scanfault.odin.
+		if os.args[1] == "scanfaulttest" {
+			require_scratch_session("scanfaulttest")
+			return mode_done("scanfaulttest", scan_fault_test())
+		}
 		// `newtpad bomtest` -- one-argument, sweepable (data safety 1, A5): a file
 		// keeps or omits its BOM as opened. The body is in test_bom.odin.
 		if os.args[1] == "bomtest" {
@@ -60070,12 +60092,64 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("orphanbackuptest")
 			return mode_done("orphanbackuptest", orphan_backup_test())
 		}
+		// `newtpad gfxwarptest` -- one-argument, sweepable (crash and start-up batch,
+		// G1): the device ladder's two rungs draw the same frame; the adapter says
+		// software; the swap chain comes from the device's own factory. The body is
+		// in test_gfx.odin.
+		if os.args[1] == "gfxwarptest" {
+			require_scratch_session("gfxwarptest")
+			return mode_done("gfxwarptest", gfx_warp_test())
+		}
+		// `newtpad gfxfailtest` -- one-argument, sweepable (crash and start-up, G2):
+		// no graphics at start is a message, a log line and exit code 4, never a
+		// silent exit. Runs a driven, hidden child. The body is in test_gfx.odin.
+		if os.args[1] == "gfxfailtest" {
+			require_scratch_session("gfxfailtest")
+			return mode_done("gfxfailtest", gfx_fail_test())
+		}
+		// `newtpad gfxframeperf` -- one-argument (crash and start-up, G5): a
+		// windowed frame's cost on hardware and on WARP. A measurement: diff its
+		// lines. The body is in test_gfx.odin.
+		if os.args[1] == "gfxframeperf" {
+			require_scratch_session("gfxframeperf")
+			return mode_done("gfxframeperf", gfx_frame_perf())
+		}
+		// `newtpad crashsavetest` -- one-argument, sweepable (crash and start-up
+		// batch, spec C2): the crash filter saves the work with our own locks held,
+		// the heap locked, on a worker, and with two faults at once; crash CHILDREN
+		// on scratch stores. The body is in test_crashsave.odin.
+		if os.args[1] == "emergencyencodetest" {
+			if !require_scratch_session("emergencyencodetest") {return true}
+			return mode_done("emergencyencodetest", emergency_encode_test())
+		}
+		if os.args[1] == "crashsavetest" {
+			if !require_scratch_session("crashsavetest") {return true}
+			return mode_done("crashsavetest", crash_save_test())
+		}
 		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
 		// the command line arrives in UTF-8, in-process and through a real child
 		// (`cmdlinechild`, below). The body is in test_cmdline.odin.
 		if os.args[1] == "cmdlinetest" {
 			require_scratch_session("cmdlinetest")
 			return mode_done("cmdlinetest", cmdline_test())
+		}
+		// `newtpad journalmatrixtest` -- one-argument, sweepable (review of K2/K3):
+		// the crash journal restores what session_save would have, per tab state.
+		if os.args[1] == "journalmatrixtest" {
+			if !require_scratch_session("journalmatrixtest") {return true}
+			return mode_done("journalmatrixtest", journal_matrix_test())
+		}
+		// `newtpad storeclaimtest` -- one-argument, sweepable (spec C5, M1): two
+		// live processes never write one session store. test_storeclaim.odin.
+		if os.args[1] == "storeclaimtest" {
+			if !require_scratch_session("storeclaimtest") {return true}
+			return mode_done("storeclaimtest", store_claim_test())
+		}
+		// `newtpad storeclaimchild <hold_ms>` -- storeclaimtest's child: takes a
+		// store as main.odin does; its exit code is the verdict (SC_*).
+		if os.args[1] == "storeclaimchild" && len(os.args) > 2 {
+			if !require_scratch_session("storeclaimchild") {return true}
+			return mode_done_code("storeclaimchild", store_claim_child())
 		}
 		// `newtpad cmdlinechild <path> <hex>` -- the child half of cmdlinetest; its
 		// exit code is the verdict.
@@ -61899,7 +61973,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			find_wait(&doc)
 			fmt.printfln("query=%q matches=%d filter_lines=%d", os.args[3], len(doc.find.matches), len(doc.filter_lines))
 			for ls in doc.filter_lines {
-				fmt.printfln("  %q", doc_line_text(&doc, ls, context.temp_allocator))
+				lt, _ := doc_line_text(&doc, ls, context.temp_allocator)
+				fmt.printfln("  %q", lt)
 			}
 			doc_close(&doc)
 
