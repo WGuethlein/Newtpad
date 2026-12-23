@@ -623,7 +623,7 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 	for &er, i in j.records {
 		if drop[i] {continue}
 		if er.rec.flags & EMERG_UNAVAILABLE != 0 {
-			name := filepath.base(er.path) if er.path != "" else "Untitled"
+			name := filepath.base(er.path) if er.path != "" else UNTITLED
 			if er.rec.flags & EMERG_BACKUP_GOOD != 0 {
 				r.unavailable += 1
 				if r.first_unavailable == "" {r.first_unavailable = name}
@@ -655,7 +655,7 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 		// start reopens as a tab; the session stays as it is.
 		for &er, i in j.records {
 			if er.rec.flags & EMERG_TEXT == 0 || drop[i] {continue}
-			name := filepath.base(er.path) if er.path != "" else "Untitled"
+			name := filepath.base(er.path) if er.path != "" else text_file_name(transmute([]u8)er.text)
 			dst, fok := emerg_recovered_path(int(er.rec.backup) if er.rec.backup >= 0 else i, name)
 			if !fok || !plat.file_write_atomic(dst, er.text) {
 				r.outcome = .Failed

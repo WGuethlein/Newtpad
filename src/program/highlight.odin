@@ -14,6 +14,7 @@
 // that rule exists to protect actually lives.
 package main
 
+import "core:slice"
 import base "src:base"
 import plat "src:platform"
 
@@ -652,6 +653,49 @@ highlight_merge_spans :: proc(lex_spans, link_spans: []plat.Text_Span, out: []pl
 	return highlight_merge_spans_n(out, link_spans, lex_spans)
 }
 
+// `marks` laid over `spans`: the text on a selection or on a find hit takes the mark's
+// color, and what is left of a token beside it keeps its own. (A drop, as the producers
+// above do it, would take the color of a whole string whose first letter is selected.)
+// Neither list overlaps itself. Temp-allocated, sorted by start.
+highlight_marks_over :: proc(spans, marks: []plat.Text_Span) -> []plat.Text_Span {
+	out := make([dynamic]plat.Text_Span, 0, len(spans) + 2 * len(marks), context.temp_allocator)
+	by_start :: proc(a, b: plat.Text_Span) -> bool {return a.start < b.start}
+	slice.sort_by(marks, by_start)
+	first := 0 // the first mark that can still reach a span: both lists go up
+	for sp in spans {
+		at, end := sp.start, sp.start + sp.len
+		for first < len(marks) && marks[first].start + marks[first].len <= at {first += 1}
+		for m in marks[first:] {
+			if m.start >= end || at >= end {break}
+			if m.start > at {append(&out, plat.Text_Span{start = at, len = m.start - at, color = sp.color})}
+			at = max(at, m.start + m.len)
+		}
+		if at < end {append(&out, plat.Text_Span{start = at, len = end - at, color = sp.color})}
+	}
+	append(&out, ..marks)
+	slice.sort_by(out[:], by_start)
+	return out[:]
+}
+
+// The row's spans with [lo, hi) of it selected: each color there as theme_on_selection has it,
+// `fg` between the tokens too. Temp-allocated, sorted by start.
+highlight_selected :: proc(spans: []plat.Text_Span, lo, hi: int, fg: [4]f32) -> []plat.Text_Span {
+	out := make([dynamic]plat.Text_Span, 0, len(spans) + 4, context.temp_allocator)
+	put :: proc(out: ^[dynamic]plat.Text_Span, a, b: int, c: [4]f32) {if b > a {append(out, plat.Text_Span{start = a, len = b - a, color = c})}}
+	bare := theme_on_selection(fg)
+	at := lo // the selected part before this has its color
+	for s in spans {
+		a, b := s.start, s.start + s.len
+		if bare != fg && a > at {put(&out, at, min(a, hi), bare)}
+		put(&out, a, min(b, lo), s.color)
+		put(&out, max(a, lo), min(b, hi), theme_on_selection(s.color))
+		put(&out, max(a, hi), b, s.color)
+		at = max(at, b)
+	}
+	if bare != fg {put(&out, at, hi, bare)}
+	return out[:]
+}
+
 // Row-relative syntax spans for one row's bytes, through whichever lexer
 // `doc`'s path selects (nil for an extension with none, e.g. .txt — in which
 // case this returns 0 and draws nothing extra). No allocation: tokens land
@@ -687,10 +731,12 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 		if tok.kind == .None {continue}
 		role, ok := token_role(tok)
 		if !ok {continue} // plain text under this theme (6du)
-		// A log's ERROR / FATAL / CRITICAL level word is drawn in Danger. The word is asked of the definition the row tint asks
-		// (logrows.odin); only a level token of the Log type qualifies.
+		// A log's ERROR / FATAL / CRITICAL level word is drawn in Danger, WARN and WARNING in Warning. The word is asked of the definition the row
+		// tint asks (logrows.odin); only a level token of the Log type qualifies.
 		if tok.kind == .Keyword && doc.file_type == .Log && tok.start + tok.len <= len(row_bytes) && base.log_word_is_error(row_bytes[tok.start:tok.start + tok.len]) {
 			role = .Danger
+		} else if tok.kind == .Keyword && doc.file_type == .Log && tok.start + tok.len <= len(row_bytes) && base.log_word_is_warning(row_bytes[tok.start:tok.start + tok.len]) {
+			role = .Warning
 		}
 		out[w] = plat.Text_Span {
 			start = tok.start,

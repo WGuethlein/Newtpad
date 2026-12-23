@@ -1560,6 +1560,16 @@ when NEWTPAD_TESTS {
 				add(&out, fmt.tprintf("notice.action[%d]", k), r.x, r.y, r.w, r.h, "command", cmd = app.notice_acts[k].cmd, label = app.notice_acts[k].label)
 			}
 		}
+		// The tab's message rows (tab_note.odin): eaten, and their buttons.
+		TV := tab_note_view(app, doc, text, W, H)
+		for r in 0 ..< TV.n {
+			R := &TV.rows[r]
+			add(&out, fmt.tprintf("tabnote[%d]", r), R.row.x, R.row.y, R.row.w, R.row.h, "eaten", label = TV.notes[r].text)
+			for k in 0 ..< R.n_acts {
+				b := R.acts[k]
+				add(&out, fmt.tprintf("tabnote[%d].action[%d]", r, k), b.x, b.y, b.w, b.h, "command", cmd = TV.notes[r].acts[k].cmd, label = TV.notes[r].acts[k].label)
+			}
+		}
 		// Runs of one probe answer along a vertical line, as rects [x0, x1).
 		Probe :: proc(data: rawptr, x, y: f32) -> int
 		probe_rows :: proc(out: ^[dynamic]Drive_Rect, data: rawptr, p: Probe, x0, x1, ytop, ybot: f32) -> (runs: [dynamic][3]f32) {
@@ -1840,7 +1850,7 @@ when NEWTPAD_TESTS {
 		}
 
 		ed_right := doc_editor_right(doc, W, app.settings.split_frac)
-		scrollbar_shown := doc.pt.length > 0 && !doc.filter
+		scrollbar_shown := doc.pt.length > 0
 		ctop, cbot := doc_content_box(doc, H)
 
 		// Markdown: the column control, the divider, the preview's scrollbar.
@@ -1874,7 +1884,7 @@ when NEWTPAD_TESTS {
 
 		// The grid: the summary's clear run, the header cells (and each one's
 		// chevron as table_header_at sees it, with that column hovered), and the
-		// cells table_cell_at resolves.
+		// cells table_cell_under resolves, which is what a press asks.
 		if doc.table {
 			sm := table_summary_layout(doc, text, H, px, char_w)
 			if sm.clearable {add(&out, "table.summary.clear", sm.clear_x, sm.y, sm.clear_w, sm.h, "sort_clear", .None, -1, sm.clear_text)}
@@ -1887,17 +1897,18 @@ when NEWTPAD_TESTS {
 				}
 				add(&out, fmt.tprintf("table.header[%d]", hc.c), hc.body.x, hc.body.y, hc.body.w, hc.body.h, "sort", .None, hc.c)
 			}
+			if c, ok := table_cur(doc); ok && c.below {
+				if k, shown := table_cur_rect(doc, px, char_w, W, f.trows); shown {add(&out, "table.new", k.x, k.y, k.w, k.h, "none")}
+			}
 			rh := table_row_h(px)
 			for r in 0 ..< f.trows {
 				y := table_row_rect_y(px, r)
-				row_ok := false
+				if _, more := table_row_start(doc, r); !more {break}
 				for hc in heads {
-					ok, rr, cc, _, _, _ := table_cell_at(doc, hc.body.x + hc.body.w * 0.5, y + rh * 0.5, px, char_w, f.trows, W)
+					rr, cc, ok := table_cell_under(doc, hc.body.x + hc.body.w * 0.5, y + rh * 0.5, px, char_w, f.trows, W)
 					if !ok || rr != r || cc != hc.c {continue}
-					row_ok = true
-					add(&out, fmt.tprintf("table.cell[%d][%d]", r, hc.c), hc.body.x, y, hc.body.w, rh, "edit_cell", .None, r * 1000 + hc.c)
+					add(&out, fmt.tprintf("table.cell[%d][%d]", r, hc.c), hc.body.x, y, hc.body.w, rh, "pick_cell", .None, r * 1000 + hc.c)
 				}
-				if !row_ok {break}
 			}
 			return out
 		}
@@ -2307,6 +2318,22 @@ when NEWTPAD_TESTS {
 	}
 
 	// The state dump: read from the producers the frame itself uses.
+	// The table's current cell, by the byte its row begins at, and the block around it.
+	@(private = "file")
+	drive_table_cell :: proc(b: ^strings.Builder, doc: ^Document, rows: int) {
+		c, ok := table_cur(doc)
+		if !ok {
+			fmt.sbprint(b, ",\"cell\":null")
+			return
+		}
+		slot := table_slot(doc, c, rows)
+		fmt.sbprintf(b, ",\"cell\":{{\"row_offset\":%d,\"slot\":%d,\"col\":%d,\"head\":%v,\"below\":%v,\"text\":", c.p, slot, c.col, c.head, c.below)
+		jstr(b, table_shown_cell(doc, c.p, c.col))
+		fmt.sbprint(b, "}")
+		if doc.table_editing {jkv_s(b, "cell_edit", string(doc.table_edit_buf[:]))}
+		if bl, bok := table_block(doc); bok && bl.many {fmt.sbprintf(b, ",\"cells\":[%d,%d,%d,%d]", bl.p0, bl.p1, bl.c0, bl.c1)}
+	}
+
 	drive_state_json :: proc(b: ^strings.Builder, rc: ^Render_Ctx, f: Drive_Frame, secs: bit_set[Drive_Section]) {
 		app, w, text := rc.app, rc.window, rc.text
 		doc := app_active(app)
@@ -2417,6 +2444,7 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "md_mode", lower_v(doc.md_mode))
 			fmt.sbprintf(b, ",\"table\":%v,\"table_editing\":%v,\"filter\":%v,\"read_only_view\":%v", doc.table, doc.table_editing, doc.filter, doc_read_only_view(doc))
 			if doc.table_editing {fmt.sbprintf(b, ",\"table_edit\":[%d,%d]", doc.table_edit_row, doc.table_edit_col)}
+			if doc.table {drive_table_cell(b, doc, f.trows)}
 			fmt.sbprintf(b, ",\"block\":%v", doc.block)
 			if doc.block {
 				fmt.sbprintf(b, ",\"block_cells\":[%d,%d]", doc.block_anchor_cell, doc.block_cursor_cell)
@@ -2468,7 +2496,7 @@ when NEWTPAD_TESTS {
 				count, danger := find_bar_count(app, doc)
 				jkv_s(b, "count", count)
 				fmt.sbprintf(b, ",\"danger\":%v,\"field_caret\":%d,\"field_anchor\":%d", danger, fd.fstate[0].caret, fd.fstate[0].anchor)
-				fmt.sbprintf(b, ",\"regex\":%v,\"case\":%v,\"word\":%v,\"matches\":%d,\"current\":%d,\"truncated\":%v,\"dirty\":%v}}", fd.regex, fd.case_sens, fd.whole_word, len(fd.matches), fd.current, fd.truncated, fd.dirty)
+				fmt.sbprintf(b, ",\"regex\":%v,\"case\":%v,\"word\":%v,\"matches\":%d,\"current\":%d,\"truncated\":%v,\"dirty\":%v}}", fd.regex, fd.case_sens, fd.whole_word, find_total(doc), fd.current, fd.truncated, fd.dirty)
 			}
 			fmt.sbprintf(b, ",\"history\":{{\"open\":%v}}}}", app.history.open)
 		}
@@ -2493,7 +2521,14 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "msg", strings.trim_space(F.msg))
 			// `focus` is the footer's own; `region` is where the keyboard is (F6,
 			// focus.odin) and `region_index` the stop in the title row or the band.
-			fmt.sbprintf(b, ",\"warn\":%v,\"revealed\":%v,\"focus\":%v,\"region\":\"%v\",\"region_index\":%d}}", F.warn, F.revealed, app.footer.focus, focus_current(app, doc), app.focus.index)
+			// The message rows that show above the footer (tab_note.odin).
+			strings.write_string(b, ",\"tab_notes\":[")
+			TV := tab_note_view(app, doc, text, W, H)
+			for r in 0 ..< TV.n {
+				if r > 0 {strings.write_byte(b, ',')}
+				jstr(b, TV.notes[r].text)
+			}
+			fmt.sbprintf(b, "],\"revealed\":%v,\"focus\":%v,\"region\":\"%v\",\"region_index\":%d}}", F.revealed, app.footer.focus, focus_current(app, doc), app.focus.index)
 		}
 
 		if .Notice in secs {

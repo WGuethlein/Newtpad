@@ -198,11 +198,11 @@ update_fetch_reason :: proc(h: plat.Http_Hop, what: string) -> string {
 // the restarted Newtpad would not bring them back.
 update_restart :: proc(app: ^App, w: ^plat.Window) {
 	if app.update.stage != .Ready {
-		app_note(app, "There is no update waiting for a restart.")
+		app_note_program(app, "There is no update waiting for a restart.")
 		return
 	}
 	if text, can := update_ready_text(app); !can {
-		app_note(app, text)
+		app_note_program(app, text)
 		return
 	}
 	if !app.settings.restore_session {

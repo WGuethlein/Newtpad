@@ -185,7 +185,7 @@ link_net_answer :: proc(app: ^App, q: ^Question, d: ^Document, a: Question_Answe
 	}
 	if a == .Other {
 		if _, full := trusted_add(app, host); full {
-			app_note(app, fmt.tprintf("Newtpad remembers at most %d computers. Remove one in Settings ▸ Advanced to add %s.", TRUSTED_SERVERS_MAX, host))
+			app_note(app, fmt.tprintf("Newtpad remembers at most %d computers. To add %s, remove one in Settings > Advanced.", TRUSTED_SERVERS_MAX, host))
 		}
 	}
 	link_net_open(app, abs)

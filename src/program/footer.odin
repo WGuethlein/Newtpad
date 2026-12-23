@@ -29,6 +29,7 @@ import ui "src:ui"
 
 Footer_Kind :: enum u8 {
 	// The left side, left to right.
+	Message, // what is wrong and not on the screen (tab_note_waiting): "Changed on disk". It never gives way
 	Saved,
 	Selection,
 	Following,
@@ -99,7 +100,6 @@ Footer :: struct {
 	free:     ui.Rect, // between the sides: the message run and the notice
 	msg:      string,
 	msg_x:    f32,
-	warn:     bool,
 	revealed: bool,
 	base_y:   f32, // the caption baseline every footer text sits on
 }
@@ -284,15 +284,15 @@ footer_position_slot :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	return "Ln -, Col -"
 }
 
-// The selection cell's text, or "" with no selection: `42 selected, 3 lines`.
-// The number is CHARACTERS, line breaks counting none (doc_sel_measure), so a
-// selection of only line breaks reads `0 selected, 3 lines`: the cell still says
-// a selection exists, and the lines are what it holds.
+// The selection cell's text, or "" with no selection: `42 characters selected, 3 lines`.
+// The number is CHARACTERS, line breaks counting none (doc_sel_measure), so a selection of
+// only line breaks says its lines and no characters.
 //
 // `slot`: the same words with their widest numbers and the plural, which size the cell:
 // a growing selection moves nothing beside it until it passes 9,999 characters or 99
-// lines. The text itself starts at the cell's left edge (footer_label_x).
-footer_selection_text :: proc(doc: ^Document, slot := false) -> string {
+// lines. The text itself starts at the cell's left edge (footer_label_x). `short`: for a
+// footer with no room for the words.
+footer_selection_text :: proc(doc: ^Document, slot := false, short := false) -> string {
 	nc, nl: int
 	exact: bool
 	if filter_list_owns(doc) {
@@ -304,18 +304,23 @@ footer_selection_text :: proc(doc: ^Document, slot := false) -> string {
 		if hi <= lo {return ""}
 		nc, nl, exact = doc_sel_measure(doc)
 	}
-	chars, lines := frpad(count_text(nc), 4), frpad(count_text(nl), 2)
+	chars, lines := count_text(nc), count_text(nl)
+	one := nc == 1 && exact
 	if slot {
-		if nc < 10_000 {chars = "0,000"}
-		if nl < 100 {lines = "00"}
+		if nc < 10_000 {chars, one = "0,000", false}
+		if nc > 0 && nl < 100 {lines, nl = "00", 2} // room for the lines before there are two
 	}
+	if short {return fmt.tprintf("%s%s selected", chars, "" if exact else "+")}
+	what := "character" if one else "characters"
 	switch {
 	case !exact:
-		return fmt.tprintf("%s+ selected", chars)
-	case nl > 0:
-		return fmt.tprintf("%s selected, %s %s", chars, lines, "line" if nl == 1 && !slot else "lines")
+		return fmt.tprintf("%s+ characters selected", chars)
+	case nc == 0 && nl > 0:
+		return fmt.tprintf("%s %s selected", lines, "line" if nl == 1 else "lines")
+	case nl > 1:
+		return fmt.tprintf("%s %s selected, %s lines", chars, what, lines)
 	}
-	return fmt.tprintf("%s selected", chars)
+	return fmt.tprintf("%s %s selected", chars, what)
 }
 
 // The file's size as the Info cell says it, or "" for an empty buffer.
@@ -385,6 +390,10 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	}
 
 	// ---- the left side ----
+	if s := tab_note_waiting(app, doc, text, winw, winh); s != "" {
+		add(&cells, &ins, text, {kind = .Message, label = s, role = .Warning}, .Left, false, false)
+		ins[len(ins) - 1].must = true
+	}
 	if app != nil && app_saved_active(app) {
 		add(&cells, &ins, text, {kind = .Saved, label = "Saved", role = .Success}, .Left, false, false)
 	}
@@ -454,15 +463,15 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		shown[k].o = o
 		if shown[k].nseg == 0 && o.label_w < ins[o.i].w {
 			// The left side gave way: the label is ellipsized to its box.
+			if shown[k].kind == .Selection && chrome_text_w(text, shown[k].label, UI_SMALL_PX) > o.label_w {shown[k].label = footer_selection_text(doc, short = true)}
 			shown[k].label = chrome_text_fit(text, shown[k].label, o.label_w, UI_SMALL_PX)
 		}
 	}
 	F.cells = shown
 	F.nleft = L.nleft
 	F.free = L.free
-	F.msg = status_message_run(doc, text)
-	F.msg_x = F.free.x + sx(4)
-	F.warn = status_warn(doc, text)
+	F.msg = status_busy_text(doc)
+	F.msg_x = F.free.x + sx(8)
 	return
 }
 
@@ -512,6 +521,14 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 @(require_results)
 frame_footer_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc: ^Document, srows: int) -> ^Document {
 	doc := doc
+	// What was shown over the text on request goes at a press beside it.
+	if window.mouse_pressed && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {app.note_more = false}
+	if y := f32(window.mouse_y); window.mouse_pressed && y >= f32(window.height) - doc_bottom_bar_h(doc) && y < f32(window.height) - STATUS_BAR_H {
+		if next := tab_note_press(app, doc, text, f32(window.width), f32(window.height), f32(window.mouse_x), y); next != .None {
+			doc = frame_command(next, {}, app, window, text, srows)
+		}
+		window.mouse_pressed, window.mouse_down = false, false
+	}
 	if window.mouse_pressed {
 		F := doc_footer_layout(app, doc, text, f32(window.width), f32(window.height))
 		if c, seg := footer_cell_at(&F, f32(window.mouse_x), f32(window.mouse_y)); footer_cell_acts(c, seg) {
@@ -534,7 +551,7 @@ frame_footer_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, do
 footer_cell_acts :: proc(c: ^Footer_Cell, seg: int) -> bool {
 	if c == nil {return false}
 	if c.nseg > 0 {return seg >= 0}
-	return c.flyout || c.cmd != .None
+	return c.flyout || c.cmd != .None || c.kind == .Message
 }
 
 // THE ONE ACTION for a cell, from a click and from Enter alike. Opens a flyout
@@ -551,6 +568,11 @@ footer_activate :: proc(app: ^App, doc: ^Document, c: ^Footer_Cell, seg: int, wi
 		case .Table_View:
 			if (seg == 1) != doc.table {return .Toggle_Table}
 		}
+		return .None
+	}
+	if c.kind == .Message {
+		tab_note_show_waiting(app, doc)
+		if keyboard {focus_region_set(app, doc, .Notice)}
 		return .None
 	}
 	if c.flyout {
@@ -749,13 +771,12 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 		if c.role == .Text_Muted && (hc == &c || open) {col = g_theme[.Text_Primary]}
 		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, on_hover(lit, col))
 	}
-	// The run between the sides: disk state, indexing, the atlas, the pin. Not
-	// cells -- sentences, several of them data-safety warnings. Ellipsized to the
-	// free room rather than drawn under a cell.
+	// Between the sides: what the program is busy with. Not a cell, it does nothing.
+	// Ellipsized to the free room rather than drawn under a cell.
 	if F.msg != "" && F.free.w > sx(24) {
-		col := g_theme[.Warning] if F.warn else g_theme[.Text_Muted]
-		chrome_text(dl, chrome_text_fit(text, F.msg, F.free.x + F.free.w - F.msg_x - sx(8), UI_SMALL_PX), F.msg_x, F.base_y, UI_SMALL_PX, col)
+		chrome_text(dl, chrome_text_fit(text, F.msg, F.free.x + F.free.w - F.msg_x - sx(8), UI_SMALL_PX), F.msg_x, F.base_y, UI_SMALL_PX, g_theme[.Text_Muted])
 	}
+	tab_note_draw(dl, text, app, doc, w, h)
 	// (The centered .Info note that lived here is the notice card's since Hearth
 	// batch 7: notice.odin.)
 }

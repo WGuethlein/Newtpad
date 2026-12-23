@@ -210,13 +210,11 @@ icon_draw :: proc(dl: ^rd.Draw_List, id: ui.Icon_Id, x, y, px: f32, color: [4]f3
 	return fpx
 }
 
-// The selected segment of a segmented control. Segment_On and the track are both
-// COLOR_WINDOW in high contrast (the design's table) and both labels WindowText, so
-// there the selected one gets a 1 px WindowText outline: the shape carries the
-// state. Nothing is drawn otherwise.
+// The selected segment of a segmented control has a line round it. Its fill is a shade off
+// the track, 1.2:1 in Light, which does not show at a glance which one is on. In high
+// contrast both fills are COLOR_WINDOW (the design's table) and the line is WindowText.
 segment_on_mark :: proc(dl: ^rd.Draw_List, r: ui.Rect, radius: f32) {
-	if !g_high_contrast {return}
-	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Border_Strong], radius = {radius, radius, radius, radius}, stroke = hairline()})
+	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Control_Border], radius = {radius, radius, radius, radius}, stroke = hairline()})
 }
 
 // Icons rasterized since start (a miss in the atlas). lineicontest reads it: a

@@ -131,10 +131,10 @@ when NEWTPAD_TESTS {
 				st := Field_State{caret = at, anchor = at, known = len(s)}
 				switch key {
 				case "Right":
-					table_edit_move(d, 1)
+					table_edit_caret_go(d, .Right)
 					field_move(&st, f[:], .Right, false)
 				case "Left":
-					table_edit_move(d, -1)
+					table_edit_caret_go(d, .Left)
 					field_move(&st, f[:], .Left, false)
 				case "Delete":
 					table_edit_delete(d)

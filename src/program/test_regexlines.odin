@@ -97,9 +97,9 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	rxl_spans :: proc(d: ^Document) -> string {
 		sb := strings.builder_make(context.temp_allocator)
-		for m, i in d.find.matches {
-			if i == 24 {fmt.sbprintf(&sb, " ... (%d)", len(d.find.matches));break}
-			fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, d.find.match_len[i])
+		for m, i in find_matches_all(d) {
+			if i == 24 {fmt.sbprintf(&sb, " ... (%d)", find_total(d));break}
+			fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, find_matches_all(d, lens = true)[i])
 		}
 		return strings.to_string(sb)
 	}
@@ -181,10 +181,10 @@ when NEWTPAD_TESTS {
 			for i in 0 ..< 10 {fmt.sbprintf(&want, "%s%d+%d", "" if i == 0 else " ", i * RXL_TEN_LINE, c.n)}
 			d := rxl_open(RXL_TEN, c.pattern)
 			got := rxl_spans(d)
-			rxl_chk(&bad, got == strings.to_string(want), fmt.tprintf("%s: %d of 10 matches (%s)", c.pattern, len(d.find.matches), got))
+			rxl_chk(&bad, got == strings.to_string(want), fmt.tprintf("%s: %d of 10 matches (%s)", c.pattern, find_total(d), got))
 			// The other tabs' count (Find in All Tabs) is the same scan.
 			find_count_start(d, 1, transmute([]u8)c.pattern, true, true, false)
-			n, done, _ := find_count_read(d)
+			n, done := find_count_read(d)
 			rxl_chk(&bad, done && n == 10, fmt.tprintf("%s: counted for another tab, %d of 10", c.pattern, n))
 			rxl_close(d)
 		}
@@ -415,10 +415,10 @@ when NEWTPAD_TESTS {
 			}
 			ls = le + 1
 		}
-		same := len(want) == len(d.find.matches)
+		same := len(want) == find_total(d)
 		for w, i in want {
 			if !same {break}
-			same = d.find.matches[i] == w.at && d.find.match_len[i] == w.n
+			same = find_matches_all(d)[i] == w.at && find_matches_all(d, lens = true)[i] == w.n
 		}
 		if !same {
 			tally.spans += 1
@@ -463,10 +463,10 @@ when NEWTPAD_TESTS {
 		repl := strings.builder_make(context.temp_allocator)
 		for g in 1 ..= sub.ngroups {fmt.sbprintf(&repl, ":${{%d}}", g)}
 		out := make([dynamic]u8, context.temp_allocator)
-		for m, i in d.find.matches {
+		for m, i in find_matches_all(d) {
 			clear(&out)
-			find_subst_one(&sub, &d.pt, m, d.find.match_len[i], repl.buf[:], &out)
-			fmt.sbprintf(&sb, "%s%d+%d%s", "" if i == 0 else " ", m, d.find.match_len[i], string(out[:]))
+			find_subst_one(&sub, &d.pt, m, find_matches_all(d, lens = true)[i], repl.buf[:], &out)
+			fmt.sbprintf(&sb, "%s%d+%d%s", "" if i == 0 else " ", m, find_matches_all(d, lens = true)[i], string(out[:]))
 		}
 		return strings.to_string(sb)
 	}
@@ -668,7 +668,7 @@ when NEWTPAD_TESTS {
 			got := rxl_spans(d)
 			edge := rxl_edges(c.src)
 			inside := 0
-			for m, i in d.find.matches {if !edge[m] || !edge[m + d.find.match_len[i]] {inside += 1}}
+			for m, i in find_matches_all(d) {if !edge[m] || !edge[m + find_matches_all(d, lens = true)[i]] {inside += 1}}
 			rxl_chk(&bad, got == c.want && inside == 0, fmt.tprintf("%s%s: %s (want %s), %d with an edge inside a character", c.pattern, " (ignore case)" if c.ignore_case else "", got, c.want, inside))
 			rxl_close(d)
 		}
@@ -722,7 +722,7 @@ when NEWTPAD_TESTS {
 			d := rxl_open("a", c.pattern)
 			why := find_status_info(d)
 			name := c.pattern if len(c.pattern) < 100 else "70,000 Cyrillic letters" if c.pattern[0] != '(' else "5000 groups in each other"
-			rxl_chk(&bad, search_bad_pattern(d) && len(d.find.matches) == 0 && why == c.want, fmt.tprintf("%s: %q (want %q)", name, why, c.want))
+			rxl_chk(&bad, search_bad_pattern(d) && find_total(d) == 0 && why == c.want, fmt.tprintf("%s: %q (want %q)", name, why, c.want))
 			rxl_close(d)
 		}
 		return
@@ -742,8 +742,8 @@ when NEWTPAD_TESTS {
 		}
 		for c in ([]Case{{"700 numbers", strings.to_string(list), strings.to_string(text), 350, 8}, {"a{7000}", `a{7000}`, many, 1, 7000}, {"a{0,3000}b", `a{0,3000}b`, strings.concatenate({many, "b"}, context.temp_allocator), 1, 3001}, {"a{16000}", `a{16000}`, many, 0, 0}}) {
 			d := rxl_open(c.src, c.pattern)
-			n := len(d.find.matches)
-			rxl_chk(&bad, !search_bad_pattern(d) && n == c.n && (n == 0 || d.find.match_len[n - 1] == c.len), fmt.tprintf("%s: %d matches (want %d), the last of %d bytes (want %d) %s", c.name, n, c.n, d.find.match_len[n - 1] if n > 0 else 0, c.len, find_status_info(d) if search_bad_pattern(d) else ""))
+			n := find_total(d)
+			rxl_chk(&bad, !search_bad_pattern(d) && n == c.n && (n == 0 || find_matches_all(d, lens = true)[n - 1] == c.len), fmt.tprintf("%s: %d matches (want %d), the last of %d bytes (want %d) %s", c.name, n, c.n, find_matches_all(d, lens = true)[n - 1] if n > 0 else 0, c.len, find_status_info(d) if search_bad_pattern(d) else ""))
 			rxl_close(d)
 		}
 		return
@@ -808,7 +808,7 @@ when NEWTPAD_TESTS {
 			n, complete := find_replace_all(d)
 			got := rxl_text(d)
 			find_wait(d)
-			left := len(d.find.matches)
+			left := find_total(d)
 			rxl_chk(&bad, n == c.n && complete && got == c.all && utf8.valid_string(got), fmt.tprintf("All   %s -> %s: %d replaced (want %d), %q (want %q)", c.pattern, c.repl, n, c.n, got, c.all))
 			if !c.again {
 				n2, _ := find_replace_all(d)
@@ -985,10 +985,10 @@ when NEWTPAD_TESTS {
 			d := rxl_open(src, c.pattern)
 			wrong := 0
 			for w, i in starts {
-				if i >= len(d.find.matches) || d.find.matches[i] != w.at || d.find.match_len[i] != (c.n if c.n >= 0 else w.n) {wrong += 1;continue}
-				if d.search.line_start[i] != w.at || d.search.line_no[i] != i + 1 {wrong += 1} // counted across the hand-over to the worker
+				if at, n, ok := find_match(d, i); !ok || at != w.at || n != (c.n if c.n >= 0 else w.n) {wrong += 1;continue}
+				if l, _ := find_line(d, find_line_from(d, w.at)); l.ls != w.at || l.no != i + 1 {wrong += 1} // counted across the hand-over to the worker
 			}
-			rxl_chk(&bad, len(d.find.matches) == len(starts) && wrong == 0, fmt.tprintf("%s over %d KB: %d matches for %d lines, %d not where the line is, or with another line's number", c.pattern, len(src) >> 10, len(d.find.matches), len(starts), wrong))
+			rxl_chk(&bad, find_total(d) == len(starts) && wrong == 0, fmt.tprintf("%s over %d KB: %d matches for %d lines, %d not where the line is, or with another line's number", c.pattern, len(src) >> 10, find_total(d), len(starts), wrong))
 			rxl_chk(&bad, find_swept(d) == len(src), fmt.tprintf("%s: %d of %d bytes scanned once", c.pattern, find_swept(d), len(src)))
 			rxl_close(d)
 		}
@@ -1008,8 +1008,8 @@ when NEWTPAD_TESTS {
 				src := strings.to_string(sb)
 				d := rxl_open(src, fmt.tprintf("[^a%s]", ch))
 				got := rxl_spans(d)
-				ok := len(d.find.matches) == 0 && find_swept(d) == len(src)
-				if !ok {rxl_chk(&bad, false, fmt.tprintf("%q then %d KB of %s: [^a%s] finds %d (%s), %d of %d bytes scanned once", pad, len(src) >> 10, ch, ch, len(d.find.matches), got, find_swept(d), len(src)))}
+				ok := find_total(d) == 0 && find_swept(d) == len(src)
+				if !ok {rxl_chk(&bad, false, fmt.tprintf("%q then %d KB of %s: [^a%s] finds %d (%s), %d of %d bytes scanned once", pad, len(src) >> 10, ch, ch, find_total(d), got, find_swept(d), len(src)))}
 				rxl_close(d)
 				strings.builder_destroy(&sb)
 			}
@@ -1082,7 +1082,7 @@ when NEWTPAD_TESTS {
 			}
 			// Whole word looks at the character after the match, which can be in the next read.
 			d := rxl_open(src, `x{100}`, whole_word = true)
-			if len(d.find.matches) != 0 {rxl_chk(&bad, false, fmt.tprintf("%s: whole word, a hundred of the x: %d matches (want 0)", sh.name, len(d.find.matches)))}
+			if find_total(d) != 0 {rxl_chk(&bad, false, fmt.tprintf("%s: whole word, a hundred of the x: %d matches (want 0)", sh.name, find_total(d)))}
 			rxl_close(d)
 		}
 		if bad == 0 {rxl_chk(&bad, true, fmt.tprintf("%d shapes x %d patterns, and whole words: every edge is the line's", len(shapes), len(cases)))}
@@ -1133,21 +1133,22 @@ when NEWTPAD_TESTS {
 		clear(&d.find.query)
 		append(&d.find.query, `x.*#y|,`)
 		find_recompute(d)
-		first, worker := len(d.find.matches), d.search.th != nil
+		first, worker := find_total(d), d.search.th != nil
 		rxl_settle(d)
 		rxl_chk(&bad, worker && first > 100, fmt.tprintf("the calling thread published %d matches, some of them in the long line, and left the rest to a worker (%v)", first, worker))
 		wrong, at := 0, 0
-		for i in 0 ..< len(d.find.matches) {
+		for i in 0 ..< find_total(d) {
 			for at < len(src) && src[at] != ',' {at += 1}
-			if d.find.matches[i] != at || d.find.match_len[i] != 1 || d.search.line_no[i] != min(i, 100) + 1 + (1 if i == 4196 else 0) {wrong += 1}
+			m, n, _ := find_match(d, i)
+			if l, _ := find_line(d, find_line_from(d, at)); m != at || n != 1 || l.no != min(i, 100) + 1 + (1 if i == 4196 else 0) {wrong += 1}
 			at += 1
 		}
-		rxl_chk(&bad, len(d.find.matches) == 4197 && wrong == 0 && find_swept(d) == len(src), fmt.tprintf("%d matches (want 4197), %d wrong, %d of %d bytes scanned once", len(d.find.matches), wrong, find_swept(d), len(src)))
+		rxl_chk(&bad, find_total(d) == 4197 && wrong == 0 && find_swept(d) == len(src), fmt.tprintf("%d matches (want 4197), %d wrong, %d of %d bytes scanned once", find_total(d), wrong, find_swept(d), len(src)))
 		// The other tabs' count of the same pattern ends too, with the same number.
 		started := find_count_start(d, 1, transmute([]u8)string(`x.*#y|,`), true, true, false)
 		n := 0
 		done := false
-		for t1 := time.tick_now(); time.duration_seconds(time.tick_since(t1)) < 20 && !done; {n, done, _ = find_count_read(d)}
+		for t1 := time.tick_now(); time.duration_seconds(time.tick_since(t1)) < 20 && !done; {n, done = find_count_read(d)}
 		rxl_chk(&bad, started && done && n == 4197, fmt.tprintf("counted for another tab: %d, by a worker (%v)", n, started))
 		rxl_close(d)
 		return
@@ -1167,7 +1168,7 @@ when NEWTPAD_TESTS {
 		cases := []Case {
 			{"log", log, `ERROR|WARN`, false},
 			{"log", log, `\d+ms`, false},
-			{"log", log, `.`, false},
+			{"log", log, `.`, true}, // a match for every character: a few thousand of them are left
 			{"log", log, `[^,]{1,300};`, true},
 			{"log", log, `.{0,200}timeout Q`, true},
 			{"a's", as, `.{0,1500}Q`, true},
@@ -1233,7 +1234,7 @@ when NEWTPAD_TESTS {
 		sub: Subst
 		find_subst_begin(&sub, transmute([]u8)pattern, true)
 		out := make([dynamic]u8, context.temp_allocator)
-		for m, i in d.find.matches {find_subst_one(&sub, &d.pt, m, d.find.match_len[i], d.find.replace[:], &out)}
+		for m, i in find_matches_all(d) {find_subst_one(&sub, &d.pt, m, find_matches_all(d, lens = true)[i], d.find.replace[:], &out)}
 		work := sub.m.work
 		find_subst_end(&sub)
 		n, _ := find_replace_all(d)
@@ -1373,7 +1374,7 @@ when NEWTPAD_TESTS {
 		defer rxl_close(d)
 		find_set_filter(d, true)
 		find_recompute(d)
-		rows := len(d.filter_lines)
+		rows := find_line_count(d)
 		find_next(d)
 		a := d.find.current
 		find_next(d)
@@ -1397,7 +1398,7 @@ when NEWTPAD_TESTS {
 		defer rxl_close(d)
 		d.anchor, d.cursor = 7_500_000, 7_600_000
 		find_recompute(d)
-		found := len(d.find.matches)
+		found := find_total(d)
 		n, complete := find_replace_all(d)
 		rxl_settle(d)
 		text := rxl_text(d)
@@ -1529,10 +1530,10 @@ when NEWTPAD_TESTS {
 				// A background tab has no block of the old file in memory: refused from the first.
 				_ = find_count_start(d, key, d.find.query[:], regex, true, false)
 				for t := time.tick_now(); time.tick_since(t) < 5 * time.Second; {
-					if _, done, _ := find_count_read(d); done {break}
+					if _, done := find_count_read(d); done {break}
 					time.sleep(time.Millisecond)
 				}
-				n, counted, _ := find_count_read(d)
+				n, counted := find_count_read(d)
 				rxl_chk(&bad, in_front.unread && !in_front.partial && counted && n == 0 && find_tab_unread(d, false, key), fmt.tprintf("...and over all tabs: front tab known as unread %v, as still searching %v; as a background tab it ends %v with %d", in_front.unread, in_front.partial, counted, n))
 				find_count_stop(d)
 				delete(app.docs)

@@ -505,7 +505,7 @@ langs_destroy :: proc() {
 langs_startup :: proc(app: ^App) {
 	rep := langs_load_all(nil)
 	if rep.failed > 0 {
-		app_note(app, fmt.tprintf("%d language file%s not loaded. See the log (View > Open Logs Folder).", rep.failed, "" if rep.failed == 1 else "s"), .Error)
+		app_note(app, fmt.tprintf("%d language file%s not loaded. To see why, open Settings > Advanced > Logs.", rep.failed, "" if rep.failed == 1 else "s"), .Error)
 	} else if rep.skipped > 0 {
 		app_note(app, fmt.tprintf("%d language file%s skipped. At most %d are loaded.", rep.skipped, "" if rep.skipped == 1 else "s", LANG_USER_MAX))
 	}
@@ -533,7 +533,7 @@ langs_reload_if_active :: proc(app: ^App, path: string) -> bool {
 			// driver saved a broken definition).
 			app_note(app, fmt.tprintf("%s. It was not applied, and its last good version stays in use.", rep.first_error), .Error)
 		} else if rep.warnings > 0 {
-			app_note(app, fmt.tprintf("Languages reloaded with %d warning%s. See the log (View > Open Logs Folder).", rep.warnings, "" if rep.warnings == 1 else "s"))
+			app_note(app, fmt.tprintf("Languages reloaded with %d warning%s. To see why, open Settings > Advanced > Logs.", rep.warnings, "" if rep.warnings == 1 else "s"))
 		} else {
 			app_note(app, fmt.tprintf("Languages reloaded: %d user definition%s.", rep.loaded, "" if rep.loaded == 1 else "s"), .Success)
 		}

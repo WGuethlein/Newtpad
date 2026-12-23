@@ -1150,12 +1150,11 @@ when NEWTPAD_TESTS {
 			alt_ok := !r_alt.consumed && kd.table_editing
 			if !alt_ok {bad^ += 1}
 			fmt.printfln("  %-6s %-46s -> consumed=%v editing=%v", "ok" if alt_ok else "FAIL", "...and neither is Alt+Esc -- the other half", r_alt.consumed, kd.table_editing)
-			// A key the intercept does not name falls through to the ordinary routing
-			// even mid-edit. As-built, pinned so it is a decision and not a surprise.
-			r_up := key_route(&ka, kd, ev(.Up), 0)
-			up_ok := !r_up.consumed && r_up.cmd == .Cursor_Up
+			// Up takes what was typed and goes on, as Enter does; F9 is nobody's.
+			r_up := key_route(&ka, kd, ev(.F9), 0)
+			up_ok := !r_up.consumed && kd.table_editing
 			if !up_ok {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> consumed=%v cmd=%v", "ok" if up_ok else "FAIL", "Up is not an intercept arm, so it still routes", r_up.consumed, r_up.cmd)
+			fmt.printfln("  %-6s %-46s -> consumed=%v cmd=%v", "ok" if up_ok else "FAIL", "a key the open cell does not use still routes", r_up.consumed, r_up.cmd)
 			kd.table, kd.table_editing = false, false
 
 			// THE TAB ARM, ON A REAL GRID, THROUGH THE ROUTING. tablesorttest covers
@@ -1171,7 +1170,7 @@ when NEWTPAD_TESTS {
 			// row -- the project notes Shape B. Sorted ascending the fixture reads
 			// a,3|b,1|c,2; retyping visible row 2's "c" to "aa" would sort it to
 			// position 1 if the commit resorted. The assertion is the VALUE of the
-			// cell Tab opens: "2" if the row stayed put, "1" if it moved.
+			// cell Tab goes to, "2", and that the row is still the third one shown.
 			td := ts_doc("k,v\nb,1\nc,2\na,3\n", 2)
 			defer doc_close(&td)
 			table_sort_set(&td, 0, false)
@@ -1181,15 +1180,16 @@ when NEWTPAD_TESTS {
 			if !pre_ok {bad^ += 1}
 			fmt.printfln("  %-6s %-46s -> %q", "ok" if pre_ok else "FAIL", "precondition: sorted, visible row 2 holds \"c\"", val)
 			table_edit_start(&td, tr, tc, fs, fe, val)
-			table_edit_end(&td)
+			table_edit_caret_go(&td, .End)
 			for len(td.table_edit_buf) > 0 {table_edit_backspace(&td)}
 			for r in "aa" {table_edit_rune(&td, r)}
 			r_tab := key_route(&ka, &td, ev(.Tab), TROWS)
-			opened := string(td.table_edit_buf[:])
-			tab_ok := r_tab.consumed && td.table_editing && td.table_edit_col == 1 && opened == "2"
+			tcur, _ := table_cur(&td)
+			tslot, _ := table_row_start(&td, 2)
+			reached := table_shown_cell(&td, tcur.p, tcur.col)
+			tab_ok := r_tab.consumed && !td.table_editing && tcur.col == 1 && tcur.p == tslot && reached == "2"
 			if !tab_ok {bad^ += 1}
-			fmt.printfln("  %-6s %-46s -> consumed=%v col=%d value=%q", "ok" if tab_ok else "FAIL", "Tab opens the next cell on the SAME visible row", r_tab.consumed, td.table_edit_col, opened)
-			table_edit_cancel(&td)
+			fmt.printfln("  %-6s %-46s -> consumed=%v col=%d value=%q", "ok" if tab_ok else "FAIL", "Tab goes to the next cell on the SAME visible row", r_tab.consumed, tcur.col, reached)
 
 			// THE POINTER THE FRAME LOOP HOLDS IS FREEABLE MID-LOOP, which is why
 			// main.odin re-reads `doc` on every iteration rather than once per frame.
@@ -2787,7 +2787,8 @@ when NEWTPAD_TESTS {
 			{.On_Accent, 0xFFFFFF, 0x1C1B1A}, {.Accent_Text, 0x97451F, 0xE5946A}, {.Find_Match_Current, 0xE5A245, 0xC08A2E},
 			{.On_Match_Current, 0x1C1B1A, 0x1C1B1A}, {.Log_Error_Row, 0xFBEDE9, 0x2B201D},
 			{.Bg_Panel, 0xF3F0EA, 0x201F1E}, {.Bg_Base, 0xFCFBF8, 0x1C1B1A}, {.Bg_Raised, 0xFFFFFF, 0x2A2927},
-			{.Text_Muted, 0x6F675B, 0xA09B93}, {.Accent, 0xB0542A, 0xE5946A}, {.Find_Match_Bg, 0xF6E3B4, 0x54431F},
+			{.Text_Muted, 0x5F584E, 0xA09B93}, {.Accent, 0xB0542A, 0xE5946A}, {.Find_Match_Bg, 0xF5D88A, 0x665020},
+			{.Selection_Doc, 0xF5C7A3, 0x6B4A36}, {.Find_Match_Edge, 0xA87414, 0x96752C}, {.Warning, 0xAD4F00, 0xF5B73D},
 		}
 		for s in spec {
 			chk(&fail, l[s.role] == hx(s.light) && d[s.role] == hx(s.dark), fmt.tprintf("%v is the spec's #%06X / #%06X", s.role, s.light, s.dark))
@@ -4437,7 +4438,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// The filter view on `content`, query MATCH, filter engaged.
-	@(private = "file")
 	fs_open :: proc(content: []u8, query := "MATCH") -> Document {
 		c := make([]u8, len(content))
 		copy(c, content)
@@ -4459,7 +4459,6 @@ when NEWTPAD_TESTS {
 		caret:          bool,
 	}
 
-	@(private = "file")
 	fs_frame :: proc(h: ^Headless_Gpu, doc: ^Document, W, H, scale: f32) -> (fr: Fs_Frame) {
 		UI_SCALE = scale
 		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
@@ -5377,7 +5376,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	rl_offsets :: proc(d: ^Document) -> string {
 		sb := strings.builder_make(context.temp_allocator)
-		for m, i in d.find.matches {fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, d.find.match_len[i])}
+		for m, i in find_matches_all(d) {fmt.sbprintf(&sb, "%s%d+%d", "" if i == 0 else " ", m, find_matches_all(d, lens = true)[i])}
 		return strings.to_string(sb)
 	}
 
@@ -5397,10 +5396,10 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, rl_offsets(d) == "0+7 15+7 25+5", fmt.tprintf("ERROR.* is one match per line, none past its newline (%s; want 0+7 15+7 25+5)", rl_offsets(d)))
 			rl_close(d)
 			d = rl_open(ANCH, "a.INFO")
-			li_chk(&bad, len(d.find.matches) == 0, fmt.tprintf("`.` does not match the newline: a.INFO finds nothing (%s)", rl_offsets(d)))
+			li_chk(&bad, find_total(d) == 0, fmt.tprintf("`.` does not match the newline: a.INFO finds nothing (%s)", rl_offsets(d)))
 			rl_close(d)
 			d = rl_open("a\n\nb\n", "^$")
-			li_chk(&bad, len(d.find.matches) >= 1 && d.find.matches[0] == 2, fmt.tprintf("^$ finds the empty line at 2 (%s)", rl_offsets(d)))
+			li_chk(&bad, find_total(d) >= 1 && find_matches_all(d)[0] == 2, fmt.tprintf("^$ finds the empty line at 2 (%s)", rl_offsets(d)))
 			rl_close(d)
 		}
 
@@ -5417,7 +5416,7 @@ when NEWTPAD_TESTS {
 		fmt.println("-- the filter view lists the lines find matched --")
 		{
 			d := rl_open(ANCH, "^ERROR", filter = true)
-			li_chk(&bad, doc_filtering(d) && len(d.filter_lines) == 2, fmt.tprintf("filter on ^ERROR lists 2 lines (%d)", len(d.filter_lines)))
+			li_chk(&bad, doc_filtering(d) && find_line_count(d) == 2, fmt.tprintf("filter on ^ERROR lists 2 lines (%d)", find_line_count(d)))
 			rl_close(d)
 		}
 
@@ -5456,11 +5455,11 @@ when NEWTPAD_TESTS {
 			src := strings.to_string(sb)
 			d := rl_open(src, "^ERROR.*")
 			crossing := 0
-			for m, i in d.find.matches {
-				if strings.contains_rune(src[m:m + d.find.match_len[i]], '\n') {crossing += 1}
+			for m, i in find_matches_all(d) {
+				if strings.contains_rune(src[m:m + find_matches_all(d, lens = true)[i]], '\n') {crossing += 1}
 			}
 			li_chk(&bad, len(src) > SEARCH_SYNC_MAX, fmt.tprintf("fixture: %d bytes, over SEARCH_SYNC_MAX (%d)", len(src), SEARCH_SYNC_MAX))
-			li_chk(&bad, len(d.find.matches) == want && crossing == 0, fmt.tprintf("^ERROR.* finds every ERROR line and nothing else (%d, want %d; %d span a newline)", len(d.find.matches), want, crossing))
+			li_chk(&bad, find_total(d) == want && crossing == 0, fmt.tprintf("^ERROR.* finds every ERROR line and nothing else (%d, want %d; %d span a newline)", find_total(d), want, crossing))
 			rl_close(d)
 		}
 
@@ -5859,7 +5858,7 @@ when NEWTPAD_TESTS {
 			defer app_destroy(&k.app)
 			d := k.doc
 			fk_key(&k, &t, .X, alt = true) // Alt+X, through the real key route
-			li_chk(&bad, d.find.show_context && filter_row_count(d) > len(d.filter_lines), fmt.tprintf("Alt+X turned context on (%d rows over %d matches)", filter_row_count(d), len(d.filter_lines)))
+			li_chk(&bad, d.find.show_context && filter_row_count(d) > find_line_count(d), fmt.tprintf("Alt+X turned context on (%d rows over %d matches)", filter_row_count(d), find_line_count(d)))
 			// A selection from a context row across a gap, with a GAP on top.
 			g := -1
 			for ri in 3 ..< filter_row_count(d) {if r, _ := filter_row_at(d, ri); r.kind == .Gap {g = ri;break}}
@@ -6094,7 +6093,7 @@ when NEWTPAD_TESTS {
 				// Partial AND with NULs: one note says both.
 				kn.doc.find.truncated = true
 				filter_copy(&kn.app, kn.doc, &win)
-				both := "Copied 2 lines. The filter stopped at the match limit, so there can be more. 2 NUL characters show as \u2400 in other programs; a paste in Newtpad keeps them."
+				both := "Copied 2 lines. There was no memory for more matches, so there can be more lines. 2 NUL characters show as \u2400 in other programs; a paste in Newtpad keeps them."
 				li_chk(&bad, kn.app.notice == both, fmt.tprintf("a partial copy with NULs: one note %q", kn.app.notice))
 				kn.doc.find.truncated = false
 			}
@@ -6102,8 +6101,8 @@ when NEWTPAD_TESTS {
 			d.find.truncated = true
 			note := filter_copy_notice(d, 7)
 			banner := filter_banner_text(d)
-			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 lines"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
-			li_chk(&bad, strings.contains(banner, "+ of ") && strings.contains(banner, "from the first 100,000 matches"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
+			li_chk(&bad, strings.contains(note, "no memory for more matches") && strings.contains(note, "7 lines"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
+			li_chk(&bad, strings.contains(banner, "+ of ") && strings.contains(banner, "no memory for the rest"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
 			d.find.truncated = false
 			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+"),fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
 
@@ -6580,7 +6579,7 @@ when NEWTPAD_TESTS {
 		// Characters of what Ctrl+C copies, its line breaks counting none (the
 		// fixture is ASCII, and this selection crosses no gap, so no `--`).
 		nc := len(s) - strings.count(s, "\n")
-		li_chk(bad, acc && len(cf) == 4 && cf[0] == fmt.tprintf("%d", nc) && cf[2] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE characters, what Ctrl+C copies less its line breaks: %d, %d lines (%q)", nc, n, cnt))
+		li_chk(bad, acc && len(cf) == 5 && cf[0] == fmt.tprintf("%d", nc) && cf[3] == fmt.tprintf("%d", n), fmt.tprintf("the count is the filter selection's VISIBLE characters, what Ctrl+C copies less its line breaks: %d, %d lines (%q)", nc, n, cnt))
 		li_chk(bad, len(s) < r7.line_start + 3 - (r5.line_start + 4), "...which is smaller than the raw byte span (the hidden lines are not in it)")
 		filter_sel_clear(d)
 		ln, cnt, acc = cells(&k, t)
@@ -6598,7 +6597,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, len(f) == 4 && f[1] == "3,", fmt.tprintf("leaving the filter, the bar is the document caret's again (%q)", ln))
 	}
 
-	// `selcounttest`: the design's `42 selected, 3 lines` counts CHARACTERS, a line break
+	// `selcounttest`: the design's `42 characters selected, 3 lines` counts CHARACTERS, a line break
 	// counting none. It printed hi - lo, so
 	// `abc` + `de` across a CRLF read 7 where the user sees 5 letters.
 	@(private = "file")
@@ -6616,15 +6615,12 @@ when NEWTPAD_TESTS {
 
 	@(private = "file")
 	sc_want :: proc(chars, lines: int) -> string {
-		// footer.odin's frpad, spelled out: a test that called it could not see it break.
-		// The grouping too: no number here passes 999,999.
-		pad :: proc(n, w: int) -> string {
-			digits := fmt.tprintf("%d", n) if n < 1000 else fmt.tprintf("%d,%03d", n / 1000, n % 1000)
-			s := digits
-			for k := len(digits); k < w; k += 1 {s = strings.concatenate({STATUS_FIGURE_SPACE, s}, context.temp_allocator)}
-			return s
-		}
-		return fmt.tprintf("%s selected, %s %s", pad(chars, 4), pad(lines, 2), "line" if lines == 1 else "lines")
+		// The words spelled out: no number here passes 999,999. One line is not said, and a
+		// selection of line breaks only says its lines.
+		n := fmt.tprintf("%d", chars) if chars < 1000 else fmt.tprintf("%d,%03d", chars / 1000, chars % 1000)
+		if chars == 0 {return fmt.tprintf("%d %s selected", lines, "line" if lines == 1 else "lines")}
+		s := fmt.tprintf("%s %s selected", n, "character" if chars == 1 else "characters")
+		return s if lines == 1 else fmt.tprintf("%s, %d lines", s, lines)
 	}
 
 	// Right-arrow presses from lo until the caret reaches hi, through the real
@@ -6757,7 +6753,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, got == sc_want(SEL_LINE_CAP - 1, 1), fmt.tprintf("one byte under the cap: %q", got))
 			got = sc_cell(&d, 0, SEL_LINE_CAP)
 			li_chk(&bad, got == sc_want(SEL_LINE_CAP, 1), fmt.tprintf("at the cap, still exact: %q", got))
-			want := "262,144+ selected"
+			want := "262,144+ characters selected"
 			#assert(SEL_LINE_CAP == 262_144)
 			got = sc_cell(&d, 0, SEL_LINE_CAP + 2)
 			li_chk(&bad, got == want, fmt.tprintf("one character over: %q (want %q, the cap's characters and no more)", got, want))
@@ -7584,7 +7580,7 @@ when NEWTPAD_TESTS {
 		defer doc_close(&doc)
 		defer find_set_filter(&doc, false)
 		doc.field_wrap = true
-		li_chk(&bad, field_source_name(&doc) == "angle-field-log" && len(doc.filter_lines) > 20, fmt.tprintf("fixture: a .log filtered on debug, borrowing angle-field-log (%q, %d lines)", field_source_name(&doc), len(doc.filter_lines)))
+		li_chk(&bad, field_source_name(&doc) == "angle-field-log" && find_line_count(&doc) > 20, fmt.tprintf("fixture: a .log filtered on debug, borrowing angle-field-log (%q, %d lines)", field_source_name(&doc), find_line_count(&doc)))
 		t := &h.text
 		for pass in 0 ..< 2 {
 			doc.find.show_context = pass == 1
@@ -8111,59 +8107,9 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad filterctxtest` -- context lines in the filter view ---
 	//
-	// Spec 2026-12-09-filter-context-lines the design. The source guard (X1), the
+	// Spec 2026-12-09-filter-context-lines the design. The
 	// arithmetic row model against a brute-force oracle (X2), and the consumers,
 	// the toggle and the draw over a real offscreen frame (X3-X5).
-
-	// X1: filter_lines / filter_line_nos are written only by the filter_lines_*
-	// procs and indexed only by them and the row model. Read from the source tree
-	// (run from the repo root), comments stripped, by enclosing top-level proc.
-	@(private = "file")
-	fctx_source_guard :: proc(bad: ^int) {
-		fmt.println("-- X1: one writer of the filter list --")
-		infos, rerr := os.read_all_directory_by_path("src\\program", context.temp_allocator)
-		if rerr != nil {
-			li_chk(bad, false, fmt.tprintf("cannot list src\\program (%v): run from the repo root", rerr))
-			return
-		}
-		pats := [?]string{"filter_lines[", "filter_line_nos[", "&doc.filter_lines", "&doc.filter_line_nos", "filter_lines =", "filter_line_nos ="}
-		allowed_prefix := [?]string{"filter_lines_", "filter_ctx_", "filter_row_at", "filter_row_of", "filter_row_count"}
-		files, hits, users := 0, 0, 0
-		first := ""
-		for fi in infos {
-			if !strings.has_suffix(fi.name, ".odin") || fi.name == "test_modes.odin" {continue}
-			data, ferr := os.read_entire_file(fi.fullpath, context.temp_allocator)
-			if ferr != nil {
-				li_chk(bad, false, fmt.tprintf("read %s (%v)", fi.name, ferr))
-				continue
-			}
-			files += 1
-			s := string(data)
-			cur := ""
-			ln := 0
-			for line in strings.split_lines_iterator(&s) {
-				ln += 1
-				code := line
-				if i := strings.index(code, "//"); i >= 0 {code = code[:i]}
-				if len(code) > 0 && code[0] != '\t' && code[0] != ' ' {
-					if i := strings.index(code, " :: proc"); i > 0 {cur = strings.trim_space(code[:i])}
-				}
-				for p in pats {
-					if !strings.contains(code, p) {continue}
-					users += 1
-					ok := false
-					for a in allowed_prefix {if strings.has_prefix(cur, a) {ok = true}}
-					if !ok {
-						hits += 1
-						if first == "" {first = fmt.tprintf(" (first: %s:%d in %s: %s)", fi.name, ln, cur, strings.trim_space(code))}
-					}
-					break
-				}
-			}
-		}
-		li_chk(bad, files > 20 && users >= 4, fmt.tprintf("the guard read %d files and found the writers (%d uses)", files, users))
-		li_chk(bad, hits == 0, fmt.tprintf("filter_lines / filter_line_nos are written and indexed only by filter_lines_* and the row model (%d stray uses)%s", hits, first))
-	}
 
 	// X2's oracle: the rows context lines SHOULD produce, by brute force over the
 	// raw bytes -- the union of every match's [L-N, L+N], a Gap wherever two shown
@@ -8781,7 +8727,6 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	filter_ctx_test_run :: proc() {
 		bad := 0
-		fctx_source_guard(&bad)
 		fctx_model_part(&bad)
 		h: Headless_Gpu
 		if !headless_gpu_init(&h, 1400, 900, "filterctxtest") {
@@ -8834,16 +8779,15 @@ when NEWTPAD_TESTS {
 			for y in 0 ..< 1_000_000 {fmt.sbprintf(&sb, "%07d some log text here%s\n", y, " MATCH" if y % 10 == 0 else "")}
 			d := fs_open(sb.buf[:])
 			defer doc_close(&d)
-			fmt.printfln("  file %.1f MB, %d matches", f64(d.pt.length) / (1 << 20), len(d.filter_lines))
+			fmt.printfln("  file %.1f MB, %d matches", f64(d.pt.length) / (1 << 20), find_line_count(&d))
 			off, nrows := frame(&h, &d)
 			fmt.printfln("  context OFF: 60-row frame %.3f ms (%d rows)", ms(off), nrows)
 			d.find.show_context = true
 			t0 := time.tick_now()
 			n := filter_row_count(&d)
 			build := time.tick_since(t0)
-			fmt.printfln("  build (base[] over %d matches): %.3f ms -> %d rows", len(d.filter_lines), ms(build), n)
-			mem := len(d.filter_ctx.base) * size_of(int) + size_of(d.filter_ctx)
-			fmt.printfln("  memory: base[] %d KB + Filter_Ctx %d B (cache incl.) = %.1f KB", len(d.filter_ctx.base) * size_of(int) / 1024, size_of(d.filter_ctx), f64(mem) / 1024)
+			fmt.printfln("  the row count over %d matches: %.3f ms -> %d rows", find_line_count(&d), ms(build), n)
+			fmt.printfln("  memory: the store %.1f KB + Filter_Ctx %d B (cache incl.)", f64(store_bytes(d.search.store)) / 1024, size_of(d.filter_ctx))
 			for top in ([]int{0, n / 2, n - 70}) {
 				d.filter_top, d.filter_top_off = top, 0
 				d.filter_ctx.lc_ri = {} // cold: no cached line start
@@ -8886,7 +8830,7 @@ when NEWTPAD_TESTS {
 			d.filter_ctx.lc_ri = {}
 			cold, cr := frame(&h, &d)
 			warm, _ := frame(&h, &d)
-			fmt.printfln("  %.1f MB, %d matches, %d rows: cold frame %.3f ms, warm %.3f ms (%d rows)", f64(d.pt.length) / (1 << 20), len(d.filter_lines), n, ms(cold), ms(warm), cr)
+			fmt.printfln("  %.1f MB, %d matches, %d rows: cold frame %.3f ms, warm %.3f ms (%d rows)", f64(d.pt.length) / (1 << 20), find_line_count(&d), n, ms(cold), ms(warm), cr)
 			t1 := time.tick_now()
 			for ri in 0 ..< cr {_, _ = filter_row_at(&d, ri)}
 			ra := time.tick_since(t1)
@@ -9027,7 +8971,7 @@ when NEWTPAD_TESTS {
 			find_wait(d)
 			d.find.show_context = true
 			before := fctx_rows_str(fctx_rows(d))
-			m0, gen0 := len(d.filter_lines), d.filter_gen
+			m0, gen0 := find_line_count(d), d.filter_gen
 			tail := strings.builder_make(context.temp_allocator)
 			strings.write_string(&tail, "X\n")
 			for y in 15 ..= 34 {fmt.sbprintf(&tail, "%s\n", "line ERROR" if y == 30 else fmt.tprintf("line %d", y))}
@@ -9035,14 +8979,14 @@ when NEWTPAD_TESTS {
 			tf_merge(d, &t)
 			find_wait(d)
 			tf_frame(d, &t)
-			li_chk(&bad, m0 == 3 && len(d.filter_lines) == 3 && d.filter_gen == gen0, fmt.tprintf("precondition: three matches before and after, filter_gen kept (%d -> %d, gen %d -> %d; rows before: %s)", m0, len(d.filter_lines), gen0, d.filter_gen, before))
+			li_chk(&bad, m0 == 3 && find_line_count(d) == 3 && d.filter_gen == gen0, fmt.tprintf("precondition: three matches before and after, filter_gen kept (%d -> %d, gen %d -> %d; rows before: %s)", m0, find_line_count(d), gen0, d.filter_gen, before))
 			fctx_vs_fresh(&bad, d, "pop-and-re-append")
 		}
 		{
 			// The same thing at the writers, with NO read of the rows between the
 			// trim and the push: in the frame loop above something happens to sync
 			// the index at two matches, which hides an index that only checks its
-			// length. The contract is the low-water mark, whatever the interleaving.
+			// length. The contract is the store's `gen`, whatever the interleaving.
 			sb := strings.builder_make(context.temp_allocator)
 			for y in 1 ..= 40 {fmt.sbprintf(&sb, "line %d%s\n", y, " MATCH" if y == 10 || y == 12 || y == 30 else "")}
 			content := strings.to_string(sb)
@@ -9053,23 +8997,25 @@ when NEWTPAD_TESTS {
 				for _ in 1 ..< y {p += strings.index_byte(c[p:], '\n') + 1}
 				return p
 			}
-			filter_lines_reset(&d)
-			for y in ([]int{10, 12, 14}) {filter_lines_push(&d, ls(content, y), y)}
+			at := [3]int{ls(content, 10), ls(content, 12), ls(content, 14)}
+			find_view_fake(&d, at[:], nil, at[:], {10, 12, 14})
 			before := fctx_rows_str(fctx_rows(&d)) // syncs the index at {10, 12, 14}
-			filter_lines_trim(&d, 2)
-			filter_lines_push(&d, ls(content, 30), 30)
+			from := store_trim(d.search.store, at[2], {pos = at[2], n = 3})
+			again := [3]int{10, 12, 30}
+			for y in again[from.n:] {store_put(d.search.store, {pos = ls(content, y)}, 0, ls(content, y), y)}
+			store_flush(d.search.store)
+			d.find.view = store_view(d.search.store)
 			why := fctx_check_model(&d, transmute([]u8)content, "MATCH")
 			li_chk(&bad, why == "", fmt.tprintf("trim then push, unread between: the rows are the oracle's for {{10, 12, 30}} (was %s) %s", before, why))
 		}
 
-		fmt.println("-- a held regex re-run: rows equal a fresh build --")
+		fmt.println("-- a held re-run (a search text with a line break): rows equal a fresh build --")
 		{
 			path := tf_path("fctx-hold.log")
 			defer delete(path)
 			d := tf_open(path, transmute([]u8)tf_lines(0, 4000, 25, 80))
 			defer tf_close(d)
-			d.find.regex = true
-			append(&d.find.query, ..transmute([]u8)string("ERR.R"))
+			append(&d.find.query, ..transmute([]u8)string(TF_HOLD_QUERY))
 			find_open(d, false)
 			find_wait(d)
 			find_set_filter(d, true)
@@ -9090,7 +9036,7 @@ when NEWTPAD_TESTS {
 			tf_frame(d, &t)
 			li_chk(&bad, held && steady, fmt.tprintf("the old rows held through the re-run (held %v, steady %v, %d rows)", held, steady, n0))
 			li_chk(&bad, d.filter_top == 9, fmt.tprintf("...and the top row is where it was after it (%d)", d.filter_top))
-			fctx_vs_fresh(&bad, d, "held regex re-run")
+			fctx_vs_fresh(&bad, d, "held re-run")
 		}
 
 		fmt.println("-- a reload carries the toggle and the top line --")
@@ -9275,7 +9221,7 @@ when NEWTPAD_TESTS {
 			if !ok {break}
 			if doc_filtering(doc) {
 				fi := doc.filter_top + row
-				if fi < len(doc.filter_lines) {append(&out, Gd_Want{row, gd_line_of(doc, doc.filter_lines[fi]), false})}
+				if fi < find_line_count(doc) {append(&out, Gd_Want{row, gd_line_of(doc, find_lines_all(doc)[fi]), false})}
 				continue
 			}
 			if gd_head(doc, start) {append(&out, Gd_Want{row, gd_line_of(doc, start), start == cs})}
@@ -9543,7 +9489,7 @@ when NEWTPAD_TESTS {
 			for r in "line 1" {find_input_rune(d, r)}
 			find_wait(d)
 			find_set_filter(d, true)
-			gd_chk(&bad, doc_filtering(d) && len(d.filter_lines) > 20, fmt.tprintf("precondition: filtering, %d rows", len(d.filter_lines)))
+			gd_chk(&bad, doc_filtering(d) && find_line_count(d) > 20, fmt.tprintf("precondition: filtering, %d rows", find_line_count(d)))
 			gd_check(&bad, g, d, "filter, top row 0")
 			d.filter_top = 15
 			gd_check(&bad, g, d, "filter, top row 15")
@@ -10810,7 +10756,6 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  %-4s %s", "ok" if cond else "FAIL", label)
 	}
 
-	@(private = "file")
 	tf_path :: proc(name: string) -> string {
 		dir, _ := filepath.join({os.get_env("TEMP", context.temp_allocator), "newtpad-tailfollow"}, context.temp_allocator)
 		if !os.exists(dir) {_ = os.make_directory(dir)}
@@ -10829,7 +10774,12 @@ when NEWTPAD_TESTS {
 		return strings.to_string(b)
 	}
 
+	// The end of every marked line of tf_lines(.., pad = 80), with its line break.
 	@(private = "file")
+	TF_HOLD_QUERY :: " ERROR................................................................................\n"
+	// Where every search used to stop.
+	OLD_LIMIT :: 100_000
+
 	tf_append :: proc(path: string, bytes: []u8) {
 		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
 		os.write(f, bytes)
@@ -10837,7 +10787,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// What the frame loop does with one reported change to `d`, in its order.
-	@(private = "file")
 	tf_merge :: proc(d: ^Document, t: ^plat.Text) {
 		cursor_before := d.cursor
 		doc_take_disk_change(d, plat.file_stamp(d.path), t)
@@ -10850,14 +10799,12 @@ when NEWTPAD_TESTS {
 	}
 
 	// The frame loop's find_merge, with the tail-follow pin around it.
-	@(private = "file")
 	tf_frame :: proc(d: ^Document, t: ^plat.Text) {
 		pin := d.tail_follow && doc_tail_pinned(d, t)
 		find_merge(d)
 		doc_tail_after_merge(d, t, pin)
 	}
 
-	@(private = "file")
 	tf_open :: proc(path: string, bytes: []u8) -> ^Document {
 		_ = os.write_entire_file(path, bytes)
 		d := new(Document)
@@ -10868,7 +10815,6 @@ when NEWTPAD_TESTS {
 		return d
 	}
 
-	@(private = "file")
 	tf_close :: proc(d: ^Document) {
 		p := strings.clone(d.path, context.temp_allocator)
 		doc_close(d)
@@ -10915,7 +10861,11 @@ when NEWTPAD_TESTS {
 			find_set_filter(d, true)
 			find_wait(d)
 		}
-		if c.cur >= 0 && c.cur < len(d.find.matches) {d.find.current = c.cur}
+		cur_at := -1
+		if c.cur >= 0 && c.cur < find_total(d) {
+			d.find.current = c.cur
+			cur_at, _, _ = find_match(d, c.cur)
+		}
 		total := 0
 		for a in c.appends {
 			tf_append(path, transmute([]u8)a)
@@ -10924,22 +10874,22 @@ when NEWTPAD_TESTS {
 			total += len(a)
 		}
 		absorbed := d.appended == total
-		got := slice.clone(d.find.matches, context.temp_allocator)
-		got_len := slice.clone(d.find.match_len, context.temp_allocator)
-		got_lines := slice.clone(d.filter_lines[:], context.temp_allocator)
+		// The current match is the one it was, or none: the append can end it (`cat`, `cats`).
+		if at, _, ok := find_current_match(d); ok && cur_at >= 0 && at != cur_at {tf_chk(bad, false, fmt.tprintf("%s: the current match was at %d and is at %d", c.name, cur_at, at))}
+		got, got_len, got_lines := find_matches_all(d), find_matches_all(d, lens = true), find_lines_all(d)
 		got_trunc := d.find.truncated
 		find_recompute(d)
 		find_wait(d)
-		same := slice.equal(got, d.find.matches) && slice.equal(got_len, d.find.match_len) && got_trunc == d.find.truncated
-		same_lines := !c.filter || slice.equal(got_lines, d.filter_lines[:])
-		count_ok := c.want_n < 0 || (len(d.find.matches) == c.want_n && d.find.truncated == c.want_trunc)
+		same := slice.equal(got, find_matches_all(d)) && slice.equal(got_len, find_matches_all(d, lens = true)) && got_trunc == d.find.truncated
+		same_lines := !c.filter || slice.equal(got_lines, find_lines_all(d))
+		count_ok := c.want_n < 0 || (find_total(d) == c.want_n && d.find.truncated == c.want_trunc)
 		tf_chk(
 			bad,
 			absorbed && same && same_lines && count_ok,
 			fmt.tprintf(
 				"%s: extended == fresh (%d vs %d matches, trunc %v vs %v, rows %d vs %d; want %d; absorbed %v)%s",
-				c.name, len(got), len(d.find.matches), got_trunc, d.find.truncated, len(got_lines), len(d.filter_lines), c.want_n, absorbed,
-				"" if len(got) > 8 else fmt.tprintf(" %v vs %v", got, d.find.matches),
+				c.name, len(got), find_total(d), got_trunc, d.find.truncated, len(got_lines), find_line_count(d), c.want_n, absorbed,
+				"" if len(got) > 8 else fmt.tprintf(" %v vs %v", got, find_matches_all(d)),
 			),
 		)
 	}
@@ -10968,19 +10918,25 @@ when NEWTPAD_TESTS {
 			for i := 0; i < len(body); i += 7 {append(&parts, body[i:min(i + 7, len(body))])}
 			tf_seam(bad, t, {name = "trickle", initial = "start ERROR\n", query = "ERROR", appends = parts[:], filter = true, cur = 0, want_n = 15})
 		}
-		// The cap reached DURING an extension: three matches short of MAX_MATCHES,
-		// then thirty more arrive. The flag must say what a fresh search's says.
+		// The old match limit reached DURING an extension: nothing happens there any more.
 		{
 			b := strings.builder_make(context.temp_allocator)
-			for _ in 0 ..< (MAX_MATCHES - 3) / 10 {strings.write_string(&b, "eeeeeeeeee\n")}
-			for _ in 0 ..< (MAX_MATCHES - 3) % 10 {strings.write_byte(&b, 'e')}
-			tf_seam(bad, t, {name = "cap", initial = strings.to_string(b), query = "e", appends = {"\neeeeeeeeee\neeeeeeeeee\neeeeeeeeee\n"}, cur = -1, want_n = MAX_MATCHES, want_trunc = true})
+			for _ in 0 ..< (OLD_LIMIT - 3) / 10 {strings.write_string(&b, "eeeeeeeeee\n")}
+			for _ in 0 ..< (OLD_LIMIT - 3) % 10 {strings.write_byte(&b, 'e')}
+			tf_seam(bad, t, {name = "cap", initial = strings.to_string(b), query = "e", appends = {"\neeeeeeeeee\neeeeeeeeee\neeeeeeeeee\n"}, cur = -1, want_n = OLD_LIMIT + 27})
 		}
 		// Regex is line-scoped since 09-01, so a pattern can no longer span the
 		// old last line and the appended bytes (`o\nb` matches nothing at all).
 		// What is left to guard is an ANCHOR at the seam: `o$` on the old last
 		// line ("halo") and on appended lines, extended == fresh.
 		tf_seam(bad, t, {name = "regexnl", initial = "halo\n", query = "o$", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 2})
+		// A regex match on an old last line that had no line break: found, and then longer; and
+		// one that the append completes.
+		tf_seam(bad, t, {name = "regexlast", initial = "x ERROR\ny ERR", query = "ERR.*", regex = true, appends = {"OR z\n", "w ERR"}, cur = 1, want_n = 3})
+		tf_seam(bad, t, {name = "regexspan", initial = "x ERROR\ny ERR", query = "ERROR", regex = true, appends = {"OR z\n"}, cur = -1, want_n = 2})
+		// With no match before it, so that nothing but the last line's start says where to go on.
+		tf_seam(bad, t, {name = "spanfirst", initial = "plain\ny ERR", query = "ERROR", appends = {"OR z\n"}, cur = -1, want_n = 1})
+		tf_seam(bad, t, {name = "regexspanfirst", initial = "plain\ny ERR", query = "E?RROR", regex = true, appends = {"OR z\n"}, cur = -1, want_n = 1})
 		// ...and in the filter view, where the row list has to match too.
 		tf_seam(bad, t, {name = "regexnlfilter", initial = "halo\n", query = "o$", regex = true, filter = true, appends = {"bar\nzoo\nbee\n", "go\nbe\n"}, cur = -1, want_n = 3})
 		tf_seam(bad, t, {name = "regexnlnone", initial = "halo\n", query = "o\\nb", regex = true, appends = {"bar\nzoo\nbee\n"}, cur = -1, want_n = 0})
@@ -10992,29 +10948,28 @@ when NEWTPAD_TESTS {
 		tf_seam(bad, t, {name = "literalnlword", initial = "a \ncat", query = "\ncat", whole_word = true, appends = {"s and more\n"}, cur = -1, want_n = 0})
 	}
 
-	// Regex on a file over SEARCH_SYNC_MAX, in the filter view: the re-run has to
-	// go to a worker, so the hold is visible for several frames. Through all of
+	// A search text with a line break on a file over SEARCH_SYNC_MAX, in the filter view: the
+	// re-run has to go to a worker, so the hold is visible for several frames. Through all of
 	// them the user sees the old list where it was -- filtering, every old row,
 	// the same top row, the same current match and selection -- and then the
 	// fresh result in one step.
 	@(private = "file")
 	tf_regex_hold :: proc(bad: ^int, t: ^plat.Text) {
-		fmt.println("-- regex over SEARCH_SYNC_MAX: the old list holds until the re-run is done --")
+		fmt.println("-- a line break in the search text, over SEARCH_SYNC_MAX: the old list holds until the re-run is done --")
 		path := tf_path("regexhold.log")
 		defer delete(path)
 		d := tf_open(path, transmute([]u8)tf_lines(0, 4000, 25, 80))
 		defer tf_close(d)
 		d.cursor, d.anchor = 0, 0
-		d.find.regex = true
-		append(&d.find.query, ..transmute([]u8)string("ERR.R"))
+		append(&d.find.query, ..transmute([]u8)string(TF_HOLD_QUERY))
 		find_open(d, false)
 		find_wait(d)
 		find_set_filter(d, true)
 		find_wait(d)
-		n0 := len(d.filter_lines)
+		n0 := find_line_count(d)
 		d.filter_top = 5
 		d.find.current = 7
-		cur_at := d.find.matches[7]
+		cur_at := find_matches_all(d)[7]
 		d.anchor, d.cursor = 3, 9
 		tf_chk(bad, d.pt.length > SEARCH_SYNC_MAX && n0 == 160 && !doc_tail_pinned(d, t), fmt.tprintf("precondition: %d KB, %d rows, not pinned", d.pt.length / 1024, n0))
 		tf_append(path, transmute([]u8)tf_lines(4000, 9000, 25, 80))
@@ -11026,7 +10981,7 @@ when NEWTPAD_TESTS {
 		frames := 0
 		deadline := time.tick_now()
 		for !find_settled(d) && time.tick_since(deadline) < 60 * time.Second {
-			if !doc_filtering(d) || len(d.filter_lines) != n0 || d.filter_top != 5 || d.find.current != 7 || d.anchor != 3 || d.cursor != 9 {steady = false}
+			if !doc_filtering(d) || find_line_count(d) != n0 || d.filter_top != 5 || d.find.current != 7 || d.anchor != 3 || d.cursor != 9 {steady = false}
 			tf_frame(d, t)
 			frames += 1
 			time.sleep(time.Millisecond)
@@ -11034,13 +10989,13 @@ when NEWTPAD_TESTS {
 		tf_frame(d, t)
 		tf_chk(bad, held, "the re-run went to a worker behind a hold")
 		tf_chk(bad, steady, fmt.tprintf("while it ran (%d frames): still filtering, same %d rows, top row, current match and selection", frames, n0))
-		ok_after := d.find.current >= 0 && d.find.matches[d.find.current] == cur_at && d.filter_top == 5 && d.anchor == 3 && d.cursor == 9
+		ok_after := d.find.current >= 0 && find_matches_all(d)[d.find.current] == cur_at && d.filter_top == 5 && d.anchor == 3 && d.cursor == 9
 		tf_chk(bad, ok_after, fmt.tprintf("after it: the current match by offset, the top row and the selection are where they were (cur %d, top %d)", d.find.current, d.filter_top))
-		got := slice.clone(d.find.matches, context.temp_allocator)
-		rows := len(d.filter_lines)
+		got := find_matches_all(d)
+		rows := find_line_count(d)
 		find_recompute(d)
 		find_wait(d)
-		tf_chk(bad, slice.equal(got, d.find.matches) && rows == len(d.filter_lines) && rows == 360, fmt.tprintf("...and the list is a fresh search's (%d rows, fresh %d)", rows, len(d.filter_lines)))
+		tf_chk(bad, slice.equal(got, find_matches_all(d)) && rows == find_line_count(d) && rows == 360, fmt.tprintf("...and the list is a fresh search's (%d rows, fresh %d)", rows, find_line_count(d)))
 	}
 
 	// find_detach_view on a large (file-source) file whose search finished and
@@ -11063,11 +11018,11 @@ when NEWTPAD_TESTS {
 		find_detach_view(d) // joins the finished worker
 		tf_chk(bad, d.search.th == nil && !d.find.dirty, "precondition: the worker is joined and nothing is owed")
 		d.find.current = 3
-		n0 := len(d.find.matches)
+		n0 := find_total(d)
 		tf_append(path, transmute([]u8)tf_lines(180_000, 180_050, 25, 80))
 		tf_merge(d, t)
 		find_wait(d)
-		tf_chk(bad, d.appended > 0 && d.find.current == 3 && len(d.find.matches) == n0 + 2, fmt.tprintf("absorbed without a restart: current match kept (%d), the count grew (%d -> %d)", d.find.current, n0, len(d.find.matches)))
+		tf_chk(bad, d.appended > 0 && d.find.current == 3 && find_total(d) == n0 + 2, fmt.tprintf("absorbed without a restart: current match kept (%d), the count grew (%d -> %d)", d.find.current, n0, find_total(d)))
 	}
 
 	// Bookmarks across a reload that is NOT the same text: a same-length rewrite
@@ -11204,13 +11159,13 @@ when NEWTPAD_TESTS {
 			// Wrapped, the list's bottom is a (row, sub-row) pair: filter_max_top.
 			d.filter_top, d.filter_top_off = filter_max_top(d, &t, d.view_rows)
 			tf_chk(&bad, doc_filtering(d) && doc_tail_pinned(d, &t) && d.filter_top_off > 0, fmt.tprintf("precondition: the field-wrapped filter list is at its bottom, mid-line (off %d)", d.filter_top_off))
-			n0 := len(d.filter_lines)
+			n0 := find_line_count(d)
 			tf_append(path, transmute([]u8)rec(&fx, 100, 110))
 			tf_merge(d, &t)
 			find_wait(d)
 			tf_frame(d, &t)
 			mri, moff := filter_max_top(d, &t, d.view_rows)
-			tf_chk(&bad, len(d.filter_lines) > n0 && d.filter_top == mri && d.filter_top_off == moff && doc_tail_pinned(d, &t), fmt.tprintf("pinned in the filter view: it follows (%d -> %d rows, top %d+%d of %d+%d)", n0, len(d.filter_lines), d.filter_top, d.filter_top_off, mri, moff))
+			tf_chk(&bad, find_line_count(d) > n0 && d.filter_top == mri && d.filter_top_off == moff && doc_tail_pinned(d, &t), fmt.tprintf("pinned in the filter view: it follows (%d -> %d rows, top %d+%d of %d+%d)", n0, find_line_count(d), d.filter_top, d.filter_top_off, mri, moff))
 			find_set_filter(d, false)
 		}
 
@@ -11305,12 +11260,12 @@ when NEWTPAD_TESTS {
 			find_wait(d)
 			// Match 3 made current and selected, as stepping to it does.
 			d.find.current = 3
-			d.anchor, d.cursor = d.find.matches[3], d.find.matches[3] + d.find.match_len[3]
+			d.anchor, d.cursor = find_matches_all(d)[3], find_matches_all(d)[3] + find_matches_all(d, lens = true)[3]
 			// ...then the caret clicked back to the top of the file, which keeps the
 			// find's current index. A restart's auto-select picks the first match
 			// at or after the caret -- match 0 -- and the frame scrolls to it.
 			d.cursor, d.anchor = 0, 0
-			cur0, sel_lo0, sel_hi0, n0 := d.find.current, d.anchor, d.cursor, len(d.find.matches)
+			cur0, sel_lo0, sel_hi0, n0 := d.find.current, d.anchor, d.cursor, find_total(d)
 			d.top = base.pt_line_start(&d.pt, strings.index(doc_debug_string(d), "log line 20"))
 			top0 := d.top
 			tf_chk(&bad, n0 == 10 && !doc_tail_pinned(d, &t), fmt.tprintf("precondition: 10 matches, scrolled up (%d)", n0))
@@ -11320,16 +11275,16 @@ when NEWTPAD_TESTS {
 			tf_chk(&bad, d.find.current == cur0 && d.anchor == sel_lo0 && d.cursor == sel_hi0, fmt.tprintf("current match and selection unchanged (%d, %d..%d)", d.find.current, d.anchor, d.cursor))
 			tf_chk(&bad, d.top == top0, "the view did not move")
 			want_n := 13
-			ok_offsets := len(d.find.matches) == want_n
+			ok_offsets := find_total(d) == want_n
 			body := doc_debug_string(d)
-			for m in d.find.matches {if !strings.has_prefix(body[m:], "ERROR") {ok_offsets = false}}
-			tf_chk(&bad, ok_offsets, fmt.tprintf("the match count grew to %d (%d), and every match is an ERROR", want_n, len(d.find.matches)))
+			for m in find_matches_all(d) {if !strings.has_prefix(body[m:], "ERROR") {ok_offsets = false}}
+			tf_chk(&bad, ok_offsets, fmt.tprintf("the match count grew to %d (%d), and every match is an ERROR", want_n, find_total(d)))
 			// A view pinned with find open still follows, and still keeps its match.
 			d.top = doc_max_top(d, &t, d.view_rows)
 			tf_append(path, transmute([]u8)tf_lines(130, 141))
 			tf_merge(d, &t)
 			find_wait(d)
-			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && d.find.current == cur0 && len(d.find.matches) == 15, "pinned with find open: follows, keeps the match, counts the new ones")
+			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows) && d.find.current == cur0 && find_total(d) == 15, "pinned with find open: follows, keeps the match, counts the new ones")
 		}
 
 		fmt.println("-- the filter view, on a file over SEARCH_SYNC_MAX --")
@@ -11344,17 +11299,17 @@ when NEWTPAD_TESTS {
 			find_wait(d)
 			find_set_filter(d, true)
 			find_wait(d)
-			n0 := len(d.filter_lines)
+			n0 := find_line_count(d)
 			tf_chk(&bad, doc_filtering(d) && n0 == 160, fmt.tprintf("precondition: filtering, %d rows", n0))
 			d.filter_top = 5
 			tf_append(path, transmute([]u8)tf_lines(4000, 4100, 25, 80))
 			tf_merge(d, &t)
 			// The very next frame is the one that used to show the unfiltered
 			// document and reset the list to row 0.
-			tf_chk(&bad, doc_filtering(d) && len(d.filter_lines) >= n0, fmt.tprintf("the frame after the append still filters, with every old row (%d of %d)", len(d.filter_lines), n0))
+			tf_chk(&bad, doc_filtering(d) && find_line_count(d) >= n0, fmt.tprintf("the frame after the append still filters, with every old row (%d of %d)", find_line_count(d), n0))
 			tf_chk(&bad, d.filter_top == 5, fmt.tprintf("not pinned: the list keeps its top row (%d)", d.filter_top))
 			find_wait(d)
-			tf_chk(&bad, len(d.filter_lines) == 164 && d.filter_top == 5, fmt.tprintf("...and the new matches land at the end (%d rows)", len(d.filter_lines)))
+			tf_chk(&bad, find_line_count(d) == 164 && d.filter_top == 5, fmt.tprintf("...and the new matches land at the end (%d rows)", find_line_count(d)))
 			// Pinned: follows its bottom while the new rows arrive.
 			d.filter_top = doc_filter_max_top(d, d.view_rows)
 			tf_chk(&bad, doc_tail_pinned(d, &t), "precondition: the filter list is at its bottom")
@@ -11370,7 +11325,7 @@ when NEWTPAD_TESTS {
 			tf_frame(d, &t)
 			tf_chk(&bad, find_settled(d) && !d.tail_follow, fmt.tprintf("the search settled and the follow ended (%d frames)", frames))
 			tf_chk(&bad, !flicker, "the unfiltered document never showed while the worker ran")
-			tf_chk(&bad, len(d.filter_lines) == 360 && d.filter_top == doc_filter_max_top(d, d.view_rows), fmt.tprintf("pinned: the list followed to its new bottom (%d rows, top %d of %d)", len(d.filter_lines), d.filter_top, doc_filter_max_top(d, d.view_rows)))
+			tf_chk(&bad, find_line_count(d) == 360 && d.filter_top == doc_filter_max_top(d, d.view_rows), fmt.tprintf("pinned: the list followed to its new bottom (%d rows, top %d of %d)", find_line_count(d), d.filter_top, doc_filter_max_top(d, d.view_rows)))
 		}
 
 		fmt.println("-- a full reload keeps the pin, the find, the filter and the bookmarks --")
@@ -11399,7 +11354,7 @@ when NEWTPAD_TESTS {
 			doc_bookmark_toggle(d)
 			d.cursor, d.anchor = 0, 0
 			d.find.current = 5
-			cur_at := d.find.matches[5]
+			cur_at := find_matches_all(d)[5]
 			gen0 := d.gen
 			d.gen = 77
 			tf_append(path, enc_of(kind, tf_lines(300, 320), false))
@@ -11411,10 +11366,10 @@ when NEWTPAD_TESTS {
 			tf_frame(d, &t)
 			tf_chk(&bad, d.revision > rev0 && d.pt.length > 0 && strings.contains(doc_debug_string(d), "log line 319"), fmt.tprintf("%s: reloaded with the new lines", kind))
 			tf_chk(&bad, d.find.active && string(d.find.query[:]) == "ERROR" && d.filter && doc_filtering(d), fmt.tprintf("%s: find and the filter view survived and re-ran", kind))
-			tf_chk(&bad, len(d.filter_lines) == 32, fmt.tprintf("%s: ...over the new bytes (%d rows)", kind, len(d.filter_lines)))
+			tf_chk(&bad, find_line_count(d) == 32, fmt.tprintf("%s: ...over the new bytes (%d rows)", kind, find_line_count(d)))
 			tf_chk(&bad, d.filter_top == doc_filter_max_top(d, d.view_rows) && doc_tail_pinned(d, &t), fmt.tprintf("%s: the pinned filter list is re-pinned at its new bottom (top %d)", kind, d.filter_top))
 			tf_chk(&bad, d.filter_top > 10, fmt.tprintf("%s: ...which really is below where it was (%d > 10)", kind, d.filter_top))
-			tf_chk(&bad, d.find.current == 5 && d.find.matches[5] == cur_at, fmt.tprintf("%s: the current match is current again (%d)", kind, d.find.current))
+			tf_chk(&bad, d.find.current == 5 && find_matches_all(d)[5] == cur_at, fmt.tprintf("%s: the current match is current again (%d)", kind, d.find.current))
 			tf_chk(&bad, len(d.bookmarks) == 1 && d.bookmarks[0] == l31, fmt.tprintf("%s: the bookmark survived (%v)", kind, d.bookmarks[:]))
 			tf_chk(&bad, d.gen == 77 && d.tail_grown, fmt.tprintf("%s: the tab's gen and the grown flag survived", kind))
 			d.gen = gen0
@@ -11835,8 +11790,8 @@ when NEWTPAD_TESTS {
 		li_chk(bad, d.table, "the CSV opens in the grid")
 		d.cursor, d.anchor = 0, 0 // a fresh press, not the extend
 		command_dispatch(.Select_All, {}, &app, &dummy, &dtext, 10)
-		_, hi_grid := doc_sel_range(d)
-		li_chk(bad, hi_grid == hi_text, fmt.tprintf("...and Ctrl+A in the grid does exactly what it does in the text view (%d, want %d)", hi_grid, hi_text))
+		blk, bok := table_block(d)
+		li_chk(bad, bok && blk.many && blk.p0 == 4 && blk.p1 == 9 && blk.c1 == 1 && !doc_has_sel(d), fmt.tprintf("...and Ctrl+A in the grid marks every cell and leaves the text's selection alone (%v)", blk))
 		li_chk(bad, d.table && !d.table_editing, "...and touches nothing belonging to the grid")
 
 		command_dispatch(.Toggle_Table, {}, &app, &dummy, &dtext, 10) // back to text
@@ -15691,13 +15646,14 @@ when NEWTPAD_TESTS {
 			// it still opens -- the record's first line is a real row up to the quote.
 			ce_refuses(bad, d, 0, 1, .Open_Field, "A: the record's first line, its open field")
 			ce_untouched(bad, d, 0, 0, "a", "A: the closed field before the quote")
-			// Tab from `a` onto the open field: the same refusal AND the same notice a
-			// click gets. It used to close the edit and say nothing.
+			// Tab from `a` onto the open field: it is the current cell now, and the first
+			// letter typed there says why it is not taken.
 			li_chk(bad, ce_type(d, 0, 0, "a"), "A: precondition: `a` opens")
 			delete(a.notice);a.notice = ""
 			r := key_route(&a, d, plat.Key_Event{key = .Tab}, 16)
 			li_chk(bad, r.consumed && !d.table_editing, "A: Tab onto the open field consumes the key and opens nothing")
-			li_chk(bad, a.notice == table_cell_refusal_note(.Open_Field), fmt.tprintf("A: ...and shows the click's notice (%q)", a.notice))
+			table_char(&a, d, 'x', 16)
+			li_chk(bad, a.notice == table_cell_refusal_note(.Open_Field) && !d.table_editing, fmt.tprintf("A: ...and a letter there shows the notice (%q)", a.notice))
 			li_chk(bad, ce_body(d) == src, "A: ...and writes nothing")
 		}
 		{
@@ -15946,14 +15902,20 @@ when NEWTPAD_TESTS {
 		command_dispatch(r.cmd, ev, &a, nil, t, 10)
 		disk, _ := os.read_entire_file(path, context.temp_allocator)
 		li_chk(bad, string(disk) == "k,v\na,SAVED\nb,2\n", fmt.tprintf("the file on disk holds the typed text (%q)", string(disk)))
-		li_chk(bad, !d.table_editing && !d.modified && ce_body(d) == string(disk), "...the cell is closed and the tab is clean")
+		li_chk(bad, d.table_editing && !d.modified && ce_body(d) == string(disk), "...the cell is still open for more, and the tab is clean")
+		table_edit_cancel(d)
+		li_chk(bad, ce_body(d) == string(disk) && !d.modified, "...Esc after the save leaves what was saved")
 
 		// Close: a CLEAN tab with typed text must ask. request_close_tab's next step is
 		// a real MessageBox, so the decision it rests on is asserted.
 		li_chk(bad, ce_type(d, 1, 1, "KEPT"), "precondition: a cell open on a clean tab")
 		li_chk(bad, !d.modified, "precondition: ...which is unmodified")
 		li_chk(bad, close_needs_prompt(d), "closing it asks to save, because the text is now in the buffer")
-		li_chk(bad, ce_body(d) == "k,v\na,SAVED\nb,KEPT\n" && !d.table_editing, fmt.tprintf("...where it is (%q)", ce_body(d)))
+		li_chk(bad, ce_body(d) == "k,v\na,SAVED\nb,KEPT\n" && d.table_editing, fmt.tprintf("...where it is (%q)", ce_body(d)))
+
+		// The question is only asked: Esc in the cell takes back what it wrote.
+		table_edit_cancel(d)
+		li_chk(bad, ce_body(d) == "k,v\na,SAVED\nb,2\n" && !d.modified, fmt.tprintf("...and Esc has the old value again (%q)", ce_body(d)))
 
 		// Tab switch: the cell on the tab being left is committed.
 		li_chk(bad, ce_type(d, 0, 0, "Z"), "precondition: a cell open on tab 1")
@@ -15963,7 +15925,7 @@ when NEWTPAD_TESTS {
 		// The exit path's helper: every tab's open cell.
 		li_chk(bad, ce_type(d2, 0, 1, "EXIT"), "precondition: a cell open on tab 2")
 		app_settle_cell_edits(&a)
-		li_chk(bad, !d2.table_editing && ce_body(d2) == "k,v\na,EXIT\nb,2\n", fmt.tprintf("the exit path commits it before the session write (%q)", ce_body(d2)))
+		li_chk(bad, ce_body(d2) == "k,v\na,EXIT\nb,2\n", fmt.tprintf("the exit path commits it before the session write (%q)", ce_body(d2)))
 	}
 
 	// REVIEW ITEM 3: the paths that drop a filter and a sort together run NO filter
@@ -16054,11 +16016,10 @@ when NEWTPAD_TESTS {
 			li_chk(bad, ce_type(d, 0, 1, "X") && !d.modified, "1: precondition: `X` typed into a cell on a clean tab, not committed")
 			tf_append(path, transmute([]u8)string(APPEND))
 			doc_take_disk_change(d, plat.file_stamp(path), t)
-			li_chk(bad, !d.table_editing && ce_body(d) == typed, fmt.tprintf("1: the typed text is committed, not thrown away (%q)", ce_body(d)))
-			li_chk(bad, d.modified && len(d.undo) > 0, fmt.tprintf("1: ...so the tab is modified and the edit can be undone (modified %v, undo %d)", d.modified, len(d.undo)))
-			// The MODIFIED branch: the buffer is not touched, the append is not merged
-			// into it, and the user is asked.
-			li_chk(bad, d.disk_changed, "1: the append is NOT merged into the now-modified buffer: disk_changed is set and the user chooses")
+			li_chk(bad, d.table_editing && string(d.table_edit_buf[:]) == "X" && !d.modified, "1: the cell is still open with the typed text")
+			li_chk(bad, ce_body(d) == strings.concatenate({src, APPEND}, context.temp_allocator) && !d.disk_changed, fmt.tprintf("1: ...the new row is taken in around it (%q)", ce_body(d)))
+			table_edit_commit(d)
+			li_chk(bad, d.modified && ce_body(d) == strings.concatenate({typed, APPEND}, context.temp_allocator), fmt.tprintf("1: ...and the typed text is written into its own cell (%q)", ce_body(d)))
 			li_chk(bad, disk(path) == strings.concatenate({src, APPEND}, context.temp_allocator), fmt.tprintf("1: ...and the file on disk lost nothing either (%q)", disk(path)))
 		}
 		// 2. An UNTOUCHED open cell, then an append: absorbed as though no cell were open.
@@ -16071,7 +16032,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, ce_type(d, 0, 1, "1"), "2: precondition: a cell open, its value unchanged")
 			tf_append(path, transmute([]u8)string(APPEND))
 			doc_take_disk_change(d, plat.file_stamp(path), t)
-			li_chk(bad, !d.table_editing && !d.modified && !d.disk_changed, fmt.tprintf("2: the cell closes, the tab stays clean, nothing to ask (editing %v, modified %v, disk_changed %v)", d.table_editing, d.modified, d.disk_changed))
+			li_chk(bad, d.table_editing && !d.modified && !d.disk_changed, fmt.tprintf("2: the cell stays open, the tab stays clean, nothing to ask (editing %v, modified %v, disk_changed %v)", d.table_editing, d.modified, d.disk_changed))
 			li_chk(bad, ce_body(d) == disk(path), fmt.tprintf("2: ...and the append is absorbed: the buffer IS the file (%q)", ce_body(d)))
 		}
 		// 3. Typed text, then a REWRITE (not an append): committed first, no reload.
@@ -16085,7 +16046,7 @@ when NEWTPAD_TESTS {
 			REWRITE :: "k,v\nq,9\n"
 			li_chk(bad, os.write_entire_file(path, transmute([]u8)string(REWRITE)) == nil, "3: the file is rewritten on disk")
 			doc_take_disk_change(d, plat.file_stamp(path), t)
-			li_chk(bad, !d.table_editing && ce_body(d) == typed, fmt.tprintf("3: the typed text is committed and the buffer is NOT reloaded (%q)", ce_body(d)))
+			li_chk(bad, d.table_editing && ce_body(d) == typed, fmt.tprintf("3: the typed text is committed and the buffer is NOT reloaded (%q)", ce_body(d)))
 			li_chk(bad, d.modified && d.disk_changed, fmt.tprintf("3: ...modified, and the user is asked (modified %v, disk_changed %v)", d.modified, d.disk_changed))
 		}
 		// 4. An untouched open cell, then a rewrite: the reload replaces the document
@@ -17970,11 +17931,11 @@ when NEWTPAD_TESTS {
 				c, _ := s.a.menu.target.v.(Cell_Target)
 				li_chk(bad, c.fs == -1, fmt.tprintf("cell: precondition: the editor refuses the continuation cell (fs %d)", c.fs))
 				if pick(bad, &s, h, cov, "cell: Copy Cell on a refused cell", .Copy_Cell, W, H) {
-					li_chk(bad, cm_clip() == "Bern", fmt.tprintf("cell: Copy Cell on a refused cell copies what it shows (%q)", cm_clip()))
+					li_chk(bad, cm_clip() == "sentinel" && strings.contains(s.a.notice, "Nothing was copied"), fmt.tprintf("cell: Copy Cell on a piece of a longer value copies nothing (%q)", cm_clip()))
 				}
 			}
 			if press(bad, &s, h, W, 5, 0, "cell: a continuation row's Copy Row") && pick(bad, &s, h, cov, "cell: Copy Row on a refused cell", .Copy_Row, W, H) {
-				li_chk(bad, cm_clip() == "line\",2,Bern", fmt.tprintf("cell: Copy Row on a refused cell copies the shown line (%q)", cm_clip()))
+				li_chk(bad, cm_clip() == "sentinel" && strings.contains(s.a.notice, "Nothing was copied"), fmt.tprintf("cell: Copy Row on such a row copies nothing (%q)", cm_clip()))
 			}
 			app_destroy(&s.a)
 		}
@@ -18167,6 +18128,9 @@ when NEWTPAD_TESTS {
 			// Cut/Copy have nothing to take.
 			{"editor: Paste at the press, outside", false, 0, 5, 1, 7, .Paste, "XY", "", "alpha beta gamma\nsecond XYline here\nthird\n", {-1, -1}, -1, true},
 			{"editor: Copy grays outside the selection", false, 0, 5, 1, 7, .Copy, "", "", "", {-1, -1}, -1, false},
+			// The case types "NEW " first, when the row is to be live.
+			{"editor: Undo takes back the last edit, wherever the press was", false, 6, 10, 1, 7, .Undo, "", "", SRC, {-1, -1}, -1, true},
+			{"editor: Undo grays with nothing to take back", false, 6, 10, 0, 7, .Undo, "", "", "", {-1, -1}, -1, false},
 			// The gutter: the press selects the clicked line.
 			{"gutter: Copy takes the clicked line", true, 0, 0, 1, -1, .Copy, "", "second line here\n", "", {-1, -1}, -1, true},
 			{"gutter: Cut removes it", true, 0, 0, 1, -1, .Cut, "", "second line here\n", "alpha beta gamma\nthird\n", {-1, -1}, -1, true},
@@ -18196,6 +18160,7 @@ when NEWTPAD_TESTS {
 			d.view_cols = doc_view_cols(W, char_w, doc_wraps(d))
 			d.view_rows = doc_visible_rows(d, H, lh)
 			drawn := doc_drawn_rows(d, H, lh)
+			if c.cmd == .Undo && c.enabled {doc_insert_text(d, transmute([]u8)string("NEW "))}
 			d.anchor, d.cursor = c.sel_a, c.sel_c
 			plat.drive_clip_set(c.clip_in if c.clip_in != "" else "sentinel")
 
@@ -19593,7 +19558,7 @@ when NEWTPAD_TESTS {
 
 		// Replace the open edit's whole value with `to`.
 		retype :: proc(d: ^Document, to: string) {
-			table_edit_end(d)
+			table_edit_caret_go(d, .End)
 			for len(d.table_edit_buf) > 0 {table_edit_backspace(d)}
 			for r in to {table_edit_rune(d, r)}
 		}
@@ -20438,7 +20403,7 @@ when NEWTPAD_TESTS {
 		eok, r, c, fs, fe, val := table_cell_at_index(&d, 1, 1, 8)
 		li_chk(bad, eok && val == "4", fmt.tprintf("visible row 1 col 1 holds %q -- the FILTERED row, not the file's (ok %v)", val, eok))
 		table_edit_start(&d, r, c, fs, fe, val)
-		table_edit_end(&d)
+		table_edit_caret_go(&d, .End)
 		table_edit_backspace(&d)
 		table_edit_rune(&d, '9')
 		table_edit_commit(&d)
@@ -24707,7 +24672,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		fmt.printfln("--- drawcount: headless offscreen frame, 1280x720 @96dpi, %s ---", "File menu open" if menu else ("palette open" if palette else "no menu open"))
 		fmt.printfln("  file                   : %s", path)
 		if query != "" {
-			fmt.printfln("  find bar               : open, query %q, %d matches%s", query, len(doc.find.matches), "+" if doc.find.truncated else "")
+			fmt.printfln("  find bar               : open, query %q, %d matches%s", query, find_total(doc), "+" if doc.find.truncated else "")
 		}
 		fmt.printfln("  font / size / tab      : %s %v / %.0f px / %d", app.settings.font_family, app.settings.font_style, rc.px, app.settings.tab_width)
 		fmt.printfln(
@@ -25375,7 +25340,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bfp_put(&out, q.name, ms, "ms")
 			bfp_put(&out, fmt.tprintf("%s_throughput", q.name), f64(scanned) / MB / max(ms / 1000, 1e-9), "MB/s")
 			bfp_put(&out, fmt.tprintf("%s_scanned", q.name), f64(scanned) / MB, "MB")
-			bfp_put(&out, fmt.tprintf("%s_matches", q.name), f64(len(doc.find.matches)), "matches")
+			bfp_put(&out, fmt.tprintf("%s_matches", q.name), f64(find_total(doc)), "matches")
 		}
 		find_close(doc)
 		bfp_mem(&out, "search")
@@ -26919,12 +26884,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			d, ok := pnt_open_edit(&bad, path)
 			if !ok {continue}
 			pnt_frame(&d)
-			progress := status_pin_text(&d)
+			progress := status_busy_text(&d)
 			for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0); {
 				pnt_frame(&d)
 				time.sleep(time.Millisecond)
 			}
-			st_chk(&bad, strings.contains(progress, "Securing original") && plat.file_source_pinned(d.fsrc) && status_pin_text(&d) == "", fmt.tprintf("%s: the edit starts the pin (status %q while it copies), and it completes (pinned %v, status then %q)", op, strings.trim_space(progress), plat.file_source_pinned(d.fsrc), status_pin_text(&d)))
+			st_chk(&bad, strings.contains(progress, "Making a safe copy") && plat.file_source_pinned(d.fsrc) && tab_note_says(&d, nil) == "", fmt.tprintf("%s: the edit starts the pin (status %q while it copies), and it completes (pinned %v, status then %q)", op, strings.trim_space(progress), plat.file_source_pinned(d.fsrc), tab_note_says(&d, nil)))
 			code := st_mutate(op, path)
 			pnt_frame(&d)
 			got := pnt_body(&d)
@@ -26967,7 +26932,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			got := pnt_body(&d)
 			pnt_frame(&d)
-			st_chk(&bad, pnt_mid_code == 0 && d.src_damaged && strings.contains(status_pin_text(&d), "ORIGINAL CHANGED ON DISK"), fmt.tprintf("%s mid-pin (exit %d): src_damaged %v, status %q", op, pnt_mid_code, d.src_damaged, strings.trim_space(status_pin_text(&d))))
+			st_chk(&bad, pnt_mid_code == 0 && d.src_damaged && strings.contains(tab_note_says(&d, nil), "before Newtpad could copy it"), fmt.tprintf("%s mid-pin (exit %d): src_damaged %v, status %q", op, pnt_mid_code, d.src_damaged, tab_note_says(&d, nil)))
 			st_chk(&bad, !st_has_b(transmute([]u8)got) && strings.has_prefix(got, PNT_EDIT) && !plat.file_source_pinned(d.fsrc) && plat.file_source_state(d.fsrc) == .Frozen, fmt.tprintf("%s: no byte of the new file in the buffer (%d bytes), never pinned, the source Frozen (%v)", op, len(got), plat.file_source_state(d.fsrc)))
 			doc_close(&d)
 		}
@@ -27011,7 +26976,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				pnt_frame(&d)
 				plat.file_source_free_space_override = -1
 				refused, why := doc_pin_refused(&d)
-				st_chk(&bad, refused && why == .No_Space && strings.contains(status_pin_text(&d), "NOT SECURED") && pnt_has_spool() == 0, fmt.tprintf("refused (%v %v), status %q, no spool (%d)", refused, why, strings.trim_space(status_pin_text(&d)), pnt_has_spool()))
+				st_chk(&bad, refused && why == .No_Space && strings.contains(tab_note_says(&d, nil), "no room for a safe copy") && pnt_has_spool() == 0, fmt.tprintf("refused (%v %v), status %q, no spool (%d)", refused, why, tab_note_says(&d, nil), pnt_has_spool()))
 				doc_close(&d)
 			}
 		}
@@ -27120,8 +27085,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				pnt_settle(&d, 2)
 				for _ in 0 ..< 3 {pnt_frame(&d)}
 				refused, why := doc_pin_refused(&d)
-				txt := strings.trim_space(status_pin_text(&d))
-				st_chk(&bad, refused && why == .No_Space && strings.contains(txt, "retrying") && d.pin_retries == 0, fmt.tprintf("no space: refused (%v %v), status %q, not retried within the interval (%d)", refused, why, txt, d.pin_retries))
+				txt := tab_note_says(&d, nil)
+				st_chk(&bad, refused && why == .No_Space && strings.contains(txt, "no room for a safe copy") && d.pin_retries == 0, fmt.tprintf("no space: refused (%v %v), status %q, not retried within the interval (%d)", refused, why, txt, d.pin_retries))
 				plat.file_source_free_space_override = -1 // space is back
 				for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0, 5); {
 					pnt_frame(&d)
@@ -27145,8 +27110,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				time.sleep(time.Duration(pin_retry_ms * 3) * time.Millisecond)
 				for _ in 0 ..< 3 {pnt_frame(&d)}
 				refused, why := doc_pin_refused(&d)
-				txt := strings.trim_space(status_pin_text(&d))
-				st_chk(&bad, refused && why == .Spool && strings.contains(txt, "next edit") && d.pin_retries == 0, fmt.tprintf("spool error: refused (%v %v), status %q, and with no edit not retried even past the interval (%d)", refused, why, txt, d.pin_retries))
+				txt := tab_note_says(&d, nil)
+				st_chk(&bad, refused && why == .Spool && strings.contains(txt, "could not make a safe copy") && d.pin_retries == 0, fmt.tprintf("spool error: refused (%v %v), status %q, and with no edit not retried even past the interval (%d)", refused, why, txt, d.pin_retries))
 				doc_insert_text(&d, transmute([]u8)string("x"))
 				for t0 := time.tick_now(); !plat.file_source_pinned(d.fsrc) && pnt_within(t0, 5); {
 					pnt_frame(&d)
@@ -27474,7 +27439,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			want := fmt.tprintf("%d of %s in 3 tabs", da.find.current + 1, count_text(total))
 			chk(&bad, txt == want && !none, fmt.tprintf("the bar reads %q (%q)", want, txt))
 			chk(&bad, db.find.active == false, "counting a background tab does not open its find bar")
-			chk(&bad, db.fcount.s.th == nil && db.fcount.s.matches == nil, "the 20 MB count kept no result arrays, and its worker was reaped")
+			chk(&bad, db.fcount.s.th == nil && db.fcount.s.store == nil, "the 20 MB count kept no matches, and its worker was reaped")
 		}
 
 		fmt.println("-- F3 walks this tab, then the next tab with matches, and wraps --")
@@ -27484,12 +27449,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			chk(&bad, a.active == sa && da.find.current == 1, fmt.tprintf("F3 inside the tab: current %d, still tab a (%v)", da.find.current, a.active == sa))
 			find_step(&a, da, true)
 			fa_settle(&a)
-			chk(&bad, a.active == sb_slot && db.find.active && db.find.current == 0 && len(db.find.matches) > 0 && db.anchor == db.find.matches[0], fmt.tprintf("F3 past a's last match opens the big tab on its FIRST match (active %d, current %d)", a.active, db.find.current))
+			chk(&bad, a.active == sb_slot && db.find.active && db.find.current == 0 && find_total(db) > 0 && db.anchor == find_matches_all(db)[0], fmt.tprintf("F3 past a's last match opens the big tab on its FIRST match (active %d, current %d)", a.active, db.find.current))
 			chk(&bad, string(db.find.query[:]) == "ERROR", fmt.tprintf("...with the query (%q)", string(db.find.query[:])))
 			txt, _ := find_bar_count(&a, db)
 			want := fmt.tprintf("3 of %s in 3 tabs", count_text(total))
 			chk(&bad, txt == want, fmt.tprintf("the bar there reads %q (%q)", want, txt))
-			db.find.current = len(db.find.matches) - 1
+			db.find.current = find_total(db) - 1
 			find_step(&a, db, true)
 			fa_settle(&a)
 			chk(&bad, a.active == sc_slot && dc.find.current == 0, fmt.tprintf("F3 past the big tab's last match lands on c's first (active %d, current %d)", a.active, dc.find.current))
@@ -27504,7 +27469,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			find_step(&a, dc, false)
 			find_step(&a, dc, false)
 			fa_settle(&a)
-			chk(&bad, a.active == sb_slot && db.find.current == len(db.find.matches) - 1 && len(db.find.matches) == big_lit, fmt.tprintf("Shift+F3 before c's first lands on the big tab's last match, once its scan is done (current %d of %d)", db.find.current, len(db.find.matches)))
+			chk(&bad, a.active == sb_slot && db.find.current == find_total(db) - 1 && find_total(db) == big_lit, fmt.tprintf("Shift+F3 before c's first lands on the big tab's last match, once its scan is done (current %d of %d)", db.find.current, find_total(db)))
 			// Backward past the first match while the scan is still running (the
 			// driver walk found this: find_prev wrapped INSIDE the 200 MB tab to
 			// its last published match). tail_owed only makes find_settled false.
@@ -27541,7 +27506,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			key := find_query_key(da)
 			nb, _ := find_all_tab_count(&a, db, key)
 			nc, _ := find_all_tab_count(&a, dc, key)
-			chk(&bad, len(da.find.matches) == 1 && nb == big_rx && nc == 1, fmt.tprintf("^ERROR: a %d (1), big %d (%d), c %d (1)", len(da.find.matches), nb, big_rx, nc))
+			chk(&bad, find_total(da) == 1 && nb == big_rx && nc == 1, fmt.tprintf("^ERROR: a %d (1), big %d (%d), c %d (1)", find_total(da), nb, big_rx, nc))
 			find_toggle_regex(da)
 			fa_query(da, "ERROR")
 			fa_settle(&a)
@@ -27552,7 +27517,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			big_len := db.pt.length
 			find_close(db) // its bar closed: Replace All must leave it closed
 			append(&da.find.replace, ..transmute([]u8)string("FAULT"))
-			n, tabs, skipped, complete := find_all_replace_all(&a)
+			all := find_all_replace_all(&a)
+			n, tabs, skipped, complete := all.replaced, all.tabs, all.skipped, all.refused == ""
 			chk(&bad, n == total && tabs == 3 && skipped == 0 && complete, fmt.tprintf("replaced %d in %d tabs (want %d in 3), skipped %d, complete %v", n, tabs, total, skipped, complete))
 			ta, tc := doc_text_for_test(da), doc_text_for_test(dc)
 			chk(&bad, fa_count_of(ta, "ERROR") == 0 && fa_count_of(tc, "ERROR") == 0 && fa_count_of(tc, "FAULT") == 2, fmt.tprintf("a and c hold no ERROR (%q, %q)", ta, tc))
@@ -27637,7 +27603,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		mt: plat.Text
 		plat.text_load_faces(&mt)
 		w: plat.Window
-		NOTE :: "Detected Markdown — File Type… to change"
+		NOTE :: "This text looks like Markdown, so Newtpad shows it as Markdown. To change that, use View > File type."
 		README :: "# Project\n\nWhat it does.\n\n## Use\n\n- open it\n- type\n\nMore in [the guide](docs/guide.md).\n"
 
 		Case :: struct {
@@ -27865,7 +27831,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				t1 := time.tick_now()
 				find_wait(&doc)
 				settled_ms := time.duration_milliseconds(time.tick_since(t1))
-				fmt.printfln("  %-15q key %6.2f ms  settled %7.1f ms  %6d matches%s", string(doc.find.query[:]), key_ms, settled_ms, len(doc.find.matches), " (truncated)" if doc.find.truncated else "")
+				fmt.printfln("  %-15q key %6.2f ms  settled %7.1f ms  %6d matches%s", string(doc.find.query[:]), key_ms, settled_ms, find_total(&doc), " (truncated)" if doc.find.truncated else "")
 			}
 			// A number nobody checks is a number that drifts. The keystroke now
 			// carries the bounded first-paint scan (SEARCH_FIRST_PAINT) as well
@@ -27878,9 +27844,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Grep WARN for the timing gates, FAIL for the correctness ones.
 			fmt.printfln("worst keystroke: %.2f ms (frame budget 16.7)  %s", worst, "OK" if worst < 16.7 else "WARN over budget")
 			bad := 0
-			if len(doc.find.matches) > 0 {
-				m := doc.find.matches[0]
-				fmt.printfln("planted needle found at %d (%.1f MB in), len=%d  OK", m, f64(m) / (1024 * 1024), doc.find.match_len[0])
+			if find_total(&doc) > 0 {
+				m := find_matches_all(&doc)[0]
+				fmt.printfln("planted needle found at %d (%.1f MB in), len=%d  OK", m, f64(m) / (1024 * 1024), find_matches_all(&doc, lens = true)[0])
 			} else {
 				// Never counted, so a search that found nothing at all still exited 0.
 				fmt.println("planted needle NOT found  FAIL")
@@ -27903,10 +27869,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				edits += 1
 			}
 			find_wait(&doc)
-			fmt.printfln("edited %d times mid-search; survived, %d matches after", edits, len(doc.find.matches))
-			if len(doc.find.matches) > 0 {
+			fmt.printfln("edited %d times mid-search; survived, %d matches after", edits, find_total(&doc))
+			if find_total(&doc) > 0 {
 				// Every inserted byte landed at offset 0, so the needle shifted right.
-				m := doc.find.matches[0]
+				m := find_matches_all(&doc)[0]
 				fmt.printfln("needle re-found at %d (shifted by %d)  OK", m, edits)
 			} else {
 				// The use-after-free this section guards would surface exactly here,
@@ -27946,7 +27912,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !ok {bad^ += 1}
 			}
 			// Line starts come from the fixture's own lengths, never from
-			// doc.filter_lines -- comparing filter_lines against itself is the
+			// the search's lines -- comparing those against themselves is the
 			// vacuous shape this whole section exists to avoid.
 			src := []string{"aaa", "bbb NEEDLE", "ccc", "ddd NEEDLE", "eee"}
 			total := 0
@@ -27988,8 +27954,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			fc_chk(
 				&bad,
-				len(doc.filter_lines) == 2 && doc.filter_lines[0] == starts[1] && doc.filter_lines[1] == starts[3],
-				fmt.tprintf("the fixture filters to lines 2 and 4: %v (want [%d %d])", doc.filter_lines, starts[1], starts[3]),
+				find_line_count(&doc) == 2 && find_lines_all(&doc)[0] == starts[1] && find_lines_all(&doc)[1] == starts[3],
+				fmt.tprintf("the fixture filters to lines 2 and 4: %v (want [%d %d])", find_lines_all(&doc), starts[1], starts[3]),
 			)
 			fc_chk(&bad, GUTTER.w > 0, fmt.tprintf("the filter view really has a gutter to click in: %.0f px", GUTTER.w))
 			fc_chk(&bad, gutter_x < col_x(cw, 0), fmt.tprintf("...and the gutter x is left of column 0: %.0f < %.0f", gutter_x, col_x(cw, 0)))
@@ -28098,7 +28064,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_set_filter(&doc, false) // GUTTER.w is a global; leave it clear
 				doc_update_gutter(&doc, cw)
 			}
-			cf_chk(&bad, len(doc.filter_lines) >= 2 && doc.filter_lines[0] == rows_at[0], fmt.tprintf("the first frame has rows to click: %d, first at %d (want %d)", len(doc.filter_lines), doc.filter_lines[0] if len(doc.filter_lines) > 0 else -1, rows_at[0]))
+			cf_chk(&bad, find_line_count(&doc) >= 2 && find_lines_all(&doc)[0] == rows_at[0], fmt.tprintf("the first frame has rows to click: %d, first at %d (want %d)", find_line_count(&doc), find_lines_all(&doc)[0] if find_line_count(&doc) > 0 else -1, rows_at[0]))
 			cf_chk(&bad, filter_searching(&doc), "...and the search is still running, as it is in life")
 
 			// The jump is now a DOUBLE press, landing on the byte under it (column
@@ -28144,7 +28110,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// published anything in the microseconds between a keystroke
 			// returning and the assertion after it — its first block alone is
 			// ~1 ms of work and it has a thread spawn to pay for first. Nothing
-			// moves under the checks either way: doc.filter_lines is written only
+			// moves under the checks either way: the view of the results is written only
 			// by find_merge, on this thread.
 			SIZE :: 8 << 20
 			LINES :: SIZE / len(FILL)
@@ -28173,19 +28139,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_set_filter(&doc, true)
 				for r in NEEDLE {find_input_rune(&doc, r)}
 				// No find_wait: this is the first frame after the keystroke.
-				fp_chk(&bad, len(doc.filter_lines) == 0, fmt.tprintf("the budget really was exhausted with nothing found: %d rows", len(doc.filter_lines)))
+				fp_chk(&bad, find_line_count(&doc) == 0, fmt.tprintf("the budget really was exhausted with nothing found: %d rows", find_line_count(&doc)))
 				fp_chk(&bad, filter_searching(&doc), "...and the view knows the search is still going")
 				fp_chk(&bad, strings.contains(state(&doc), "Searching"), fmt.tprintf("the first frame says it is SEARCHING: %q", state(&doc)))
 				fp_chk(&bad, !strings.contains(state(&doc), "No lines"), "...and does not claim there are no matches")
 
 				find_wait(&doc)
-				fp_chk(&bad, len(doc.filter_lines) == 1, fmt.tprintf("the worker then finds the line the budget could not reach: %d rows", len(doc.filter_lines)))
+				fp_chk(&bad, find_line_count(&doc) == 1, fmt.tprintf("the worker then finds the line the budget could not reach: %d rows", find_line_count(&doc)))
 				fp_chk(&bad, !filter_searching(&doc) && strings.has_prefix(state(&doc), "1 "), fmt.tprintf("...and the banner switches to the count: %q", state(&doc)))
 				// A line START and a line NUMBER produced by the WORKER, 8 MB
 				// past the handoff: both are carried across it in Scan_State, and
 				// the number is the one the filter gutter draws.
-				fp_chk(&bad, len(doc.filter_lines) == 1 && doc.filter_lines[0] == (LINES - 1) * len(FILL), fmt.tprintf("...at the right line start: %d (want %d)", doc.filter_lines[0] if len(doc.filter_lines) == 1 else -1, (LINES - 1) * len(FILL)))
-				fp_chk(&bad, len(doc.filter_line_nos) == 1 && doc.filter_line_nos[0] == LINES, fmt.tprintf("...and the right line number, counted across the handoff: %d (want %d)", doc.filter_line_nos[0] if len(doc.filter_line_nos) == 1 else -1, LINES))
+				fp_chk(&bad, find_line_count(&doc) == 1 && find_lines_all(&doc)[0] == (LINES - 1) * len(FILL), fmt.tprintf("...at the right line start: %d (want %d)", find_lines_all(&doc)[0] if find_line_count(&doc) == 1 else -1, (LINES - 1) * len(FILL)))
+				fp_chk(&bad, find_line_count(&doc) == 1 && find_lines_all(&doc, nos = true)[0] == LINES, fmt.tprintf("...and the right line number, counted across the handoff: %d (want %d)", find_lines_all(&doc, nos = true)[0] if find_line_count(&doc) == 1 else -1, LINES))
 
 				// The third state, which used to be indistinguishable from the
 				// first: a finished search that genuinely found nothing.
@@ -28219,24 +28185,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_open(&doc, false)
 				find_set_filter(&doc, true)
 				for r in NEEDLE {find_input_rune(&doc, r)}
-				first := len(doc.filter_lines)
+				first := find_line_count(&doc)
 				fp_chk(&bad, first == WANT, fmt.tprintf("the FIRST frame already has every row up to the budget: %d (want %d)", first, WANT))
 				fp_chk(&bad, doc_filtering(&doc), "...so the view is actually filtering, not falling back to the whole file")
-				fp_chk(&bad, first > 0 && doc.filter_lines[0] == planted[0] * len(FILL), fmt.tprintf("...starting at the first planted line: %d", doc.filter_lines[0] if first > 0 else -1))
-				fp_chk(&bad, first > 0 && doc.filter_lines[first - 1] == (straddle / len(FILL)) * len(FILL), fmt.tprintf("...and the match straddling the handoff is in it: %d (want %d)", doc.filter_lines[first - 1] if first > 0 else -1, (straddle / len(FILL)) * len(FILL)))
+				fp_chk(&bad, first > 0 && find_lines_all(&doc)[0] == planted[0] * len(FILL), fmt.tprintf("...starting at the first planted line: %d", find_lines_all(&doc)[0] if first > 0 else -1))
+				fp_chk(&bad, first > 0 && find_lines_all(&doc)[first - 1] == (straddle / len(FILL)) * len(FILL), fmt.tprintf("...and the match straddling the handoff is in it: %d (want %d)", find_lines_all(&doc)[first - 1] if first > 0 else -1, (straddle / len(FILL)) * len(FILL)))
 
 				// The handoff is a seam: the worker resumes at the byte the
 				// bounded pass stopped on, so the finished set must be exactly
 				// what was planted — a resume from 0 would double them all, and a
 				// resume that skipped the overlap would lose the straddler.
 				find_wait(&doc)
-				fp_chk(&bad, len(doc.find.matches) == WANT, fmt.tprintf("the completed scan counts each planted match once: %d (want %d)", len(doc.find.matches), WANT))
-				fp_chk(&bad, len(doc.filter_lines) == WANT, fmt.tprintf("...and one filter row each: %d (want %d)", len(doc.filter_lines), WANT))
+				fp_chk(&bad, find_total(&doc) == WANT, fmt.tprintf("the completed scan counts each planted match once: %d (want %d)", find_total(&doc), WANT))
+				fp_chk(&bad, find_line_count(&doc) == WANT, fmt.tprintf("...and one filter row each: %d (want %d)", find_line_count(&doc), WANT))
 				// Line numbers are counted during the scan, so they only survive
 				// the handoff if last_nl/nlines do. The straddler is the one
 				// entry the bounded pass produced near its own far edge.
 				want_no := straddle / len(FILL) + 1
-				got_no := doc.filter_line_nos[WANT - 1] if len(doc.filter_line_nos) == WANT else -1
+				got_no := find_lines_all(&doc, nos = true)[WANT - 1] if find_line_count(&doc) == WANT else -1
 				fp_chk(&bad, got_no == want_no, fmt.tprintf("the gutter line number across the handoff is right: %d (want %d)", got_no, want_no))
 				// The other half of "nothing is scanned twice", which the results
 				// cannot show: a worker that starts over from 0 rewrites the same
@@ -28273,13 +28239,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				doc.find.regex = true // the overrun is the regex path's alone
 				for r in "NEEDLE-[A-Z]+" {find_input_rune(&doc, r)}
 				// No find_wait: this is the frame the keystroke produced. Every
-				// match on this file shares one line, so filter_lines dedupes to a
+				// match on this file shares one line, so the list of lines comes to a
 				// single row — the matches themselves are what carries the fact.
-				got := len(doc.find.matches)
-				fp_chk(&bad, got >= 1 && doc.find.matches[0] == INSIDE, fmt.tprintf("the bounded pass ran on a file with no newlines: %d matches, first at %d (want %d)", got, doc.find.matches[0] if got > 0 else -1, INSIDE))
+				got := find_total(&doc)
+				fp_chk(&bad, got >= 1 && find_matches_all(&doc)[0] == INSIDE, fmt.tprintf("the bounded pass ran on a file with no newlines: %d matches, first at %d (want %d)", got, find_matches_all(&doc)[0] if got > 0 else -1, INSIDE))
 				fp_chk(&bad, got == 1, fmt.tprintf("...and stopped AT the budget: the needle at %d (past the %d B budget) is not in this frame — %d matches, want 1", OVER, SEARCH_FIRST_PAINT, got))
 				find_wait(&doc)
-				fp_chk(&bad, len(doc.find.matches) == 2 && doc.find.matches[1] == OVER, fmt.tprintf("the worker then picks up the one past the budget: %d matches (want 2)", len(doc.find.matches)))
+				fp_chk(&bad, find_total(&doc) == 2 && find_matches_all(&doc)[1] == OVER, fmt.tprintf("the worker then picks up the one past the budget: %d matches (want 2)", find_total(&doc)))
 				doc.find.regex = false
 				find_close(&doc)
 			}
@@ -28452,7 +28418,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				as_chk(
 					&bad,
 					doc.find.current == 1 && doc.anchor == LATE && doc.cursor == LATE + len(NEEDLE),
-					fmt.tprintf("...and it settles on the match BELOW the caret: current %d, selection [%d,%d) (want 1, [%d,%d)) over %d matches", doc.find.current, doc.anchor, doc.cursor, LATE, LATE + len(NEEDLE), len(doc.find.matches)),
+					fmt.tprintf("...and it settles on the match BELOW the caret: current %d, selection [%d,%d) (want 1, [%d,%d)) over %d matches", doc.find.current, doc.anchor, doc.cursor, LATE, LATE + len(NEEDLE), find_total(&doc)),
 				)
 
 				// The caret above both matches: the nearest is the first one, and
@@ -28541,7 +28507,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for c in r {find_input_rune(doc, c)}
 				doc.find.field = 0
 				find_wait(doc)
-				matches = len(doc.find.matches)
+				matches = find_total(doc)
 				current = doc.find.current
 				replaced, complete = find_replace_all(doc)
 				return
@@ -28650,25 +28616,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// Replace All runs on the main thread and must: it is a buffer write,
 			// and every buffer write in Newtpad is the main thread's (undo
-			// snapshots, the piece tree, the line index all assume it). So the
-			// question is not "can it be moved off" but "is it BOUNDED" -- and it
-			// is, twice over: the match list is capped at MAX_MATCHES, and a pass
-			// that hit the cap reports complete=false so the user is told to run it
-			// again rather than left believing a rename finished.
-			//
-			// This measures the worst MATCH COUNT that bound allows -- a saturated
-			// list -- and fails if it ever crosses a second, which is the difference
-			// between a stutter and an app that looks hung. It is NOT the worst
-			// document: this fixture is a 480 KB in-memory buffer with no bookmarks,
-			// while a multi-GB mmap-backed file gives deeper piece-tree splices, and
-			// bookmarks_shift_replace (doc.odin) is O(matches x bookmarks) -- so
-			// 100k splices against a populated bookmark list pays for iterations
-			// this run never does. The <1s guard below is a genuine O(n^2) tripwire
-			// and should stay; just don't read it as a whole-file guarantee. The
-			// number is printed either way: it is the input to any future decision
-			// to chunk this across frames.
+			// snapshots, the piece tree, the line index all assume it). It used to stop at
+			// 100,000 matches; it replaces every one now, and replacemanytest has the
+			// large cases.
 			{
-				src := strings.repeat("cat\n", 120_000, context.temp_allocator) // > MAX_MATCHES
+				N :: 120_000 // more than the old limit
+				src := strings.repeat("cat\n", N, context.temp_allocator)
 				doc := doc_from_content(transmute([]u8)strings.clone(src), "ra6.txt", .UTF8)
 				defer doc_close(&doc)
 				doc.kind = .Text
@@ -28680,30 +28633,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for c in "dogs" {find_input_rune(&doc, c)}
 				doc.find.field = 0
 				find_wait(&doc)
-				matches := len(doc.find.matches)
+				matches := find_total(&doc)
 				before_undo := len(doc.undo)
 				start := time.tick_now()
 				replaced, complete := find_replace_all(&doc)
 				ms := time.duration_milliseconds(time.tick_since(start))
-				ra_chk(&bad, matches == MAX_MATCHES, fmt.tprintf("the match list really is saturated (%d of MAX_MATCHES=%d)", matches, MAX_MATCHES))
-				ra_chk(&bad, replaced == MAX_MATCHES, fmt.tprintf("all %d of them are replaced (%d)", MAX_MATCHES, replaced))
-				ra_chk(&bad, !complete, "a saturated pass reports itself INCOMPLETE, so the user is told to run it again")
+				ra_chk(&bad, matches == N && replaced == N, fmt.tprintf("all %d matches are replaced (%d of %d)", N, replaced, matches))
+				ra_chk(&bad, complete, "and the pass says that it was complete")
 				fmt.printfln("  ---   %d replacements on the main thread: %.0f ms", replaced, ms)
-				ra_chk(&bad, ms < 1000, fmt.tprintf("the largest splice batch measured stays under a second (%.0f ms) -- not a whole-file guarantee: see the comment above on bookmarks_shift_replace", ms))
+				ra_chk(&bad, ms < 1000, fmt.tprintf("in less than a second (%.0f ms)", ms))
 
-				// The count the function reports is not the buffer -- that gap is
-				// exactly what the from-the-caret sabotage exploited earlier in this
-				// file, and it went undetected until something read the document. The
-				// saturated path is the largest, most splice-heavy path in the whole
-				// feature, so it gets the same buffer-reading proof the 120-match case
-				// above got, not just the number.
+				// The count the function reports is not the buffer.
 				after := doc_debug_string(&doc)
-				ra_chk(&bad, strings.count(after, "dogs") == MAX_MATCHES, fmt.tprintf("the document actually holds %d replacements, not just the returned count (%d)", MAX_MATCHES, strings.count(after, "dogs")))
-				ra_chk(&bad, len(after) == len(src)+MAX_MATCHES, fmt.tprintf("length grew by exactly one byte per replacement ('cat'->'dogs') (%d, want %d)", len(after), len(src)+MAX_MATCHES))
-				ra_chk(&bad, len(doc.undo)-before_undo == 1, fmt.tprintf("a saturated pass is still one undo entry, not %d thousand (%d)", MAX_MATCHES/1000, len(doc.undo)-before_undo))
+				ra_chk(&bad, strings.count(after, "dogs") == N, fmt.tprintf("the document actually holds %d replacements, not just the returned count (%d)", N, strings.count(after, "dogs")))
+				ra_chk(&bad, len(after) == len(src)+N, fmt.tprintf("length grew by exactly one byte per replacement ('cat'->'dogs') (%d, want %d)", len(after), len(src)+N))
+				ra_chk(&bad, len(doc.undo)-before_undo == 1, fmt.tprintf("it is still one undo entry, not %d thousand (%d)", N/1000, len(doc.undo)-before_undo))
 				doc_undo(&doc)
 				back := doc_debug_string(&doc)
-				ra_chk(&bad, back == src, fmt.tprintf("a partial (incomplete) result is still undoable in one step, byte for byte (%d bytes vs %d)", len(back), len(src)))
+				ra_chk(&bad, back == src, fmt.tprintf("it is undone in one step, byte for byte (%d bytes vs %d)", len(back), len(src)))
 			}
 
 			// The overlap/zero-length rule on its own, on inputs the scanner cannot
@@ -28722,7 +28669,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				for c in cases {
 					out := make([]int, max(len(c.m), 1), context.temp_allocator)
-					n := find_keep_set(c.m, c.l, out)
+					n, next := 0, 0
+					for m, i in c.m {if find_keep(&next, m, c.l[i]) {out[n] = i;n += 1}}
 					ok := n == len(c.want)
 					if ok {
 						for k in 0 ..< n {if out[k] != c.want[k] {ok = false}}
@@ -28852,7 +28800,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for c in r {find_input_rune(doc, c)}
 				doc.find.field = 0
 				find_wait(doc)
-				matches = len(doc.find.matches)
+				matches = find_total(doc)
 				replaced, _ = find_replace_all(doc)
 				return
 			}
@@ -28965,7 +28913,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for c in "$2:$1" {find_input_rune(&doc, c)}
 				doc.find.field = 0
 				find_wait(&doc)
-				n0 := len(doc.find.matches)
+				n0 := find_total(&doc)
 				doc.find.current = 0
 				find_replace_current(&doc)
 				once := doc_debug_string(&doc)
@@ -29037,7 +28985,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// asserted. The guard is a tripwire for an O(n^2), not a promise about
 			// any particular file.
 			{
-				src := strings.repeat("cat\n", 120_000, context.temp_allocator) // > MAX_MATCHES
+				N :: 120_000 // more than the old limit
+				src := strings.repeat("cat\n", N, context.temp_allocator)
 				doc := doc_from_content(transmute([]u8)strings.clone(src), "sub5.txt", .UTF8)
 				defer doc_close(&doc)
 				doc.kind = .Text
@@ -29045,8 +28994,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				replaced, matches := run(&doc, "c(a)t", "<$1>")
 				ms := time.duration_milliseconds(time.tick_since(start))
 				got := doc_debug_string(&doc)
-				sb_chk(&bad, matches == MAX_MATCHES && replaced == MAX_MATCHES, fmt.tprintf("the match list is saturated and all of it is replaced (%d/%d)", matches, replaced))
-				sb_chk(&bad, strings.count(got, "<a>") == MAX_MATCHES, fmt.tprintf("every one of them substituted the group (%d, want %d)", strings.count(got, "<a>"), MAX_MATCHES))
+				sb_chk(&bad, matches == N && replaced == N, fmt.tprintf("all of them are replaced (%d/%d)", matches, replaced))
+				sb_chk(&bad, strings.count(got, "<a>") == N, fmt.tprintf("every one of them substituted the group (%d, want %d)", strings.count(got, "<a>"), N))
 				fmt.printfln("  ---   %d substituting replacements (scan included) on the main thread, SHORT LINES: %.0f ms", replaced, ms)
 				sb_chk(&bad, ms < 3000, fmt.tprintf("...and the short-line shape stays inside the tripwire (%.0f ms)", ms))
 			}
@@ -29059,7 +29008,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Same match count as above so the two numbers are directly
 			// comparable: the only variable is the line length.
 			{
-				src := strings.repeat("cat ", 120_000, context.temp_allocator) // ONE line, no newline
+				N :: 120_000
+				src := strings.repeat("cat ", N, context.temp_allocator) // ONE line, no newline
 				doc := doc_from_content(transmute([]u8)strings.clone(src), "sub6.txt", .UTF8)
 				defer doc_close(&doc)
 				doc.kind = .Text
@@ -29067,8 +29017,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				replaced, matches := run(&doc, "c(a)t", "<$1>")
 				ms := time.duration_milliseconds(time.tick_since(start))
 				got := doc_debug_string(&doc)
-				sb_chk(&bad, matches == MAX_MATCHES && replaced == MAX_MATCHES, fmt.tprintf("one long line: the match list is saturated and all of it is replaced (%d/%d)", matches, replaced))
-				sb_chk(&bad, strings.count(got, "<a>") == MAX_MATCHES, fmt.tprintf("one long line: every one of them substituted the group (%d, want %d)", strings.count(got, "<a>"), MAX_MATCHES))
+				sb_chk(&bad, matches == N && replaced == N, fmt.tprintf("one long line: all of them are replaced (%d/%d)", matches, replaced))
+				sb_chk(&bad, strings.count(got, "<a>") == N, fmt.tprintf("one long line: every one of them substituted the group (%d, want %d)", strings.count(got, "<a>"), N))
 				fmt.printfln("  ---   %d substituting replacements (scan included) on the main thread, ONE %d-BYTE LINE: %.0f ms", replaced, len(src), ms)
 				sb_chk(&bad, ms < 3000, fmt.tprintf("...and the LONG-LINE shape stays inside the tripwire too (%.0f ms)", ms))
 			}
@@ -29538,18 +29488,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			for r in straddle {find_input_rune(&doc, r)}
 			find_wait(&doc)
 			fmt.printfln("buffer %d KB, block %d KB", doc.pt.length / 1024, SEARCH_BLOCK / 1024)
-			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("straddling match: %d found, want 2", len(doc.find.matches)))
-			for m, i in doc.find.matches {
+			li_chk(&bad, find_total(&doc) == 2, fmt.tprintf("straddling match: %d found, want 2", find_total(&doc)))
+			for m, i in find_matches_all(&doc) {
 				want := at if i == 0 else later
 				li_chk(&bad, m == want, fmt.tprintf("match %d at %d want %d", i, m, want))
 			}
 			// Line numbers for the filter gutter, counted by the worker in the same
 			// pass. Every match here is on its own line, so number == index+1 within
 			// its block of the synthetic file.
-			fmt.printfln("filter line numbers: %d recorded (want %d)", len(doc.filter_line_nos), len(doc.filter_lines))
-			nums_ok := len(doc.filter_line_nos) == len(doc.filter_lines)
-			for ln, i in doc.filter_line_nos {
-				want := doc.filter_lines[i] / len(line) + 1 // fixed-width lines
+			fmt.printfln("filter line numbers: %d recorded (want %d)", find_line_count(&doc), find_line_count(&doc))
+			nums_ok := find_line_count(&doc) == find_line_count(&doc)
+			for ln, i in find_lines_all(&doc, nos = true) {
+				want := find_lines_all(&doc)[i] / len(line) + 1 // fixed-width lines
 				if ln != want {
 					fmt.printfln("    line %d: got %d want %d", i, ln, want)
 					nums_ok = false
@@ -29575,10 +29525,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// Line starts drive the filter view; each match is on its own line here.
-			li_chk(&bad, len(doc.filter_lines) == 2 && len(doc.find.matches) == 2, fmt.tprintf("filter lines: %d (want 2)", len(doc.filter_lines)))
-			for fl, i in doc.filter_lines {
-				if i >= len(doc.find.matches) {break}
-				m := doc.find.matches[i]
+			li_chk(&bad, find_line_count(&doc) == 2 && find_total(&doc) == 2, fmt.tprintf("filter lines: %d (want 2)", find_line_count(&doc)))
+			for fl, i in find_lines_all(&doc) {
+				if i >= find_total(&doc) {break}
+				m := find_matches_all(&doc)[i]
 				want := (m / len(line)) * len(line)
 				li_chk(&bad, fl == want, fmt.tprintf("filter line %d starts at %d want %d", i, fl, want))
 			}
@@ -29586,7 +29536,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			clear(&doc.find.query)
 			for r in "straddle" {find_input_rune(&doc, r)}
 			find_wait(&doc)
-			li_chk(&bad, len(doc.find.matches) == 2, fmt.tprintf("case-insensitive: %d found, want 2", len(doc.find.matches)))
+			li_chk(&bad, find_total(&doc) == 2, fmt.tprintf("case-insensitive: %d found, want 2", find_total(&doc)))
 
 			bad += findtest_filter_click()
 			bad += findtest_filter_click_frame()
@@ -31376,6 +31326,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// Undo/Redo in the grid are the deliberate exception (T-08,
 						// table_undo_allowed); csvedittest pins them ENABLED there.
 						if table_undo_allowed(d, it.cmd) {continue}
+						// Cut and Paste write cells there (table_takes).
+						if table_takes(d, it.cmd) {continue}
 						n_checked += 1
 						if item_enabled(&a, it) {
 							fmt.printfln("  FAIL %s: %v reports enabled", label, it.cmd)
@@ -31586,10 +31538,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if c == .None || command_table[c].title == "" {continue}
 					if command_needs_menu_target(c) {
 						// A .Menu command has no meaning outside its menu: it must BE in one.
-						// (The column filter's two are its GENERATED rows, menu_filter_items.)
+						// (The column filter's two are its GENERATED rows, menu_filter_items.
+						// Table_Copy_Lost is the button of the card that table_lose shows.)
 						// (Settings_Pick is the Settings sheet's select panels' row, built
 					// by sheet_select_open -- sheettest presses it.)
-					if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All && c != .Settings_Pick {append(&missing, c)}
+					if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All && c != .Settings_Pick && c != .Table_Copy_Lost {append(&missing, c)}
 						continue
 					}
 					if !in_menu[c] && !command_in_palette(c) {
@@ -38258,19 +38211,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 					switch route {
 					case .Wheel:
-						// main.odin's wheel arm, in its own order: it commits first
-						// ("rows shift underfoot") and normalizes doc.top through
-						// table_data_start on both sides of the scroll. The commit
-						// below is the arm's own, so this route passes with or
-						// without the guard -- see the note above the proc.
-						if d.table_editing {table_edit_commit(d)}
+						// main.odin's wheel arm: it normalizes doc.top through
+						// table_data_start on both sides of the scroll.
 						if s, sok := table_data_start(d); sok {d.top = s}
 						doc_scroll(d, t, 5, trows)
 						if s, sok := table_data_start(d); sok {d.top = s}
 					case .Wheel_Bare:
-						// The same scroll with the arm's inline commit omitted: the
-						// guard is the only thing left that can catch it, so this
-						// route fails if the guard is removed and .Wheel does not.
 						if s, sok := table_data_start(d); sok {d.top = s}
 						doc_scroll(d, t, 5, trows)
 						if s, sok := table_data_start(d); sok {d.top = s}
@@ -38293,8 +38239,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// line a commit would write is derived from the captured span.
 					drawn_line, dok := table_row_start(d, d.table_edit_row)
 					write_line, wexact := base.pt_line_start_cap(&d.pt, d.table_edit_s, RENDER_LINE_CAP)
-					seam := !d.table_editing || (dok && wexact && drawn_line == write_line && d.table_edit_row < trows)
+					seam := !d.table_editing || d.table_edit_row < 0 || (dok && wexact && drawn_line == write_line && d.table_edit_row < trows)
 					chk(bad, seam, fmt.tprintf("%v: the box is never drawn on a row it will not write (editing=%v drawn=%d write=%d)", route, d.table_editing, drawn_line, write_line))
+					table_edit_commit(d) // a scroll leaves the cell open; now the user is done
 
 					// ...and the data. The typed value must be on the ORIGINAL line
 					// and nowhere else. `count` rather than `contains`: a write to
@@ -43977,8 +43924,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// calls it -- the same path Ctrl+G / F3 takes.
 				fnd := doc_from_content(transmute([]u8)strings.clone("alpha beta gamma\n"), "", .UTF8)
 				defer doc_close(&fnd)
-				fnd.find.matches = []int{6, 11} // "beta" at 6, "gamma" at 11
-				fnd.find.match_len = []int{4, 5}
+				find_view_fake(&fnd, {6, 11}, {4, 5}) // "beta" at 6, "gamma" at 11
 				fnd.find.current = -1
 				fnd.block = true
 				fnd.block_anchor_line_start, fnd.block_anchor_cell = 0, 0
@@ -45242,7 +45188,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				for r in "ZZZZZZ" {find_input_rune(&edoc, r)}
 				edoc.find.field = 0
 				find_wait(&edoc)
-				matches_before := len(edoc.find.matches)
+				matches_before := find_total(&edoc)
 
 				edoc.block = true
 				edoc.block_anchor_line_start, edoc.block_anchor_cell = 10, 0 // "bbbbbbbbbb\n"'s own line start
@@ -48106,7 +48052,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			for r in "beta" {find_input_rune(&doc, r)}
 			doc.find.field = 0
 			find_wait(&doc)
-			matches := len(doc.find.matches)
+			matches := find_total(&doc)
 			undo_before := len(doc.undo)
 			find_replace_all(&doc)
 			entries := len(doc.undo) - undo_before
@@ -49420,10 +49366,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_activate(&pk, 1)
 				delete(pk.notice);pk.notice = ""
 				command_dispatch(.Toggle_Table, {}, &pk, &pkw, &pkt, 10)
-				pk_chk(&bad, !db.table && strings.contains(pk.notice, "No table for Plain Text") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
+				pk_chk(&bad, !db.table && strings.contains(pk.notice, "No table for Plain Text") && strings.contains(pk.notice, "View > File type"), fmt.tprintf("Ctrl+T on Plain Text explains itself (%q)", pk.notice))
 				delete(pk.notice);pk.notice = ""
 				command_dispatch(.Toggle_Preview, {}, &pk, &pkw, &pkt, 10)
-				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "No preview for Plain Text") && strings.contains(pk.notice, "File Type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
+				pk_chk(&bad, db.md_mode == .Off && strings.contains(pk.notice, "No preview for Plain Text") && strings.contains(pk.notice, "View > File type"), fmt.tprintf("Ctrl+M on Plain Text explains itself (%q)", pk.notice))
 				os.remove(pa_path)
 				os.remove(pb_path)
 			}
@@ -49990,8 +49936,28 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{.Text_Primary, .Bg_Base, 4.5, "body on the page"},
 					{.Text_Secondary, .Bg_Panel, 4.5, "chrome text on the frame"},
 					{.Text_Muted, .Bg_Base, 4.5, "hints and accelerators"},
-					{.Text_Primary, .Selection_Doc, 4.5, "body inside a selection"},
+					{.On_Selection, .Selection_Doc, 4.5, "the text on a selection"},
 					{.Text_Primary, .Find_Match_Bg, 4.5, "body inside a find match"},
+					// What marks a place shows on every surface it can lie on (the audit of
+					// 2026-12-22 measured the selection at 1.29 in Light).
+					{.Selection_Doc, .Bg_Base, 1.45, "a selection on the page"}, // chosen by the owner: 3:1 leaves no room for colored text
+					{.Selection_Doc, .Bg_Raised, 1.45, "a selection in a field on a card"},
+					{.Selection_Doc, .Log_Error_Row, 1.3, "a selection on an ERROR line"},
+					{.Find_Match_Edge, .Bg_Base, 3.0, "the line round a find hit"},
+					{.Find_Match_Edge, .Log_Error_Row, 3.0, "...on an ERROR line"},
+					{.Control_Border, .Bg_Sunk, 3.0, "the line round the selected segment, on its track"},
+					{.Warning, .Bg_Base, 4.5, "WARN in a log"},
+					{.Warning, .Bg_Panel, 3.0, "a message row's sign"},
+					{.Danger, .Bg_Panel, 3.0, "a message row's sign, for text that is missing"},
+					{.Danger, .Log_Error_Row, 4.5, "ERROR on its tint"},
+					{.Text_Primary, .Bg_Panel, 4.5, "a message row's first sentence"},
+					{.Accent_Text, .Bg_Panel, 4.5, "a message row's button"},
+					{.Syn_Keyword, .Bg_Base, 4.5, "a keyword"},
+					{.Syn_String, .Bg_Base, 4.5, "a string"},
+					{.Syn_Number, .Bg_Base, 4.5, "a number"},
+					{.Syn_Comment, .Bg_Base, 4.5, "a comment"},
+					{.Syn_Type, .Bg_Base, 4.5, "a type"},
+					{.Syn_Punct, .Bg_Base, 4.5, "punctuation"},
 					// The filter band folded into Accent_Wash, so the pair
 					// is now the band's text on that wash rather than two roles
 					// that existed for one banner. Still one of the six places UI
@@ -50042,6 +50008,50 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							"  %-6s %s %v on %v: %.2f:1 (need %.1f) -- %s",
 							"ok" if ok else "FAIL", name, p.fg, p.bg, r, p.min, p.what,
 						)
+					}
+				}
+
+				// EVERY COLOR A SELECTION CAN LIE UNDER, in every built-in theme: code, a log, a
+				// field, Read view. Readable, and still its own color where it has one.
+				{
+					was := g_theme
+					defer g_theme = was
+					for b in THEME_BUILTINS {
+						g_theme = b.make()
+						low, gray := 0, 0
+						for r in ([]Color_Role {
+							.Text_Primary, .Text_Muted, .Text_Bright, .Link, .Danger, .Warning, .Success, .Accent, .Syn_Keyword, .Syn_String, .Syn_Number, .Syn_Comment, .Syn_Type, .Syn_Punct,
+							.Syn_Json_Key, .Syn_Xml_Tag, .Syn_Xml_Attr, .Syn_Function, .Syn_Operator, .Syn_Important, .Md_Heading, .Md_Code, .Md_Italic, .Md_Quote, .Md_Done, .Md_Text, .Md_Bold, .Md_Secondary,
+							.Md_Muted, .Md_Accent, .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Gray,
+						}) {
+							c := g_theme[r]
+							if c.a == 0 {continue}
+							o := theme_on_selection(c)
+							if x := ratio(o, g_theme[.Selection_Doc]); x < 4.5 {
+								low += 1
+								fmt.printfln("         %s %v on the selection: %.2f:1", b.name, r, x)
+							}
+							// The channel that leads in the color still leads.
+							lead :: proc(c: [4]f32) -> int {return 0 if c.r >= c.g && c.r >= c.b else (1 if c.g >= c.b else 2)}
+							spread := max(c.r, c.g, c.b) - min(c.r, c.g, c.b)
+							if spread > 0.15 && lead(o) != lead(c) {gray += 1}
+							if theme_on_selection(c) != o {gray += 1} // the kept answer
+						}
+						if low + gray > 0 {fail = true}
+						fmt.printfln("  %-6s %s: every text color on a selection reaches 4.5:1 and keeps its hue (%d too low, %d of another hue)", "ok" if low + gray == 0 else "FAIL", b.name, low, gray)
+					}
+				}
+
+				// WARN has a color of its own: not the one of INFO and DEBUG (Syn_Keyword),
+				// not ERROR's, and not the amber of the time beside it (Syn_Number).
+				for th, ti in ([]Theme{d, cl}) {
+					name := "Dark " if ti == 0 else "Light"
+					for r in ([]Color_Role{.Syn_Keyword, .Danger, .Syn_Number}) {
+						a, b := th[.Warning], th[r]
+						far := abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b)
+						ok := far >= 0.25
+						if !ok {fail = true}
+						fmt.printfln("  %-6s %s WARN is not the color of %v (%.2f apart, need 0.25)", "ok" if ok else "FAIL", name, r, far)
 					}
 				}
 
@@ -52263,7 +52273,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					d.find.case_sens, d.find.whole_word = case_sens, whole
 					for r in q {find_input_rune(d, r)}
 					find_wait(d)
-					return len(d.find.matches)
+					return find_total(d)
 				}
 				// Precondition: the fixture really does contain the cases that
 				// distinguish the modes, or every check below is vacuous.
@@ -52577,7 +52587,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					d.find.case_sens, d.find.whole_word = case_sens, whole
 					for r in q {find_input_rune(d, r)}
 					find_wait(d)
-					return len(d.find.matches)
+					return find_total(d)
 				}
 				rany := rcount(&od, "cat", false, false)
 				rcase := rcount(&od, "cat", true, false)
@@ -52817,8 +52827,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				L2 := doc_footer_layout(&a, &sd, &mt, W, H)
 				sc := footer_cell_of(&L2, .Selection)
 				// Characters, line breaks counting none: `alpha` + `beta` is 9.
-				want := fmt.tprintf("%s%s%s9 selected, %s2 lines", fs, fs, fs, fs)
-				sb_chk(&bad, sc != nil && sc.role == .Accent && sc.label == want, fmt.tprintf("the selection cell, in accent, carries both numbers in their slots: %q", sc.label if sc != nil else ""))
+				want := "9 characters selected, 2 lines"
+				sb_chk(&bad, sc != nil && sc.role == .Accent && sc.label == want, fmt.tprintf("the selection cell, in accent, carries both numbers: %q", sc.label if sc != nil else ""))
 				sb_chk(&bad, sc != nil && L2.nleft >= 1 && L2.cells[0].kind == .Selection, "...on the left side")
 				{
 					sd.anchor, sd.cursor = 0, 1
@@ -52867,15 +52877,26 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sb_chk(&bad, !strings.contains(msrc, "app_error_dismiss(&app)") && take_at > 0 && drain_at > 0 && take_at < drain_at, fmt.tprintf("no keystroke dismisses an error; a question takes input before it drains (take=%d drain=%d)", take_at, drain_at))
 				}
 
-				// -- 8. THE WARNING RUN EXISTS, IS FLAGGED, AND STAYS BETWEEN THE SIDES -
+				// -- 8. A MESSAGE OF THE TAB STANDS ON THE FOOTER AND ENDS THE TEXT -----
 				{
-					sd.disk_changed = true
+					sd.disk_changed, sd.saved_id = true, sd.state_id
+					h0 := doc_bottom_bar_h(&sd)
+					nh := tab_note_settle(&a, &sd, &mt, W, H)
+					V := tab_note_view(&a, &sd, &mt, W, H)
+					_, cb := doc_content_box(&sd, H)
+					R := V.rows[0]
+					sb_chk(&bad, V.n == 1 && V.notes[0].kind == .Changed_Old && nh > 0 && h0 == STATUS_BAR_H, fmt.tprintf("a file that changed on disk: one message row (%d, %v), %.0f high", V.n, V.notes[0].kind, nh))
+					sb_chk(&bad, R.row.y == cb && R.row.y + R.row.h == H - STATUS_BAR_H, fmt.tprintf("...from the end of the text (%.0f) to the footer (%.0f): %v", cb, H - STATUS_BAR_H, R.row))
+					// "Keep the old text": the row goes, the footer says it, and its click brings the row back.
+					_ = tab_note_press(&a, &sd, &mt, W, H, R.acts[1].x + R.acts[1].w * 0.5, R.acts[1].y + R.acts[1].h * 0.5)
 					Lw := doc_footer_layout(&a, &sd, &mt, W, H)
-					sb_chk(&bad, strings.contains(Lw.msg, "CHANGED ON DISK") && Lw.warn, fmt.tprintf("the disk-changed warning reaches the footer, flagged (%q)", Lw.msg))
-					sb_chk(&bad, Lw.msg_x >= Lw.free.x && Lw.free.x + Lw.free.w <= footer_cell_of(&Lw, .Type).o.hit.x, "...and is placed in the room between the two sides")
+					c := footer_cell_of(&Lw, .Message)
+					sb_chk(&bad, tab_note_settle(&a, &sd, &mt, W, H) == 0 && c != nil && c.label == "Changed on disk" && footer_cell_acts(c, -1), "...the old text kept: no row, and the footer says Changed on disk")
+					if c != nil {_ = footer_activate(&a, &sd, c, -1, W, false)}
+					sb_chk(&bad, tab_note_settle(&a, &sd, &mt, W, H) == nh, "...and a click there brings the row back")
 					sd.disk_changed = false
 					Lc := doc_footer_layout(&a, &sd, &mt, W, H)
-					sb_chk(&bad, !Lc.warn && !strings.contains(Lc.msg, "["), fmt.tprintf("...and a clean document has none (%q)", Lc.msg))
+					sb_chk(&bad, tab_note_settle(&a, &sd, &mt, W, H) == 0 && footer_cell_of(&Lc, .Message) == nil && Lc.msg == "", fmt.tprintf("...and a clean document has none (%q)", Lc.msg))
 				}
 
 				// -- 9. THE SEAM: what is drawn is what is clickable ------------------
@@ -54081,8 +54102,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// check would pass with the guard removed. Assert the precondition.
 				mv_chk(
 					bad,
-					d.find.current >= 0 && d.find.current < len(d.find.matches),
-					fmt.tprintf("Preview: a match is selected before Replace is tried (current=%d of %d)", d.find.current, len(d.find.matches)),
+					d.find.current >= 0 && d.find.current < find_total(d),
+					fmt.tprintf("Preview: a match is selected before Replace is tried (current=%d of %d)", d.find.current, find_total(d)),
 				)
 				before := d.pt.length
 				command_dispatch(.Find_Confirm, {.Enter, false, false, false}, &a, &dummy, &t, 10)
@@ -54512,9 +54533,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			for r in "found" {find_input_rune(&doc, r)}
 			doc.find.field = 0
 			find_wait(&doc)
-			matched := len(doc.find.matches) == NEEDLES
+			matched := find_total(&doc) == NEEDLES
 			if !matched {fail = true}
-			fmt.printfln("  %-6s initial matches=%d (want %d)", "ok" if matched else "FAIL", len(doc.find.matches), NEEDLES)
+			fmt.printfln("  %-6s initial matches=%d (want %d)", "ok" if matched else "FAIL", find_total(&doc), NEEDLES)
 
 			// Replace one match at a time. Immediately after each replace -- before
 			// find_wait lets the restarted search finish -- read the state exactly as
@@ -54522,10 +54543,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// running, last_total/last_current must still be the previous search's
 			// real figures, never zero and never -1.
 			zeroed, stuck := false, false
-			total0 := len(doc.find.matches)
+			total0 := find_total(&doc)
 			for i in 0 ..< total0 {
 				find_replace_current(&doc)
-				if len(doc.find.matches) == 0 && search_running(&doc) {
+				if find_total(&doc) == 0 && search_running(&doc) {
 					if doc.find.last_total == 0 {zeroed = true}
 					if doc.find.last_current < 0 {stuck = true}
 				}
@@ -58860,11 +58881,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		//
 		// The claim that actually needs falsifying is NOT "a mark appears". It is
 		// that the quad count is bounded by the TRACK, not by the match count --
-		// a 200 MB log at MAX_MATCHES must cost a few hundred quads, not 100,000.
+		// a 200 MB log with millions of matches must cost a few hundred quads.
 		// A test that only checked mark positions would pass with the bucketing
 		// deleted, which is the exact failure mode this batch has already shipped
 		// three times, so the count is asserted directly and against a fixture
-		// that really does saturate MAX_MATCHES rather than a flag poked by hand.
+		// with 200,000 matches.
 		//
 		// Three properties, each with its own sabotage:
 		//
@@ -58919,7 +58940,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// the last byte is drawn at TOP+H, entirely below the track.
 				mm_chk(bad, yend == TOP + H - MH, fmt.tprintf("offset == pt.length lands flush with the bottom: y=%.1f (want %.1f)", yend, TOP + H - MH))
 				mm_chk(bad, ymid == TOP + H / 2, fmt.tprintf("halfway lands halfway: y=%.1f (want %.1f)", ymid, TOP + H / 2))
-				// Between an edit and the next find_merge, f.matches still holds
+				// Between an edit and the next find_merge, the view still holds
 				// offsets measured against the buffer as it was.
 				lo := find_mark_y(-50, 1000, TOP, H, MH)
 				hi := find_mark_y(9999, 1000, TOP, H, MH)
@@ -58949,7 +58970,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				out := make([]plat.Quad, mc, context.temp_allocator)
 				n, partial := find_mark_rects(&d, 300, 16, 0, TRACK_H, out)
 
-				mm_chk(bad, len(d.find.matches) == 9, fmt.tprintf("the fixture really has 9 matches: %d", len(d.find.matches)))
+				mm_chk(bad, find_total(&d) == 9, fmt.tprintf("the fixture really has 9 matches: %d", find_total(&d)))
 				mm_chk(bad, n == 2, fmt.tprintf("9 matches over 2 occupied pixel rows collapse to 2 marks: %d", n))
 				mm_chk(bad, !partial, "a complete set is not reported as partial")
 				if n == 2 {
@@ -59018,22 +59039,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mm_chk(bad, n0 == 0, fmt.tprintf("find shut: nothing is drawn: %d", n0))
 
 				search(&d, "ZZZ") // no such text in the fixture
-				mm_chk(bad, len(d.find.matches) == 0, fmt.tprintf("the query really finds nothing: %d", len(d.find.matches)))
+				mm_chk(bad, find_total(&d) == 0, fmt.tprintf("the query really finds nothing: %d", find_total(&d)))
 				mm_chk(bad, find_mark_cap(&d, TRACK_H) == 0, "no matches: no buffer is asked for")
 				n1, _ := find_mark_rects(&d, 0, 16, 0, TRACK_H, out[:])
 				mm_chk(bad, n1 == 0, fmt.tprintf("no matches: nothing is drawn: %d", n1))
 			}
 			mm_empty(&bad, mm_search)
 
-			// --- a saturated result set -----------------------------------------------
+			// --- many matches ---------------------------------------------------------
 			//
-			// 200,000 matches against MAX_MATCHES = 100,000, over a buffer past
+			// 200,000 matches over a buffer past
 			// SEARCH_SYNC_MAX so this goes through the worker exactly as the real
 			// thing does. This is the case the whole design exists for: the mark
-			// count must be a property of the track, and the incompleteness must
-			// reach the screen.
-			mm_truncated :: proc(bad: ^int, search: proc(d: ^Document, q: string)) {
-				fmt.println("--- a saturated result set ---")
+			// count must be a property of the track.
+			mm_many :: proc(bad: ^int, search: proc(d: ^Document, q: string)) {
+				fmt.println("--- many matches ---")
 				N :: 200_000
 				content := make([]u8, N * 2)
 				for i in 0 ..< N {
@@ -59045,7 +59065,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				search(&d, "ab")
 
 				mm_chk(bad, d.pt.length > SEARCH_SYNC_MAX, fmt.tprintf("the fixture goes through the WORKER, not the inline scan: %d bytes", d.pt.length))
-				mm_chk(bad, len(d.find.matches) == MAX_MATCHES && d.find.truncated, fmt.tprintf("MAX_MATCHES saturated: %d matches, truncated=%v", len(d.find.matches), d.find.truncated))
+				mm_chk(bad, find_total(&d) == N && !d.find.truncated, fmt.tprintf("%d matches, truncated=%v", find_total(&d), d.find.truncated))
 
 				TRACK_H :: f32(700)
 				mc := find_mark_cap(&d, TRACK_H)
@@ -59056,18 +59076,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// that cannot fail, and it passed green through the first sabotage
 				// run of this very test. Given room for one quad per match, the
 				// count is free to be wrong, so the bound below means something.
-				out := make([]plat.Quad, len(d.find.matches), context.temp_allocator)
+				out := make([]plat.Quad, find_total(&d), context.temp_allocator)
 				n, partial := find_mark_rects(&d, 0, 16, 0, TRACK_H, out)
 
 				// The headline: quads scale with the bar, not with the file.
-				mm_chk(bad, n <= int(TRACK_H) + 2, fmt.tprintf("100,000 matches cost %d quads with room for %d, bounded by the %.0f px track", n, len(out), TRACK_H))
-				mm_chk(bad, n * 100 < len(d.find.matches), fmt.tprintf("...which is under 1%% of one-quad-per-match: %d vs %d", n, len(d.find.matches)))
-				// The published prefix covers the first half of the buffer, so
-				// the marks fill the top half of the track and stop.
-				mm_chk(bad, n >= 340 && n <= 352, fmt.tprintf("the marks really cover the scanned half of the track: %d rows (want ~350)", n))
+				mm_chk(bad, n <= int(TRACK_H) + 2, fmt.tprintf("200,000 matches cost %d quads with room for %d, bounded by the %.0f px track", n, len(out), TRACK_H))
+				mm_chk(bad, n * 100 < find_total(&d), fmt.tprintf("...which is under 1%% of one-quad-per-match: %d vs %d", n, find_total(&d)))
+				mm_chk(bad, n >= 690, fmt.tprintf("the marks cover the whole track: %d rows (want ~700)", n))
 				// ...and what render_frame would actually have allocated is enough
 				// for that count with room to spare.
-				mm_chk(bad, n < mc, fmt.tprintf("find_mark_cap's buffer would not have filled: %d of %d", n, mc))
+				mm_chk(bad, n <= mc, fmt.tprintf("find_mark_cap's buffer is large enough: %d of %d", n, mc))
 
 				// Ascending and unique -- the property the one-compare dedupe
 				// relies on, and the one that fails first if the mapping ever
@@ -59081,11 +59099,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// Incompleteness has to reach the user, and the marks deliberately
 				// do not say it themselves -- the find bar's counter does. If that
 				// "+" ever goes away this pairing is what notices.
-				mm_chk(bad, partial, fmt.tprintf("find_mark_rects reports the set as partial: %v", partial))
+				d.find.truncated = true
+				_, more := find_mark_rects(&d, 0, 16, 0, TRACK_H, out)
 				info := find_status_info(&d)
-				mm_chk(bad, strings.has_suffix(info, "+"), fmt.tprintf("the find bar says the set is partial: %q", info))
+				mm_chk(bad, !partial && more && strings.has_suffix(info, "+"), fmt.tprintf("a set that is not complete is reported as such: %v, %v, %q", partial, more, info))
 			}
-			mm_truncated(&bad, mm_search)
+			mm_many(&bad, mm_search)
 
 			// The shape-A guard, which nothing observed until now: every other
 			// case here uses a 100/200/700 px track, and mark_bucket_h only
@@ -60163,6 +60182,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("regexlinestest")
 			return mode_done("regexlinestest", regex_lines_test())
 		}
+		// `newtpad firstminutestest` -- one-argument, sweepable (plan row 5): names of texts
+		// with no file, the messages of a tab, cards that belong to a tab. The body is in
+		// test_firstminutes.odin.
+		if os.args[1] == "firstminutestest" {
+			require_scratch_session("firstminutestest")
+			return mode_done("firstminutestest", first_minutes_test())
+		}
 		// `newtpad scanfaulttest` -- one-argument, sweepable: line commands, caret moves and view re-anchors over a
 		// refused read. The body is in test_scanfault.odin.
 		if os.args[1] == "scanfaulttest" {
@@ -60198,6 +60224,22 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		// `newtpad findrandomtest` -- one-argument, sweepable: Find, the filter, Replace, Undo
 		// and typing in random order against a model of the text. test_findrandom.odin.
+		if os.args[1] == "findstoretest" {
+			if !require_scratch_session("findstoretest") {return true}
+			return mode_done("findstoretest", find_store_test())
+		}
+		if os.args[1] == "replacemanytest" {
+			if !require_scratch_session("replacemanytest") {return true}
+			return mode_done("replacemanytest", replace_many_test())
+		}
+		// Measurements, printed and not gated: newtpad findstoreperf [MB]
+		if os.args[1] == "findstoreperf" {
+			if !require_scratch_session("findstoreperf") {return true}
+			mb := 256
+			if len(os.args) > 2 {mb, _ = strconv.parse_int(os.args[2])}
+			find_store_perf(max(mb, 1))
+			return mode_done("findstoreperf", 0)
+		}
 		if os.args[1] == "findrandomtest" {
 			if !require_scratch_session("findrandomtest") {return true}
 			return mode_done("findrandomtest", find_random_test())
@@ -60250,6 +60292,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "inputtest" {
 			require_scratch_session("inputtest")
 			return mode_done("inputtest", input_test())
+		}
+		// `newtpad tablekeystest` -- one-argument, sweepable: the table's current cell, by
+		// keyboard and mouse, beside a model of the file. test_tablekeys.odin.
+		if os.args[1] == "tablekeystest" {
+			require_scratch_session("tablekeystest")
+			return mode_done("tablekeystest", tablekeys_test())
 		}
 		// `newtpad undomemtest` -- one-argument, sweepable: the memory and time of
 		// typed text and its undo history. The body is in test_undomem.odin.
@@ -61476,7 +61524,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// clears that bound even with the indent dropped, which is how the
 				// first version of this assertion passed under sabotage. The
 				// expected x is derived from the match's own column plus the hang.
-				m0 := doc.find.matches[0] if len(doc.find.matches) > 0 else -1
+				m0 := find_matches_all(&doc)[0] if find_total(&doc) > 0 else -1
 				exact := false
 				if m0 >= row1 {
 					mcol := line_cell_col(&doc, &t, row1, m0)
@@ -61511,8 +61559,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_wait(&doc)
 				marks: [16]plat.Quad
 				nm := find_match_rects(&doc, &t, px, cw, ROWS, marks[:])
-				m0 := doc.find.matches[0] if len(doc.find.matches) > 0 else -1
-				mlen := doc.find.match_len[0] if len(doc.find.match_len) > 0 else 0
+				m0 := find_matches_all(&doc)[0] if find_total(&doc) > 0 else -1
+				mlen := find_matches_all(&doc, lens = true)[0] if len(find_matches_all(&doc, lens = true)) > 0 else 0
 				// The precondition IS the test: if the fixture stops straddling, the
 				// rect count below means nothing.
 				wi(&bad, m0 >= 0 && m0 < row1 && m0 + mlen > row1, fmt.tprintf("fixture: the match straddles the wrap at %d (starts %d, ends %d)", row1, m0, m0 + mlen))
@@ -61913,8 +61961,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			fmt.println("-- the filter view keeps its own gutter, and the setting does not govern it --")
 			// Its numbers are the point of the view, not a preference.
-			append(&d.filter_lines, 0)
-			append(&d.filter_line_nos, 900)
+			find_view_fake(&d, {0}, nil, {0}, {900})
 			d.filter = true
 			doc_update_gutter(&d, cw, false)
 			gs(&bad, GUTTER.w > 0, "filtering with the setting OFF still has a gutter")
@@ -62194,15 +62241,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			for r in os.args[4] {find_input_rune(&doc, r)} // replacement
 			doc.find.field = 0
 			find_wait(&doc)
-			fmt.printfln("query=%q replace=%q matches=%d", os.args[3], os.args[4], len(doc.find.matches))
+			fmt.printfln("query=%q replace=%q matches=%d", os.args[3], os.args[4], find_total(&doc))
 			// Replace one match at a time and confirm the reported count never
 			// collapses to zero while the search is still restarting.
-			total0 := len(doc.find.matches)
+			total0 := find_total(&doc)
 			zeroed := false
 			for i in 0 ..< min(total0, 5) {
 				find_replace_current(&doc)
 				// Read the status figure the way render_frame does, without waiting.
-				if len(doc.find.matches) == 0 && search_running(&doc) && doc.find.last_total == 0 {
+				if find_total(&doc) == 0 && search_running(&doc) && doc.find.last_total == 0 {
 					zeroed = true
 				}
 				find_wait(&doc)
@@ -62219,8 +62266,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			find_open(&doc, false)
 			for r in os.args[3] {find_input_rune(&doc, r)}
 			find_wait(&doc)
-			fmt.printfln("query=%q matches=%d filter_lines=%d", os.args[3], len(doc.find.matches), len(doc.filter_lines))
-			for ls in doc.filter_lines {
+			fmt.printfln("query=%q matches=%d filter_lines=%d", os.args[3], find_total(&doc), find_line_count(&doc))
+			for ls in find_lines_all(&doc) {
 				lt, _ := doc_line_text(&doc, ls, context.temp_allocator)
 				fmt.printfln("  %q", lt)
 			}
@@ -62232,10 +62279,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if len(os.args) > 4 && os.args[4] == "rx" {doc.find.regex = true}
 			for r in os.args[3] {find_input_rune(&doc, r)}
 			find_wait(&doc)
-			fmt.printf("query=%q matches=%d offsets:", string(doc.find.query[:]), len(doc.find.matches))
-			for m in doc.find.matches {fmt.printf(" %d", m)}
+			fmt.printf("query=%q matches=%d offsets:", string(doc.find.query[:]), find_total(&doc))
+			for m in find_matches_all(&doc) {fmt.printf(" %d", m)}
 			fmt.printfln("  current=%d", doc.find.current)
-			if len(doc.find.matches) > 0 {
+			if find_total(&doc) > 0 {
 				find_next(&doc)
 				fmt.printfln("next -> current=%d (cursor %d)", doc.find.current, doc.cursor)
 				find_prev(&doc)

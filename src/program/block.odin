@@ -1025,8 +1025,7 @@ block_text :: proc(doc: ^Document, t: ^plat.Text, allocator := context.temp_allo
 // a no-op: the file is not dirtied, no phantom undo entry appears, and the
 // redo stack survives.
 //
-// Deletion itself is applied HIGHEST OFFSET FIRST, the identical rule
-// find_replace_all (find.odin) applies to Replace All: deleting a row shifts
+// Deletion itself is applied HIGHEST OFFSET FIRST: deleting a row shifts
 // every byte offset AFTER it and never one before it, so processing top-down
 // would invalidate every row still to come. Bottom-up, each row's own
 // line_start is still a fact about the buffer when its turn arrives, because
@@ -1138,7 +1137,7 @@ block_cut_delete :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 //     shipped and fixed one task ago.
 //
 // ORDER. Writes are applied HIGHEST OFFSET FIRST, the identical rule
-// block_cut_delete and find_replace_all (find.odin) apply: splicing a row
+// block_cut_delete applies: splicing a row
 // shifts every byte offset after it and never one before it, so a top-down
 // pass would hand every remaining row an offset that was a fact about the
 // buffer before the pass started and is not one now. Bottom-up, each row's own

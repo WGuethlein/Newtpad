@@ -293,6 +293,8 @@ Color_Role :: enum u8 {
 	Accent_Text,
 	Find_Match_Current, // the current find hit's fill (with a 1px Accent ring)
 	On_Match_Current, // text on the current hit
+	On_Selection, // text on a selection. Text_Primary: everything keeps its own color (theme_selection_keeps)
+	Find_Match_Edge, // the line round every find hit: a pale fill alone does not show on a pale page
 	Log_Error_Row, // the full-width tint behind an ERROR line in a log (batch 9 draws it)
 	// The flat 3px offset rect under a floating surface. Stored WITH its
 	// alpha (#rrggbbaa) and composited by the GPU.
@@ -392,10 +394,11 @@ hxa :: proc(v: u32) -> [4]f32 {
 // THE QUIET GRAY -- the UI design open question S1, kept as ONE constant per
 // theme so the answer is a one-line change. Text_Muted (footer, shortcuts, hints,
 // descriptions, line numbers) is this and nothing else. The default is the spec's
-// AA gray: 5.4:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. The
+// AA gray: 6.8:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. (Light was
+// 5.4:1 until 2026-12-23: thin dark strokes on a white page look paler than the number.) The
 // prototype's #8F877B / #959088 measure 3.4:1 on light `editor` and fail the AA
 // lock; the contrast check in themetest fails if this goes back to them.
-HEARTH_QUIET_LIGHT :: 0x6F675B
+HEARTH_QUIET_LIGHT :: 0x5F584E
 HEARTH_QUIET_DARK :: 0xA09B93
 
 // v0.117.0's preview values, which the Md_* twins freeze. The
@@ -440,7 +443,7 @@ theme_dark :: proc() -> Theme {
 		.Bg_Press        = hx(0x393735),
 		.Segment_On      = hx(0x43413D),
 		.Control_Border  = hx(0x807B74), // 3.5 on raised
-		.Selection_Doc   = hx(0x3D372F), // text on it 10.2
+		.Selection_Doc   = hx(0x6B4A36), // 2.1 on the page; what is on it keeps its color (theme_selection_keeps)
 		.Selection_List  = hx(0x302F2D), // = hover: one fill for mouse and keyboard
 		.Caret           = hx(0xE5946A),
 		.Accent          = hx(0xE5946A), // Clay, dark
@@ -448,9 +451,9 @@ theme_dark :: proc() -> Theme {
 		.Focus_Ring      = hx(0xE5946A),
 		.Scrollbar_Thumb = hx(0x746B61), // unchanged; 3.1 on the new editor
 		.Table_Zebra     = hx(0x211F1E),
-		.Find_Match_Bg   = hx(0x54431F),
+		.Find_Match_Bg   = hx(0x665020), // text on it 6.6
 		.Link            = {0.592, 0.765, 0.847, 1}, // #97C3D8, v0.117.0's
-		.Warning         = hx(0xE3B65E),
+		.Warning         = hx(0xF5B73D), // 9.6; clear of the amber of numbers (WARN in a log)
 		.Danger          = hx(0xF08A7E),
 		.Success         = hx(0x9DC9A0),
 		.Md_Heading      = {0.898, 0.710, 0.498, 1}, // #E5B57F  -- the preview's roles keep v0.117.0's values
@@ -487,6 +490,8 @@ theme_dark :: proc() -> Theme {
 		.Accent_Text     = hx(0xE5946A),
 		.Find_Match_Current = hx(0xC08A2E),
 		.On_Match_Current = hx(0x1C1B1A), // 5.7
+		.On_Selection    = hx(0xF1EEE9), // Text_Primary: what is selected keeps its colors
+		.Find_Match_Edge = hx(0x96752C), // 4.0 on the page
 		.Log_Error_Row   = hx(0x2B201D),
 		// Owner decisions D06 and D07, 2026-12-13: stronger than
 		// the spec's #00000047 / #00000080, which separated a surface from the
@@ -502,7 +507,7 @@ theme_dark :: proc() -> Theme {
 		.Syn_Number      = {0.894, 0.714, 0.490, 1}, // #E4B67D  amber
 		.Syn_Comment     = {0.369, 0.561, 0.337, 1}, // #5E8F56  green, dim
 		.Syn_Type        = {0.408, 0.529, 0.910, 1}, // #6887E8  blue
-		.Syn_Punct       = {0.533, 0.506, 0.463, 1}, // #888176
+		.Syn_Punct       = hx(0x918A7E), // 5.0
 		.Syn_Json_Key    = {0.937, 0.906, 0.859, 1}, // #EFE7DB  brightest
 		.Syn_Xml_Tag     = {0.820, 0.576, 0.820, 1}, // #D193D1
 		.Syn_Xml_Attr    = {0.894, 0.714, 0.490, 1}, // #E4B67D
@@ -522,16 +527,16 @@ theme_light :: proc() -> Theme {
 		.Bg_Hover        = hx(0xECE7DE),
 		.Border_Subtle   = hx(0xE5E0D6),
 		.Border_Strong   = hx(0xD5CEC1),
-		.Text_Muted      = hx(HEARTH_QUIET_LIGHT), // text-3, 5.4 on editor
+		.Text_Muted      = hx(HEARTH_QUIET_LIGHT), // text-3, 6.8 on editor
 		.Text_Dim        = hx(0xA9A194), // DISABLED ONLY
-		.Text_Secondary  = hx(0x5F584E), // 6.8
+		.Text_Secondary  = hx(0x484239), // 9.6
 		.Text_Primary    = hx(0x2A2621), // 14.5
 		.Text_Bright     = hx(0x2A2621),
 		.Bg_Sunk         = hx(0xF1EDE6),
 		.Bg_Press        = hx(0xE3DDD1),
 		.Segment_On      = hx(0xFFFFFF),
 		.Control_Border  = hx(0x8F877B), // 3.5 on raised
-		.Selection_Doc   = hx(0xE8DECF), // text on it 11.3
+		.Selection_Doc   = hx(0xF5C7A3), // 1.5 on the page; what is on it keeps its color (theme_selection_keeps)
 		.Selection_List  = hx(0xECE7DE), // = hover
 		.Caret           = hx(0xB0542A),
 		.Accent          = hx(0xB0542A), // Clay, light
@@ -539,9 +544,9 @@ theme_light :: proc() -> Theme {
 		.Focus_Ring      = hx(0xB0542A),
 		.Scrollbar_Thumb = hx(0x948D80), // unchanged; 3.1 on the new editor
 		.Table_Zebra     = hx(0xF6F3EE),
-		.Find_Match_Bg   = hx(0xF6E3B4),
+		.Find_Match_Bg   = hx(0xF5D88A), // text on it 10.8
 		.Link            = {0.122, 0.373, 0.471, 1}, // #1F5F78, v0.117.0's
-		.Warning         = hx(0x8A5D00),
+		.Warning         = hx(0xAD4F00), // 5.2; orange, clear of the brown of numbers
 		.Danger          = hx(0xB3261E),
 		.Success         = hx(0x2F6B47),
 		.Md_Heading      = {0.541, 0.329, 0.086, 1}, // #8A5416 -- the preview keeps v0.117.0's values
@@ -578,6 +583,8 @@ theme_light :: proc() -> Theme {
 		.Accent_Text     = hx(0x97451F), // 5.4 on hover, 5.5 on wash
 		.Find_Match_Current = hx(0xE5A245),
 		.On_Match_Current = hx(0x1C1B1A), // 7.9
+		.On_Selection    = hx(0x2A2621), // Text_Primary: what is selected keeps its colors
+		.Find_Match_Edge = hx(0xA87414), // 3.9 on the page
 		.Log_Error_Row   = hx(0xFBEDE9),
 		// Owner decisions D06 and D08, 2026-12-13: the spec's
 		// #3C2C1C12 Lift was almost not visible, and its #3B2A1A33 Scrim hardly
@@ -612,6 +619,12 @@ theme_luminance :: proc(c: [4]f32) -> f32 {
 		return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
 	}
 	return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+// WCAG contrast of two colors.
+theme_contrast :: proc(a, b: [4]f32) -> f32 {
+	x, y := theme_luminance(a), theme_luminance(b)
+	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
 }
 
 @(private = "file")
@@ -653,6 +666,8 @@ THEME_DERIVATIONS := [?]Theme_Derivation {
 	// The three constants re-derive when a file repaints the page: a file
 	// that changes only the accent keeps its base's lift and scrim.
 	{.On_Match_Current, {.Bg_Base}},
+	{.On_Selection, {.Selection_Doc, .Text_Primary}},
+	{.Find_Match_Edge, {.Find_Match_Bg, .Bg_Base, .Text_Primary}},
 	{.Log_Error_Row, {.Danger, .Bg_Base}},
 	{.Lift, {.Bg_Base}},
 	{.Scrim, {.Bg_Base}},
@@ -678,9 +693,41 @@ THEME_ALPHA_ROLES :: bit_set[Color_Role]{.Lift, .Scrim}
 // The roles this file adds for Hearth (13 chrome + 8 preview twins).
 THEME_HEARTH_ROLES :: bit_set[Color_Role] {
 	.Bg_Sunk, .Bg_Press, .Segment_On, .Control_Border, .Accent_Hover, .Accent_Pressed, .On_Accent,
-	.Accent_Text, .Find_Match_Current, .On_Match_Current, .Log_Error_Row, .Lift, .Scrim,
+	.Accent_Text, .Find_Match_Current, .On_Match_Current, .On_Selection, .Find_Match_Edge, .Log_Error_Row, .Lift, .Scrim,
 	.Md_Text, .Md_Bold, .Md_Secondary, .Md_Muted, .Md_Accent, .Md_Accent_Wash, .Md_Mark, .Md_Border,
 }
+
+// A color as it is drawn on a selection: its own where that can be read (4.5:1), else moved
+// toward the text's color until it can. THE ONE PROCEDURE for the editor, the fields and
+// Read view. With a fill too strong for colors it is On_Selection for everything.
+//
+// Asked for each selected token of each row, so the last answers are kept: a theme has some
+// thirty colors, and an answer is good while the fill and the text color stay.
+theme_on_selection :: proc(c: [4]f32) -> [4]f32 {
+	if !theme_selection_keeps() {return g_theme[.On_Selection]}
+	bg, to := g_theme[.Selection_Doc], g_theme[.On_Selection]
+	Known :: struct {c, bg, to, out: [4]f32}
+	@(static) known: [64]Known
+	h := u32(c.r * 255) * 31 + u32(c.g * 255) * 17 + u32(c.b * 255) * 7
+	k := &known[h % len(known)]
+	if k.out.a > 0 && k.c == c && k.bg == bg && k.to == to {return k.out}
+	out := c
+	for i in 1 ..= 32 {
+		if theme_contrast(out, bg) >= SELECTION_TEXT_MIN {break}
+		out = theme_mix(c, to, f32(i) / 32)
+		out.a = c.a
+	}
+	k^ = {c, bg, to, out}
+	return out
+}
+
+SELECTION_TEXT_MIN :: 4.5
+
+// Does the text on a selection keep its own colors? Yes when the theme's ordinary text can be
+// read on the fill. No in high contrast, and in a theme file with a fill too strong for that:
+// then all of it is On_Selection. (the owner chose from pictures, 2026-12-23: a fill that shows at
+// once, and code that stays colored.)
+theme_selection_keeps :: proc() -> bool {return g_theme[.On_Selection] == g_theme[.Text_Primary]}
 
 // One derived role's value from the roles it reads.
 theme_derive_role :: proc(t: ^Theme, r: Color_Role) {
@@ -706,6 +753,16 @@ theme_derive_role :: proc(t: ^Theme, r: Color_Role) {
 		t[r] = theme_mix(t[.Find_Match_Bg], t[.Accent], 0.4)
 	case .On_Match_Current:
 		t[r] = hx(0x1C1B1A)
+	case .On_Selection:
+		// The theme's own text color where it can be read, else black or white.
+		t[r] = t[.Text_Primary]
+		if theme_contrast(t[r], t[.Selection_Doc]) < 4.5 {t[r] = {1, 1, 1, 1} if theme_luminance(t[.Selection_Doc]) < 0.18 else {0, 0, 0, 1}}
+	case .Find_Match_Edge:
+		// From the fill toward the text, as far as a line needs to show on the page.
+		for k := f32(0); k <= 1; k += 0.05 {
+			t[r] = theme_mix(t[.Find_Match_Bg], t[.Text_Primary], k)
+			if theme_contrast(t[r], t[.Bg_Base]) >= 3 {break}
+		}
 	case .Log_Error_Row:
 		t[r] = theme_mix(t[.Bg_Base], t[.Danger], 0.08)
 	case .Lift:
@@ -838,6 +895,8 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Accent_Text = {}, // derived: theme_derive_all
 		.Find_Match_Current = {}, // derived: theme_derive_all
 		.On_Match_Current = {}, // derived: theme_derive_all
+		.On_Selection = {}, // derived
+		.Find_Match_Edge = {}, // derived
 		.Log_Error_Row = {}, // derived: theme_derive_all
 		.Lift = {}, // derived: theme_derive_all
 		.Scrim = {}, // derived: theme_derive_all
@@ -928,6 +987,8 @@ theme_obsidian_light :: proc() -> Theme {
 		.Accent_Text = {}, // derived: theme_derive_all
 		.Find_Match_Current = {}, // derived: theme_derive_all
 		.On_Match_Current = {}, // derived: theme_derive_all
+		.On_Selection = {}, // derived
+		.Find_Match_Edge = {}, // derived
 		.Log_Error_Row = {}, // derived: theme_derive_all
 		.Lift = {}, // derived: theme_derive_all
 		.Scrim = {}, // derived: theme_derive_all
@@ -1160,6 +1221,8 @@ theme_role_keys := [Color_Role]string {
 	.Accent_Text    = "accent_text",
 	.Find_Match_Current = "find_match_current",
 	.On_Match_Current = "on_match_current",
+	.On_Selection   = "on_selection",
+	.Find_Match_Edge = "find_match_edge",
 	.Log_Error_Row  = "log_error_row",
 	.Lift           = "lift",
 	.Scrim          = "scrim",
@@ -1556,9 +1619,9 @@ theme_high_contrast :: proc(c: plat.Sys_Colors) -> (t: Theme) {
 			v = c.window
 		case .Text_Dim:
 			v = c.gray_text
-		case .Bg_Hover, .Bg_Press, .Selection_Doc, .Selection_List, .Accent, .Accent_Hover, .Accent_Pressed, .Find_Match_Bg, .Find_Match_Current, .Focus_Ring, .Caret, .Match_Mark, .Bookmark:
+		case .Bg_Hover, .Bg_Press, .Selection_Doc, .Selection_List, .Accent, .Accent_Hover, .Accent_Pressed, .Find_Match_Bg, .Find_Match_Current, .Focus_Ring, .Caret, .Find_Match_Edge, .Match_Mark, .Bookmark:
 			v = c.highlight
-		case .On_Accent, .On_Match_Current:
+		case .On_Accent, .On_Match_Current, .On_Selection:
 			v = c.highlight_text
 		case .Link, .Accent_Text, .Md_Link_Icon:
 			v = c.hotlight

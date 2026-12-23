@@ -363,7 +363,7 @@ when NEWTPAD_TESTS {
 			if rtab != nil {rtab.revision += 1}
 			session_save(&a, can_sweep)
 			acc, why := ob_accounted(&a, root, texts)
-			ob_chk(&bad, st.opened == 1 && rtab != nil && rtab.modified && title == "Recovered - Untitled" && body == "tab zero\n" && ob_tabs(&a) == 2 && acc && len(ob_recovered(root)) == 0, fmt.tprintf("8  next start: opened %d, title %q, bytes %q, tabs %d, recovered left %v; %s", st.opened, title, body, ob_tabs(&a), ob_recovered(root), why))
+			ob_chk(&bad, st.opened == 1 && rtab != nil && rtab.modified && title == "Recovered - tab zero" && body == "tab zero\n" && ob_tabs(&a) == 2 && acc && len(ob_recovered(root)) == 0, fmt.tprintf("8  next start: opened %d, title %q, bytes %q, tabs %d, recovered left %v; %s", st.opened, title, body, ob_tabs(&a), ob_recovered(root), why))
 			app_destroy(&a)
 		}
 		return

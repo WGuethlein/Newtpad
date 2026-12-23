@@ -366,7 +366,7 @@ when NEWTPAD_TESTS {
 		ys := map[f32]bool{}
 		defer delete(ys)
 		for k in 0 ..< nm {ys[mine[k].pos.y] = true}
-		ec_chk(bad, nm > len(d.find.matches) || len(ys) > 1, fmt.tprintf("%s: the fixture reaches a row boundary (%d rects on %d rows)", label, nm, len(ys)))
+		ec_chk(bad, nm > find_total(&d) || len(ys) > 1, fmt.tprintf("%s: the fixture reaches a row boundary (%d rects on %d rows)", label, nm, len(ys)))
 	}
 
 	@(private = "file")
@@ -484,7 +484,7 @@ when NEWTPAD_TESTS {
 			starts := []int{0}
 			lens := []int{nlpos + 3}
 			rr: [16]plat.Quad
-			nr := range_rects(&d, t, px, cw, 12, starts, lens, {}, rr[:])
+			nr := range_rects(&d, t, px, cw, 12, {starts = starts, lens = lens}, {}, rr[:])
 			ok := ns == nr && ns >= 4
 			breaks := 0
 			for k in 0 ..< min(ns, nr) {

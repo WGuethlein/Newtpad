@@ -150,7 +150,7 @@ when NEWTPAD_TESTS {
 		at(&bad, &app, d, "...and the keyboard goes to the field", {"400 matches", "400 of 1,200 lines", "", "400 of 1,200 lines", false})
 		find_step(&app, d, true)
 		d.find.truncated = true
-		at(&bad, &app, d, "the match limit", {"2 of 400+", "400+ of 1,200 lines, from the first 100,000 matches", "", "400+ of 1,200 lines", false})
+		at(&bad, &app, d, "no memory for more matches", {"2 of 400+", "400+ of 1,200 lines, no memory for the rest", "", "400+ of 1,200 lines", false})
 		d.find.truncated = false
 		intrinsics.atomic_store(&d.search.fault, true)
 		at(&bad, &app, d, "bytes that cannot be read", {"2 of 400+", "400+ of 1,200 lines, the rest could not be read", "", "400+ of 1,200 lines", false})
@@ -173,7 +173,7 @@ when NEWTPAD_TESTS {
 		find_toggle_regex(d)
 		clear(&d.find.query)
 		fb_type(d, "info")
-		n := len(d.filter_lines)
+		n := find_line_count(d)
 		fb_type(d, "(")
 		at(&bad, &app, d, "a bad regex after a good one", {"A ( or [ is not closed", fmt.tprintf("%d of 1,200 lines, still for \"info\"", n), "", fmt.tprintf("%d lines, old search", n), true})
 		d.table = true
@@ -277,7 +277,7 @@ when NEWTPAD_TESTS {
 		d.filter_top = 30
 		fb_chk(&bad, rows == 100, fmt.tprintf("precondition: %d lines", rows))
 		for r in "[ab" {find_input_rune(d, r)}
-		same := search_bad_pattern(d) && filter_row_count(d) == rows && d.filter_top == 30 && d.filter_gen == gen && len(d.find.matches) == rows
+		same := search_bad_pattern(d) && filter_row_count(d) == rows && d.filter_top == 30 && d.filter_gen == gen && find_total(d) == rows
 		fb_chk(&bad, same, fmt.tprintf("a class that is not closed: the list and its place stay (%d rows, top %d)", filter_row_count(d), d.filter_top))
 		// An edit under it: the good text is searched again, over the new text.
 		doc_replace_range(d, 0, 0, transmute([]u8)string("ERROR first\n"))
@@ -482,21 +482,23 @@ when NEWTPAD_TESTS {
 		d := fb_doc(&app, fb_log(3000, 3))
 		find_open(d, false, true)
 		fb_type(d, "ERROR")
-		all := len(d.find.matches)
-		at := d.find.matches[700] + 9 // in the line of match 700, after its word
+		all := find_total(d)
+		starts := make([]int, all)
+		defer delete(starts)
+		copy(starts, find_matches_all(d))
+		at := starts[700] + 9 // in the line of match 700, after its word
 		for fwd in ([]bool{true, false}) {
 			find_give_text_keys(d)
 			d.cursor, d.anchor = at, at
 			// What a frame early in the scan has: ten matches, and more to come.
-			d.find.matches, d.find.match_len = d.search.matches[:10], d.search.match_len[:10]
-			d.find.merged, d.find.current = 10, 3
+			d.find.view.n, d.find.current = 10, 3
 			intrinsics.atomic_store(&d.search.done, false)
 			find_step(&app, d, fwd)
-			early := d.cursor == at || d.anchor == d.search.matches[701 if fwd else 700]
+			early := d.cursor == at || d.anchor == starts[701 if fwd else 700]
 			intrinsics.atomic_store(&d.search.done, true)
 			find_merge(d)
 			want := 701 if fwd else 700
-			fb_chk(&bad, early && d.anchor == d.search.matches[want] && d.find.current == want && len(d.find.matches) == all, fmt.tprintf("%s: match %d (want %d), and not one above the caret on the way (%v)", "Next" if fwd else "Previous", d.find.current, want, early))
+			fb_chk(&bad, early && d.anchor == starts[want] && d.find.current == want && find_total(d) == all, fmt.tprintf("%s: match %d (want %d), and not one above the caret on the way (%v)", "Next" if fwd else "Previous", d.find.current, want, early))
 		}
 		return
 	}
@@ -541,7 +543,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	fb_shown :: proc(d: ^Document) -> int {
 		if !find_sel_is_current(d) {return -1}
-		return d.find.matches[d.find.current]
+		return find_matches_all(d)[d.find.current]
 	}
 
 	// `src` with its matches lo..=hi of ERROR replaced by FAIL.
@@ -606,7 +608,7 @@ when NEWTPAD_TESTS {
 				fb_chk(&bad, ok, fmt.tprintf("%s: three presses replace three matches in a row, from the 21st on%s", what, note))
 				if bar {fb_chk(&bad, abs(d.filter_top - list_top) <= 1, fmt.tprintf("%s: the list keeps its place (row %d, then %d)", what, list_top, d.filter_top))}
 				// To the last two.
-				for i := 0; i < 500 && d.find.current != len(d.find.matches) - 2; i += 1 {find_step(&app, d, true)}
+				for i := 0; i < 500 && d.find.current != find_total(d) - 2; i += 1 {find_step(&app, d, true)}
 				fb_run(&app, d, cmd)
 				fb_run(&app, d, cmd)
 				ends := fb_model(src, 20, 21, 22, 38, 39)
@@ -691,8 +693,7 @@ when NEWTPAD_TESTS {
 			defer app_destroy(&app)
 			d := fb_doc(&app, src)
 			fb_replace_open(&app, d, false, 0)
-			d.search.truncated = true
-			d.find.truncated = true
+			intrinsics.atomic_store(&d.search.fault, true)
 			fb_run(&app, d, .Find_Replace_All)
 			kept := app.notice_id == .Replace_Incomplete
 			fb_press(&app, d, .Z, ctrl = true)
@@ -925,7 +926,7 @@ when NEWTPAD_TESTS {
 			what := "the bar" if bar else "the card"
 			button :: proc(app: ^App, d: ^Document) {
 				find_give_field_keys(d, 0)
-				app.focus = {.Find, 2} // Tab reached Next
+				app.focus = {region = .Find, index = 2} // Tab reached Next
 			}
 			button(&app, d)
 			c := d.find.current
@@ -970,7 +971,7 @@ when NEWTPAD_TESTS {
 		find_give_field_keys(d, 0)
 		find_step(&app, d, true)
 		find_step(&app, d, true)
-		m := d.find.matches[d.find.current]
+		m := find_matches_all(d)[d.find.current]
 		fb_press(&app, d, .L, ctrl = true)
 		lo, _ := doc_view_sel_range(d)
 		fb_chk(&bad, d.filter && lo == m, fmt.tprintf("a match stepped to in between is the one the list shows (%d, want %d)", lo, m))
@@ -1187,7 +1188,7 @@ when NEWTPAD_TESTS {
 		d := fb_doc(&app, fb_log(12_000, 2))
 		command_dispatch(.Filter_Open, {key = .L, ctrl = true}, &app, nil, nil, 20)
 		fb_type(d, "ERROR")
-		total := len(d.filter_lines)
+		total := find_line_count(d)
 		moved, first := 0, ""
 		n_all := 0
 		for w := f32(1400); w >= 360; w -= 20 {
@@ -1195,8 +1196,7 @@ when NEWTPAD_TESTS {
 			ref: ui.Find_Card
 			for n, i in ([]int{total, 0, 1, 9, 99, 999, total - 1}) {
 				free_all(context.temp_allocator)
-				resize(&d.filter_lines, n)
-				d.find.matches = d.search.matches[:n]
+				d.find.view.n, d.find.view.lines = n, n
 				for done in ([]bool{true, false}) {
 					intrinsics.atomic_store(&d.search.done, done)
 					V := find_card(d, &t, w, find_env(&app, d))
@@ -1214,7 +1214,6 @@ when NEWTPAD_TESTS {
 			}
 			intrinsics.atomic_store(&d.search.done, true)
 		}
-		resize(&d.filter_lines, 0)
 		fb_chk(&bad, moved == 0 && n_all > 500, fmt.tprintf("%d layouts, %d with a control in another place%s%s", n_all, moved, " -- first: " if first != "" else "", first))
 		return
 	}

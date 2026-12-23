@@ -1019,7 +1019,12 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			}
 		case .Goto:
 			label = fmt.tprintf("Go to line %s", q[1:])
-			if d := app_active(app); d != nil {sub = fmt.tprintf("of %d", doc_line_count(d))}
+			if d := app_active(app); d != nil {
+				// A number past the end goes to the last line, and the row says so.
+				last := doc_line_count(d)
+				sub = fmt.tprintf("of %s", count_text(last))
+				if n, ok := strconv.parse_int(q[1:]); ok && n > last && doc_index_done(d) {label = fmt.tprintf("Go to line %d, the last one", last)}
+			}
 			icon, has_icon = .Goto_Line, true
 		case .Help:
 		case .Pick:

@@ -483,6 +483,204 @@ pt_node_count :: proc(root: ^Node) -> int {
 }
 pt_piece_count :: proc(pt: ^Piece_Table) -> int {return pt_node_count(pt.root)}
 
+// --- a whole new tree, for many edits at once ---
+//
+// Replace All in a large text: a cut and an insert for each match took the tree apart and
+// put it together again a million times, and left two nodes for each match, which every
+// later undo step copies. Here the new text is written down from its first byte to its
+// last, as parts of the old text (pt_build_old) and new bytes (pt_build_new, and
+// pt_build_copy for old bytes that are too few to be a part of their own). New bytes that
+// follow each other are one piece. The table is not touched before pt_build_take, so a
+// build that is given up (no memory, a refused read) changed nothing.
+//
+// The nodes go into the tree in the order of the text, so it is made in one pass: `spine`
+// is the path from the root along its right side.
+Pt_Build :: struct {
+	pt:     ^Piece_Table,
+	spine:  [dynamic]^Node,
+	length: int,
+	nodes:  int,
+	failed: bool, // no memory: whatever is asked next does nothing
+	fault:  bool, // the old text could not be read
+	chunks: int, // the arena before the build
+	used:   int,
+	room:   Span, // what is left of the piece of the arena that is being written
+	win:    []u8, // old bytes from `win_at` on, for pt_build_copy
+	win_at: int,
+	win_n:  int,
+}
+
+@(private = "file")
+BUILD_WINDOW :: 256 << 10
+
+pt_build_begin :: proc(pt: ^Piece_Table) -> (b: Pt_Build) {
+	b.pt = pt
+	b.chunks, b.used = len(pt.add_chunks), pt.add_used
+	b.win = make([]u8, BUILD_WINDOW)
+	b.failed = len(b.win) != BUILD_WINDOW
+	return
+}
+
+@(private = "file")
+build_piece :: proc(b: ^Pt_Build, p: Piece) {
+	if b.failed || p.len <= 0 {return}
+	if k := len(b.spine); k > 0 {
+		// The last node of the text is the last one of the spine.
+		q := &b.spine[k - 1].piece
+		if q.from_add == p.from_add && (!p.from_add || q.chunk == p.chunk) && q.start + q.len == p.start {
+			q.len += p.len
+			b.length += p.len
+			return
+		}
+	}
+	n := new(Node)
+	if n == nil {
+		b.failed = true
+		return
+	}
+	n.piece = p
+	n.priority = rprio()
+	below: ^Node
+	for len(b.spine) > 0 && b.spine[len(b.spine) - 1].priority < n.priority {
+		below = pop(&b.spine)
+		upd(below) // nothing is added under it any more
+	}
+	n.left = below
+	if k := len(b.spine); k > 0 {b.spine[k - 1].right = n}
+	if got, _ := append(&b.spine, n); got != 1 {
+		// Not in the spine: hang it where pt_build_drop finds it.
+		if len(b.spine) == 0 {free_tree(n)}
+		b.failed = true
+		return
+	}
+	b.length += p.len
+	b.nodes += 1
+}
+
+// `n` old bytes from `at` on stay where they are.
+pt_build_old :: proc(b: ^Pt_Build, at, n: int) {
+	walk :: proc(b: ^Pt_Build, t: ^Node, from, to: int) {
+		if t == nil || from >= to || b.failed {return}
+		lb := subbytes(t.left)
+		if from < lb {walk(b, t.left, from, min(to, lb))}
+		p := t.piece
+		if lo, hi := max(from, lb), min(to, lb + p.len); lo < hi {
+			p.start += lo - lb
+			p.len = hi - lo
+			build_piece(b, p)
+		}
+		if after := lb + t.piece.len; to > after {walk(b, t.right, max(from - after, 0), to - after)}
+	}
+	walk(b, b.pt.root, at, at + n)
+}
+
+// New bytes. They are written into the arena, one chunk of it at a time.
+pt_build_new :: proc(b: ^Pt_Build, text: []u8) {
+	text := text
+	for len(text) > 0 && !b.failed {
+		if b.room.len == 0 {
+			// The rest of the last chunk, or a whole new one.
+			pt := b.pt
+			n := ADD_CHUNK_MIN
+			if k := len(pt.add_chunks); k > 0 {
+				size := len(pt.add_chunks[k - 1])
+				n = size - pt.add_used if pt.add_used < size else min(2 * size, ADD_CHUNK_MAX)
+			}
+			s, _, ok := pt_reserve(pt, n)
+			if !ok {
+				b.failed = true
+				return
+			}
+			b.room = s
+		}
+		k := min(len(text), b.room.len)
+		copy(b.pt.add_chunks[b.room.chunk][b.room.start:][:k], text[:k])
+		build_piece(b, {true, b.room.chunk, b.room.start, k})
+		b.room.start += k
+		b.room.len -= k
+		text = text[k:]
+	}
+}
+
+// Old bytes, written again as new ones. `at` only goes up from call to call.
+pt_build_copy :: proc(b: ^Pt_Build, at, n: int) {
+	at, n := at, n
+	for n > 0 && !b.failed && !b.fault {
+		if at < b.win_at || at >= b.win_at + b.win_n {
+			had := b.pt.fault
+			b.pt.fault = false
+			b.win_at = at
+			b.win_n = pt_read_ex(b.pt, at, b.win, true)
+			b.fault = b.pt.fault || b.win_n == 0
+			b.pt.fault = b.pt.fault || had
+			if b.fault {return}
+		}
+		k := min(n, b.win_at + b.win_n - at)
+		pt_build_new(b, b.win[at - b.win_at:][:k])
+		at += k
+		n -= k
+	}
+}
+
+// The new tree, for pt_swap. Not ok, and all of it is given back, when something failed.
+pt_build_take :: proc(b: ^Pt_Build) -> (root: ^Node, length: int, ok: bool) {
+	if b.failed || b.fault {
+		pt_build_drop(b)
+		return
+	}
+	for len(b.spine) > 0 {
+		root = pop(&b.spine)
+		upd(root)
+	}
+	length = b.length
+	pt_unreserve(b.pt, b.room)
+	delete(b.spine)
+	delete(b.win)
+	b^ = {}
+	return root, length, true
+}
+
+// Give the build up. The table and its arena are as they were before it.
+pt_build_drop :: proc(b: ^Pt_Build) {
+	if b.pt == nil {return}
+	if len(b.spine) > 0 {free_tree(b.spine[0])}
+	delete(b.spine)
+	delete(b.win)
+	for len(b.pt.add_chunks) > b.chunks {delete(pop(&b.pt.add_chunks))}
+	b.pt.add_used = b.used
+	b^ = {}
+}
+
+// Give back the chunks of the arena that no text names any more: not this table's, not one of
+// `roots` (the undo history), and not one of `spans`. The place of a chunk in the list
+// stays, because pieces name chunks by it, and the last one stays, because it is being
+// filled. NO WORKER MAY READ A VIEW of this table meanwhile: a view names chunks too.
+pt_arena_sweep :: proc(pt: ^Piece_Table, roots: []^Node, spans: []Span) -> (freed: int) {
+	used := make([]bool, len(pt.add_chunks), context.temp_allocator)
+	if len(used) != len(pt.add_chunks) {return} // no memory to find out: later
+	mark :: proc(n: ^Node, used: []bool) {
+		if n == nil {return}
+		if n.piece.from_add {used[n.piece.chunk] = true}
+		mark(n.left, used)
+		mark(n.right, used)
+	}
+	mark(pt.root, used)
+	for r in roots {mark(r, used)}
+	for s in spans {used[s.chunk] = true}
+	for i in 0 ..< len(used) - 1 {
+		if used[i] || len(pt.add_chunks[i]) == 0 {continue}
+		freed += len(pt.add_chunks[i])
+		delete(pt.add_chunks[i])
+		pt.add_chunks[i] = nil
+	}
+	return
+}
+
+pt_arena_bytes :: proc(pt: ^Piece_Table) -> (n: int) {
+	for c in pt.add_chunks {n += len(c)}
+	return
+}
+
 // --- worker views ---
 
 // An immutable read-only view of the buffer as it is right now, safe to hand to

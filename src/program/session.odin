@@ -307,7 +307,7 @@ doc_from_handover :: proc(d: ^Document, h: ^Handover) {
 // The text of a tab that could not be built, as a file in the Recovered folder.
 handover_to_recovered :: proc(h: ^Handover) -> bool {
 	if len(h.content) == 0 {return true}
-	dst, ok := recovered_free_path(0, filepath.base(h.path) if h.path != "" else "Untitled", plat.process_id())
+	dst, ok := recovered_free_path(0, filepath.base(h.path) if h.path != "" else text_file_name(h.content), plat.process_id())
 	ok = ok && plat.file_write_atomic(dst, h.content)
 	if !ok {base.log_warn("handover: a tab's text could not be kept in the Recovered folder")}
 	return ok
@@ -837,7 +837,7 @@ recovered_safe_name :: proc(name: string) -> string {
 		if r < 32 || strings.contains_rune(`<>:"/\|?*`, r) {strings.write_byte(&sb, '_')} else {strings.write_rune(&sb, r)}
 	}
 	s := strings.to_string(sb)
-	if s == "" {return "Untitled"}
+	if s == "" {return UNTITLED}
 	if strings.rune_count(s) <= RECOVERED_NAME_MAX {return s}
 	// The last dot's tail, kept as typed: a name, not a file type (filetype.odin
 	// owns those).
@@ -922,7 +922,7 @@ handover_rescue :: proc(dir: string, min_age_s: f64) -> (moved, kept: int) {
 		h, hok := handover_parse(raw, context.temp_allocator)
 		if !hok {kept += 1;continue}
 		if (h.modified || h.path == "") && len(h.content) > 0 {
-			dst, fok := recovered_free_path(pint(f[1]), filepath.base(h.path) if h.path != "" else "Untitled")
+			dst, fok := recovered_free_path(pint(f[1]), filepath.base(h.path) if h.path != "" else text_file_name(h.content))
 			if !fok || !plat.file_write_atomic(dst, h.content) {kept += 1;continue}
 			moved += 1
 		}
@@ -970,8 +970,13 @@ session_rescue_backups :: proc(store: string, held: []int, lost: []Lost_Backup, 
 	for n in names {
 		idx, isb := backup_index_of(n)
 		if !isb || int_in(held, idx) {continue}
-		name := "Untitled"
+		name := ""
 		for l in lost {if l.index == idx && l.path != "" {name = filepath.base(l.path)}}
+		if name == "" {
+			// What can be read of it: the move itself needs no read.
+			head, _ := plat.file_read_range(pjoin({bdir, n}), 0, base.TEXT_NAME_SCAN, context.temp_allocator)
+			name = text_file_name(head)
+		}
 		if !recovered_move(pjoin({bdir, n}), idx, name) {
 			append(&pinned, Pinned_Backup{index = idx, name = strings.clone(name, allocator)})
 		}
@@ -1795,7 +1800,7 @@ backup_notice_settle :: proc(a: ^App) {
 	}
 	if n > 0 && !a.backup_card {
 		if n == 1 {
-			msg := fmt.tprintf("Newtpad could not back up the unsaved changes in %s. If Newtpad closes now, those changes may be lost. Save the file to keep them.", doc_display_name(one))
+			msg := fmt.tprintf("Newtpad could not back up the unsaved changes in %s. If Newtpad closes now, those changes may be lost. Save the file to keep them.", doc_name_said(one))
 			notice_error(a, msg, .Backup_Failed, {{"Save", .Save, ""}}, one.gen)
 			a.backup_card_gen = one.gen
 		} else {
@@ -2013,7 +2018,10 @@ recovered_keep :: proc(a: ^App, d: ^Document) -> bool {
 	content := base.pt_collect(&d.pt, context.temp_allocator)
 	if base.pt_faulted(&d.pt) || len(content) != d.pt.length {return false}
 	name := doc_display_name(d)
-	if d.path == "" {name = strings.trim_prefix(name, RECOVERED_TITLE)}
+	if d.path == "" {
+		name = strings.trim_prefix(name, RECOVERED_TITLE)
+		if doc_text_name(d) != "" {name = text_file_name(content)}
+	}
 	dst, ok := recovered_free_path(max(d.backup_slot - 1, 0), name, plat.process_id())
 	if !ok || !plat.file_write_atomic(dst, content) {return false}
 	st := plat.file_stamp_id(dst)

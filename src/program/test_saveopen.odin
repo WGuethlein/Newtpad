@@ -1430,8 +1430,8 @@ when NEWTPAD_TESTS {
 		}
 		so_chk(bad, blocks && doc_reload_count <= 1 && d.recovered && cards == 1 && len(a.notice_wait) == 0 && strings.contains(a.notice, "cannot read all of large.log") && strings.contains(a.notice, "locked a part of it") && so_labels(&a) == "Reload", fmt.tprintf("8f large, a place in the middle is locked: read again %d time(s) in 40 frames, marked %v, %d card(s): %q [%s]", doc_reload_count, d.recovered, cards, a.notice, so_labels(&a)))
 		t: plat.Text
-		foot := status_message_run(d, &t)
-		so_chk(bad, strings.contains(foot, "COULD NOT BE READ") && !strings.contains(foot, "changed on disk"), fmt.tprintf("8f ...the footer: %q", foot))
+		foot := tab_note_says(d, &t)
+		so_chk(bad, strings.contains(foot, "could not be read") && !strings.contains(foot, "changed on disk"), fmt.tprintf("8f ...the footer: %q", foot))
 		so_type(d, "MINE\n")
 		res := save_request(&a, d, p, &w)
 		if question_active(&a) {

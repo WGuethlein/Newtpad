@@ -446,14 +446,14 @@ update_spawn_install :: proc(app: ^App) -> bool {
 // nothing unless there is a newer version.
 update_start :: proc(app: ^App, quiet := false) {
 	if update_running(&app.update) {
-		if !quiet {app_note(app, "Already checking for updates..." if app.update.job == .Check else update_busy_text(&app.update))}
+		if !quiet {app_note_program(app, "Already checking for updates..." if app.update.job == .Check else update_busy_text(&app.update))}
 		return
 	}
 	if !update_spawn(app, .Check, quiet) {
-		if !quiet {app_note(app, "Could not check for updates.")}
+		if !quiet {app_note_program(app, "Could not check for updates.")}
 		return
 	}
-	if !quiet {app_note(app, "Checking github.com for updates...")}
+	if !quiet {app_note_program(app, "Checking github.com for updates...")}
 }
 
 // What the worker is doing, for a click that has to wait for it. A literal.
@@ -476,16 +476,16 @@ update_apply_start :: proc(app: ^App) {
 	u := &app.update
 	if u.stage == .Ready {
 		text, _ := update_ready_text(app)
-		app_note(app, text)
+		app_note_program(app, text)
 		return
 	}
 	// Before the stage: "there is no update" is false while one is coming in.
 	if update_running(u) {
-		app_note(app, update_busy_text(u))
+		app_note_program(app, update_busy_text(u))
 		return
 	}
 	if u.stage != .Available {
-		app_note(app, "There is no update to install. Check for updates first.")
+		app_note_program(app, "There is no update to install. Check for updates first.")
 		return
 	}
 	if !update_spawn(app, .Apply, false) {
@@ -493,7 +493,7 @@ update_apply_start :: proc(app: ^App) {
 		return
 	}
 	u.stage = .Downloading
-	app_note(app, fmt.tprintf("Downloading Newtpad %d.%d.%d...", u.avail[0], u.avail[1], u.avail[2]))
+	app_note_program(app, fmt.tprintf("Downloading Newtpad %d.%d.%d...", u.avail[0], u.avail[1], u.avail[2]))
 }
 
 // Cancel and join. Called from app_destroy, before anything the worker's fields
@@ -529,7 +529,7 @@ update_terms_text :: proc(app: ^App, v, date: [3]int) -> string {
 		return fmt.tprintf("Your license covers versions released until %s, and this one is newer. It works in full, but reminds you once a day to renew.", base.license_date_text(app.license.lic.until, ub[:]))
 	}
 	if license_before_sales() && v[0] >= 1 {
-		return fmt.tprintf("Versions from 1.0 are paid: after %d days, Newtpad asks you to buy a license, but nothing is locked.", base.LICENSE_QUIET_DAYS)
+		return license_offer_text()
 	}
 	return ""
 }
@@ -587,7 +587,7 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 	switch u.status {
 	case .Up_To_Date:
 		if u.stage == .Available {u.stage = .Idle} // a check that now says otherwise
-		if !u.quiet {app_note(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))}
+		if !u.quiet {app_note_program(app, strings.concatenate({"Newtpad ", NEWTPAD_VERSION, " is the latest version."}, context.temp_allocator))}
 	case .Newer:
 		a, b, c, _ := version_parse(string(u.tag[:u.tag_len])) // update_decide parsed it already
 		if u.stage == .Ready && u.avail == {a, b, c} {break} // already in place

@@ -791,8 +791,9 @@ when NEWTPAD_TESTS {
 
 	@(private = "file")
 	jm_mid_tests :: proc(bad: ^int) {
-		fmt.println("-- Z1: a crash in the middle of Replace All (after 3 of 6) --")
-		for autosave in ([]bool{true, false}) {
+		fmt.println("-- Z1: a crash in Replace All, just before the new text is there and just after --")
+		for run in 0 ..< 4 {
+			autosave, hit := run < 2, 1 + run % 2
 			if _, ok := jm_store(bad, "replaceall"); ok {
 				a: App
 				app_new_scratch(&a)
@@ -806,14 +807,14 @@ when NEWTPAD_TESTS {
 				for r in "cat" {find_input_rune(d, r)}
 				find_wait(d)
 				append(&d.find.replace, ..transmute([]u8)string("DOG"))
-				jm_mid_app, jm_mid_ok, jm_mid_at, jm_mid_n = &a, false, 3, 0
+				jm_mid_app, jm_mid_ok, jm_mid_at, jm_mid_n = &a, false, hit, 0
 				g_batch_step_hook = proc(doc: ^Document) {jm_mid_fire()}
 				n, _ := find_replace_all(d)
 				g_batch_step_hook = nil
 				emergency_close()
 				app_destroy(&a)
 				got := jm_dirty_texts()
-				jm_chk(bad, jm_mid_ok && n == 6 && len(got) == 1 && got[0] == before, fmt.tprintf("Z1 (%s): the tab comes back as it was before Replace All (%v, %d replaced; got %q, want %q)", "autosaved, then typed" if autosave else "never autosaved", jm_mid_ok, n, got[:], before))
+				jm_chk(bad, jm_mid_ok && n == 6 && len(got) == 1 && got[0] == before, fmt.tprintf("Z1 (%s, %s): the tab comes back as it was before Replace All (%v, %d replaced; got %q, want %q)", "autosaved, then typed" if autosave else "never autosaved", "before" if hit == 1 else "after", jm_mid_ok, n, got[:], before))
 			}
 		}
 

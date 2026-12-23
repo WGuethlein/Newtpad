@@ -36,7 +36,7 @@ count_lines :: proc(n: int) -> string {return count_noun(n, "line", "lines")}
 
 // The count in the field: "3 of 160", or "160 matches" when no match is the current
 // one -- never "0 of 160". `more`: the number is not final (the search still runs, or
-// it stopped at the match limit).
+// there was no memory for more).
 find_count_words :: proc(current, total: int, more: bool) -> string {
 	plus := "+" if more else ""
 	if current >= 0 {return fmt.tprintf("%s of %s%s", count_text(current + 1), count_text(total), plus)}
@@ -52,12 +52,12 @@ find_count_words :: proc(current, total: int, more: bool) -> string {
 //     being indexed says how many it shows and no total that it cannot back;
 //   - over a table or the reader nothing is filtered, and the words do not say so;
 //   - behind a bad regex the list is another text's, and the words name that text;
-//   - at the match limit, WHICH lines are missing: those after the last match found.
+//   - with no memory for more, WHICH lines are missing: those after the last match found.
 //
 // `widest`: the same words with the highest number they can come to, every line of the
 // file: what the layout keeps room for.
 filter_lines_text :: proc(doc: ^Document, widest := false) -> (long, short: string) {
-	n := len(doc.filter_lines)
+	n := find_line_count(doc)
 	if widest {n = max(n, doc_line_count(doc))}
 	switch {
 	case !doc_filtering(doc):
@@ -87,15 +87,15 @@ filter_lines_text :: proc(doc: ^Document, widest := false) -> (long, short: stri
 		// The short form gives up the total, not the word that the lines are another text's.
 		short = fmt.tprintf("%s, old search", fmt.tprintf("%s+ lines", count_text(n)) if filter_lines_more(doc) else count_lines(n))
 	} else if doc.find.truncated {
-		long = fmt.tprintf("%s, from the first %s matches", short, count_text(MAX_MATCHES))
+		long = fmt.tprintf("%s, no memory for the rest", short)
 	} else if search_faulted(doc) && n > 0 {
 		long = fmt.tprintf("%s, the rest could not be read", short)
 	}
 	return
 }
 
-// The number of lines is not the last one: the search still runs, stopped at the match
-// limit, or met bytes that cannot be read.
+// The number of lines is not the last one: the search still runs, had no memory
+// for more, or met bytes that cannot be read.
 filter_lines_more :: proc(doc: ^Document) -> bool {
 	return !find_settled(doc) || doc.find.truncated || search_faulted(doc)
 }
@@ -104,7 +104,7 @@ filter_lines_more :: proc(doc: ^Document) -> bool {
 // It keeps apart what an empty screen cannot: nothing found YET, nothing there, and a
 // regex that does not say yet what to look for.
 filter_empty_text :: proc(doc: ^Document) -> string {
-	if !doc_filtering(doc) || len(doc.filter_lines) > 0 {return ""}
+	if !doc_filtering(doc) || find_line_count(doc) > 0 {return ""}
 	switch {
 	case doc.find.bad:
 		return "The lines show when the regex is valid."

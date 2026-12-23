@@ -5,12 +5,15 @@
 //   license_start       at start: read license.txt and license-state.txt
 //   license_enter       a pasted block: check it at once, store it, one line
 //   license_remove      forget the key
-//   license_on_save     after a save that succeeded: the reminder, once a day
+//   license_frame       once per frame: the time of use, and the reminder at a calm
+//                       moment of a day of use (the rule is src/base/license_use.odin)
+//   license_close       the window closes: the use that is not in the file yet
+//
+// The words are in license_words.odin.
 //   license_buy         the Buy link, on a click only
 //
 // No feature is locked, ever. Nothing here touches the
-// network. The reminder is an Info notice: it never takes focus, never blocks,
-// and runs after the save has finished.
+// network. The reminder is an Info notice: it never takes focus and never blocks.
 //
 // NO KEYS, NO SALES: a build whose license_pubkey.txt trusts no key (`none`,
 // before the owner makes the license key) cannot accept any key, so it sells
@@ -39,10 +42,10 @@ LICENSE_BUY_URL :: "https://newtpad.com/buy"
 // No price anywhere in the program: one that is compiled in is wrong the day it changes.
 
 License_State :: struct {
-	have:       bool, // a key that passed base.license_check: not revoked, a trusted signature
-	lic:        base.License,
-	first_run:  int, // day numbers (base.license_day_number); 0 = not known
-	last_shown: int, // the day the reminder last showed: license-state.txt's, or this process's
+	have:  bool, // a key that passed base.license_check: not revoked, a trusted signature
+	lic:   base.License,
+	use:   base.License_Use, // what license-state.txt says, as this window last knew it
+	clock: base.License_Use_Clock,
 }
 
 
@@ -57,6 +60,7 @@ when NEWTPAD_TESTS {
 	g_license_test_today: [3]int // zero: the real local date
 	g_license_buy_count: int // Buy clicks a test build counted instead of opening
 	g_license_state_no_write: bool // the state file cannot be written
+	g_license_state_tries: int // how often a write of it was tried
 	g_license_test_major_on: bool // with it: the version major the selling check sees
 	g_license_test_major: int
 	g_license_test_build_date: [3]int // zero: this build's own date
@@ -100,7 +104,7 @@ license_accepting :: proc() -> bool {
 // Whether this build sells: it takes keys, and it is 1.0 or later. Only then a
 // reminder, a Buy, a price anywhere.
 license_selling :: proc() -> bool {
-	return license_accepting() && !license_before_sales()
+	return !license_before_sales() && license_accepting()
 }
 
 // THE CHECK, with this build's keys and revoked list.
@@ -133,10 +137,13 @@ license_covered :: proc(st: ^License_State) -> bool {
 	return st.have && base.license_covers(st.lic.until, license_build_date())
 }
 
+// 0 when the PC's clock is wrong for certain: before the day this build was made (less one
+// for the time zone). A PC with an empty battery starts in the past, day after day.
 license_today :: proc() -> int {
 	d := license_today_date()
 	if !base.license_date_valid(d) {return 0}
-	return base.license_day_number(d)
+	n := base.license_day_number(d)
+	return n if n >= base.license_day_number(license_build_date()) - 1 else 0
 }
 
 // --- the store ------------------------------------------------------------------
@@ -161,88 +168,86 @@ license_state_path :: proc() -> (string, bool) {
 	return fmt.tprintf("%s\\license-state.txt", dir), true
 }
 
-// A small file, read only when its size is at most `max`: the size is checked
-// BEFORE the read, so a huge file put there is never read into memory.
-@(private = "file")
-license_read_small :: proc(path: string, max: int) -> ([]u8, bool) {
-	st := plat.file_stamp(path)
-	if !st.ok || st.size <= 0 || st.size > i64(max) {return nil, false}
-	return plat.file_read_range(path, 0, int(st.size), context.temp_allocator)
-}
-
 LICENSE_STATE_MAX :: 4096
 
-// Read license.txt and check it again. Any failure is evaluation; the file is
-// left in place (a later build may accept it).
+// Read license.txt and check it again. One that is not there, or not good, is evaluation;
+// the file is left in place (a later build may accept it). `known` is false when there is
+// one and it could not be read now: it can hold a good key, and nothing changes.
 @(private = "file")
-license_load :: proc(st: ^License_State) {
+license_load :: proc(st: ^License_State) -> (known: bool) {
+	path, ok := license_file_path()
+	if !ok {return false}
+	fs, why := plat.file_stamp_why(path)
+	if !fs.ok && why != .Not_Found {return false}
+	text := ""
+	if fs.ok && fs.size > 0 && fs.size <= base.LICENSE_INPUT_MAX {
+		data, rok := plat.file_read_range(path, 0, int(fs.size), context.temp_allocator)
+		if !rok {return false}
+		text = string(data)
+	}
 	st.have = false
 	st.lic = {}
-	path, ok := license_file_path()
-	if !ok {return}
-	data, rok := license_read_small(path, base.LICENSE_INPUT_MAX)
-	if !rok {return}
-	v, l := license_check_text(string(data))
+	if text == "" {return true}
+	v, l := license_check_text(text)
 	if v != .Ok {
 		base.log_info("license: license.txt is not used: %v", v)
-		return
+		return true
 	}
 	st.have = true
 	st.lic = l
+	return true
 }
 
-// license-state.txt: "quiet_from YYYY-MM-DD", "last_reminder YYYY-MM-DD". A
-// line that does not parse is 0 (not known). quiet_from is the first run of a
-// build that SELLS: the 14 quiet days count from when selling
-// started. "first_run", which 0.141.0 to 0.142.1 wrote while they sold nothing,
-// is not read: a 0.x user who updates to 1.0 gets 14 quiet days from then.
+// license-state.txt. A file that is not there, or is not one of ours, is an empty record.
+// ok=false: there is one and it could not be read now, so nothing may be written over it.
+// quiet_from is the first run of a build that SELLS. "first_run", which
+// 0.141.0 to 0.142.1 wrote while they sold nothing, is not read: a 0.x user who updates to
+// 1.0 has the quiet days from then.
 @(private = "file")
-license_state_load :: proc() -> (first_run, last_shown: int) {
-	path, ok := license_state_path()
-	if !ok {return}
-	data, rok := license_read_small(path, LICENSE_STATE_MAX)
+license_use_read :: proc() -> (u: base.License_Use, ok: bool) {
+	path, has := license_state_path()
+	if !has {return}
+	st, why := plat.file_stamp_why(path)
+	if !st.ok {return {}, why == .Not_Found}
+	if st.size <= 0 || st.size > LICENSE_STATE_MAX {return {}, true}
+	data, rok := plat.file_read_range(path, 0, int(st.size), context.temp_allocator)
 	if !rok {return}
-	for line in strings.split_lines(string(data), context.temp_allocator) {
-		parts := strings.fields(line, context.temp_allocator)
-		if len(parts) != 2 {continue}
-		d, dok := base.license_date_parse(parts[1])
-		if !dok {continue}
-		switch parts[0] {
-		case "quiet_from":
-			first_run = base.license_day_number(d)
-		case "last_reminder":
-			last_shown = base.license_day_number(d)
-		}
-	}
+	return base.license_use_parse(string(data)), true
+}
+
+// Take in what another window wrote, and put the dates right for today.
+@(private = "file")
+license_use_sync :: proc(st: ^License_State, today: int) -> (file: base.License_Use, ok: bool) {
+	file, ok = license_use_read()
+	st.use = base.license_use_settle(base.license_use_join(st.use, file), today)
 	return
 }
 
-// The date of a day number (the inverse of base.license_day_number).
+// One try: another program that holds the file is not waited for. The next quiet moment
+// tries again.
 @(private = "file")
-license_day_date :: proc(n: int) -> [3]int {
-	z := n + 719468
-	era := z / 146097
-	doe := z - era * 146097
-	yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-	y := yoe + era * 400
-	doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-	mp := (5 * doy + 2) / 153
-	d := doy - (153 * mp + 2) / 5 + 1
-	m := mp + 3 if mp < 10 else mp - 9
-	return {y + (1 if m <= 2 else 0), m, d}
-}
-
-@(private = "file")
-license_state_save :: proc(first_run, last_shown: int) -> bool {
-	when NEWTPAD_TESTS {if g_license_state_no_write {return false}}
+license_use_save :: proc(u: base.License_Use) -> bool {
+	when NEWTPAD_TESTS {
+		g_license_state_tries += 1
+		if g_license_state_no_write {return false}
+	}
 	path, ok := license_state_path()
 	if !ok {return false}
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "newtpad-license-state 1\n")
-	buf: [10]u8
-	if first_run > 0 {fmt.sbprintf(&b, "quiet_from %s\n", base.license_date_text(license_day_date(first_run), buf[:]))}
-	if last_shown > 0 {fmt.sbprintf(&b, "last_reminder %s\n", base.license_date_text(license_day_date(last_shown), buf[:]))}
-	return plat.file_write_atomic(path, b.buf[:])
+	plat.commit_wait_left_ms = 0
+	defer plat.commit_wait_left_ms = -1
+	return plat.file_write_atomic(path, transmute([]u8)base.license_use_text(u))
+}
+
+// The use that is not in the file yet, added to what the file says now.
+@(private = "file")
+license_use_flush :: proc(st: ^License_State) {
+	c := &st.clock
+	file, ok := license_use_sync(st, c.day)
+	if !ok {return}
+	u := base.license_use_add(st.use, c.day, base.license_clock_seconds(c))
+	if u != file && !license_use_save(u) {return}
+	st.use = u
+	base.license_clock_written(c)
 }
 
 // --- start ----------------------------------------------------------------------
@@ -251,34 +256,25 @@ license_state_save :: proc(first_run, last_shown: int) -> bool {
 license_start :: proc(app: ^App) {
 	st := &app.license
 	license_load(st)
-	today := license_today()
-	first, last := license_state_load()
-	st.last_shown = last
-	// A build that sells nothing (0.x, or no trusted key) records nothing: the
-	// quiet days start at the first run of a build that sells.
-	if !license_selling() {
-		st.first_run = 0
-	} else {
-		// A missing first run becomes today and is written. A stored one is kept
-		// as it is, also in the future (base.license_first_run_fix): never rewritten.
-		st.first_run = base.license_first_run_fix(first, today)
-		if first <= 0 && today > 0 {license_state_save(st.first_run, st.last_shown)}
-	}
 	if st.have {
 		ub: [10]u8
 		base.log_info("license: licensed (key %s, updates until %s)", base.license_key_id(&st.lic), base.license_date_text(st.lic.until, ub[:]))
 	}
 	when NEWTPAD_TESTS {
-		// A driven instance's pictures: trust the test key. Test
-		// builds only.
-		if t := os.get_env("NEWTPAD_LICENSE_TEST", context.temp_allocator); t != "" {
-			if strings.contains(t, "key") {
-				// The pictures show the selling state, whatever the version.
-				g_license_test_major_on, g_license_test_major = true, 1
-				license_test_keys_enable()
-				license_load(st)
-			}
+		// A driven instance's pictures and tests: trust the test key, and show the selling
+		// state whatever the version ("key"). A date after it is today's.
+		if t := os.get_env("NEWTPAD_LICENSE_TEST", context.temp_allocator); strings.has_prefix(t, "key") {
+			g_license_test_major_on, g_license_test_major = true, 1
+			license_test_keys_enable()
+			g_license_test_today, _ = base.license_date_parse(strings.trim_prefix(t[3:], ","))
+			license_load(st)
 		}
+	}
+	// A build that sells nothing (0.x, or no trusted key) records nothing: the quiet
+	// days start at the first run of a build that sells.
+	st.use = {}
+	if today := license_today(); today > 0 && license_selling() {
+		if file, ok := license_use_sync(st, today); ok && file != st.use {license_use_save(st.use)}
 	}
 }
 
@@ -366,7 +362,7 @@ license_remove :: proc(app: ^App) {
 	exists := false
 	if ok {exists, _ = plat.path_exists(path)}
 	if !st.have && !exists {
-		app_note(app, "There is no license key to remove.")
+		app_note_program(app, "There is no license key to remove.")
 		return
 	}
 	if exists && !plat.file_delete(path) {
@@ -394,82 +390,75 @@ license_buy :: proc(app: ^App) {
 
 // --- the reminder ----------------------------------------------------------
 
-// After a save that succeeded (save_request). The save is over: nothing here can
-// stop, delay or change it. At most once a day; never for a copy whose key
-// covers the build that runs.
-license_on_save :: proc(app: ^App) {
+// No key covers this build, and it sells: only then is a day counted, or anything shown.
+@(private = "file")
+license_asks :: proc(st: ^License_State) -> bool {return license_selling() && !license_covered(st)}
+
+// Once per frame, after the notices of the frame (main.odin). `input` is a key, a click or
+// the wheel in this frame. No file is touched in such a frame.
+license_frame :: proc(app: ^App, w: ^plat.Window, input: bool, now: time.Tick) {
 	st := &app.license
-	if license_covered(st) || !license_selling() {return}
+	c := &st.clock
+	if input && w.active {
+		today := license_today() if license_asks(st) else 0
+		if today != c.day {
+			// Midnight: what was used before it belongs to the day before it.
+			st.use = base.license_use_add(st.use, c.day, base.license_clock_seconds(c))
+			c.used, c.day = 0, today
+		}
+	}
+	base.license_clock_frame(c, now, w.active, input)
+	if input {return}
+	if c.day <= 0 || base.license_use_today(st.use, c.day) {c.used = 0} // nothing to count
+	if s := base.license_clock_seconds(c); s > 0 && !c.tried_write && base.license_clock_quiet(c, now) {
+		had := st.use.seconds if st.use.day == c.day else 0
+		if s >= base.LICENSE_WRITE || had + s >= base.LICENSE_DAY_SECONDS {
+			c.tried_write = true
+			license_use_flush(st)
+		}
+	}
+	if c.tried_show || st.use.seconds < base.LICENSE_DAY_SECONDS || !base.license_clock_calm(c, now) {return}
 	today := license_today()
-	if today <= 0 {return}
-	// last_shown is set below in memory whether or not the file write works, so
-	// a folder that cannot be written still gives once a day, never every save.
-	if !license_reminder_due_now(st, today) {return}
-	// Another window may have shown it today, or a key may have been entered
-	// there: read both files again before showing it.
-	license_load(st)
-	if license_covered(st) {return}
-	first, last := license_state_load()
-	if first > 0 {st.first_run = base.license_first_run_fix(first, today)}
-	if last > 0 {st.last_shown = last}
-	if !license_reminder_due_now(st, today) {return}
-	// It never replaces or queues behind a notice from the same save (a keys.txt
-	// refusal, a theme error): it waits for a save with nothing to say, and the
-	// day is not used up until it has really shown.
-	if license_notice_busy(app) {return}
-	st.last_shown = today
-	license_state_save(st.first_run, st.last_shown)
+	if !license_asks(st) || !base.license_use_due(st.use, today, st.have) || license_busy(app, w) {return}
+	c.tried_show = true
+	// Another window may have shown it today, or a key may have been entered there: read
+	// both files again before it shows.
+	if !license_load(st) || license_covered(st) {return}
+	if _, ok := license_use_sync(st, today); !ok || !base.license_use_due(st.use, today, st.have) {return}
+	// AT MOST ONCE A DAY, for every window and every start: only when the file has today's
+	// date, written and read back. When it cannot, this moment is quiet.
+	u := st.use
+	u.shown = today
+	if !license_use_save(u) {return}
+	if back, ok := license_use_read(); !ok || back.shown != today {return}
+	st.use = u
+	c.shown = now
 	license_reminder_post(app)
 }
 
-// No key: 14 quiet days from the first run, then once a day. A key the running
-// build is newer than: once a day from the first day, no quiet days.
-@(private = "file")
-license_reminder_due_now :: proc(st: ^License_State, today: int) -> bool {
-	if st.have {return base.license_renew_due(st.last_shown, today)}
-	return base.license_reminder_due(false, st.first_run, st.last_shown, today)
+// The window closes: short visits add up too.
+license_close :: proc(app: ^App) {
+	st := &app.license
+	c := &st.clock
+	if c.day <= 0 || base.license_clock_seconds(c) < 1 || !license_asks(st) || base.license_use_today(st.use, c.day) {return}
+	license_use_flush(st)
 }
 
-// A notice is on screen, or one is waiting behind an Error.
+// The person is in the middle of something, or something else has the screen. The
+// reminder does not wait in a queue: it comes at a later calm moment.
 @(private = "file")
-license_notice_busy :: proc(app: ^App) -> bool {
-	return app_error_active(app) || app_notice_active(app) || len(app.notice_wait) > 0
-}
-
-// The reminder's words: for no key, or for a key the running build is newer
-// than. Temp-allocated.
-license_reminder_text :: proc(st: ^License_State) -> string {
-	if st.have {
-		ub: [10]u8
-		until := base.license_date_text(st.lic.until, ub[:])
-		// The key's own length: not every key is for three years.
-		switch n := base.license_years(st.lic.issued, st.lic.until); n {
-		case 0:
-			return fmt.tprintf("Your license covers versions released until %s. Renew it to cover newer versions.", until)
-		case 1:
-			return fmt.tprintf("Your license covers versions released until %s. Renew for 1 more year of updates.", until)
-		case:
-			return fmt.tprintf("Your license covers versions released until %s. Renew for %d more years of updates.", until, n)
-		}
-	}
-	return "If you keep using Newtpad, buy a license."
+license_busy :: proc(app: ^App, w: ^plat.Window) -> bool {
+	if app_error_active(app) || app_notice_active(app) || len(app.notice_wait) > 0 {return true}
+	if question_active(app) || app.closing || sheet_is_open(app) || app_content_overlay_active(app) {return true}
+	if w.mouse_down || app.tab_drag {return true}
+	// An open cell; Find, Replace or the filter bar.
+	// Or a row above the footer that is about the text in front: in a low window a card takes
+	// its room.
+	if d := app_active(app); d != nil && (d.table_editing || d.find.active || doc_filtering(d) || tab_note_any(app, d)) {return true}
+	return !plat.window_may_notify(w)
 }
 
 license_reminder_post :: proc(app: ^App) {
 	buy := "Renew license" if app.license.have else "Buy license"
 	notice_post(app, license_reminder_text(&app.license), .Info, .License_Reminder, {{buy, .License_Buy, ""}, {"Enter key", .License_Enter, ""}})
-}
-
-// About > License: the description.
-license_about :: proc(app: ^App) -> string {
-	if app.license.have && !license_covered(&app.license) {
-		ub: [10]u8
-		nb, ob: [base.LICENSE_NAME_MAX]u8
-		who := base.license_name_display(&app.license.lic, nb[:])
-		if org := base.license_org_display(&app.license.lic, ob[:]); org != "" {who = fmt.tprintf("%s, %s", who, org)}
-		return fmt.tprintf("Licensed to %s. This version is newer than your license covers (updates until %s).", who, base.license_date_text(app.license.lic.until, ub[:]))
-	}
-	if app.license.have {return license_summary(&app.license)}
-	if !license_selling() {return "Newtpad is free until version 1.0. If you have a license key, copy it, then click Paste license key."}
-	return "Not licensed. A license gives 3 years of updates. Copy your key, then click Paste license key."
 }

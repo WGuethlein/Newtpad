@@ -96,6 +96,8 @@ log_word_is_error :: proc(word: []u8) -> bool {
 	return false
 }
 
+log_word_is_warning :: proc(word: []u8) -> bool {return string(word) == "WARN" || string(word) == "WARNING"}
+
 // A log line's LEVEL TOKEN: the first level word lex_log finds on it (so a
 // word inside a quoted string, or inside a larger word, is not one). ok is true
 // when that token is ERROR, FATAL or CRITICAL. One definition, asked by the

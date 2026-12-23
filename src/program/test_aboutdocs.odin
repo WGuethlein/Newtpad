@@ -207,7 +207,7 @@ when NEWTPAD_TESTS {
 		for c in "XX" {find_input_rune(o, c)}
 		find_wait(o)
 		app.find_all = true
-		_, tabs, _, _ := find_all_replace_all(&app)
+		tabs := find_all_replace_all(&app).tabs
 		ad_chk(bad, strings.contains(ad_text(o), "XX") && ad_text(d) == ABOUT_LICENSE_TEXT && !d.modified, fmt.tprintf("Replace in all tabs: the other tab only (%d tab(s))", tabs))
 		find_all_stop(&app)
 		ad_chk(bad, !tab_can_detach(d), "it cannot be dragged into a window of its own")

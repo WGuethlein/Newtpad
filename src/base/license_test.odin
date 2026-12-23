@@ -307,25 +307,6 @@ license_update_rule :: proc(t: ^testing.T) {
 	testing.expect(t, license_covers(until, {2027, 6, 1}), "a build inside the window: covered")
 	testing.expect(t, !license_covers(until, {2029, 12, 21}), "a build the day after: not covered")
 	testing.expect(t, !license_covers(until, {2030, 1, 1}), "a build a year later: not covered")
-	testing.expect(t, !license_renew_due(5, 5) && license_renew_due(5, 6) && license_renew_due(0, 6) && !license_renew_due(0, 0), "the renewal reminder: once a day, no quiet days")
-}
-
-@(test)
-license_reminder_rule :: proc(t: ^testing.T) {
-	first := license_day_number({2026, 12, 13})
-	d :: proc(n: int) -> int {return license_day_number({2026, 12, 13}) + n}
-	testing.expect(t, !license_reminder_due(false, first, 0, d(13)), "day 13: quiet")
-	testing.expect(t, license_reminder_due(false, first, 0, d(14)), "day 14: due")
-	testing.expect(t, !license_reminder_due(false, first, d(14), d(14)), "shown today: not again")
-	testing.expect(t, license_reminder_due(false, first, d(14), d(15)), "the next day: due")
-	testing.expect(t, !license_reminder_due(true, first, 0, d(400)), "licensed: never")
-	testing.expect(t, !license_reminder_due(false, 0, 0, d(400)), "no first run: never")
-	testing.expect(t, license_reminder_due(false, first, d(90), d(30)), "last shown in the future (the clock went back): due once, not silenced")
-	testing.expect(t, !license_reminder_due(false, d(30), 0, d(20)), "first run in the future: quiet")
-	testing.expect(t, license_first_run_fix(0, d(5)) == d(5), "no first run: today")
-	testing.expect(t, license_first_run_fix(d(30), d(5)) == d(30), "a first run in the future is kept (not due), never rewritten")
-	testing.expect(t, !license_reminder_due(false, d(30), 0, d(40)), "and it is not due until 14 days after it")
-	testing.expect(t, license_first_run_fix(d(1), d(5)) == d(1), "a first run in the past stays")
 }
 
 // --- the format can grow ---------------

@@ -187,6 +187,7 @@ has_file :: proc(app: ^App) -> bool {
 @(private = "file")
 has_sel :: proc(app: ^App) -> bool {
 	d := app_active(app)
+	if d != nil && d.table {_, ok := table_block(d);return ok} // the cells it acts on
 	return d != nil && doc_has_sel(d)
 }
 
@@ -503,6 +504,10 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		return FILE_TYPES[File_Type(clamp(it.payload, 0, len(File_Type) - 1))].name
 	case .Theme_Set:
 		return menu_theme_name(app, it.payload)
+	case .Copy_Cell:
+		if d := app_active(app); d != nil {
+			if b, ok := table_block(d); ok && b.many {return "Copy cells"}
+		}
 	case .Table_Filter_Open:
 		// On a CELL's menu it sits beside "Filter to This Value", and a bare
 		// "Filter…" there does not say which of the cell's two things it filters
@@ -1098,11 +1103,11 @@ menu_header_target :: proc(app: ^App, col: int, surface := Menu_Surface.Table_He
 }
 
 tab_menu_items := []Menu_Item {
-	{cmd = .Tab_Reveal, enabled = tab_has_path},
-	{cmd = .Tab_Copy_Path, enabled = tab_has_path},
+	{cmd = .Tab_Reveal, text = "Show in File Explorer", enabled = tab_has_path},
+	{cmd = .Tab_Copy_Path, text = "Copy file path", enabled = tab_has_path},
 	sep,
-	{cmd = .Tab_Close_This},
-	{cmd = .Tab_Close_Others, enabled = tab_has_others},
+	{cmd = .Tab_Close_This, text = "Close tab"},
+	{cmd = .Tab_Close_Others, text = "Close other tabs", enabled = tab_has_others},
 }
 
 // --- context menus: the target model -----------------
@@ -1223,6 +1228,8 @@ MENU_TARGET_STALE_NOTE :: "The text under the menu changed. Right-click again."
 // Undo/Redo, Delete, the text operations, Word Wrap, bookmarks -- each has a chord
 // and a menu-bar home.
 editor_ctx_items := []Menu_Item {
+	{cmd = .Undo, enabled = can_undo, icon = ui.Icon_Id.Undo},
+	sep,
 	{cmd = .Cut, enabled = target_has_sel, icon = ui.Icon_Id.Cut},
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
@@ -1239,6 +1246,8 @@ editor_ctx_items := []Menu_Item {
 // Separate slices, not a row hidden by a predicate, for the reason the link
 // variant below gives; menu_open_target picks them (menu_ctx_variant).
 editor_md_ctx_items := []Menu_Item {
+	{cmd = .Undo, enabled = can_undo, icon = ui.Icon_Id.Undo},
+	sep,
 	{cmd = .Cut, enabled = target_has_sel, icon = ui.Icon_Id.Cut},
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
@@ -1251,6 +1260,8 @@ editor_md_ctx_items := []Menu_Item {
 }
 
 editor_md_link_ctx_items := []Menu_Item {
+	{cmd = .Undo, enabled = can_undo, icon = ui.Icon_Id.Undo},
+	sep,
 	{cmd = .Cut, enabled = target_has_sel, icon = ui.Icon_Id.Cut},
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
@@ -1269,6 +1280,8 @@ editor_md_link_ctx_items := []Menu_Item {
 // a row on screen -- the driver's `ctxmenu.item[k]` and the keyboard walk both
 // index the slice.
 editor_link_ctx_items := []Menu_Item {
+	{cmd = .Undo, enabled = can_undo, icon = ui.Icon_Id.Undo},
+	sep,
 	{cmd = .Cut, enabled = target_has_sel, icon = ui.Icon_Id.Cut},
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
@@ -2258,7 +2271,7 @@ item_enabled :: proc(app: ^App, it: Menu_Item) -> bool {
 	// predicate change so the draw, hover and hit-test all agree.
 	// Undo/Redo in the grid are the one exception, through the same predicate the
 	// dispatch guard reads (table_undo_allowed), so the row and the chord agree.
-	if command_mutates_doc(it.cmd) && doc_read_only_view(app_active(app)) && !table_undo_allowed(app_active(app), it.cmd) {return false}
+	if command_mutates_doc(it.cmd) && doc_read_only_view(app_active(app)) && !table_undo_allowed(app_active(app), it.cmd) && !table_takes(app_active(app), it.cmd) {return false}
 	return it.enabled == nil || it.enabled(app)
 }
 

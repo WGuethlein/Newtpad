@@ -341,6 +341,10 @@ FALLBACK_FONTS := [?]struct {
 }{
 	{"seguisym.ttf", .TRUETYPE, 0}, // symbols
 	{"msyh.ttc", .OPENTYPE_COLLECTION, 0}, // CJK (Microsoft YaHei)
+	{"malgun.ttf", .TRUETYPE, 0}, // Korean, which YaHei does not have
+	{"Nirmala.ttc", .OPENTYPE_COLLECTION, 0}, // the scripts of India: the letters, not joined
+	{"Nirmala.ttf", .TRUETYPE, 0}, // ...its file until Windows 11 24H2
+	{"LeelawUI.ttf", .TRUETYPE, 0}, // Thai, Lao, Khmer
 	{"segoeui.ttf", .TRUETYPE, 0}, // general Latin / misc
 }
 
@@ -540,9 +544,18 @@ float3 srgb_to_linear(float3 c) {
 	return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
 
+// DARK TEXT GETS ITS STROKES BACK. In linear light a pixel that a dark stroke covers by
+// half is far lighter to the eye than half way, so dark text on a white page looks thin and
+// pale, while light text on a dark page looks right (measured 2026-12-22: the darker
+// quarter of the drawn pixels reached 5.7:1 in Light against 13.3:1 in Dark). So the
+// coverage of a dark color goes up on a curve, as DirectWrite's own text contrast does it.
+// Full and no coverage stay what they are, and so does every light color.
 float4 ps_main(VSOut i) : SV_Target {
 	float cov = atlas.Sample(samp, i.uv).r;
-	return float4(srgb_to_linear(i.color.rgb), cov * i.color.a);
+	float3 c = srgb_to_linear(i.color.rgb);
+	float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+	cov = pow(cov, lerp(0.6, 1.0, smoothstep(0.08, 0.30, y)));
+	return float4(c, cov * i.color.a);
 }
 `
 

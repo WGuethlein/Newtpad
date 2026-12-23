@@ -61,7 +61,12 @@ find_all_stop :: proc(app: ^App) {
 // Once per frame, after find_merge: reap finished count workers, and start a
 // count for every other text tab whose count is stale for the active query.
 find_all_tick :: proc(app: ^App) {
-	for d in app.docs {if d != nil {find_count_reap(d)}}
+	for d in app.docs {
+		if d == nil {continue}
+		find_count_reap(d)
+		doc_arena_tick(d)
+	}
+	replace_all_tick(app)
 	src := app_active(app)
 	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || len(src.find.query) == 0 {return}
 	key := find_query_key(src)
@@ -102,19 +107,18 @@ find_all_running :: proc(app: ^App) -> bool {
 }
 
 // Matches in one tab for the active query: the active tab's own search, or the
-// tab's count. `partial` while either is still running or stopped at the cap,
-// or when no count for this query exists yet.
+// tab's count. `partial` while either is still running, or when no count for this query exists yet.
 find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partial: bool) {
 	if d == app_active(app) {
 		f := &d.find
-		n = len(f.matches)
+		n = find_total(d)
 		// Mid-restart after an edit, the last published figure (find_status_info).
 		if n == 0 && !find_settled(d) {n = f.last_total}
 		return n, !find_settled(d) || f.truncated
 	}
 	if !find_count_current(d, key) {return 0, true}
-	c, done, tr := find_count_read(d)
-	return c, !done || tr
+	c, done := find_count_read(d)
+	return c, !done
 }
 
 Find_All_Total :: struct {
@@ -151,7 +155,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 	f := &doc.find
 	if search_bad_pattern(doc) {return find_status_info(doc), true}
 	if !find_scope(app).on || len(f.query) == 0 {
-		return find_status_info(doc), len(f.matches) == 0 && len(f.query) > 0 && find_settled(doc)
+		return find_status_info(doc), find_total(doc) == 0 && len(f.query) > 0 && find_settled(doc)
 	}
 	t := find_all_totals(app)
 	plus := "+" if t.partial || t.unread else ""
@@ -160,7 +164,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 		return FIND_UNREADABLE if t.unread else "No matches", true
 	}
 	where_ := count_noun(t.tabs, "tab", "tabs")
-	if f.current >= 0 && f.current < len(f.matches) && !find_current_left(doc) {
+	if f.current >= 0 && f.current < find_total(doc) && !find_current_left(doc) {
 		return fmt.tprintf("%s of %s%s in %s", count_text(t.before + f.current + 1), count_text(t.total), plus, where_), false
 	}
 	return fmt.tprintf("%s%s in %s", count_text(t.total), plus, where_), false
@@ -189,7 +193,7 @@ find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
 find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool) {
 	if src != app_active(app) || !find_scope(app).on || len(src.find.query) == 0 {return false}
 	f := &src.find
-	n := len(f.matches)
+	n := find_total(src)
 	// Backward past the FIRST match is an edge however far the scan has got
 	// (matches publish in offset order); forward past the last, or with none,
 	// is one only once the scan is settled.
@@ -244,16 +248,27 @@ find_all_adopt :: proc(dst, src: ^Document) {
 // Replace All across every text tab: each tab's search is brought up to date
 // with this query and run to the end (find_wait -- blocking on a multi-GB tab,
 // as a single tab's complete Replace All is), then replaced as one undo step in
-// that tab (find_replace_all's batch). A tab whose view is read-only (the grid,
+// that tab (replace_many.odin). A tab whose view is read-only (the grid,
 // a full Preview) is skipped and counted. A tab whose bar was closed has it
-// closed again afterwards, so its result arrays are not left allocated.
+// closed again afterwards, so its results do not stay in memory.
+//
+// All or nothing in each tab: one that could not be replaced to its end is named in the
+// result.
 //
 // `only`: the tabs the user confirmed (Replace_Tabs' frozen set, question.odin).
 // A tab not in it is left alone even if it now holds matches -- a tab opened, or
 // handed over, while the question showed was never in the number asked about.
-find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced, tabs, skipped: int, complete: bool) {
+Replace_Tabs_Result :: struct {
+	replaced, tabs, skipped: int,
+	refused, why:            string, // "" when every tab was done
+}
+
+find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replace_Tabs_Result) {
 	src := app_active(app)
-	complete = true
+	// The first tab where nothing was replaced, and why.
+	refuse :: proc(r: ^Replace_Tabs_Result, d: ^Document, why: string) {
+		if r.refused == "" {r.refused, r.why = doc_display_name(d), why}
+	}
 	if src == nil {return}
 	replace_undo_reset(app)
 	key := find_query_key(src)
@@ -268,25 +283,31 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced,
 			if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
 		}
 		if doc_read_only_view(d) {
-			skipped += 1
+			r.skipped += 1
 			continue
 		}
 		// The confirmed text, or none (edit_may_begin): the search of the tab before this
 		// one can have taken a while.
 		if doc_source_fresh(d) != .Ready {
-			complete = false
+			refuse(&r, d, "The file changed on disk.")
 			continue
 		}
 		was_open := d.find.active
 		if d != src {find_all_adopt(d, src)}
 		find_wait(d)
 		before := d.state_id
-		n, c := find_replace_all(d)
+		one := find_replace_all_ex(d)
 		replace_undo_add(app, d, before)
-		if !c {complete = false}
-		if n > 0 {
-			replaced += n
-			tabs += 1
+		if text := replace_refused_text(d, one); text != "" {
+			refuse(&r, d, text)
+		} else if one.why == .No_Memory {
+			refuse(&r, d, NO_MEMORY_NOTE)
+		} else if !one.complete {
+			refuse(&r, d, "The rest of the file could not be read.")
+		}
+		if one.replaced > 0 {
+			r.replaced += one.replaced
+			r.tabs += 1
 		}
 		if d != src && !was_open {find_close(d)}
 	}

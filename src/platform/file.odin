@@ -1114,16 +1114,18 @@ build_filter :: proc(dst: ^[256]u16, parts: []string) {
 
 // Native Save-As dialog with file-type filters and a default .txt extension
 // (so a name typed without an extension becomes name.txt). Returns the chosen
-// path (heap-allocated) or ok=false if canceled.
-file_save_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
+// path (heap-allocated) or ok=false if canceled. `name`: the file name that the field
+// starts with, with its extension; the person can type over it.
+file_save_dialog :: proc(owner: win.HWND, name := "") -> (path: string, ok: bool) {
 	// Driven: the dialog oracle answers (drive.odin); nothing is shown.
 	when NEWTPAD_TESTS {
 		if g_drive.on {
-			ans, p := drive_dialog_answer(.Save_File, "Save As")
+			ans, p := drive_dialog_answer(.Save_File, "Save As" if name == "" else fmt.tprintf("Save As: %s", name))
 			return p, ans == "ok" && p != ""
 		}
 	}
 	buf: [520]u16
+	if w := win.utf8_to_utf16(name, context.temp_allocator); len(w) < len(buf) {copy(buf[:], w)}
 	fbuf: [256]u16
 	build_filter(
 		&fbuf,

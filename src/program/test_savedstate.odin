@@ -600,10 +600,10 @@ when NEWTPAD_TESTS {
 			ss_write(p, "theirs, longer\n")
 			ss_poll(d)
 			ss_state(bad, d, "ours\n", true, "4b clean by undo, rewritten: the text stays")
-			ss_chk(bad, d.disk_changed && len(d.redo) == 1 && !doc_edited(d) && strings.contains(status_message_run(d, &ss_t), "this tab shows the older text"), fmt.tprintf("4b ...marked (%v), with the redo list (%d): %q", d.disk_changed, len(d.redo), status_message_run(d, &ss_t)))
+			ss_chk(bad, d.disk_changed && len(d.redo) == 1 && !doc_edited(d) && strings.contains(tab_note_says(d, &ss_t), "This tab shows the old text"), fmt.tprintf("4b ...marked (%v), with the redo list (%d): %q", d.disk_changed, len(d.redo), tab_note_says(d, &ss_t)))
 			doc_redo(d)
 			ss_state(bad, d, "xours\n", true, "4b ...and the redo brings the typed text back")
-			ss_chk(bad, strings.contains(status_message_run(d, &ss_t), "you have unsaved edits"), "4b ...now it has unsaved edits, and the footer says that")
+			ss_chk(bad, strings.contains(tab_note_says(d, &ss_t), "Your edits are not saved"), "4b ...now it has unsaved edits, and the footer says that")
 			doc_undo(d)
 			// The file gets its old bytes back: nothing differs any more.
 			ss_write(p, "ours\n")
@@ -1763,14 +1763,14 @@ when NEWTPAD_TESTS {
 			d.cursor, d.anchor = 0, 0
 			find_open(d, false)
 			find_wait(d)
-			before := len(d.find.matches)
+			before := find_total(d)
 			// The place Ctrl+L goes back to: the line of the first appended match. It is
 			// where it was; the put-back is not an edit above it.
 			d.filter_return.valid, d.filter_return.top_line = true, 30
 			doc_undo(d)
 			ss_chk(bad, d.filter_return.top_line == 30, fmt.tprintf("8i the filter view's saved place is not pushed down (%d)", d.filter_return.top_line))
 			find_wait(d)
-			ss_chk(bad, before == 4 && slice.equal(d.find.matches, []int{0, 12, 22}), fmt.tprintf("8i a live search finds the lines in the undone text (%d before, then %v)", before, d.find.matches))
+			ss_chk(bad, before == 4 && slice.equal(find_matches_all(d), []int{0, 12, 22}), fmt.tprintf("8i a live search finds the lines in the undone text (%d before, then %v)", before, find_matches_all(d)))
 			ss_close(d)
 		}
 	}
@@ -2278,7 +2278,7 @@ when NEWTPAD_TESTS {
 			save_commit_hook = proc(path: string) {os.remove(path)}
 			doc_save(d, p)
 			save_commit_hook = nil
-			ss_chk(bad, doc_unsaved(d) && d.modified && d.src_damaged && status_pin_text(d) != "", fmt.tprintf("14 saved, and the file is gone at once: unsaved %v, damaged %v, %q", doc_unsaved(d), d.src_damaged, status_pin_text(d)))
+			ss_chk(bad, doc_unsaved(d) && d.modified && d.src_damaged && tab_note_says(d, &ss_t) != "", fmt.tprintf("14 saved, and the file is gone at once: unsaved %v, damaged %v, %q", doc_unsaved(d), d.src_damaged, tab_note_says(d, &ss_t)))
 			ss_pin_set(.Works)
 			ss_close(d)
 		}
@@ -2820,6 +2820,29 @@ when NEWTPAD_TESTS {
 			g_md_task_click, g_md_task_done = 0, true
 			command_dispatch(.Md_Toggle_Task, {}, a, w, &ss_t, 20)
 		}})
+		// The table's own ways to write (table_cell.odin, table_write.odin).
+		grid := proc(a: ^App, d: ^Document) {
+			d.table, d.table_delim, d.table_cols = true, ' ', 5
+			table_cur_put(d, {p = len(SS_L), col = 1})
+		}
+		grid_block := proc(a: ^App, d: ^Document) {
+			d.table, d.table_delim, d.table_cols = true, ' ', 5
+			table_cur_put(d, {p = len(SS_L), col = 1})
+			table_block_set(d, 2 * len(SS_L), 2)
+		}
+		append(&routes, Route{name = "typing in the table", ext = "csv", prep = grid, sure = true, act = proc(a: ^App, d: ^Document, w: ^plat.Window) {
+			for r in "MY" {table_char(a, d, r, 20)}
+			menu_init(&a.menu)
+			table_field_key(a, d, {key = .Enter}, 20)
+		}})
+		append(&routes, Route{name = "a cell deleted", ext = "csv", prep = grid, cmd = .Delete_Fwd, sure = true})
+		append(&routes, Route{name = "a cell pasted", ext = "csv", prep = grid, cmd = .Paste, sure = true})
+		append(&routes, Route{name = "a block deleted", ext = "csv", prep = grid_block, cmd = .Delete_Fwd, sure = true})
+		append(&routes, Route{name = "a block cut", ext = "csv", prep = grid_block, cmd = .Cut, sure = true})
+		append(&routes, Route{name = "a block pasted", ext = "csv", prep = grid_block, sure = true, act = proc(a: ^App, d: ^Document, w: ^plat.Window) {
+			plat.drive_clip_set("P\tQ\r\nR\tS")
+			command_dispatch(.Paste, {}, a, w, &ss_t, 20)
+		}})
 		edits := 0
 		for c in Command_Id {
 			if !command_edits_text(c) {continue}
@@ -2931,7 +2954,8 @@ when NEWTPAD_TESTS {
 			ss_index(d1)
 			ss_handle_gone(d1)
 			ss_twin(p1, MINE)
-			_, tabs, _, complete := find_all_replace_all(a)
+			all := find_all_replace_all(a)
+			tabs, complete := all.tabs, all.refused == ""
 			ss_chk(bad, !d1.modified && d2.modified && tabs == 1 && !complete && whole(d1) && whole(d2), fmt.tprintf("21 ...replaced again before its turn: %d tab done, all of it %v, that tab untouched %v", tabs, complete, !d1.modified))
 			ss_quit(a)
 			os.remove(p1)
@@ -3404,7 +3428,7 @@ when NEWTPAD_TESTS {
 		// an edit is secured as for any file.
 		normal :: proc(bad: ^int, d: ^Document, p, text, label: string) {
 			was := ss_text(d) == text && ss_disk(p) == text && !d.src_damaged && !d.recovered && !d.modified
-			status := status_pin_text(d)
+			status := tab_note_says(d, &ss_t)
 			d.cursor, d.anchor = 0, 0
 			ss_type(d, "y")
 			ss_frame(d)

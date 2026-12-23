@@ -298,7 +298,7 @@ when NEWTPAD_TESTS {
 		find_open(d, false, true)
 		fc_type(d, NEEDLE)
 		lo := 0
-		if len(d.find.matches) > 0 {lo = d.find.matches[0]}
+		if find_total(d) > 0 {lo = find_matches_all(d)[0]}
 		d.find.current = 0
 		d.anchor, d.cursor = lo, lo + len(NEEDLE)
 		label := fmt.tprintf("%v @%d%%", view, dpi * 100 / 96)
@@ -599,7 +599,9 @@ when NEWTPAD_TESTS {
 			if nf > 0 {
 				q := fq[0]
 				// Between two letters' ink is still the fill: the top-left pixel of the rect.
-				i := (int(q.pos.y + 1) * int(h.gfx.width) + int(q.pos.x + 1)) * 4
+				// Inside the line round the hit, which is a little lower than its row.
+				find_match_shape(&q)
+				i := (int(q.pos.y + 2) * int(h.gfx.width) + int(q.pos.x + 2)) * 4
 				want := g_theme[.Find_Match_Bg]
 				near :: proc(a: u8, b: f32) -> bool {return abs(int(a) - int(b * 255 + 0.5)) <= 3}
 				fc_chk(&bad, near(buf[i + 2], want.r) && near(buf[i + 1], want.g) && near(buf[i], want.b), fmt.tprintf("...and the frame paints the fill there (%d,%d,%d)", buf[i + 2], buf[i + 1], buf[i]))

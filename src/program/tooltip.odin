@@ -96,6 +96,8 @@ footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 		return tip_with_chord("Markdown view", .Toggle_Preview)
 	case .Table_View:
 		return tip_with_chord("Table view", .Toggle_Table)
+	case .Message:
+		return "Show what this is about"
 	case .Following:
 		return "Stop following the file"
 	case .Field_Wrap:
@@ -159,8 +161,9 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		case .Tab:
 			v := B.views[h.index]
 			d := app.docs[v.slot]
-			// The full path. An untitled tab has none, and its label
-			// already says all there is.
+			// The full path. A text with no file has none: its whole name, and
+			// that it is not the name of a file.
+			if n := doc_text_name(d); n != "" {return {{.Tab, v.slot}, v.card, fmt.tprintf("“%s” is not saved in a file", n)}, true}
 			if d == nil || d.path == "" {return}
 			return {{.Tab, v.slot}, v.card, d.path}, true
 		case .Tab_Close:

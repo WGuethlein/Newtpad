@@ -49,6 +49,10 @@ frame_event :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 	// The document of THIS event: the one before it may have closed or switched the
 	// tab, and the old pointer is then freed memory.
 	doc := app_active(app)
+	focus_message_settle(app, doc, text, f32(window.width), f32(window.height))
+	if focus_lost_key(app, ev) {return}
+	// What a low window showed over the text on request goes when the person types on.
+	if app.focus.region != .Notice && !app.footer.focus && (ev.kind == .Char || ev.kind == .Key) {app.note_more = false}
 	if sheet_is_open(app) {
 		cmd, taken := sheet_event(app, text, f32(window.width), f32(window.height), ev)
 		if cmd != .None {
@@ -66,14 +70,17 @@ frame_event :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 		// key binding owns the chord: its key event has run already.
 		if !alt_char_claimed(char_key(ev.r), ev.shift) {menu_open_mnemonic(app, ev.r)}
 	case .Char:
-		cmd := frame_char(app, doc, text, ev.r)
+		cmd := frame_char(app, doc, text, ev.r, fd.trows)
 		if cmd == .None {return}
 		doc = frame_command(cmd, {}, app, window, text, fd.srows)
 		frame_doc_resync(fd, app, text, window, doc, line_h, px, char_w)
 	case .Key:
 		r := key_route(app, doc, ev.ev, fd.trows)
 		if r.consumed {return} // the cell editor's, or a field's Ctrl+A
-		if ev.repeat && command_runs_once(r.cmd) {return}
+		if ev.repeat && (command_runs_once(r.cmd) || r.cmd == .Region_Activate && app.focus.region == .Notice) {return}
+		// The table's own keys: F2 and Ctrl+Up and Down. The others are the text's
+		// commands, with a meaning of their own there (table_cmd).
+		if r.ctx == .Editor && table_key(app, doc, text, r.cmd, ev.ev, fd.trows) {return}
 		// srows, the vertical scroll model's count: the grid's own in a grid, the
 		// editor's everywhere else (doc_scroll_rows). The page keys move by it.
 		doc = frame_command(r.cmd, ev.ev, app, window, text, fd.srows)
@@ -85,7 +92,7 @@ frame_event :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 // One typed character. Returns the command it stands for, .None when it was text or
 // was swallowed.
 @(private = "file")
-frame_char :: proc(app: ^App, doc: ^Document, text: ^plat.Text, r: rune) -> Command_Id {
+frame_char :: proc(app: ^App, doc: ^Document, text: ^plat.Text, r: rune, table_rows: int) -> Command_Id {
 	// After a tap of Alt (no menu open yet) an access letter opens its menu. Any other
 	// character ends that mode and is typed.
 	if app.menu.mode && app.menu.open < 0 && !app.menu.ctx {
@@ -100,6 +107,11 @@ frame_char :: proc(app: ^App, doc: ^Document, text: ^plat.Text, r: rune) -> Comm
 	// to the text behind the menu.
 	case app.palette.active:
 		palette_input_rune(app, r)
+	case app.focus.region == .Notice && !app.footer.focus:
+		// Only Enter presses a button of a message. Who types there is writing, and a space
+		// in it must not save or reload a file: the keyboard goes back, and it is text.
+		app.focus = {}
+		return frame_char(app, doc, text, r, table_rows)
 	case app.footer.focus, focus_chrome(app, doc):
 		// No field there. Space opens the focused control, as Enter does (it has no
 		// Key, so it comes as a character).
@@ -108,8 +120,8 @@ frame_char :: proc(app: ^App, doc: ^Document, text: ^plat.Text, r: rune) -> Comm
 		// With the card open and the keyboard in the text (find_keys.odin), letters are text.
 		find_input_rune(doc, r)
 	case doc_read_only_view(doc):
-		// A rendered view has no caret to type at. An open table cell takes the text.
-		if doc.table && doc.table_editing {table_edit_rune(doc, r)} else {view_read_only_note(app, doc)}
+		// A rendered view has no caret to type at. The table's current cell takes the text.
+		if doc.table {table_char(app, doc, r, table_rows)} else {view_read_only_note(app, doc)}
 	case:
 		app.kbd_tab_focus = false // typing goes to the text, so the tab row has no focus
 		// Not doc_insert_rune: with a column rectangle one character is an edit on every

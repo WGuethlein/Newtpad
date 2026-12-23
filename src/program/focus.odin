@@ -3,8 +3,9 @@
 // F6 walks the window's regions in this order, Shift+F6 backwards, and a region
 // that is not shown is skipped:
 //
-//     title row (menus, tabs, +, search) -> editor or list -> Find -> footer
+//     title row (menus, tabs, +, search) -> editor or list -> Find -> messages -> footer
 //
+// The messages are the notice card and the tab's own rows above the footer.
 // Find is one region in both its shapes, the card and the filter bar (find_card).
 //
 // THE STATE IS SMALL ON PURPOSE. Three of the four regions already had an owner
@@ -31,6 +32,7 @@
 // each of them drew its own, at fifteen call sites.
 package main
 
+import "core:time"
 import plat "src:platform"
 import rd "src:renderer"
 import ui "src:ui"
@@ -40,6 +42,7 @@ Focus_Region :: enum u8 {
 	Title,
 	Editor,
 	Find, // the card or the filter bar
+	Notice, // the notice card and the tab's message rows (notice_focus_stops)
 	Footer,
 	// The two MODAL surfaces. They trap the keyboard, so F6 does not reach them
 	// and they are not in FOCUS_ORDER; they are regions so that "where is the
@@ -49,11 +52,23 @@ Focus_Region :: enum u8 {
 }
 
 // F6's order.
-FOCUS_ORDER := [4]Focus_Region{.Title, .Editor, .Find, .Footer}
+FOCUS_ORDER := [5]Focus_Region{.Title, .Editor, .Find, .Notice, .Footer}
 
 Focus_Id :: struct {
-	region: Focus_Region, // .Title, or .Find on a BUTTON or chip; else .None (see the file comment)
-	index:  int, // the stop in that region, left to right
+	region: Focus_Region, // .Title, .Notice, or .Find on a BUTTON or chip; else .None (see the file comment)
+	index:  int, // the stop in that region, left to right. Not in .Notice:
+	// A MESSAGE COMES AND GOES BY ITSELF, so there the focus is on a certain button of a
+	// certain message and never on "the second button". With the message it goes too.
+	button: Focus_Button,
+	seen:   bool, // .Notice: the ring has been drawn there, so a key can mean it
+}
+
+Focus_Button :: struct {
+	kind: Focus_Stop_Kind, // .Notice_Action, .Notice_Close or .Tab_Note
+	card: u64, // App.notice_serial
+	doc:  u64, // a row: the gen of its tab
+	row:  Tab_Note_Kind,
+	act:  int, // which of its buttons
 }
 
 Focus_Stop_Kind :: enum u8 {
@@ -64,6 +79,9 @@ Focus_Stop_Kind :: enum u8 {
 	Plus,
 	Search,
 	Find, // a control of Find: index = its place in ui.find_card_stops
+	Notice_Action, // a button of the notice card: index = the action
+	Notice_Close,
+	Tab_Note, // a button of a message row: index = its place there
 	Sheet, // a control of the Settings sheet: index = int(Sheet_Ctl)
 	Question, // a button of the question dialog: index = the button
 }
@@ -75,6 +93,7 @@ Focus_Stop :: struct {
 	index:  int,
 	rect:   ui.Rect,
 	radius: f32,
+	button: Focus_Button, // of a message only
 }
 
 // The title row's stops, left to right, from the row's one layout.
@@ -82,13 +101,13 @@ title_focus_stops :: proc(B: Title_Bar) -> []Focus_Stop {
 	out := make([dynamic]Focus_Stop, 0, 8 + len(B.views), context.temp_allocator)
 	R_TITLE, R_TAB := sx(MENU_TITLE_RADIUS_96), sx(TAB_RADIUS_96)
 	if B.titles_on {
-		for i in 0 ..< B.n_titles {append(&out, Focus_Stop{.Menu, i, B.titles[i], R_TITLE})}
+		for i in 0 ..< B.n_titles {append(&out, Focus_Stop{.Menu, i, B.titles[i], R_TITLE, {}})}
 	}
-	if B.menu_btn_on {append(&out, Focus_Stop{.Menu_Button, 0, B.menu_btn, R_TITLE})}
-	for v in B.views {append(&out, Focus_Stop{.Tab, v.slot, v.card, R_TAB})}
-	if B.over_on {append(&out, Focus_Stop{.Overflow, 0, B.over, R_TITLE})}
-	if B.plus_on {append(&out, Focus_Stop{.Plus, 0, B.plus, R_TITLE})}
-	if B.search_on {append(&out, Focus_Stop{.Search, 0, B.search, R_TITLE})}
+	if B.menu_btn_on {append(&out, Focus_Stop{.Menu_Button, 0, B.menu_btn, R_TITLE, {}})}
+	for v in B.views {append(&out, Focus_Stop{.Tab, v.slot, v.card, R_TAB, {}})}
+	if B.over_on {append(&out, Focus_Stop{.Overflow, 0, B.over, R_TITLE, {}})}
+	if B.plus_on {append(&out, Focus_Stop{.Plus, 0, B.plus, R_TITLE, {}})}
+	if B.search_on {append(&out, Focus_Stop{.Search, 0, B.search, R_TITLE, {}})}
 	// In own-row mode the menu titles sit on the row BELOW the tabs; they stay
 	// first (the reading order of the spec's list: menus, tabs, +, search).
 	return out[:]
@@ -104,7 +123,7 @@ find_focus_stops :: proc(V: Find_Card_View) -> []Focus_Stop {
 	for k in 0 ..< n {
 		rad := sx(6)
 		if buf[k].hit.kind == .Chip || buf[k].hit.kind == .Chip_X || buf[k].hit.kind == .Link {rad = sx(4)}
-		out[k] = {.Find, k, buf[k].rect, rad}
+		out[k] = {.Find, k, buf[k].rect, rad, {}}
 	}
 	return out
 }
@@ -125,6 +144,9 @@ focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 	case .Find:
 		if doc == nil || doc.kind != .Text {return nil}
 		return find_focus_stops(find_card(doc, t, W, find_env(app, doc)))
+	case .Notice:
+		if win == nil {return nil}
+		return notice_focus_stops(app, doc, t, W, f32(win.height))
 	}
 	return nil
 }
@@ -143,6 +165,8 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 		return !find || !doc_filtering(doc) || filter_list_takes_keys(doc)
 	case .Find:
 		return find
+	case .Notice:
+		return (app.notice != "" && notice_shows(app)) || doc.note_h > 0 || tab_note_any(app, doc)
 	case .Footer:
 		return doc.kind == .Text
 	case .Sheet:
@@ -160,17 +184,17 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 // comment); this reads them into the one vocabulary focus_ring works in.
 // region .None: the keys are in a text (the editor, or a field of the card).
 focus_id :: proc(app: ^App, doc: ^Document) -> Focus_Id {
-	if question_active(app) {return {.Question, app.question.focus}}
-	if sheet_is_open(app) {return {.Sheet, int(app.sheet.focus)}}
-	if app.footer.focus {return {.Footer, int(app.footer.focus_k)}}
+	if question_active(app) {return {region = .Question, index = app.question.focus}}
+	if sheet_is_open(app) {return {region = .Sheet, index = int(app.sheet.focus)}}
+	if app.footer.focus {return {region = .Footer, index = int(app.footer.focus_k)}}
 	if focus_chrome(app, doc) {return app.focus}
 	return {}
 }
 
-// The footer or the title row has the keyboard (F6). The text, the list and Find then show
+// The footer, a message or the title row has the keyboard (F6). The text, the list and Find then show
 // no caret and no ring of theirs: typed letters do not go there.
 focus_in_chrome :: proc(app: ^App) -> bool {
-	return app != nil && (app.footer.focus || app.focus.region == .Title)
+	return app != nil && (app.footer.focus || app.focus.region == .Title || app.focus.region == .Notice)
 }
 
 // A FIELD of Find has the keyboard, not one of its buttons and not the chrome.
@@ -220,6 +244,11 @@ focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Te
 		if doc != nil && doc.kind == .Text && doc.find.active && !filter_focus_list(doc) {find_give_text_keys(doc)}
 	case .Find:
 		if doc != nil {find_give_field_keys(doc, doc.find.field)}
+	case .Notice:
+		// What waits for room comes on the screen. The first button is taken when there is
+		// a layout to take it from (focus_message_settle).
+		app.note_more = true
+		app.focus.region = .Notice
 	case .Footer:
 		footer_focus_enter(app)
 	case .Sheet, .Question: // modal: they take the keyboard when they open, not from here
@@ -251,7 +280,50 @@ focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 		find_focus_walk(app, doc, t, win, clamp(app.focus.index, 0, len(stops) - 1), dir)
 		return
 	}
+	if app.focus.region == .Notice {
+		if k, ok := focus_button_at(stops, app.focus.button); ok {app.focus = {region = .Notice, button = stops[clamp(k + dir, 0, len(stops) - 1)].button}}
+		return
+	}
 	app.focus.index = clamp(clamp(app.focus.index, 0, len(stops) - 1) + dir, 0, len(stops) - 1)
+}
+
+@(private = "file")
+focus_button_at :: proc(stops: []Focus_Stop, b: Focus_Button) -> (k: int, ok: bool) {
+	for s, i in stops {if s.button == b {return i, true}}
+	return
+}
+
+// How long after a message went away a key can still have been meant for it.
+FOCUS_LOST_GUARD :: 600 * time.Millisecond
+
+// The keyboard in the messages: on the first button after F6, and back in the text when the
+// message it was on is gone. Before each event and in frame_doc_resync.
+focus_message_settle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, H: f32) {
+	if app.focus.region != .Notice {return}
+	stops := notice_focus_stops(app, doc, t, W, H)
+	if app.focus.button.kind == .Menu && len(stops) > 0 { // the zero value: not chosen yet
+		app.focus.button = stops[0].button
+		return
+	}
+	if _, ok := focus_button_at(stops, app.focus.button); ok {return}
+	app.focus = {}
+	app.focus_lost, app.focus_lost_at = true, app_now()
+}
+
+// A key that was on its way to a button when its message went: it does nothing. The text
+// would take an Enter or a Tab for its own.
+focus_lost_key :: proc(app: ^App, ev: plat.Input_Event) -> bool {
+	if !app.focus_lost {return false}
+	if app_since(app.focus_lost_at) >= FOCUS_LOST_GUARD {
+		app.focus_lost = false
+		return false
+	}
+	if ev.kind != .Key || ev.ctrl || ev.alt {return false}
+	#partial switch ev.key {
+	case .Enter, .Tab, .Escape, .Left, .Right:
+		return true
+	}
+	return false
 }
 
 // TAB INSIDE FIND goes round: the stops of ui.find_card_stops in their order and, in
@@ -300,7 +372,7 @@ find_focus_walk :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Win
 	case .Replace_Field:
 		find_give_field_keys(doc, 1)
 	case:
-		app.focus = {.Find, k}
+		app.focus = {region = .Find, index = k}
 		find_give_field_keys(doc, doc.find.field) // off the list; the button has the keys
 		win.kbd_nav = true
 	}
@@ -323,6 +395,12 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return .None}
 	s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
+	if app.focus.region == .Notice {
+		// Only the button the ring is on, and only once the person could see that.
+		k, ok := focus_button_at(stops, app.focus.button)
+		if !ok || !app.focus.seen {return .None}
+		s = stops[k]
+	}
 	switch s.kind {
 	case .Menu:
 		// The menu traps the keys while it is open; App.focus is left alone, so
@@ -349,6 +427,16 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		}
 		if h.kind == .Link || h.kind == .Close {app.focus = {}}
 		return find_hit_cmd(V, h)
+	case .Notice_Action:
+		app.focus = {}
+		return notice_run(app, s.index)
+	case .Notice_Close:
+		app.focus = {}
+		notice_next(app)
+	case .Tab_Note:
+		app.focus = {}
+		V := tab_note_view(app, doc, t, f32(win.width), f32(win.height))
+		for &N in V.notes[:V.n] {if N.kind == s.button.row {return tab_note_run(doc, N.acts[s.button.act])}}
 	case .Sheet, .Question: // their own keys activate them (sheet_key, question_key)
 	}
 	return .None
@@ -392,6 +480,11 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 	if focus_chrome(app, doc) {
 		stops := focus_stops(app, doc, t, win, W)
 		if len(stops) == 0 {return}
+		if app.focus.region == .Notice {
+			k, found := focus_button_at(stops, app.focus.button)
+			if !found {return}
+			return stops[k].rect, stops[k].radius, 0, H, true, .None
+		}
 		s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
 		if app.focus.region == .Find {
 			c := find_card(doc, t, W, find_env(app, doc)).card
@@ -419,6 +512,7 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool, layer: Focus_Region = .None) {
 	if r, radius, lo, hi, ok, on := focus_ring(app, doc, t, win, W, H, kbd); ok && on == layer {
 		focus_ring_draw(dl, r.x, r.y, r.w, r.h, radius, lo, hi)
+		app.focus.seen = true
 	}
 }
 

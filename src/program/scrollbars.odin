@@ -13,6 +13,7 @@
 //   - bar_thumb_quad / split_line_quad: the paint.
 package main
 
+import base "src:base"
 import plat "src:platform"
 import ui "src:ui"
 
@@ -55,6 +56,54 @@ vbar_make :: proc(doc: ^Document, edge, winh, size, frac: f32, editor: bool) -> 
 	return
 }
 
+// --- the filtered list's bar ----------------------------------------------------
+//
+// ROW-proportional, as a sorted grid's is: the list holds some lines of the file, and how
+// far the first one on the screen is in the file's bytes says nothing about how far it is in
+// the list. filter_bar_at and filter_scroll_to are each other's inverse.
+//
+// A place in the list is a number of rows, with a part of a row where a wrapped line is cut
+// by the top of the view.
+
+// The length of the line of row `ri`, for the part of a row.
+@(private = "file")
+filter_bar_line :: proc(doc: ^Document, ri: int) -> f64 {
+	r, ok := filter_row_at(doc, ri)
+	if !ok || r.kind == .Gap || !doc_wraps(doc) {return 1}
+	return f64(base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP) - r.line_start + 1)
+}
+
+@(private = "file")
+filter_bar_at :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> (at, last: f64) {
+	place :: proc(doc: ^Document, ri, off: int) -> f64 {
+		return f64(ri) + (f64(off) / filter_bar_line(doc, ri) if off > 0 else 0)
+	}
+	mri, moff := filter_max_top(doc, t, rows)
+	return place(doc, doc.filter_top, doc.filter_top_off), place(doc, mri, moff)
+}
+
+// The bar of the list; not shown when the whole list is on the screen.
+filter_vbar :: proc(doc: ^Document, t: ^plat.Text, edge, winh: f32, rows: int) -> (b: Vbar) {
+	at, last := filter_bar_at(doc, t, rows)
+	if last <= 0 {return}
+	return vbar_make(doc, edge, winh, f32(f64(max(1, rows)) / f64(filter_row_count(doc))), f32(min(at / last, 1)), true)
+}
+
+filter_scroll_to :: proc(doc: ^Document, t: ^plat.Text, frac: f32, rows: int) {
+	at, last := filter_bar_at(doc, t, rows)
+	// A thumb that is held and not moved stays where it is. With millions of rows a row is
+	// less than what the fraction can tell apart.
+	if last <= 0 || abs(f64(frac) - at / last) < 1e-6 {return}
+	want := f64(clamp(frac, 0, 1)) * last
+	if !doc_wraps(doc) {
+		doc.filter_top, doc.filter_top_off = int(want + 0.5), 0
+	} else {
+		doc.filter_top = int(want)
+		doc.filter_top_off = int((want - f64(doc.filter_top)) * filter_bar_line(doc, doc.filter_top) + 0.5)
+	}
+	filter_clamp_top(doc, t, rows) // onto a row's start
+}
+
 // The Split view's layout, or shown = false outside Split. The area is the
 // content box: below the chrome, above the footer.
 md_split :: proc(doc: ^Document, winw, winh, split_frac: f32, hot := false) -> ui.Split {
@@ -80,9 +129,9 @@ g_bar_drag: Bar_Id
 bar_at :: proc(doc: ^Document, t: ^plat.Text, W, H, split_frac, char_w, x, y: f32) -> Bar_Id {
 	if doc == nil {return .None}
 	er := doc_editor_right(doc, W, split_frac)
-	// No bar where none is drawn: an empty buffer, the filter view. (The lane
-	// would otherwise swallow last-column clicks.)
-	shown := doc.pt.length > 0 && !doc.filter
+	// No bar where none is drawn: an empty buffer. (The lane would otherwise swallow
+	// last-column clicks.)
+	shown := doc.pt.length > 0
 	// In full Preview there is no editor pane: the one bar at the window edge is
 	// the preview's.
 	// D12: a bar the last frame did not draw (the document fits its pane) is not a

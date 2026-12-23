@@ -6402,7 +6402,7 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 		hot := !on && ui.button_hit(c, mx, my)
 		cr := ui.Rect{c.x, c.y, c.w, c.h}
 		if on {
-			plat.quads_draw(gfx, qp, []plat.Quad{rr(cr, g_theme[.Segment_On], R6), rr(cr, g_theme[.Border_Subtle], R6, hairline())})
+			plat.quads_draw(gfx, qp, []plat.Quad{rr(cr, g_theme[.Segment_On], R6), rr(cr, g_theme[.Control_Border], R6, hairline())})
 		} else if hot {
 			plat.quads_draw(gfx, qp, []plat.Quad{rr(cr, g_theme[.Bg_Hover], R6)})
 		}
@@ -7888,12 +7888,16 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
 	for s, i in lay.spans {colors[i] = s.color}
 	reached_shaped = true // the pairing guard's flag -- see the defer above
-	// High contrast: the selection band is COLOR_HIGHLIGHT, so the
-	// glyphs on it are COLOR_HIGHLIGHTTEXT. md_sel_glyphs is the band's own
-	// predicate (md_glyph_selected), so the recolored glyphs are the banded
-	// ones. nil in every other theme: the preview's look does not move.
-	sel_on := md_sel_glyphs(doc, lay, blk_start) if g_high_contrast && qp != nil && blk_start >= 0 else nil
-	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, g_theme[.On_Match_Current])
+	// The text on the selection band has its colors from theme_on_selection, as in the editor.
+	// md_sel_glyphs is the band's own predicate (md_glyph_selected), so the recolored
+	// glyphs are the banded ones. nil with no selection.
+	sel_on := md_sel_glyphs(doc, lay, blk_start) if qp != nil && blk_start >= 0 else nil
+	on_colors: [][4]f32
+	if sel_on != nil {
+		on_colors = make([][4]f32, len(colors), context.temp_allocator)
+		for c, i in colors {on_colors[i] = theme_on_selection(c)}
+	}
+	plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x, ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, on_colors)
 	// Synthetic emphasis, only where a real face is missing. With Georgia loaded
 	// this never runs; on a machine whose body family ships no bold it is what
 	// keeps a heading from rendering at weight 400. The second pass draws ONLY
@@ -7909,7 +7913,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 				colors[i] = {0, 0, 0, 0}
 			}
 		}
-		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, g_theme[.On_Match_Current])}
+		if any {plat.shaped_draw(gfx, text, &lay.sh, lay.shape, x + hairline(), ytop, g_theme[.Md_Text], colors, ad.lines, sel_on, on_colors)}
 	}
 	for b in lay.boxes {
 		if b.line >= ad.lines {continue}

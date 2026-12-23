@@ -87,7 +87,7 @@ find_again_settle :: proc(app: ^App, doc: ^Document) {
 	if !found {
 		// The card stays when it has more to say than "none": a pattern that is wrong, a
 		// file that could not be read, or a caret that was moved before the step.
-		if len(f.matches) > 0 || search_bad_pattern(doc) || search_faulted(doc) {return}
+		if find_total(doc) > 0 || search_bad_pattern(doc) || search_faulted(doc) {return}
 		query := string(f.query[:])
 		k := min(len(query), 60)
 		for k < len(query) && query[k] & 0xC0 == 0x80 {k -= 1} // never a part of a character

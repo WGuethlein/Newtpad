@@ -591,15 +591,15 @@ css_error_text :: proc(e: Css_Error) -> string {
 	case .None:
 		return ""
 	case .Unterminated:
-		return "unterminated string or comment"
+		return "this comment or text in quotation marks does not end"
 	case .Unbalanced:
-		return "unbalanced brace"
+		return "this } has no {"
 	case .Too_Deep:
-		return "nested too deeply"
+		return "there are too many { inside each other"
 	case .Truncated:
-		return "incomplete CSS"
+		return "the text ends too soon"
 	case .Changes_Meaning:
-		return "formatting would change what the CSS means"
+		return "formatting would change what it means"
 	case .Output_Too_Large:
 		return "the result is too large"
 	case .No_Memory:

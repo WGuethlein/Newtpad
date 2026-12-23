@@ -66,6 +66,11 @@ App :: struct {
 	// Keyboard focus in the title row or the band (focus.odin, the UI design).
 	// Zero: the keys are with the text, the find card or the footer.
 	focus:         Focus_Id,
+	// A message went away with the keyboard on it (focus_message_settle), and when.
+	focus_lost:    bool,
+	focus_lost_at: time.Tick,
+	// The messages that have no room in a low window are shown over the text (tab_note_room).
+	note_more:     bool,
 	// The tooltip's timer: what the pointer rests on, and since when (tooltip.odin).
 	tip:           Tip_State,
 	// The preview's link under the pointer, and where it goes (link_click.odin).
@@ -88,6 +93,8 @@ App :: struct {
 	notice_kind:    Notice_Kind, // zero is .Info, which is what every caller meant before this existed
 	notice_id:      Notice_Id,
 	notice_gen:     u64, // the tab the notice's actions run on (0: the active one)
+	notice_tab:     Notice_Tab, // the tab it shows with
+	notice_serial:  u64, // another number for each card that comes up
 	notice_acts:    [2]Notice_Action,
 	notice_n_acts:  int,
 	// The one card of a backup-failure episode is up (backup_notice_settle,
@@ -185,6 +192,10 @@ app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
 	}
 	notice_post(a, msg, kind)
 }
+
+// ...about the program and not about the tab in front, so it stays when the person goes to
+// another tab.
+app_note_program :: proc(a: ^App, msg: string) {notice_post(a, msg, .Info, .Program)}
 
 // A failure that must not be missed, and must not be a modal dialog (spec:
 // errors are not questions). Stays until closed or acted on.
@@ -444,7 +455,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 	// Recent Files (recent.odin). A failed write costs only the list entry.
 	recent_add(d.path)
 	half_saved_open_say(a, d)
-	if note := damaged_open_text(d); note != "" {app_note(a, note)}
+	if note := damaged_open_text(d); note != "" {notice_post(a, note, .Info, .Open_Damaged, gen = d.gen)}
 	return true
 }
 
@@ -539,11 +550,11 @@ app_switch_to :: proc(a: ^App, n: int) {
 	if last >= 0 && (n == 0 || k == n) {app_activate(a, last)}
 }
 
-// Commit every tab's open grid cell, for the paths that end the window: the
+// Write every tab's open grid cell and leave it open, for the paths that end the window: the
 // hot-exit session write is the only copy of an unsaved buffer, and a cell's typed
 // text is not in the buffer until it commits (table_edit_settle).
 app_settle_cell_edits :: proc(a: ^App) {
-	for d in a.docs {table_edit_settle(d)}
+	for d in a.docs {table_edit_flush(d)}
 }
 
 app_destroy :: proc(a: ^App) {
@@ -576,7 +587,8 @@ app_destroy :: proc(a: ^App) {
 	closed_destroy(a)
 }
 
-// The document's display name: file base name, or "Untitled" for a scratch.
+// The document's display name: the file's name, or for a text with no file its first
+// words, or "Untitled" while it has none.
 doc_display_name :: proc(d: ^Document) -> string {
 	if d.path != "" {
 		return filepath.base(d.path)
@@ -587,7 +599,8 @@ doc_display_name :: proc(d: ^Document) -> string {
 		name, _ := about_doc_name(d.about)
 		return name
 	}
-	return "Untitled"
+	if n := doc_text_name(d); n != "" {return n}
+	return UNTITLED
 }
 
 // The tab label proper. The dirty marker used to be a "*" prepended HERE,
@@ -604,8 +617,8 @@ tab_title :: proc(d: ^Document, allocator := context.temp_allocator) -> string {
 // the first tab looking like the canonical one.
 //
 // Compared on the display name rather than the path: two files with the same
-// name in the same folder cannot happen, and two untitled buffers are both
-// "Untitled" with no folder to tell them apart, so they are left alone rather
+// name in the same folder cannot happen, and two texts with no file and the same
+// first words have no folder to tell them apart, so they are left alone rather
 // than given a misleading suffix.
 tab_name_ambiguous :: proc(a: ^App, d: ^Document) -> bool {
 	if d == nil || d.kind != .Text || d.path == "" {return false}

@@ -1,20 +1,20 @@
-// Layer: program — a read-only table view of a CSV/TSV, toggled per document
-// (View menu / command palette / the Toggle Table View command). Like markdown's
-// edit vs preview: the underlying text is untouched; this is just a different way
-// to look at it. Bounded like every other viewport pass — only the visible rows
+// Layer: program — the table view of a CSV/TSV, toggled per document (View menu /
+// command palette / the Toggle Table View command): rows, columns, the sort, the
+// filter, the draw, and the one write of an open cell (table_edit_commit). The
+// current cell and the keys are in table_cell.odin, blocks and the clipboard in
+// table_write.odin. Bounded like every other viewport pass — only the visible rows
 // are parsed and only their fields set the column widths, so a multi-GB CSV opens
 // and scrolls the same as in text view.
 //
 // Scope (v1): fields quoted with " (with "" escaping) are parsed within a line;
 // a quoted field that spans a newline is not (each visible line is one row).
-// Editing happens in text view; toggle back to change anything.
 package main
 
 import "core:fmt"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
-import "core:unicode/utf8"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -844,7 +844,6 @@ table_is_row_start :: #force_inline proc(doc: ^Document, p: int) -> bool {
 // One byte, by absolute offset: an O(log n) tree lookup, not a scan. doc.odin's
 // byte_at and block.odin's block_byte_at are the same three lines, both file-
 // private; this is the third copy and they want one home in base.
-@(private = "file")
 table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 	one: [1]u8
 	base.pt_read(&doc.pt, i, one[:])
@@ -2248,8 +2247,14 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 // reader ends up looking at, and every other transition answers it the same way.
 table_sort_scroll_top :: proc(doc: ^Document) {
 	if doc == nil {return}
-	if off, ok := table_sort_row_at(doc, 0); ok {doc.top = off;return}
-	if off, ok := table_first_data_row(doc); ok {doc.top = off}
+	off, ok := table_sort_row_at(doc, 0)
+	if !ok {off, ok = table_first_data_row(doc)}
+	if !ok {return}
+	doc.top = off
+	// The current cell stays in its column and goes along to the top: left behind, the
+	// next key would throw the view to wherever its row is in the new order.
+	doc.table_cur.owed = false
+	if c, cok := table_cur(doc); cok && !c.head && (doc.cursor > 0 || doc.table_headerless) {table_cur_put(doc, {p = off, col = c.col})}
 	// A header-only file has no data row to land on; doc.top stays where it is,
 	// which for such a file is already the only place it can be.
 }
@@ -2257,6 +2262,7 @@ table_sort_scroll_top :: proc(doc: ^Document) {
 table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
 	if doc == nil || col < 0 {return}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	doc.table_cur.resume = false
 	kv := [1]Sort_Key{{col = col, desc = desc}}
 	if !table_sort_build(doc, kv[:]) {return}
 	table_sort_scroll_top(doc)
@@ -2648,7 +2654,7 @@ table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 // Highest sorted position that still fills the screen.
 @(private = "file")
 sort_max_pos :: #force_inline proc(doc: ^Document, rows: int) -> int {
-	return max(0, table_sort_rows(doc) - max(1, rows))
+	return max(0, table_sort_rows(doc) + table_extra_rows(doc) - max(1, rows))
 }
 
 // Put doc.top back on a row the permutation contains, and inside the scrollable
@@ -4129,7 +4135,12 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// by two walks agreeing.
 	Row :: struct {
 		fields: []string,
+		marked: bool, // a row of the block (table_block)
+		here:   int, // the column of the current cell in this row, or -1
 	}
+	cur, has_cur := table_cur(doc)
+	blk, has_blk := table_block(doc)
+	has_blk &&= blk.many && !doc.table_editing
 	// The absolute data-row index of each visible row, from the one producer, for
 	// the band's parity and (group B) the row-number gutter. Asked ONCE for the
 	// whole screen -- see table_abs_rows for the measurement that made a per-row
@@ -4145,7 +4156,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// table_row_shown_line: the read the cell menu's Copy Cell and Copy Row
 			// make too, so what they copy is what this paints.
 			line := table_row_shown_line(doc, p)
-			append(&vis, Row{csv_fields(line, delim)})
+			append(&vis, Row{csv_fields(line, delim), has_blk && table_block_has(doc, blk, p, blk.c0), cur.col if has_cur && !cur.head && cur.p == p else -1})
 			bottom = max(bottom, end)
 			// Through table_row_next, which is table_row_start's own step. This
 			// loop used to advance with `p = end + 1` and a comment saying it was
@@ -4194,6 +4205,16 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_row_rect_y(px, r)}, size = {cright, row_h}, color = zebra}})
 	}
 
+	// The block of cells, over the bands and under the text. The current cell is a part
+	// of it and stays on the page, so that the frame around it stands out.
+	in_block :: proc(b: Table_Block, r: Row, c: int) -> bool {return r.marked && c >= b.c0 && c <= b.c1 && c != r.here}
+	for col in cols {
+		for row, r in vis {
+			if !in_block(blk, row, col.c) {continue}
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {col.x, table_row_rect_y(px, r)}, size = {min(col.w, right - col.x), row_h}, color = g_theme[.Selection_Doc]}})
+		}
+	}
+
 	// Pass 2: the cell text, column by column.
 	fg := g_theme[.Text_Primary]
 	dim := g_theme[.Text_Muted] // TABLE_EMPTY_CELL's comment records why not Text_Dim
@@ -4227,35 +4248,34 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				}
 			}
 			tx := table_cell_text_x(col) + table_cell_align_dx(col, cells, char_w)
-			plat.text_draw(gfx, text, field, tx, table_row_baseline_y(px, r), px, color, .Doc)
+			plat.text_draw(gfx, text, field, tx, table_row_baseline_y(px, r), px, theme_on_selection(color) if in_block(blk, row, col.c) else color, .Doc)
 		}
 	}
 
-	// The cell being edited: draw the buffer + a caret over a highlight box,
-	// instead of the source value, so the grid keeps its exact look.
+	// The cell being edited: its text, a selection in it and a caret, in a box over the
+	// value (table_edit_box; the press in it reads the same box). LEFT-aligned even in a
+	// right-aligned column: right-aligning an input field would walk the whole text one
+	// cell left on every keystroke. The committed value takes the column's alignment on
+	// the next frame.
 	if doc.table_editing {
-		er := doc.table_edit_row
-		ec := doc.table_edit_col
-		if er >= 0 && er < len(vis) {
-			for col in cols {
-				if col.c != ec {continue}
-				box := g_theme[.Selection_List]
-				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {col.x, table_row_rect_y(px, er)}, size = {min(col.w, right - col.x), row_h}, color = box}})
-				// LEFT-aligned even in a right-aligned column, and no
-				// table_cell_align_dx here on purpose: this is an input field, not
-				// a value. Right-aligning it would walk the whole buffer -- and the
-				// caret with it -- one cell left on every keystroke, which is the
-				// worst place in the grid to put motion. The committed value takes
-				// the column's alignment on the next frame.
-				tx := table_cell_text_x(col)
-				val := string(doc.table_edit_buf[:])
-				plat.text_draw(gfx, text, val, tx, table_row_baseline_y(px, er), px, on_hover(true, g_theme[.Text_Bright]), .Doc)
-				// col0 = 0: the edit buffer IS the fragment, drawn from `tx` on
-				// the line above, and the caret offsets from that same x.
-				caret_cells := plat.text_cells(text, doc.table_edit_buf[:doc.table_edit_caret], 0, .Doc)
-				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {tx + f32(caret_cells) * char_w, table_row_rect_y(px, er)}, size = {hairline(), row_h}, color = g_theme[.Text_Bright]}})
-				break
+		if b := table_edit_box(doc, text, px, char_w, width, rows); b.ok {
+			buf := doc.table_edit_buf[:]
+			at :: proc(text: ^plat.Text, buf: []u8, b: Table_Edit_Box, i: int, char_w: f32) -> f32 {
+				return b.tx + f32(plat.text_cells(text, buf[b.off:clamp(i, b.off, b.end)], 0, .Doc)) * char_w
 			}
+			// The box is the page: on a fill of its own the selected text is hard to see, and
+			// in high contrast both fills are the one highlight color.
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Base]}})
+			plat.text_draw(gfx, text, string(buf[b.off:b.end]), b.tx, b.base_y, px, g_theme[.Text_Bright], .Doc)
+			if doc.table_edit_sel != 0 {
+				other := doc.table_edit_caret + doc.table_edit_sel
+				lo, hi := clamp(min(doc.table_edit_caret, other), b.off, b.end), clamp(max(doc.table_edit_caret, other), b.off, b.end)
+				x0, x1 := at(text, buf, b, lo, char_w), at(text, buf, b, hi, char_w)
+				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0, b.y}, size = {x1 - x0, b.h}, color = g_theme[.Selection_Doc]}})
+				plat.text_draw(gfx, text, string(buf[lo:hi]), x0, b.base_y, px, theme_on_selection(g_theme[.Text_Bright]), .Doc)
+			}
+			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {at(text, buf, b, doc.table_edit_caret, char_w), b.y + sx(4)}, size = {sx(2), b.h - 2 * sx(4)}, color = g_theme[.Caret]}})
+			table_frame_draw(gfx, qp, {b.x, b.y, b.w, b.h})
 		}
 	}
 
@@ -4345,8 +4365,10 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	//
 	// Text_Secondary on the current row is the design's, kept as written: that role
 	// clears AA in both themes, so it is a legitimate brightening rather than a
-	// second dim tier. "Current" is the row with an open cell edit -- the grid
-	// takes no caret, so that is the only row this surface ever calls current.
+	// second dim tier. "Current" is the row of the current cell.
+	cur_box, cur_ok := table_cur_rect(doc, px, char_w, width, rows)
+	cur_row := -1
+	if cur_ok && has_cur && !cur.head && !cur.below {cur_row, _ = table_row_at_y(px, cur_box.y + 1)}
 	{
 		num_fg := g_theme[.Text_Muted]
 		cur_fg := g_theme[.Text_Secondary]
@@ -4378,7 +4400,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// every zoom level.
 			gx := max(f32(0), table_gutter_w() - TABLE_CELL_PAD_X - w)
 			color := num_fg
-			if doc.table_editing && doc.table_edit_row == r {color = cur_fg}
+			if r == cur_row {color = cur_fg}
 			plat.text_draw(gfx, text, label, gx, table_row_baseline_y(px, r), px, color, .Doc)
 		}
 	}
@@ -4538,6 +4560,10 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top() + table_header_h(px) - hairline()}, size = {cright, hairline()}, color = g_theme[.Border_Strong]}})
 	}
 
+	// The current cell's frame, a header's name included. Over the header and the
+	// numbers: table_cur_rect has clipped it to what shows of the cell.
+	if cur_ok && !doc.table_editing {table_frame_draw(gfx, qp, cur_box)}
+
 	// The design's summary row, LAST of all: "row count, column count, active sort -- the
 	// questions you actually have about a CSV, in the place you already look for
 	// file facts."
@@ -4673,7 +4699,6 @@ csv_field_spans :: proc(line: string, delim: u8, allocator := context.temp_alloc
 // the delimiter, a quote, or a newline -- or when `force_quote`, which the commit
 // passes for a field that WAS quoted, so a quote-all export keeps its style on
 // the cells that are edited (T-02: an edit used to strip the quotes).
-@(private = "file")
 csv_serialize :: proc(value: string, delim: u8, force_quote := false, allocator := context.temp_allocator) -> string {
 	needs := force_quote
 	for i in 0 ..< len(value) {
@@ -4788,6 +4813,10 @@ Table_Quote_Scan :: struct {
 	mode:    base.Csv_Scan, // ...and this is the state at `front`
 	delim:   u8, // the delimiter the states were computed under; 0 when nothing is cached
 	scanned: int, // bytes read by the scan, ever -- for csvedittest's cost and invalidation checks
+	// The last line start behind `front` that was asked about, 0 for none, and the state
+	// there: the rows of a block are asked one after the other.
+	near:      int,
+	near_mode: base.Csv_Scan,
 }
 
 Table_Quote_Verdict :: enum u8 {
@@ -4818,6 +4847,7 @@ table_quote_cap := TABLE_QSCAN_CAP
 table_quote_invalidate :: proc(doc: ^Document, at: int) {
 	if doc == nil {return}
 	q := &doc.table_q
+	if q.near > at {q.near = 0}
 	if q.front <= at {return} // nothing scanned past the write: every cached state still holds
 	k := len(q.ckpts)
 	for k > 0 && q.ckpts[k - 1].off > at {k -= 1}
@@ -4864,7 +4894,7 @@ table_quote_at :: proc(doc: ^Document, p: int) -> (in_quote: bool, v: Table_Quot
 		// Every state was computed under the old delimiter, which decides where a
 		// field -- and so where a quote may open -- begins.
 		clear(&q.ckpts)
-		q.front, q.mode, q.delim = 0, .Field_Start, delim
+		q.front, q.mode, q.delim, q.near = 0, .Field_Start, delim, 0
 	}
 	if p <= 0 {return false, .Known}
 	if p > table_quote_cap || p > doc.pt.length {return false, .Unknown}
@@ -4893,8 +4923,10 @@ table_quote_at :: proc(doc: ^Document, p: int) -> (in_quote: bool, v: Table_Quot
 		if q.ckpts[mid].off <= p {lo = mid + 1} else {hi = mid}
 	}
 	if lo > 0 {from, mode = q.ckpts[lo - 1].off, q.ckpts[lo - 1].mode}
+	if q.near > from && q.near <= p {from, mode = q.near, q.near_mode}
 	st, ok := quote_scan_range(doc, from, mode, p, delim, false)
 	if !ok {return false, .Unknown}
+	q.near, q.near_mode = p, st
 	return base.csv_scan_in_quote(st), .Known
 }
 
@@ -4902,7 +4934,6 @@ table_quote_at :: proc(doc: ^Document, p: int) -> (in_quote: bool, v: Table_Quot
 // buffer? Its return value alone cannot say: `p + cap` is also where a line of
 // exactly `cap` bytes ends. So the byte AT the stop is read -- a '\n' there means
 // the line really ended, anything else means it was cut.
-@(private = "file")
 table_line_capped :: proc(doc: ^Document, p, end: int) -> bool {
 	if end - p < RENDER_LINE_CAP || end >= doc.pt.length {return false}
 	b: [1]u8
@@ -4910,19 +4941,24 @@ table_line_capped :: proc(doc: ^Document, p, end: int) -> bool {
 	return b[0] != '\n'
 }
 
-// The field at (visible data row r, column col): its source byte range and its
-// unquoted value. The tail both hit-tests share, so a click and a Tab step
-// resolve one line through one walk. `p` comes from table_row_start, never from
-// a walk of this proc's own.
+// The line of the row that begins at `p`, without its line break, when its cells can be
+// written; "" and the reason when not. Every way to write a cell comes through here.
 //
-// The range and the value come out of ONE base.csv_next_field call -- the same
-// grammar the draw splits the row with -- so the bytes a commit replaces are the
-// bytes of the cell that was drawn, by construction (T-01).
-@(private = "file")
-table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string, why: Table_Cell_Refusal) {
-	p, pok := table_row_start(doc, r)
-	if !pok || col < 0 {return}
-	delim := doc.table_delim if doc.table_delim != 0 else ','
+// `wait`: how long the check of the rows before this one may go on (table_quote_step is
+// what one ask does). A click takes none and asks again; a typed letter would be lost.
+table_line_open :: proc(doc: ^Document, p: int, wait: time.Duration = 0) -> (line: string, why: Table_Cell_Refusal) {
+	why = table_row_whole(doc, p, wait)
+	if why != .None {return}
+	end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
+	buf := make([]u8, end - p, context.temp_allocator)
+	n := base.pt_read(&doc.pt, p, buf)
+	if n > 0 && buf[n - 1] == '\r' {n -= 1}
+	return string(buf[:n]), .None
+}
+
+// Is the row that begins at `p` a whole line, and no part of a record of several lines? The
+// reason when not. Its last cell can still go on in the next line (Csv_Field.open).
+table_row_whole :: proc(doc: ^Document, p: int, wait: time.Duration = 0) -> Table_Cell_Refusal {
 	end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
 	// Refused before the walk: on a capped line every span is measured against a
 	// prefix, and the one crossing the cap is wrong in a way no check below can see.
@@ -4932,40 +4968,68 @@ table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, v
 	// caught by its end; every CONTINUATION row begins mid-line, and its last
 	// segment ends on a real newline, so only its START gives it away -- a field
 	// parsed from there begins wherever the cap happened to fall.
-	if table_line_capped(doc, p, end) || (p > 0 && table_byte_at(doc, p - 1) != '\n') {
-		why = .Line_Too_Long
-		return
-	}
+	if table_line_capped(doc, p, end) || (p > 0 && table_byte_at(doc, p - 1) != '\n') {return .Line_Too_Long}
 	// A row that begins inside a multi-line record is not a row of fields, and no
 	// parse of the row alone can tell (see Table_Quote_Scan). Asked of the carried
 	// state, and refused unless the answer is KNOWN and "no".
+	t0 := time.tick_now()
 	inq, qv := table_quote_at(doc, p)
+	for qv == .Pending && time.tick_since(t0) < wait {inq, qv = table_quote_at(doc, p)}
 	switch qv {
 	case .Pending:
-		why = .Quote_Pending
-		return
+		return .Quote_Pending
 	case .Unknown:
-		why = .Quote_Unknown
-		return
+		return .Quote_Unknown
 	case .Known:
-		if inq {why = .Continuation;return}
 	}
-	buf := make([]u8, end - p, context.temp_allocator)
-	got := base.pt_read(&doc.pt, p, buf)
-	ln := got
-	if ln > 0 && buf[ln - 1] == '\r' {ln -= 1}
-	line := string(buf[:ln])
+	return .Continuation if inq else .None
+}
+
+// A cell as the editor needs it: its source bytes and its unquoted value. `why` says why
+// it cannot be edited. A cell that the row does not have yet -- a short row -- is empty,
+// at the end of the line, and `pad` separators go in front of its value.
+Table_Field :: struct {
+	s, e: int,
+	val:  string,
+	pad:  int,
+	quote: bool, // ...and it takes the quotes of the cell before it
+	why:  Table_Cell_Refusal,
+}
+
+// The range and the value come out of ONE base.csv_next_field call -- the same
+// grammar the draw splits the row with -- so the bytes a commit replaces are the
+// bytes of the cell that was drawn, by construction (T-01).
+table_field_on :: proc(doc: ^Document, p, col: int, wait: time.Duration = 0) -> (f: Table_Field) {
+	line: string
+	line, f.why = table_line_open(doc, p, wait)
+	if f.why != .None {return}
 	pos := 0
 	for k := 0; ; k += 1 {
-		f, fok := base.csv_next_field(line, delim, &pos)
-		if !fok {return} // past the last field on the row
+		c, ok := base.csv_next_field(line, table_delim_of(doc), &pos)
+		if !ok {
+			f.s, f.e, f.pad = p + len(line), p + len(line), col - k + 1
+			return
+		}
+		f.quote = c.quoted
+		// An open quote takes the rest of the line with it: nothing can go after it.
+		if c.open {f.why = .Open_Field;return}
 		if k < col {continue}
-		if f.open {why = .Open_Field;return}
-		fs, fe = p + f.s, p + f.e
-		val = strings.clone(base.csv_field_value(line, f), context.temp_allocator)
-		ok = true
+		f.s, f.e = p + c.s, p + c.e
+		f.val = strings.clone(base.csv_field_value(line, c), context.temp_allocator)
 		return
 	}
+}
+
+// The field at (visible data row r, column col), when the row has it: the tail both
+// hit-tests share, so a click and an index resolve one line through one walk. The row
+// comes from table_row_start, never from a walk of this proc's own.
+@(private = "file")
+table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, val: string, why: Table_Cell_Refusal) {
+	p, pok := table_row_start(doc, r)
+	if !pok || col < 0 {return}
+	f := table_field_on(doc, p, col)
+	if f.why != .None || f.pad > 0 {return false, 0, 0, "", f.why}
+	return true, f.s, f.e, f.val, .None
 }
 
 // The cell under a client-space point, and its source byte range + unquoted
@@ -5058,16 +5122,27 @@ table_cell_at_index :: proc(doc: ^Document, r, col, rows: int, why: ^Table_Cell_
 }
 
 table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
-	doc.table_editing = true
-	doc.table_edit_row = r
-	doc.table_edit_col = col
-	doc.table_edit_s = fs
-	doc.table_edit_e = fe
 	// Through table_row_start, the same producer table_field_at derived fs from,
 	// so the anchor is the line [fs,fe) lies on by construction rather than by
-	// two walks agreeing. Recorded here because this is the only place an edit
-	// begins; table_edit_anchored below is the only place it is read.
-	doc.table_edit_line, _ = table_row_start(doc, r)
+	// two walks agreeing.
+	p, _ := table_row_start(doc, r)
+	table_edit_begin(doc, {p = p, col = col}, fs, fe, val)
+	doc.table_edit_row = r
+}
+
+// The same for the row that begins at `at.p`, wherever it is, or for the empty row below
+// the last. THE ONE PLACE an edit begins.
+table_edit_begin :: proc(doc: ^Document, at: Table_Pos, fs, fe: int, val: string) {
+	p := at.p
+	doc.table_editing = true
+	doc.table_edit_pad, doc.table_edit_quote, doc.table_edit_sel, doc.table_edit_flushed = 0, false, 0, 0
+	doc.table_edit_below, doc.table_edit_new = at.below, false
+	doc.table_cur.typed = false
+	doc.table_edit_row = -1
+	doc.table_edit_col = at.col
+	doc.table_edit_s = fs
+	doc.table_edit_e = fe
+	doc.table_edit_line = p
 	// ...and the line's BYTES, which is the identity a reordering cannot forge.
 	// Same capped extent table_field_at derived fs/fe from, so [fs,fe) is a
 	// sub-range of what is copied here by construction.
@@ -5095,43 +5170,25 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 	// from a real edit -- see the no-op return at the top of table_edit_commit.
 	clear(&doc.table_edit_orig)
 	append(&doc.table_edit_orig, ..transmute([]u8)val)
+	// The cell that is edited is the current one, however the edit began.
+	if doc.table {table_cur_put(doc, at)}
 }
 
-// Is the open cell edit still ON the cell it was started on?
+// Is the box of the open cell drawn on the row that a commit writes?
 //
-// THE SEAM, stated as a predicate. doc.table_edit_row is a VISIBLE row index and
-// doc.table_edit_s/e are ABSOLUTE byte offsets captured at edit start, so the two
-// only agree while the view has not moved. Scroll the grid and the highlight box,
-// the caret and the drawn buffer all stay at table_row_rect_y(px, table_edit_row)
-// over whatever line is now that row, while a commit still splices at [s,e) --
-// a write to a row the user is not looking at.
-//
-// commands.odin:939 already reasoned this through for BUFFER writes invalidating
-// a captured span (the line-ending rewrite, undo, history jump, find/replace).
-// This is the same shape one level out: the span stays valid, its ON-SCREEN
-// IDENTITY does not. It was never covered.
-//
-// Three halves, and they are three different questions:
-//
-//   rows  -- the row must still EXIST on screen. Shrinking the window past the
-//            edited row stops the box being drawn (table_draw's `er < len(vis)`)
-//            while doc.table_editing stays true, so keystrokes keep accumulating
-//            into a buffer nothing shows and a later Enter still commits it.
-//   line  -- the row must still name the SAME OFFSET. This is the scroll case,
-//            and the compare is against table_row_start rather than against
-//            doc.top because table_data_start normalizes doc.top (the header is
-//            sticky and owns line 0), so two different doc.top values can be the
-//            same scroll position and must not read as a move.
-//   bytes -- the offset must still hold the SAME LINE. Offsets are not identities:
-//            a buffer REWRITE can leave the r-th line starting exactly where it
-//            started before, and then the two compares above both pass while
-//            [s,e) has come to span a different row's field. See
-//            table_edit_line_intact -- this is the half that catches a sort.
+// doc.table_edit_row is a VISIBLE row index and doc.table_edit_s/e are ABSOLUTE byte
+// offsets captured at edit start, so the two only agree while the view has not moved.
+// table_edit_hold brings them together once per frame, and the draw and the press ask
+// table_slot themselves. And the offset must still hold the SAME LINE: offsets are not
+// identities, a buffer rewrite can leave the r-th line starting exactly where it started
+// before while [s,e) spans a different row's field (table_edit_line_intact).
 table_edit_anchored :: proc(doc: ^Document, rows: int) -> bool {
 	if doc == nil || !doc.table_editing {return false}
 	if doc.table_edit_row < 0 || doc.table_edit_row >= rows {return false}
-	p, ok := table_row_start(doc, doc.table_edit_row)
-	if !ok || p != doc.table_edit_line {return false}
+	if !doc.table_edit_below {
+		p, ok := table_row_start(doc, doc.table_edit_row)
+		if !ok || p != doc.table_edit_line {return false}
+	}
 	return table_edit_line_intact(doc)
 }
 
@@ -5169,6 +5226,7 @@ table_edit_anchored :: proc(doc: ^Document, rows: int) -> bool {
 // already walks the same lines every frame; this walks one of them again.
 @(private = "file")
 table_edit_line_intact :: proc(doc: ^Document) -> bool {
+	if doc.table_edit_below {return true} // it has no line yet
 	if doc.table_edit_line < 0 || doc.table_edit_line > doc.pt.length {return false}
 	// A refused read is not short: it comes back full length, zero-filled, and the
 	// scan stops at the same floor every time while the refusal lasts. So a snapshot
@@ -5199,63 +5257,27 @@ table_edit_line_matches :: proc(doc: ^Document) -> bool {
 	return true
 }
 
-// Commit an edit that has stopped sitting on its own cell -- the single guard,
-// called once per frame from the update phase (main.odin) after every path that
-// could have moved the view and before the draw reads any of it.
+// The open cell and the view, once per frame from table_frame, after everything that can
+// have moved either and before the draw.
 //
-// COMMIT, not cancel, and that is a decision. The wheel has committed since the
-// grid shipped ("rows shift underfoot", main.odin) and leave_table_view commits
-// too, so the user's typing has always survived a scroll on the one route that
-// handled this at all; making the other routes cancel instead would mean the
-// same keystrokes are kept or thrown away depending on WHICH scroll gesture was
-// used. The commit goes to [table_edit_s, table_edit_e) -- the bytes the edit
-// was started on -- which is the cell the user was looking at when they typed.
+// A SCROLL LEAVES THE CELL OPEN (since the review of the current cell). It used to be
+// committed, for its box stayed on a row that was another one now; the next letter then
+// opened it again and took the place of the value. The box is drawn where the row is, or
+// not at all, and the next key brings the row back.
 //
-// One guard rather than a commit bolted onto each scroll path: the wheel, the
-// scrollbar drag, Page Up/Down, Ctrl+Home/End, a find jump, a session restore
-// and a resize are seven routes and only two of them had it. A per-route commit
-// is seven chances to miss the eighth.
-//
-// COMMIT is right for the view-moved case and WRONG for the bytes-moved case, and
-// table_edit_commit itself makes that distinction rather than this proc -- see its
-// own refusal. A rewrite under [s,e) leaves nowhere safe to write, so the only
-// answer is to drop the keystrokes; a scroll leaves [s,e) exactly where it was.
+// Only bytes that moved under [s,e) end the edit here. With something typed the commit
+// refuses it and shows the text (table_lose); with nothing typed there is nothing to say.
 table_edit_hold :: proc(doc: ^Document, rows: int) {
 	if doc == nil || !doc.table_editing {return}
-	if !table_edit_anchored(doc, rows) {table_edit_commit(doc)}
-}
-
-table_edit_rune :: proc(doc: ^Document, rn: rune) {
-	if rn < 32 {return}
-	bytes, n := utf8.encode_rune(rn)
-	inject_at(&doc.table_edit_buf, doc.table_edit_caret, ..bytes[:n])
-	doc.table_edit_caret += n
-}
-
-table_edit_backspace :: proc(doc: ^Document) {
-	if doc.table_edit_caret <= 0 {return}
-	p := doc.table_edit_caret - base.char_before(doc.table_edit_buf[:doc.table_edit_caret])
-	remove_range(&doc.table_edit_buf, p, doc.table_edit_caret)
-	doc.table_edit_caret = p
-}
-
-table_edit_delete :: proc(doc: ^Document) {
-	if doc.table_edit_caret >= len(doc.table_edit_buf) {return}
-	remove_range(&doc.table_edit_buf, doc.table_edit_caret, doc.table_edit_caret + base.char_at(doc.table_edit_buf[doc.table_edit_caret:]).size)
-}
-
-table_edit_move :: proc(doc: ^Document, dir: int) {
-	if dir < 0 {
-		if doc.table_edit_caret <= 0 {return}
-		doc.table_edit_caret -= base.char_before(doc.table_edit_buf[:doc.table_edit_caret])
-	} else {
-		if doc.table_edit_caret >= len(doc.table_edit_buf) {return}
-		doc.table_edit_caret += base.char_at(doc.table_edit_buf[doc.table_edit_caret:]).size
+	if doc.table_edit_below {
+		doc.table_edit_line, doc.table_edit_s, doc.table_edit_e = doc.pt.length, doc.pt.length, doc.pt.length
 	}
+	if !table_edit_line_intact(doc) {
+		table_edit_commit(doc)
+		if !doc.table_editing {return}
+	}
+	doc.table_edit_row = table_slot(doc, {p = doc.table_edit_line, below = doc.table_edit_below}, rows)
 }
-
-table_edit_home :: proc(doc: ^Document) {doc.table_edit_caret = 0}
-table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edit_buf)}
 
 // Write the edited value back into the source field and stop editing. Goes
 // through the document's undo, and clears the width cache so the columns re-fit.
@@ -5267,9 +5289,19 @@ table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edi
 // the user is holding down; it commits, stays put, and the reorder happens when the
 // row is left for good by Enter or by a click elsewhere. Everything else gets the
 // default: Enter, clicking away, the wheel's commit, leaving the view.
-table_edit_commit :: proc(doc: ^Document, resort := true) {
-	if !doc.table_editing {return}
+Table_Commit :: enum u8 {
+	Same, // nothing was typed (or no cell was open): nothing written
+	Written,
+	Open, // not written for now, and the cell stays open: the file is gone, or no memory
+	Lost, // the row is not there any more: the text is in the error card (table_lose)
+}
+
+table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
+	if !doc.table_editing {return .Same}
 	doc.table_editing = false
+	// Until a caller says that the user is done with the cell, by going to another one or by
+	// clearing this: their next letter goes on with the value.
+	doc.table_cur.resume = true
 	// NOTHING TYPED, NOTHING WRITTEN. A plain click opens an
 	// edit and the next click anywhere commits it, so READING a grid by clicking
 	// cells came through here once per cell -- and every one of those commits
@@ -5277,7 +5309,7 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// the tab modified. On a quote-all export it rewrote `"b"` as `b`, so merely
 	// looking at a file changed it on save. Before everything below, so an untouched
 	// cell costs no undo entry, no modified flag, no revision and not one byte.
-	if string(doc.table_edit_buf[:]) == string(doc.table_edit_orig[:]) {return}
+	if string(doc.table_edit_buf[:]) == string(doc.table_edit_orig[:]) {return .Same}
 	// THE FIRST EDIT OF A CLEAN LARGE FILE asks whether its text can still be read
 	// (doc_source_fresh). Here and not at the keys: a cell is also committed by a
 	// click, the wheel, a tab switch, a save and a change on disk. The cell goes along
@@ -5286,24 +5318,43 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	{
 		doc.table_editing = true
 		fresh := doc_source_fresh(doc)
-		if fresh == .Gone || !doc.table_editing {return}
+		if fresh == .Gone {return .Open}
+		if !doc.table_editing { // the new text does not fit a table: the view went off
+			table_lose(doc, doc.table_edit_buf[:])
+			return .Lost
+		}
 		doc.table_editing = false
 	}
 	// GUARD THE WRITE, NOT THE ROUTES TO IT. If the bytes under [s,e) are no
 	// longer the bytes the edit was started on, this splice would land the user's
 	// typed value on somebody else's field, and there is no offset to redirect it
 	// to -- the line it belonged to has been moved by a rewrite this proc cannot
-	// see. Discard instead. That is the ONE case where the user's keystrokes are
-	// thrown away rather than kept (see table_edit_hold's own note on why every
-	// scroll route commits), and it is the only case where keeping them means
-	// overwriting data the user never touched.
+	// see. So it is not written, and the user gets it back in an error card
+	// (table_lose): no value goes without a word.
 	//
 	// Here rather than only in table_edit_hold because the hold guard is not on
 	// every path in: Enter dispatches here directly, and so do the wheel arm
 	// (main.odin), leave_table_view and .Toggle_Table. Four more chances to miss
 	// the fifth -- the same argument that put one guard in the frame loop instead
 	// of seven commits in seven scroll handlers, applied to the write itself.
-	if !table_edit_line_intact(doc) {return}
+	if doc.table_edit_below {
+		// The empty row below the last: the value makes it a row of the file.
+		res, _, _, _ := table_write_cells(doc, {col = doc.table_edit_col, below = true}, {rows = 1, cols = 1, cells = {string(doc.table_edit_buf[:])}})
+		#partial switch res {
+		case .Done:
+			doc.table_cur.resume = true
+			return .Written
+		case .Dropped:
+			doc.table_editing = true
+			return .Open
+		}
+		table_lose(doc, doc.table_edit_buf[:])
+		return .Lost
+	}
+	if !table_edit_line_intact(doc) {
+		table_lose(doc, doc.table_edit_buf[:])
+		return .Lost
+	}
 	// The one buffer write table view has, and therefore the one place a
 	// column rectangle can go stale without any command dispatch running.
 	// command_dispatch's own block-clear branch is unreachable here twice
@@ -5320,7 +5371,8 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// called speculatively from several places (the wheel, the toggle) and
 	// only the calls that actually splice may drop the user's selection.
 	if block_active(doc) {block_clear(doc)}
-	delim := doc.table_delim if doc.table_delim != 0 else ','
+	delim := table_delim_of(doc)
+	line, col := doc.table_edit_line, doc.table_edit_col
 	at, n := doc.table_edit_s, doc.table_edit_e - doc.table_edit_s
 	// A field that WAS quoted stays quoted. Read from the span itself rather than
 	// carried from table_edit_start: table_edit_line_intact above has just proved
@@ -5330,15 +5382,27 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	if n > 0 {
 		q: [1]u8
 		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
+	} else if doc.table_edit_pad > 0 {
+		quoted = doc.table_edit_quote
 	}
 	// Without memory the cell stays open, with what was typed in it: closing it would
 	// throw that away.
 	_, temp := edit_mem_begin()
 	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted, allocator = temp)
+	if pad := doc.table_edit_pad; pad > 0 {
+		b := make([]u8, pad + len(ser), temp)
+		for &c in b[:min(pad, len(b))] {c = delim}
+		if len(b) == pad + len(ser) {copy(b[pad:], ser)}
+		ser = string(b)
+	}
 	if edit_mem_failed(doc) || !doc_replace_range(doc, at, n, transmute([]u8)ser) {
 		doc.table_editing = true
-		return
+		return .Open
 	}
+	doc.state_cell = {at + 1, col}
+	// The edit left the caret behind the new value: back to the cell's beginning.
+	if doc.table {table_cur_put(doc, {p = line, col = col})}
+	doc.table_cur.resume = true
 	clear(&doc.table_widths) // re-fit columns next frame
 
 	// THE SCROLL IS AN OFFSET AND THE SPLICE MOVED BYTES UNDER IT. Same rule
@@ -5374,62 +5438,93 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// edited row itself. Chasing the row from here would scroll the grid on every
 	// commit, which is the behavior table_sort_set's comment argues against for
 	// re-sorts generally.
-	if resort && table_sorted(doc) {
-		if !table_sort_reposition(doc, doc.table_edit_line) {
-			// Refused -- the commonest reason being an edit that just made a
-			// numeric key non-numeric, which only a full pass can re-decide. Costly
-			// and rare, and leaving the order stale instead would be the bug this
-			// whole path exists to fix. table_sort_build is called directly rather
-			// than through table_sort_set so the scroll is left alone: this is not
-			// a sort gesture, it is an edit.
-			kv, nk := doc.table_sort.keys, doc.table_sort.nkeys
-			table_sort_build(doc, kv[:nk])
-		} else if doc.table_filter.active {
-			// A live filter's `view` is `perm` narrowed, so it has to follow the row
-			// that just moved -- table_sort_build re-applies it, the reposition did
-			// not, and the filtered grid kept the edited row where it used to sort.
-			table_filter_apply(doc)
-		}
+	if resort {table_resort(doc, line)}
+	return .Written
+}
+
+// The row that begins at `off` goes to where its values belong in the live sort.
+table_resort :: proc(doc: ^Document, off: int) {
+	if !table_sorted(doc) {return}
+	if !table_sort_reposition(doc, off) {
+		// Refused -- the commonest reason being an edit that just made a
+		// numeric key non-numeric, which only a full pass can re-decide. Costly
+		// and rare, and leaving the order stale instead would be the bug this
+		// whole path exists to fix. table_sort_build is called directly rather
+		// than through table_sort_set so the scroll is left alone: this is not
+		// a sort gesture, it is an edit.
+		kv, nk := doc.table_sort.keys, doc.table_sort.nkeys
+		table_sort_build(doc, kv[:nk])
+	} else if doc.table_filter.active {
+		// A live filter's `view` is `perm` narrowed, so it has to follow the row
+		// that just moved -- table_sort_build re-applies it, the reposition did
+		// not, and the filtered grid kept the edited row where it used to sort.
+		table_filter_apply(doc)
 	}
 }
 
+// Esc: the old value. What an event wrote meanwhile (table_edit_flush) is taken back; not
+// after a save, which the user asked for.
 table_edit_cancel :: proc(doc: ^Document) {
 	doc.table_editing = false
+	doc.table_cur.resume = false
+	n := doc.table_edit_flushed
+	doc.table_edit_flushed = 0
+	if n == 0 || doc.revision != doc.table_edit_flush_rev {return}
+	for _ in 0 ..< n {table_undo(doc, false)}
 }
 
-// THE PENDING-EDIT RULE. Whatever takes the user away from a document while a cell
-// is open -- saving it, closing it, switching tabs, tearing it off, quitting --
-// COMMITS the cell first, so what is saved, asked about or carried is what the
-// user saw on screen. Two holes this closes (review of this batch):
+// Write what is typed so far and leave the cell OPEN, text and caret as they are: for a
+// save, a sign-out that is only asked, a tab or a window that is asked to close. None of
+// them is the user's "I am done", and they go on typing.
+table_edit_flush :: proc(doc: ^Document) -> (r: Table_Commit) {
+	if doc == nil || !doc.table_editing {return .Same}
+	caret, sel, typed, n := doc.table_edit_caret, doc.table_edit_sel, doc.table_cur.typed, doc.table_edit_flushed
+	made := doc.table_edit_below || doc.table_edit_new
+	r = table_edit_commit(doc, resort = false)
+	#partial switch r {
+	case .Same:
+		if doc.table {doc.table_editing = true}
+		return
+	case .Written:
+	case:
+		return
+	}
+	c, ok := table_cur(doc)
+	if !ok || c.below || !doc.table {return}
+	doc.table_cur.owed = table_sorted(doc)
+	if c.head {return} // the first line of an empty file: names now
+	f := table_field_on(doc, c.p, c.col)
+	if f.why != .None || f.pad > 0 {return} // the next letter goes on with it (resume)
+	table_edit_begin(doc, c, f.s, f.e, f.val)
+	doc.table_edit_caret, doc.table_edit_sel, doc.table_cur.typed = caret, sel, typed
+	doc.table_edit_flushed, doc.table_edit_flush_rev, doc.table_edit_new = n + 1, doc.revision, made
+	return
+}
+
+// THE PENDING-EDIT RULE. Whatever reads or takes a document while a cell is open writes
+// the cell first, so what is saved, asked about or carried is what the user saw on screen:
+// the text is only in the field until then, and the tab of a clean file does not even
+// count as unsaved.
 //
-//   - Ctrl+S with a cell open saved the file WITHOUT the pending text: Ctrl chords
-//     bypass the cell editor (key_route), and the edit committed later, on the next
-//     click, into a buffer that then no longer matched the file on disk.
-//   - Closing an unmodified tab with a cell open closed it without asking: the
-//     typed text lived only in table_edit_buf, `modified` was false, and
-//     request_close_tab had nothing to ask about.
+//   - table_edit_flush writes it and leaves the cell OPEN: a save, a sign-out that is
+//     asked, the question before a close, a change of the file on disk. None of them is
+//     the user's "I am done". Closed there, the next letter began a new value, and what
+//     was typed before was gone (review of the current cell).
+//   - table_edit_settle closes it: the user goes to another tab, or tears this one off.
+//     When they come back and type, they go on with the value (Table_Cur.resume).
 //
-// An external change to the file commits too (doc_take_disk_change, before the
-// merge). It used to CANCEL on an unmodified tab, and that was the third hole: the
-// tab is unmodified precisely because the typed text exists only here, so an
-// append -- routine on a growing CSV once tail-follow shipped -- threw the text
-// away with no notice. Committed, the text makes the tab modified, and the merge
-// then leaves the buffer alone and asks. The idle session autosave deliberately
-// does neither -- it fires two seconds after the last keystroke, and committing
-// there would close the cell under a user who had paused mid-word.
-//
-// A commit like a click-away, reorder included: Ctrl+S leaves the user on the grid,
-// and a sorted row left where its OLD value sorted would stay there until some
-// other commit happened to move it.
+// The session autosave does neither: it can come in the middle of a word, and the backup
+// waits for the edit.
 // An open cell, taken out of a document that is about to be read again, and put back.
 Table_Cell :: struct {
 	open:                       bool,
-	s, e, row, col, caret, line: int,
+	quote, below, typed:        bool,
+	s, e, row, col, caret, line, pad, sel: int,
 	buf, orig, snap:            [dynamic]u8,
 }
 table_cell_take :: proc(d: ^Document) -> (c: Table_Cell) {
 	if !d.table_editing {return}
-	c = {true, d.table_edit_s, d.table_edit_e, d.table_edit_row, d.table_edit_col, d.table_edit_caret, d.table_edit_line, d.table_edit_buf, d.table_edit_orig, d.table_edit_snap}
+	c = {true, d.table_edit_quote, d.table_edit_below, d.table_cur.typed, d.table_edit_s, d.table_edit_e, d.table_edit_row, d.table_edit_col, d.table_edit_caret, d.table_edit_line, d.table_edit_pad, d.table_edit_sel, d.table_edit_buf, d.table_edit_orig, d.table_edit_snap}
 	d.table_editing = false
 	d.table_edit_buf, d.table_edit_orig, d.table_edit_snap = nil, nil, nil
 	return
@@ -5440,10 +5535,25 @@ table_cell_put :: proc(d: ^Document, c: ^Table_Cell) {
 	delete(d.table_edit_orig)
 	delete(d.table_edit_snap)
 	d.table_edit_s, d.table_edit_e, d.table_edit_row, d.table_edit_col = c.s, c.e, c.row, c.col
-	d.table_edit_caret, d.table_edit_line = c.caret, c.line
+	d.table_edit_caret, d.table_edit_line, d.table_edit_pad, d.table_edit_sel, d.table_edit_quote, d.table_edit_below = c.caret, c.line, c.pad, c.sel, c.quote, c.below
 	d.table_edit_buf, d.table_edit_orig, d.table_edit_snap = c.buf, c.orig, c.snap
+	d.table_cur.typed = c.typed
 	d.table_editing = d.table // the grid may not fit the new text
 	c^ = {}
+}
+
+// The text was read again under a cell that was open and that had nothing unwritten in it,
+// or could not write it (table_edit_flush). It stays open while its line is the same one.
+table_edit_reread :: proc(doc: ^Document) {
+	at := Table_Pos{p = doc.table_edit_line, col = doc.table_edit_col, below = doc.table_edit_below}
+	if doc.table_editing && table_edit_line_intact(doc) {
+		if at.below {at.p = doc.pt.length}
+		table_cur_put(doc, at)
+		return
+	}
+	if string(doc.table_edit_buf[:]) != string(doc.table_edit_orig[:]) {table_lose(doc, doc.table_edit_buf[:])}
+	doc.table_editing = false
+	doc.table_cur.at, doc.table_cur.resume = doc.cursor, true
 }
 
 table_edit_settle :: proc(doc: ^Document) {
@@ -5523,7 +5633,7 @@ Table_Undo_Result :: struct {
 table_undo_kept :: proc(r: Table_Undo_Result) -> bool {return r.sort == .Kept && r.filter == .Kept}
 
 // The notice for a table_undo that dropped something; "" when nothing was.
-table_undo_note :: proc(r: Table_Undo_Result) -> string {
+table_undo_note :: proc(r: Table_Undo_Result, done := "Undone.") -> string {
 	why :: proc(d: Table_Undo_Drop) -> string {
 		switch d {
 		case .Kept:
@@ -5538,40 +5648,76 @@ table_undo_note :: proc(r: Table_Undo_Result) -> string {
 	}
 	switch {
 	case r.sort != .Kept && r.filter != .Kept:
-		if r.sort == r.filter {return fmt.tprintf("Undone. The sort and the filter were removed: %s.", why(r.sort))}
-		return fmt.tprintf("Undone. The sort was removed: %s. The filter was removed: %s.", why(r.sort), why(r.filter))
+		if r.sort == r.filter {return fmt.tprintf("%s The sort and the filter were removed: %s.", done, why(r.sort))}
+		return fmt.tprintf("%s The sort was removed: %s. The filter was removed: %s.", done, why(r.sort), why(r.filter))
 	case r.sort != .Kept:
-		return fmt.tprintf("Undone. The sort was removed: %s.", why(r.sort))
+		return fmt.tprintf("%s The sort was removed: %s.", done, why(r.sort))
 	case r.filter != .Kept:
-		return fmt.tprintf("Undone. The filter was removed: %s.", why(r.filter))
+		return fmt.tprintf("%s The filter was removed: %s.", done, why(r.filter))
 	}
 	return ""
 }
 
 table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 	if doc == nil {return}
-	keys, nk := doc.table_sort.keys, doc.table_sort.nkeys
-	fcol, factive := doc.table_filter.col, doc.table_filter.active
-	hidden := make([dynamic]string, 0, 8, context.temp_allocator)
-	// The pins (Filter to This Value on other columns) are values too, and come
-	// back the same way: by value, over the restored bytes.
-	pins := make([dynamic]Table_Pin, 0, 4, context.temp_allocator)
-	if factive {
-		f := &doc.table_filter
-		for v, i in f.values {if !f.on[i] {append(&hidden, strings.clone(v, context.temp_allocator))}}
-		for p in f.pins {append(&pins, Table_Pin{col = p.col, val = strings.clone(p.val, context.temp_allocator)})}
-	}
+	v := table_view_take(doc)
 	rev := doc.revision
+	cell := doc.state_cell // an undo leaves the state that this edit made
 	if redo {doc_redo(doc)} else {doc_undo(doc)}
 	if doc.revision == rev {return} // nothing to undo: nothing was dropped either
+	if redo {cell = doc.state_cell} // ...and a redo comes to it
 	clear(&doc.table_widths)
 	top := clamp(doc.top, 0, doc.pt.length)
 	doc.top, _ = base.pt_line_start_cap(&doc.pt, top, RENDER_LINE_CAP)
-	if nk > 0 && !table_sort_build(doc, keys[:nk]) {
+	res = table_view_put(doc, &v)
+	// The cell that changed is the current one, and on screen. For an edit made in the
+	// text that is where the undo put the caret.
+	if cell[0] > 0 && cell[0] - 1 <= doc.pt.length {
+		at, col := cell[0] - 1, cell[1]
+		c := Table_Pos{p = at, col = col}
+		if col < 0 {
+			// Rows that were added at the end (new_rows): the empty row again, or the first of them.
+			c.col = -1 - col
+			c.below = at == doc.pt.length
+			if !c.below && at > 0 && table_byte_at(doc, at - 1) != '\n' {c.p = base.pt_line_end_cap(&doc.pt, at, RENDER_LINE_CAP) + 1}
+			if at == 0 && !c.below && !doc.table_headerless {c.head = true}
+		} else {
+			c.p, _ = base.pt_line_start_cap(&doc.pt, at, RENDER_LINE_CAP)
+		}
+		table_cur_put(doc, c)
+	}
+	doc.table_cur.reveal = true
+	return
+}
+
+// The sort and the filter as the user set them -- columns, directions and values, and no
+// offset -- so that they can be put back over a text that changed. Temp memory.
+Table_View :: struct {
+	keys:   [TABLE_SORT_KEYS_MAX]Sort_Key,
+	nk:     int,
+	col:    int,
+	filter: bool,
+	hidden: [dynamic]string,
+	pins:   [dynamic]Table_Pin, // Filter to This Value on other columns
+}
+
+table_view_take :: proc(doc: ^Document) -> (v: Table_View) {
+	v.keys, v.nk = doc.table_sort.keys, doc.table_sort.nkeys
+	f := &doc.table_filter
+	v.col, v.filter = f.col, f.active
+	v.hidden.allocator, v.pins.allocator = context.temp_allocator, context.temp_allocator
+	if !v.filter {return}
+	for val, i in f.values {if !f.on[i] {append(&v.hidden, strings.clone(val, context.temp_allocator))}}
+	for p in f.pins {append(&v.pins, Table_Pin{col = p.col, val = strings.clone(p.val, context.temp_allocator)})}
+	return
+}
+
+table_view_put :: proc(doc: ^Document, v: ^Table_View) -> (res: Table_Undo_Result) {
+	if v.nk > 0 && !table_sort_build(doc, v.keys[:v.nk]) {
 		res.sort = .Too_Large if doc.table_sort.refused else .No_Rows
 	}
 	gone: bool
-	if factive && !table_filter_open(doc, fcol, hidden[:], &gone) {
+	if v.filter && !table_filter_open(doc, v.col, v.hidden[:], &gone) {
 		switch {
 		case gone:
 			res.filter = .Column_Gone
@@ -5580,9 +5726,9 @@ table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 		case:
 			res.filter = .No_Rows
 		}
-	} else if factive && len(pins) > 0 {
+	} else if v.filter && len(v.pins) > 0 {
 		f := &doc.table_filter
-		for p in pins {append(&f.pins, Table_Pin{col = p.col, val = strings.clone(p.val)})}
+		for p in v.pins {append(&f.pins, Table_Pin{col = p.col, val = strings.clone(p.val)})}
 		table_filter_apply(doc)
 	}
 	return

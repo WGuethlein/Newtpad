@@ -1,9 +1,8 @@
-// Layer: program -- the caret's keys in the views that draw no caret (the table, Read
-// view), what a key that writes says there, and which commands show the caret.
+// Layer: program -- the caret's keys in the views that draw no caret (the table's are in
+// table_cell.odin), what a key that writes says there, and which commands show the caret.
 package main
 
 import "core:fmt"
-import base "src:base"
 import plat "src:platform"
 
 // Does `cmd` move the caret or edit at it? Then the caret is shown afterwards, also when
@@ -32,13 +31,13 @@ command_runs_once :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-// Text typed, or an edit asked for, in a view that takes none: say so, and name the key
+// Text typed in Read view, or an edit that a view does not take: say so, and name the key
 // that leads to the text. Once for a row of keys, not a new notice for each.
 view_read_only_note :: proc(app: ^App, doc: ^Document) {
 	msg: string
 	if doc.table {
 		chord := command_chord(.Toggle_Table)
-		msg = fmt.tprintf("Click a cell to change it, or press %s to edit the text.", chord) if chord != "" else "Click a cell to change it, or turn off Table view to edit the text."
+		msg = fmt.tprintf("This does not work in the table. Press %s to edit the text.", chord) if chord != "" else "This does not work in the table. Turn off Table view to edit the text."
 	} else {
 		chord := command_chord(.Toggle_Preview)
 		msg = fmt.tprintf("This view is read-only. Press %s to write.", chord) if chord != "" else "This view is read-only. Choose Write in View > Markdown view."
@@ -48,61 +47,15 @@ view_read_only_note :: proc(app: ^App, doc: ^Document) {
 	app_note(app, msg)
 }
 
-// A caret key in a view with no caret: it moves the view. True when it was taken. The
-// document's caret is hidden there, so no key may leave a selection behind that a later
-// Copy or Delete acts on.
-view_key :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cmd: Command_Id, rows: int) -> bool {
+// A caret key in Read view, which draws no caret, moves the view; in the table it moves
+// the current cell (table_cell.odin). True when it was taken. The document's caret is
+// hidden in both, so no key may leave a selection behind that a later Copy or Delete acts
+// on.
+view_key :: proc(app: ^App, doc: ^Document, t: ^plat.Text, w: ^plat.Window, cmd: Command_Id, ev: plat.Key_Event, rows: int) -> bool {
 	if doc == nil || doc.kind != .Text {return false}
-	if doc.table {return grid_key(doc, t, cmd, rows)}
+	if doc.table {return table_cmd(app, doc, t, w, cmd, ev, rows)}
 	if doc.md_mode == .Preview {return read_key(app, doc, t, cmd, rows)}
 	return false
-}
-
-// The table. The page keys scroll it by a page of its rows. In file order the hidden
-// caret goes along, on the same row of the screen, so the footer's line number and the
-// way back to the text are where the reader is. A sorted or filtered table has no such
-// order, so there the keys only scroll.
-@(private = "file")
-grid_key :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, rows: int) -> bool {
-	indexed := table_indexed(doc)
-	#partial switch cmd {
-	case .Page_Up, .Page_Down:
-	case .Doc_Start:
-		if !indexed {return false}
-		table_sort_scroll_top(doc)
-		return true
-	case .Doc_End:
-		if !indexed {return false}
-		doc.top = doc_max_top(doc, t, rows)
-		return true
-	case:
-		return false
-	}
-	slot := 0
-	if !indexed {
-		ls, _ := base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP)
-		for r in 0 ..< rows {
-			p, ok := table_row_start(doc, r)
-			if !ok {break}
-			if p == ls {slot = r;break}
-		}
-	}
-	// Normalized on both sides, as the wheel does it: the header owns line 0, so a top
-	// of 0 and a top on line 1 are the same place.
-	if s, ok := table_data_start(doc); ok {doc.top = s}
-	was := doc.top
-	doc_scroll(doc, t, max(rows - 1, 1) * (1 if cmd == .Page_Down else -1), rows)
-	if s, ok := table_data_start(doc); ok {doc.top = s}
-	if indexed {return true}
-	// The view could not move: the first or the last row there is.
-	if doc.top == was {slot = 0 if cmd == .Page_Up else max(rows - 1, 0)}
-	for ; slot >= 0; slot -= 1 {
-		if p, ok := table_row_start(doc, slot); ok {
-			doc.cursor, doc.anchor = p, p
-			break
-		}
-	}
-	return true
 }
 
 // Read view: a page less one line, a line, the top, the bottom. The keys that go

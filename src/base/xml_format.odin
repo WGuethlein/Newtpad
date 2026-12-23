@@ -477,19 +477,19 @@ xml_error_text :: proc(e: Xml_Error) -> string {
 	case .None:
 		return ""
 	case .Unterminated:
-		return "unterminated tag or comment"
+		return "this tag or comment does not end"
 	case .Unbalanced:
-		return "mismatched closing tag"
+		return "this closing tag does not match the open one"
 	case .Too_Deep:
-		return "nested too deeply"
+		return "there are too many tags inside each other"
 	case .Truncated:
-		return "incomplete XML"
+		return "the text ends too soon"
 	case .Empty:
-		return "nothing to format"
+		return "there is no text to format"
 	case .Stray_Text:
-		return "text outside the root element"
+		return "text cannot stand outside the outermost tag"
 	case .Changes_Meaning:
-		return "formatting would change the document"
+		return "formatting would change what it means"
 	case .Output_Too_Large:
 		return "the result is too large"
 	case .No_Memory:

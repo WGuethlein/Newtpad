@@ -294,6 +294,9 @@ replace_undo_live :: proc(app: ^App) -> bool {
 replace_undo_run :: proc(app: ^App) {
 	n := 0
 	for t in app.replaced {
+		// A value that is still being typed in a cell is written first. It is then the newest
+		// change, and this button undoes nothing in that tab.
+		for d in app.docs {if d != nil && d.gen == t.gen {table_edit_settle(d)}}
 		d, r := replaced_find(app, t)
 		if d == nil {continue}
 		n += 1

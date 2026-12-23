@@ -118,15 +118,11 @@ find_ended :: proc(doc: ^Document) -> bool {
 find_step_from_caret :: proc(doc: ^Document, forward: bool) -> (at: int, ok: bool) {
 	f := &doc.find
 	if f.dirty && find_text_has_keys(doc) {find_merge(doc)} // an edit of this very frame
-	if len(f.matches) == 0 || !find_current_left(doc) {return}
+	if find_total(doc) == 0 || !find_current_left(doc) {return}
 	if find_list_has_keys(doc) && !filter_sel_live(doc) {return}
 	lo, hi := doc_view_sel_range(doc)
 	at = hi if forward else lo
-	k, n := 0, len(f.matches) // k: the first match at or after `at`
-	for k < n {
-		mid := (k + n) / 2
-		if f.matches[mid] < at {k = mid + 1} else {n = mid}
-	}
+	k := find_first_from(doc, at)
 	f.current = k - 1 if forward else k
 	return at, true
 }
@@ -135,7 +131,8 @@ find_step_from_caret :: proc(doc: ^Document, forward: bool) -> (at: int, ok: boo
 // match became the current one since then, and that is the one to show.
 filter_back_on :: proc(doc: ^Document) {
 	f := &doc.find
-	cur := f.matches[f.current] if f.current >= 0 && f.current < len(f.matches) else -1
+	cur, _, ok := find_current_match(doc)
+	if !ok {cur = -1}
 	if doc.filter_return.valid && cur >= 0 && cur != doc.filter_return.cur {
 		doc.filter_return = {}
 		filter_sel_clear(doc)
@@ -148,11 +145,12 @@ filter_back_on :: proc(doc: ^Document) {
 // selected in the list and on the screen.
 filter_show_current :: proc(doc: ^Document) {
 	f := &doc.find
-	if filter_sel_live(doc) || f.current < 0 || f.current >= len(f.matches) || f.current >= len(f.match_len) {return}
-	m := f.matches[f.current]
+	if filter_sel_live(doc) {return}
+	m, n, ok := find_current_match(doc)
+	if !ok {return}
 	if !filter_off_listed(doc, m) {return}
 	filter_sel_set(doc, m, false)
-	filter_sel_set(doc, m + f.match_len[f.current], true)
+	filter_sel_set(doc, m + n, true)
 	doc.fsel.moved = false // the person did not go there
 	doc.fsel.reveal = true
 }

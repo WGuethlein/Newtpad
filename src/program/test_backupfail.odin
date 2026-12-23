@@ -169,10 +169,11 @@ when NEWTPAD_TESTS {
 			bidx := bf_line_bidx(store, 0)
 			bf_chk(&bad, made && d.backup_failed && b0 == "version one\n" && bidx == 0, fmt.tprintf("2  temp blocked (%v), save %v: flag %v, backup-0 still %q, the line names backup %d", made, s2, d.backup_failed, b0, bidx))
 
-			// 4. The footer says so, as a warning.
-			run := status_message_run(d, &t)
-			warn := status_warn(d, &t)
-			bf_chk(&bad, strings.contains(run, "NOT BACKED UP") && warn, fmt.tprintf("4  footer %q, warn %v", run, warn))
+			// 4. The tab says so, with a way on.
+			run := tab_note_says(d, &t)
+			notes, nn := tab_notes(d, &t)
+			warn := nn == 1 && notes[0] == .Backup_Failed && tab_note_of(d, notes[0]).acts[0].cmd == .Save
+			bf_chk(&bad, strings.contains(run, "cannot back up this text") && warn, fmt.tprintf("4  footer %q, warn %v", run, warn))
 
 			// 5. One card for the episode, not one per retry.
 			backup_notice_settle(&a)
@@ -182,7 +183,7 @@ when NEWTPAD_TESTS {
 			c2 := bf_cards(&a, gen)
 			msg := strings.clone(a.notice, context.temp_allocator) // the notice buffer is reused
 			bf_chk(&bad, c1 == 1 && c2 == 1 && d.backup_failed, fmt.tprintf("5  cards after the first settle %d, after a second failing save and settle %d (flag %v)", c1, c2, d.backup_failed))
-			bf_chk(&bad, strings.contains(msg, "Untitled") && strings.contains(msg, "Save the file to keep them") && a.notice_n_acts == 1 && a.notice_acts[0].cmd == .Save, fmt.tprintf("5  the card %q names the tab and offers Save (%d actions)", msg, a.notice_n_acts))
+			bf_chk(&bad, strings.contains(msg, "“version one”") && strings.contains(msg, "Save the file to keep them") && a.notice_n_acts == 1 && a.notice_acts[0].cmd == .Save, fmt.tprintf("5  the card %q names the tab and offers Save (%d actions)", msg, a.notice_n_acts))
 
 			// 3. What a crash now would restore: the older backup, not nothing.
 			{
@@ -205,9 +206,9 @@ when NEWTPAD_TESTS {
 			s6 := session_save(&a)
 			backup_notice_settle(&a)
 			b0 = bf_disk(bf_backup(store, 0))
-			run = status_message_run(d, &t)
+			run = tab_note_says(d, &t)
 			c3 := bf_cards(&a, gen)
-			bf_chk(&bad, s6 && !d.backup_failed && b0 == "version one\nversion two\n" && c3 == 0 && !strings.contains(run, "NOT BACKED UP") && !a.backup_card, fmt.tprintf("6  unblocked, save %v: flag %v, backup-0 %q, cards %d, footer %q", s6, d.backup_failed, b0, c3, run))
+			bf_chk(&bad, s6 && !d.backup_failed && b0 == "version one\nversion two\n" && c3 == 0 && !strings.contains(run, "cannot back up this text") && !a.backup_card, fmt.tprintf("6  unblocked, save %v: flag %v, backup-0 %q, cards %d, footer %q", s6, d.backup_failed, b0, c3, run))
 			question_drop_all(&a)
 			app_destroy(&a)
 		}
@@ -415,8 +416,8 @@ when NEWTPAD_TESTS {
 			d.backup_failed = true // left from an earlier failure: must clear
 			session_save(&a)
 			backup_notice_settle(&a)
-			run := status_message_run(d, &t)
-			bf_chk(&bad, d.modified && !d.backup_failed && bf_cards(&a, d.gen) == 0 && strings.contains(run, "LARGE FILE") && !strings.contains(run, "NOT BACKED UP"), fmt.tprintf("cap  %d bytes, temp blocked: flag %v, cards %d, footer %q", d.pt.length, d.backup_failed, bf_cards(&a, d.gen), run))
+			run := tab_note_says(d, &t)
+			bf_chk(&bad, d.modified && !d.backup_failed && bf_cards(&a, d.gen) == 0 && strings.contains(run, "too large for a backup") && !strings.contains(run, "cannot back up this text"), fmt.tprintf("cap  %d bytes, temp blocked: flag %v, cards %d, footer %q", d.pt.length, d.backup_failed, bf_cards(&a, d.gen), run))
 			app_destroy(&a)
 		}
 		plat.dir_remove(blk)
@@ -658,7 +659,7 @@ when NEWTPAD_TESTS {
 			saved := doc_save(ds[1], p)
 			backup_notice_settle(&a)
 			n5 := bf_all_cards(&a)
-			bf_chk(&bad, n4 == 1 && strings.contains(text4, "in Untitled") && strings.contains(text4, "may be lost") && saved && n5 == 0, fmt.tprintf("D1 a new episode, one tab: cards %d (%q); saved %v, cards after %d", n4, text4, saved, n5))
+			bf_chk(&bad, n4 == 1 && strings.contains(text4, "in “two”") && strings.contains(text4, "may be lost") && saved && n5 == 0, fmt.tprintf("D1 a new episode, one tab: cards %d (%q); saved %v, cards after %d", n4, text4, saved, n5))
 			plat.dir_remove(blk[1])
 			app_destroy(&a)
 		}
@@ -1520,10 +1521,10 @@ when NEWTPAD_TESTS {
 		// What main.odin runs each frame.
 		if sched.txt_hold != {} {session_txt_held_flag(&a)}
 		backup_notice_settle(&a)
-		run := status_message_run(dc, &t)
+		run := tab_note_says(dc, &t)
 		cards := bf_all_cards(&a)
 		text := strings.clone(a.notice, context.temp_allocator)
-		bf_chk(&bad, made && !txt_ok && held && a_flag && strings.contains(run, "NOT BACKED UP") && cards == 1 && strings.contains(text, doc_display_name(dc)), fmt.tprintf("A3 session.txt blocked (%v), save %v, held %v, A flagged %v; A saved, C edited: C's footer %q; cards %d %q", made, txt_ok, held, a_flag, run, cards, text))
+		bf_chk(&bad, made && !txt_ok && held && a_flag && strings.contains(run, "cannot back up this text") && cards == 1 && strings.contains(text, doc_name_said(dc)), fmt.tprintf("A3 session.txt blocked (%v), save %v, held %v, A flagged %v; A saved, C edited: C's footer %q; cards %d %q", made, txt_ok, held, a_flag, run, cards, text))
 		// session.txt writable again: the next save clears C's flag.
 		plat.dir_remove(blk)
 		txt_ok = session_save(&a, true, now = time.tick_now())

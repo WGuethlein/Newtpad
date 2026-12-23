@@ -315,7 +315,7 @@ question_half_body :: proc(s: Half_State) -> string {
 @(optimization_mode = "favor_size")
 question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	d, _ := question_doc(app, q)
-	name := doc_display_name(d) if d != nil else "this tab"
+	name := doc_name_said(d) if d != nil else "this tab"
 	set :: proc(v: ^Question_View, labels: []string, answers: []Question_Answer, keys: []rune, destructive: []bool) {
 		v.n = len(labels)
 		for k in 0 ..< v.n {
@@ -332,7 +332,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	case .Close_Tab:
 		v.oracle = "confirm_discard"
 		if d != nil && d.path == "" {
-			v.title = "Save this text?"
+			v.title = fmt.tprintf("Save changes to %s?", name) if doc_text_name(d) != "" else "Save this text?"
 			v.body = "This tab has text that is not saved in a file. If you close it without saving, the text is gone."
 			set(&v, {"Save…", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'}, {false, true, false})
 		} else if d != nil && (d.disk_gone || (d.disk_changed && !doc_edited(d))) {
@@ -764,8 +764,8 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		after := Save_After.Close_Window if q.closing else q.after
 		if save_request(app, d, path, w, after, skip_damaged, skip_lossy) == .Failed && question_closing(q) {window_close_stop(app, slot)}
 	}
-	save_as_path :: proc(app: ^App, q: ^Question, slot: int, w: ^plat.Window) -> (path: string, ok: bool) {
-		path, ok = plat.file_save_dialog(w.hwnd if w != nil else nil)
+	save_as_path :: proc(app: ^App, q: ^Question, d: ^Document, slot: int, w: ^plat.Window) -> (path: string, ok: bool) {
+		path, ok = plat.file_save_dialog(w.hwnd if w != nil else nil, save_as_name(d))
 		if !ok && question_closing(q) {window_close_stop(app, slot)}
 		return
 	}
@@ -777,7 +777,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		case .Primary:
 			p := d.path
 			if p == "" {
-				np, ok := save_as_path(app, q, slot, w)
+				np, ok := save_as_path(app, q, d, slot, w)
 				if !ok {return}
 				p = np
 			} else {
@@ -838,7 +838,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		if d == nil {return}
 		switch a {
 		case .Primary:
-			np, ok := save_as_path(app, q, slot, w)
+			np, ok := save_as_path(app, q, d, slot, w)
 			if !ok {return}
 			// Asks again only if the user picked the same file after all.
 			save(app, q, d, slot, np, w)
@@ -861,7 +861,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		if d == nil {return}
 		switch a {
 		case .Primary:
-			np, ok := save_as_path(app, q, slot, w)
+			np, ok := save_as_path(app, q, d, slot, w)
 			if !ok {return}
 			// The same file picked again is asked about again (the stage runs).
 			save(app, q, d, slot, np, w)
@@ -1006,7 +1006,7 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 question_focus_stop :: proc(app: ^App, L: ^ui.Question_Layout) -> (s: Focus_Stop, ok: bool) {
 	k := app.question.focus
 	if !L.shown || k < 0 || k >= L.n {return}
-	return {.Question, k, L.buttons[k], sx(6)}, true
+	return {.Question, k, L.buttons[k], sx(6), {}}, true
 }
 
 // The pointer over the dialog: a hand on a button, the arrow everywhere else

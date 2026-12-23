@@ -150,10 +150,9 @@ when NEWTPAD_TESTS {
 		for v in B.views {
 			if app.docs[v.slot].path != "" {continue}
 			x, y := tt_center(v.parts.label)
-			_, ok := tooltip_target(&app, md, t, &h.window, x, y)
-			tt_chk(&bad, !ok, "an untitled tab has no path, and no tooltip")
-			// Spec the design: "Untitled" for a new tab (it was "untitled" until 9c).
-			tt_chk(&bad, tab_label(&app, app.docs[v.slot]) == "Untitled", fmt.tprintf("a new tab's label is \"Untitled\" (%q)", tab_label(&app, app.docs[v.slot])))
+			tip, ok := tooltip_target(&app, md, t, &h.window, x, y)
+			lab := tab_label(&app, app.docs[v.slot])
+			tt_chk(&bad, ok && tip.text == "“plain” is not saved in a file" && lab == "plain", fmt.tprintf("a text with no file is called by its first words (%q), and its tooltip says that it has no file (%q)", lab, tip.text))
 		}
 		if B.search_on {tt_control(&bad, &app, &h, "the search button", B.search, .Search, "Search commands and tabs (Ctrl+P)")}
 		if B.menu_btn_on {tt_control(&bad, &app, &h, "the menu button", B.menu_btn, .Menu_Button, "Menu (Alt)")}
@@ -182,7 +181,7 @@ when NEWTPAD_TESTS {
 			for r in "zzqq" {find_input_rune(md, r)}
 			find_wait(md)
 			V := find_card(md, t, W, find_env(&app, md))
-			tt_chk(&bad, V.shown && len(md.find.matches) == 0 && !find_can_step(md, V.env), "precondition: a query with no results dims Previous and Next")
+			tt_chk(&bad, V.shown && find_total(md) == 0 && !find_can_step(md, V.env), "precondition: a query with no results dims Previous and Next")
 			tt_control(&bad, &app, &h, "the dimmed Next button", V.next, .Find_Step, "No matches")
 			tt_control(&bad, &app, &h, "the dimmed Previous button", V.prev, .Find_Step, "No matches")
 			clear(&md.find.query)
@@ -193,7 +192,7 @@ when NEWTPAD_TESTS {
 			for r in "e" {find_input_rune(md, r)}
 			find_wait(md)
 			V = find_card(md, t, W, find_env(&app, md))
-			tt_chk(&bad, len(md.find.matches) > 0, "precondition: a query with results")
+			tt_chk(&bad, find_total(md) > 0, "precondition: a query with results")
 			// Every control without words says what it does and its key, in both shapes.
 			tt_control(&bad, &app, &h, "Next", V.next, .Find_Step, "Next match (F3)")
 			tt_control(&bad, &app, &h, "Previous", V.prev, .Find_Step, "Previous match (Shift+F3)")

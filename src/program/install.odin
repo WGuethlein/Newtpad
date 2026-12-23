@@ -507,7 +507,7 @@ install_run :: proc(app: ^App) {
 		return
 	}
 	if install_is_self(p) {
-		app_note(app, "This copy of Newtpad is the installed one.")
+		app_note_program(app, "This copy of Newtpad is the installed one.")
 		return
 	}
 	// Never a downgrade by hand either.
@@ -517,10 +517,10 @@ install_run :: proc(app: ^App) {
 		return
 	}
 	if !update_spawn_install(app) {
-		app_note(app, "Newtpad is busy with an update. Try again in a moment.")
+		app_note_program(app, "Newtpad is busy with an update. Try again in a moment.")
 		return
 	}
-	app_note(app, "Installing Newtpad...")
+	app_note_program(app, "Installing Newtpad...")
 }
 
 // The install itself, on the update worker. Literals only cross back.
@@ -552,7 +552,7 @@ install_decline :: proc(app: ^App) {
 	st := update_state_load()
 	st.install_declined = true
 	update_state_save(st)
-	app_note(app, "Newtpad will not offer to install again. Install it any time from Settings, About.")
+	app_note_program(app, "Newtpad will not offer to install again. Install it any time from Settings, About.")
 }
 
 // --- the script mode -----------------------------------------------------------------

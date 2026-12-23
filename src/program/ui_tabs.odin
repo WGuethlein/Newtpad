@@ -135,6 +135,7 @@ Tab_View :: struct {
 	title: string, // the label AS DRAWN
 	tx:    f32, // its origin
 	tw:    f32, // its measured width
+	rest:  string, // ...and as drawn while nothing is in the close slot (tabs_draw)
 }
 
 Title_Bar :: struct {
@@ -178,7 +179,11 @@ title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B
 		// Elide the MIDDLE, not the end: `the project notes` cut at the
 		// end loses the extension -- the part that says what the file IS -- and
 		// leaves a run of tabs whose visible halves are identical.
-		v.title = chrome_text_fit(t, labels[tt.index], tt.parts.label.w, UI_PX, .UI, .Middle)
+		// The first words of a text have no extension: they lose their end.
+		how := Fit_Mode.End if doc_text_name(app.docs[v.slot]) != "" else Fit_Mode.Middle
+		v.title = chrome_text_fit(t, labels[tt.index], tt.parts.label.w, UI_PX, .UI, how)
+		v.rest = v.title
+		if v.title != labels[tt.index] {v.rest = chrome_text_fit(t, labels[tt.index], tt.parts.rest.w, UI_PX, .UI, how)}
 		v.tx = tt.parts.label.x
 		v.tw = chrome_text_w(t, v.title, UI_PX)
 	}
@@ -648,7 +653,10 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// on_fill: the card under the label and the slot is the hover fill (Highlight
 		// in high contrast), so what is drawn on it is HighlightText.
 		on_fill := hovered && !active && !dragged
-		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
+		// Nothing is in the slot of an idle tab, so a name that was cut may use its room. The
+		// name starts at the same place in both cases.
+		slot_empty := !doc_unsaved(d) && !active && !hovered && !dragged
+		chrome_text(dl, v.rest if slot_empty else v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
 
 		// The close slot. Dirty: the 7 px Accent dot, on every dirty tab, active or
 		// not -- and the × instead while the pointer is on the slot (Notepad's

@@ -198,7 +198,7 @@ key_is_printable :: proc(k: plat.Key) -> bool {
 //           dialog), and closes the tab.
 //   Ctrl+P  the command palette -- product principle 2's "universal access
 //           point". While it opens, EVERY command is still reachable,
-//           including View > Edit Keybindings..., so it is the in-app repair
+//           including Settings > Advanced > Keyboard shortcuts, so it is the in-app repair
 //           route that does not require finding the file on disk.
 //
 // Nothing else qualifies. Ctrl+C/V/Z are not recovery routes and rebinding
@@ -540,7 +540,7 @@ keymap_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	}
 	_, refused := keymap_load()
 	if refused > 0 && app != nil {
-		app_note(app, fmt.tprintf("keys.txt: %d line%s refused. See the log (View > Open Logs Folder).", refused, "" if refused == 1 else "s"))
+		app_note(app, fmt.tprintf("keys.txt: %d line%s refused. To see why, open Settings > Advanced > Logs.", refused, "" if refused == 1 else "s"))
 	}
 	return true
 }
@@ -585,7 +585,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# Case does not matter. Lines starting with # are comments.\n")
 	w(&b, "# If the same chord appears twice, THE LAST LINE WINS.\n")
 	w(&b, "# A line that cannot be understood is ignored and noted in the log\n")
-	w(&b, "# (View > Open Logs Folder). Nothing in this file is ever fatal.\n")
+	w(&b, "# (Settings > Advanced > Logs). Nothing in this file is ever fatal.\n")
 	w(&b, "#\n")
 	w(&b, "# SHIFT.  A chord means exactly what it names: `ctrl+shift+k` binds\n")
 	w(&b, "# Ctrl+Shift+K, and `ctrl+k` binds Ctrl+K. When no line and no built-in\n")
@@ -602,7 +602,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# 2. RESERVED CHORDS.  Esc, Ctrl+S and Ctrl+P cannot be rebound or unbound.\n")
 	w(&b, "#    They are the way back from a keymap you did not mean: cancel, save your\n")
 	w(&b, "#    work, and open the command palette -- which can still run every command\n")
-	w(&b, "#    including View > Edit Keybindings...\n")
+	w(&b, "#    including Edit Keybindings...\n")
 	w(&b, "#\n")
 	w(&b, "# 3. NO LETTERS, DIGITS, + OR - WITHOUT CTRL OR ALT.  `k = Undo` and\n")
 	w(&b, "#    `shift+k = Undo` are refused: the character is typed independently of\n")

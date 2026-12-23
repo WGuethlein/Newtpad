@@ -37,6 +37,7 @@ Footer_Cell_In :: struct {
 	segs:   []f32, // a segmented switch: each segment's label width
 	reveal: bool, // shown only while the footer is revealed (hover, focus, linger)
 	keep:   bool, // never drops at a narrow width
+	must:   bool, // left side: has its whole width before any other cell of either side
 }
 
 // Spec the design / the design in device pixels.
@@ -131,8 +132,12 @@ footer_layout :: proc(cells: []Footer_Cell_In, bar: Rect, revealed: bool, m: Foo
 		if !c.reveal {left_rest += footer_cell_w(c, m) + m.gap}
 		left_all += footer_cell_w(c, m) + m.gap
 	}
-	floor_rest := bar.x + m.pad_l + min(left_rest, m.min_left)
-	floor_all := bar.x + m.pad_l + min(left_all, m.min_left)
+	// A `must` cell has its whole width before anything else, on either side: it is a
+	// warning, and what it says stands nowhere else.
+	must := f32(0)
+	for c in cells {if c.side == .Left && c.must {must += footer_cell_w(c, m) + m.gap}}
+	floor_rest := bar.x + m.pad_l + max(min(left_rest, m.min_left), must)
+	floor_all := bar.x + m.pad_l + max(min(left_all, m.min_left), must)
 
 	// ---- the right side, from the right edge: rest cells, then revealed ones ----
 	right_tmp := make([]Footer_Cell_Out, len(cells), context.temp_allocator)
@@ -149,7 +154,7 @@ footer_layout :: proc(cells: []Footer_Cell_In, bar: Rect, revealed: bool, m: Foo
 			// position + type + a three-segment switch do not fit in one row, and a
 			// cell drawn off the window is worse than one reached from a menu.
 			left_floor := floor_rest if pass == 0 else floor_all
-			gone := x < bar.x + m.pad_l if c.keep else (dropped || x - m.gap < left_floor)
+			gone := x < bar.x + m.pad_l + must if c.keep else (dropped || x - m.gap < left_floor)
 			if gone {
 				dropped = true
 				continue

@@ -44,21 +44,51 @@ SELECT_NEXT_SCAN_MAX :: 64 * 1024 * 1024
 
 // --- the shared rectangle producer -------------------------------------------
 
-// Rectangles for every byte range in `starts`/`lens` (ascending by start) that
+// Byte ranges, ascending by start: two arrays, or (`find`) the shown matches.
+Ranges :: struct {
+	starts, lens: []int,
+	find:         bool,
+}
+
+@(private = "file")
+range_at :: #force_inline proc(doc: ^Document, r: Ranges, i: int) -> (at, n: int, ok: bool) {
+	if r.find {return find_match(doc, i)}
+	if i >= len(r.starts) {return}
+	return r.starts[i], r.lens[i], true
+}
+
+// The first range that ends after `off`. They ascend and do not go over each other's end,
+// so their ends ascend too.
+range_from :: proc(doc: ^Document, r: Ranges, off: int) -> int {
+	if r.find {
+		i := find_first_from(doc, off)
+		for i > 0 {
+			at, n, ok := find_match(doc, i - 1)
+			if !ok || at + n <= off {break}
+			i -= 1
+		}
+		return i
+	}
+	lo, hi := 0, len(r.starts)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if r.starts[mid] + r.lens[mid] <= off {lo = mid + 1} else {hi = mid}
+	}
+	return lo
+}
+
+// Rectangles for every range in `src` that
 // falls on a visible row, clipped per visual row: a range that wraps gets a rect
 // on every row it touches. find_match_rects and word_hi_rects both draw through
 // this, so a find match and a word highlight over the same bytes are the same
 // pixels -- the seam wordhitest checks.
-range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, starts, lens: []int, col: [4]f32, out: []plat.Quad) -> int {
-	if len(starts) == 0 {return 0}
+range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, src: Ranges, col: [4]f32, out: []plat.Quad) -> int {
+	if !src.find && len(src.starts) == 0 {return 0}
 	lh := line_height(px)
-	// The first range that can reach the viewport is found from the FIRST ROW's
-	// own start, by bisection. It was a walk up to doc.top, which is the hidden
-	// document's top in the filter view (the list has its own, filter_top): a
-	// frame there walked every match in the file. Only ranges that END above the
-	// first row are skipped -- one that STARTS above it and runs into view still
-	// has to be drawn on the rows it reaches. (Ranges ascend and do not overlap,
-	// so their ends ascend too.)
+	// Each row looks for the first range that can reach it, when the last one that was drawn
+	// ends before it: between two rows of the filter, and in a line that is longer than what
+	// is drawn of it, there can be any number of ranges that are not on the screen. One that
+	// STARTS above a row and runs into it still has to be drawn there.
 	mi := -1
 
 	it := visible_begin(doc, t, rows)
@@ -70,19 +100,13 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 		// Match row), but a multi-line match's tail can reach one, and that is
 		// highlighted by offset like anywhere else.
 		if it.kind == .Gap {continue}
-		if mi < 0 {
-			lo, hi := 0, len(starts)
-			for lo < hi {
-				mid := (lo + hi) / 2
-				if starts[mid] + lens[mid] <= start {lo = mid + 1} else {hi = mid}
-			}
-			mi = lo
-		}
+		if at, n, ok := range_at(doc, src, max(mi, 0)); mi < 0 || ok && at + n <= start {mi = range_from(doc, src, start)}
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
-		for mi < len(starts) && starts[mi] <= end && n < len(out) {
-			m := starts[mi]
-			mend := m + lens[mi]
+		for n < len(out) {
+			m, len_, rok := range_at(doc, src, mi)
+			if !rok || m > end {break}
+			mend := m + len_
 			// A match can span visual rows -- word wrap, or a logical line past
 			// RENDER_LINE_CAP. Emit a clipped rect on EVERY row it touches and only
 			// advance `mi` once the row it ends on has been drawn. Emitting one rect
@@ -209,7 +233,7 @@ word_hi_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int,
 	starts := make([dynamic]int, 0, 32, context.temp_allocator)
 	lens := make([dynamic]int, 0, 32, context.temp_allocator)
 	word_hi_ranges(doc, t, rows, word, &starts, &lens)
-	return range_rects(doc, t, px, char_w, rows, starts[:], lens[:], g_theme[.Bg_Hover], out)
+	return range_rects(doc, t, px, char_w, rows, {starts = starts[:], lens = lens[:]}, g_theme[.Bg_Hover], out)
 }
 
 // --- Select Next Occurrence (Ctrl+D) -------------------------------------------

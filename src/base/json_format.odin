@@ -250,23 +250,23 @@ json_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_
 	return buf[:], .None, 0
 }
 
-// What went wrong, in words a status line can show.
+// What is wrong at the place that the error names: the second half of "Line 4: ...".
 json_error_text :: proc(e: Json_Error) -> string {
 	switch e {
 	case .None:
 		return ""
 	case .Unterminated_String:
-		return "unterminated string"
+		return "this text in quotation marks does not end"
 	case .Unexpected_Byte:
-		return "unexpected character"
+		return "this character does not belong here"
 	case .Unbalanced:
-		return "unbalanced bracket"
+		return "this bracket does not match the open one"
 	case .Trailing_Content:
-		return "extra content after the value"
+		return "nothing can follow the last bracket"
 	case .Too_Deep:
-		return "nested too deeply"
+		return "there are too many brackets inside each other"
 	case .Truncated:
-		return "incomplete JSON"
+		return "the text ends too soon"
 	case .Output_Too_Large:
 		return "the result is too large"
 	case .No_Memory:

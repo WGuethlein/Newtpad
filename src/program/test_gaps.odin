@@ -238,7 +238,7 @@ when NEWTPAD_TESTS {
 				if first == "" {first = fmt.tprintf("; first at shift %d: %d matches (hash %x), %d by hand (hash %x)", shift, got.n, got.hash, want.n, want.hash)}
 			}
 		}
-		gp_chk(bad, want_n > 1000 && want_n < MAX_MATCHES, fmt.tprintf("precondition: %d whole words, under the match limit", want_n))
+		gp_chk(bad, want_n > 1000, fmt.tprintf("precondition: %d whole words", want_n))
 		gp_chk(bad, wrong == 0, fmt.tprintf("%d of %d runs differ from a plain walk of the text%s", wrong, runs, first))
 	}
 
@@ -273,7 +273,7 @@ when NEWTPAD_TESTS {
 		append(&d.find.query, ..transmute([]u8)string("cat"))
 		find_open(&d, false)
 		find_wait(&d)
-		for m in d.find.matches {gp_list_add(&got, m)}
+		for m in find_matches_all(&d) {gp_list_add(&got, m)}
 		find_close(&d)
 		return
 	}

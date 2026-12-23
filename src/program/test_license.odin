@@ -3,17 +3,23 @@
 // THE RULES: the store is NEWTPAD_SESSION_DIR (a missing one is a failure, never
 // the real %APPDATA%\Newtpad); the keys are a fixed TEST seed (never the owner's
 // license key); the clipboard is the virtual one; Buy is counted, never opened;
-// "today" is injected (g_license_test_today), so no case depends on the clock.
+// "today" and the time of a frame are injected (g_license_test_today, Lt_Use.now), and so
+// is the build's date, so no case depends on the PC's clock.
 package main
 
 import "core:crypto/ed25519"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
 when NEWTPAD_TESTS {
+
+	// The day this build was made, for every case: the dates below are after it.
+	@(private = "file")
+	LT_BUILT :: [3]int{2026, 11, 1}
 
 	@(private = "file")
 	lt_chk :: proc(bad: ^int, ok: bool, label: string) {
@@ -102,7 +108,7 @@ when NEWTPAD_TESTS {
 		lt_app(&app)
 		license_start(&app)
 		desc, buy, paste, remove := lt_about(&app)
-		lt_chk(bad, desc == "Not licensed. A license gives 3 years of updates. Copy your key, then click Paste license key." && buy && paste && !remove, fmt.tprintf("About, no key: %q with Buy license and Paste license key", desc))
+		lt_chk(bad, desc == "Not licensed. Nothing is locked. A license gives 3 years of updates." && buy && paste && !remove, fmt.tprintf("About, no key: %q with Buy license and Paste license key", desc))
 		lt_chk(bad, !strings.contains(strings.to_lower(desc, context.temp_allocator), "one-time") && !strings.contains(strings.to_lower(desc, context.temp_allocator), "one time"), "About never says one-time")
 		lt_chk(bad, sheet_button(&app, .License_Paste) == .License_Enter && sheet_button(&app, .License_Buy) == .License_Buy, "About's buttons run Enter License Key and Buy")
 		lt_chk(bad, lt_palette_has(&app, .License_Buy) && lt_palette_has(&app, .License_Enter), "the palette offers Buy a License and Enter License Key")
@@ -251,7 +257,7 @@ when NEWTPAD_TESTS {
 		c1 := license_covered(&app.license)
 		g_license_test_build_date = {2032, 12, 24}
 		c2 := license_covered(&app.license)
-		g_license_test_build_date = {}
+		g_license_test_build_date = LT_BUILT
 		lt_chk(bad, app.license.lic.until == {2032, 12, 23} && c1 && !c2, "what that key covers: builds released until 2032-12-23, to the day")
 		// Restarted: license.txt (with the unknown line) checks again.
 		app2: App
@@ -292,198 +298,480 @@ when NEWTPAD_TESTS {
 
 	// --- the reminder ----------------------------------------------------------------
 
+	// The product's own frame call (license_frame), one frame a second, on a clock of the
+	// test's own.
 	@(private = "file")
-	Lt_Save :: struct {
-		app:  App,
-		w:    plat.Window,
-		path: string,
-		n:    int,
-	}
-
-	// One edit and one REAL save of a temp file: true when it reached the disk.
-	@(private = "file")
-	lt_save :: proc(s: ^Lt_Save) -> bool {
-		d := app_active(&s.app)
-		if d == nil {return false}
-		d.cursor = d.pt.length
-		d.anchor = d.cursor
-		s.n += 1
-		doc_insert_text(d, transmute([]u8)fmt.tprintf("%d\n", s.n))
-		r := save_request(&s.app, d, d.path, &s.w)
-		body := lt_read(s.path)
-		tail := fmt.tprintf("%d\n", s.n)
-		return r == .Saved && len(body) >= len(tail) && body[len(body) - len(tail):] == tail
+	Lt_Use :: struct {
+		app: App,
+		w:   plat.Window,
+		now: time.Tick,
 	}
 
 	@(private = "file")
-	lt_reminded :: proc(s: ^Lt_Save) -> bool {
-		shown := s.app.notice_id == .License_Reminder
-		lt_quiet(&s.app)
-		return shown
-	}
-
-	@(private = "file")
-	lt_open :: proc(s: ^Lt_Save, dir: string) {
-		s.path = fmt.aprintf("%s\\note.txt", dir)
-		plat.file_write_atomic(s.path, transmute([]u8)string("note\n"))
+	lt_begin :: proc(date: [3]int) -> ^Lt_Use {
+		s := new(Lt_Use)
+		s.now = {_nsec = 1_000_000_000}
+		s.w.active = true
 		lt_app(&s.app)
-		app_open_path(&s.app, s.path)
+		g_license_test_today = date
+		license_start(&s.app)
 		lt_quiet(&s.app)
+		return s
 	}
+
+	@(private = "file")
+	lt_end :: proc(s: ^Lt_Use) {
+		app_destroy(&s.app)
+		free(s)
+	}
+
+	// `seconds` of frames, with input in every `every`th one (0: none). Whether the
+	// reminder showed; it stays on screen, and the frames after it see that.
+	@(private = "file")
+	lt_frames :: proc(s: ^Lt_Use, seconds: int, every := 0) -> bool {
+		for k in 0 ..< seconds {
+			s.now = time.tick_add(s.now, time.Second)
+			license_frame(&s.app, &s.w, every > 0 && k % every == 0, s.now)
+			if s.app.notice_id == .License_Reminder {return true}
+		}
+		return false
+	}
+
+	@(private = "file")
+	lt_date :: proc(from: [3]int, days: int) -> [3]int {
+		return base.license_day_date(base.license_day_number(from) + days)
+	}
+
+	// A day of reading in one window: `minutes` with the wheel every 5 s, and then a rest
+	// with nothing. A night before it. Whether the reminder showed.
+	@(private = "file")
+	lt_day :: proc(s: ^Lt_Use, date: [3]int, minutes := 6) -> bool {
+		lt_quiet(&s.app)
+		g_license_test_today = date
+		s.w.active = false
+		s.now = time.tick_add(s.now, 14 * time.Hour)
+		lt_frames(s, 1)
+		s.w.active = true
+		return lt_frames(s, minutes * 60 + 1, 5) || lt_frames(s, 90)
+	}
+
+	@(private = "file")
+	lt_state :: proc() -> string {
+		_, state := lt_paths()
+		return lt_read(state)
+	}
+
+	@(private = "file")
+	lt_state_put :: proc(text: string) {
+		_, state := lt_paths()
+		plat.file_write_atomic(state, transmute([]u8)text)
+	}
+
+	// 20 days of use from 2026-12-01 on, the last on 2026-12-20: due on the next day of use.
+	@(private = "file")
+	LT_DUE :: "newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2026-12-20\ndays_used 20\nday 2026-12-20\nday_seconds 300\n"
 
 	@(private = "file")
 	lt_reminder :: proc(bad: ^int, dir: string) {
-		fmt.println("-- the reminder: after 14 days, at a save, once a day, never blocking --")
+		fmt.println("-- the reminder: after 14 days of use, once a day, at a calm moment --")
 		lt_clean()
-		_, state := lt_paths()
-		g_license_test_today = {2026, 12, 1}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
-		lt_chk(bad, strings.contains(lt_read(state), "quiet_from 2026-12-01"), "the first start writes the first run")
-		g_license_test_today = {2026, 12, 14}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "day 13: the save goes through, no reminder")
-		g_license_test_today = {2026, 12, 15}
-		ok := lt_save(s)
+		first := [3]int{2026, 12, 1}
+		s := lt_begin(first)
 		app := &s.app
-		lt_chk(bad, ok && app.notice_id == .License_Reminder && app.notice_kind == .Info, fmt.tprintf("day 14: the save is on disk, then an Info notice: %q", app.notice))
-		lt_chk(bad, app.notice == "If you keep using Newtpad, buy a license." && !strings.contains(strings.to_lower(app.notice, context.temp_allocator), "one-time"), fmt.tprintf("its words: no price, never one-time (%q)", app.notice))
-		lt_chk(bad, app.notice_n_acts == 2 && app.notice_acts[0].cmd == .License_Buy && app.notice_acts[0].label == "Buy license" && app.notice_acts[1].cmd == .License_Enter && app.notice_acts[1].label == "Enter key", "its actions: Buy license, Enter key (the close button is Not now)")
-		lt_chk(bad, !question_active(app) && !sheet_is_open(app), "no question, no sheet: nothing modal")
-		lt_chk(bad, strings.contains(lt_read(state), "last_reminder 2026-12-15"), "license-state.txt records the day")
+		lt_chk(bad, lt_state() == "newtpad-license-state 1\nquiet_from 2026-12-01\n", "the first start writes the first day, and no day of use")
+		early := 0
+		for d in 0 ..< 14 {if lt_day(s, lt_date(first, d)) {early += 1}}
+		lt_chk(bad, early == 0 && base.license_use_days(app.license.use) == 14, "14 days of reading, not one save: counted, no reminder")
+		lt_chk(bad, strings.contains(lt_state(), "days_used 14\nday 2026-12-14\nday_seconds 300\n"), "license-state.txt has the count and the date")
+		// A fortnight later nobody has used it; it was only open.
+		g_license_test_today = {2026, 12, 28}
+		lt_chk(bad, !lt_frames(s, 3600), "open for an hour and not used: no reminder")
+		lt_chk(bad, !lt_day(s, {2026, 12, 29}, 3), "three minutes of use: not a day of use, no reminder")
+		// The day after: the fifth minute, still scrolling, then a rest.
 		lt_quiet(app)
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "the second save that day: no reminder")
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "the third: none")
-		g_license_test_today = {2026, 12, 16}
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "the next day: once")
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "and not again that day")
-		// The clock goes back a day: the stored day is in the future. Once, not silenced.
-		g_license_test_today = {2026, 12, 15}
-		license_start(&s.app) // a new process (a restart) reads last_reminder 2026-12-16
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "the clock set back a day (a restart): shown once, not silenced for months")
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "and not again that day")
-		// Another window showed it today: the file says so.
-		g_license_test_today = {2026, 12, 20}
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2026-12-20\n"))
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "another window showed it today (license-state.txt): not again")
-		// A key entered in another window.
-		g_license_test_today = {2026, 12, 21}
+		g_license_test_today = {2026, 12, 30}
+		s.now = time.tick_add(s.now, 14 * time.Hour)
+		lt_chk(bad, !lt_frames(s, 1200, 5), "20 minutes of scrolling with no rest: nothing shows")
+		lt_chk(bad, !lt_frames(s, 5), "and not in the first seconds of a rest")
+		lt_chk(bad, lt_frames(s, 10), "after ten seconds of rest: the reminder")
+		lt_chk(bad, app.notice_kind == .Info && app.notice == "15 days of use. If you keep using Newtpad, please buy a license. Nothing is locked.", fmt.tprintf("an ordinary notice with the number of days: %q", app.notice))
+		lt_chk(bad, !strings.contains(strings.to_lower(app.notice, context.temp_allocator), "one-time") && !strings.contains(app.notice, "$"), "no price, never one-time")
+		lt_chk(bad, app.notice_n_acts == 2 && app.notice_acts[0].cmd == .License_Buy && app.notice_acts[0].label == "Buy license" && app.notice_acts[1].cmd == .License_Enter && app.notice_acts[1].label == "Enter key", "its buttons: Buy license, Enter key")
+		lt_chk(bad, !question_active(app) && !sheet_is_open(app), "no question, no window")
+		lt_chk(bad, strings.contains(lt_state(), "last_reminder 2026-12-30"), "license-state.txt has the day")
+		m: Sheet_Model
+		app.sheet.section = .About
+		sheet_model(app, &m)
+		detail := ""
+		for k in 0 ..< m.n {if m.rows[k].label == "15 days of use" {detail = m.rows[k].desc}}
+		lt_chk(bad, detail == LICENSE_DAY_OF_USE, fmt.tprintf("About has the same number, and says what a day of use is: %q", detail))
+		lt_quiet(app)
+		lt_chk(bad, !lt_frames(s, 1800, 5) && !lt_frames(s, 90) && !lt_frames(s, 300, 20) && !lt_frames(s, 90), "the rest of that day: none")
+		lt_chk(bad, lt_day(s, {2026, 12, 31}) && !(proc(s: ^Lt_Use) -> bool {lt_quiet(&s.app);return lt_frames(s, 1200, 20) || lt_frames(s, 90)})(s), "the next day of use: once")
+		// A save is not a reason any more, and changes nothing.
+		lt_quiet(app)
+		g_license_test_today = {2027, 1, 2}
+		path := fmt.tprintf("%s\\note.txt", dir)
+		plat.file_write_atomic(path, transmute([]u8)string("note\n"))
+		app_open_path(app, path)
+		lt_quiet(app)
+		d := app_active(app)
+		doc_insert_text(d, transmute([]u8)string("x"))
+		r := save_request(app, d, d.path, &s.w)
+		lt_chk(bad, r == .Saved && app.notice_id != .License_Reminder, "a save on a new day: no reminder")
+		plat.file_delete(path)
+		// Licensed: nothing, and nothing is counted.
 		lic, _ := lt_paths()
 		plat.file_write_atomic(lic, transmute([]u8)lt_good())
-		lt_chk(bad, lt_save(s) && !lt_reminded(s) && s.app.license.have, "a key entered in another window: no reminder, and this window is licensed")
-		// Licensed: never.
-		g_license_test_today = {2027, 6, 1}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "licensed: none, months later")
-		plat.file_delete(lic)
-		s.app.license.have = false
-		// A failed save: no reminder.
-		g_license_test_today = {2027, 6, 2}
-		d := app_active(&s.app)
-		r := save_request(&s.app, d, fmt.tprintf("%s\\no-such-folder\\x.txt", dir), &s.w)
-		waiting := false
-		for wt in s.app.notice_wait {if wt.id == .License_Reminder {waiting = true}}
-		lt_chk(bad, r == .Failed && s.app.notice_id != .License_Reminder && !waiting, fmt.tprintf("a failed save: no reminder, shown or waiting (%v, %v)", r, s.app.notice_id))
-		lt_quiet(&s.app)
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "the next save that works: the reminder")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
+		lt_chk(bad, !lt_day(s, {2027, 1, 3}) && app.license.have, "a key entered in another window: no reminder, and this window is licensed")
+		was := lt_state()
+		lt_chk(bad, !lt_day(s, {2027, 6, 1}) && lt_state() == was, "licensed: none months later, and no day is written")
+		lt_end(s)
+		lt_clean()
+	}
+
+	// What a calm moment is not. The day is not used up: it comes when that is over.
+	@(private = "file")
+	lt_reminder_busy :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the reminder waits for a calm moment --")
+		Case :: struct {
+			why:     string,
+			on, off: proc(s: ^Lt_Use),
+		}
+		cases := []Case {
+			{"another notice shows", proc(s: ^Lt_Use) {notice_error(&s.app, "Could not save.", .Save_Failed)}, proc(s: ^Lt_Use) {lt_quiet(&s.app)}},
+			{"a question is open", proc(s: ^Lt_Use) {question_ask(&s.app, Question{kind = .Close_Tab}, app_active(&s.app))}, proc(s: ^Lt_Use) {question_drop_all(&s.app)}},
+			{"Settings is open", proc(s: ^Lt_Use) {s.app.sheet.open = true}, proc(s: ^Lt_Use) {s.app.sheet.open = false}},
+			{"the palette is open", proc(s: ^Lt_Use) {s.app.palette.active = true}, proc(s: ^Lt_Use) {s.app.palette.active = false}},
+			{"a menu is open", proc(s: ^Lt_Use) {s.app.menu.open = 0}, proc(s: ^Lt_Use) {s.app.menu.open = -1}},
+			{"the mouse button is held", proc(s: ^Lt_Use) {s.w.mouse_down = true}, proc(s: ^Lt_Use) {s.w.mouse_down = false}},
+			{"Find is open", proc(s: ^Lt_Use) {app_active(&s.app).find.active = true}, proc(s: ^Lt_Use) {app_active(&s.app).find.active = false}},
+			{"the filter bar is open", proc(s: ^Lt_Use) {
+					d := app_active(&s.app)
+					d.filter = true
+					find_view_fake(d, {0}, nil, {0}, {1})
+				}, proc(s: ^Lt_Use) {
+					d := app_active(&s.app)
+					d.filter = false
+					search_release(d)
+				}},
+			{"a row says that the file is gone", proc(s: ^Lt_Use) {app_active(&s.app).disk_gone = true}, proc(s: ^Lt_Use) {app_active(&s.app).disk_gone = false}},
+			{"a table cell is being edited", proc(s: ^Lt_Use) {app_active(&s.app).table_editing = true}, proc(s: ^Lt_Use) {app_active(&s.app).table_editing = false}},
+			{"a slide show or a game fills the screen", proc(s: ^Lt_Use) {plat.user_state_for_test = 3}, proc(s: ^Lt_Use) {plat.user_state_for_test = plat.QUNS_ACCEPTS_NOTIFICATIONS}},
+			{"presentation settings are on", proc(s: ^Lt_Use) {plat.user_state_for_test = 4}, proc(s: ^Lt_Use) {plat.user_state_for_test = plat.QUNS_ACCEPTS_NOTIFICATIONS}},
+			{"Newtpad fills the screen (F11)", proc(s: ^Lt_Use) {s.w.full.on = true}, proc(s: ^Lt_Use) {s.w.full.on = false}},
+			{"another program is in front", proc(s: ^Lt_Use) {s.w.active = false}, proc(s: ^Lt_Use) {s.w.active = true}},
+		}
+		for c in cases {
+			lt_clean()
+			lt_state_put(LT_DUE)
+			s := lt_begin({2026, 12, 21})
+			lt_frames(s, 361, 5)
+			c.on(s)
+			shown := lt_frames(s, 55) || s.app.notice_id == .License_Reminder
+			waits := false
+			for wt in s.app.notice_wait {if wt.id == .License_Reminder {waits = true}}
+			free_day := !strings.contains(lt_state(), "last_reminder 2026-12-21")
+			c.off(s)
+			after := lt_frames(s, 1, 1) || lt_frames(s, 30)
+			lt_chk(bad, !shown && !waits && free_day && after, fmt.tprintf("%s: no reminder, and it comes at the next rest (%v %v %v %v)", c.why, shown, waits, free_day, after))
+			lt_end(s)
+		}
+		lt_clean()
+		// The first minutes after a start: another window counted this day already.
+		lt_state_put(LT_DUE)
+		s := lt_begin({2026, 12, 21})
+		lt_state_put("newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2026-12-20\ndays_used 21\nday 2026-12-21\nday_seconds 300\n")
+		license_start(&s.app)
+		lt_chk(bad, !lt_frames(s, 1, 1) && !lt_frames(s, 50) && !lt_frames(s, 1, 1) && !lt_frames(s, 50), "the first two minutes after a start: none")
+		lt_chk(bad, !lt_frames(s, 20, 5) && lt_frames(s, 20), "after them, at a rest: the reminder")
+		lt_end(s)
+		real, rok := plat.user_state_real()
+		lt_chk(bad, rok && real >= 1 && real <= 7, "Windows answers whether a program fills the screen")
+		// The person went away.
+		lt_clean()
+		lt_state_put(LT_DUE)
+		s = lt_begin({2026, 12, 21})
+		plat.user_state_for_test = 1 // locked
+		lt_frames(s, 361, 5)
+		lt_frames(s, 90)
+		plat.user_state_for_test = plat.QUNS_ACCEPTS_NOTIFICATIONS
+		lt_chk(bad, !lt_frames(s, 3600), "nobody there for an hour: it does not show to an empty chair")
+		lt_chk(bad, !lt_frames(s, 1, 1) && lt_frames(s, 15), "back at the PC, at the first rest: the reminder")
+		lt_end(s)
+		lt_clean()
 	}
 
 	@(private = "file")
 	lt_reminder_edges :: proc(bad: ^int, dir: string) {
-		fmt.println("-- the reminder's clock edges and a state file that cannot be written --")
+		fmt.println("-- the clock, other windows, and a file that is gone, damaged or cannot be written --")
+		// The clock goes back over one day (a flight to the west), and a restart.
+		lt_clean()
+		lt_state_put(LT_DUE)
+		s := lt_begin({2026, 12, 21})
+		lt_chk(bad, lt_day(s, {2026, 12, 21}), "2026-12-21: shown")
+		lt_end(s)
+		s = lt_begin({2026, 12, 20})
+		lt_chk(bad, !lt_day(s, {2026, 12, 20}) && !lt_day(s, {2026, 12, 21}), "the clock one day back, and that day again: not a second time")
+		lt_chk(bad, lt_day(s, {2026, 12, 22}) && strings.has_prefix(s.app.notice, "22 days of use."), fmt.tprintf("the day after: shown, and no day is counted twice (%q)", s.app.notice))
+		// Far ahead, then right again.
+		lt_chk(bad, lt_day(s, {2031, 5, 5}), "a clock years ahead: a new day, as far as anyone can know")
+		lt_end(s)
+		s = lt_begin({2026, 12, 23})
+		lt_chk(bad, !lt_day(s, {2026, 12, 23}), "put right: none on that day")
+		lt_chk(bad, lt_day(s, {2026, 12, 24}), "the next day of use: once, and not silent until 2031")
+		// Two reminders of one window are 12 hours apart, whatever the calendar says.
+		lt_quiet(&s.app)
+		g_license_test_today = {2026, 12, 25}
+		lt_chk(bad, !lt_frames(s, 361, 5) && !lt_frames(s, 90), "ten minutes later, after midnight: not again")
+		lt_end(s)
+		// Before this build was made: the PC does not know the date.
+		lt_clean()
+		s = lt_begin({2001, 1, 1})
+		lt_chk(bad, lt_state() == "" && !lt_day(s, {2001, 1, 1}) && lt_state() == "", "a clock before this build's date: nothing is written, nothing shows")
+		lt_day(s, {2026, 12, 3})
+		lt_chk(bad, strings.contains(lt_state(), "quiet_from 2026-12-03\ndays_used 1\n"), fmt.tprintf("the clock is right again: that is the first day (%q)", lt_state()))
+		lt_end(s)
+		// A first day in the future: kept.
+		lt_clean()
+		lt_state_put("newtpad-license-state 1\nquiet_from 2027-01-10\n")
+		s = lt_begin({2026, 12, 1})
+		early := 0
+		for d in 0 ..< 54 {if lt_day(s, lt_date({2026, 12, 1}, d)) {early += 1}}
+		lt_chk(bad, early == 0 && strings.contains(lt_state(), "quiet_from 2027-01-10"), "a first day in the future: kept, and quiet until 14 days after it")
+		lt_chk(bad, lt_day(s, {2027, 1, 24}), "then the reminder")
+		lt_end(s)
+
+		// Another window: it showed it, or it counted the minutes.
+		lt_clean()
+		lt_state_put(LT_DUE)
+		s = lt_begin({2026, 12, 21})
+		b := lt_begin({2026, 12, 21})
+		lt_chk(bad, lt_day(s, {2026, 12, 21}) && !lt_day(b, {2026, 12, 21}), "two windows: the one that is used first shows it, the other does not")
+		lt_chk(bad, base.license_use_days(b.app.license.use) == 21, "and the day counts once")
+		lt_quiet(&s.app)
+		lt_quiet(&b.app)
+		g_license_test_today = {2026, 12, 22}
+		s.now = time.tick_add(s.now, 14 * time.Hour)
+		b.now = time.tick_add(b.now, 14 * time.Hour)
+		lt_frames(s, 121, 5)
+		lt_frames(s, 15)
+		lt_frames(b, 181, 5)
+		lt_frames(b, 15)
+		lt_chk(bad, strings.contains(lt_state(), "days_used 22\nday 2026-12-22\nday_seconds 300"), fmt.tprintf("two minutes in one and three in the other: a day of use (%q)", lt_state()))
+		// Both counted the day before either could ask.
+		lt_state_put(LT_DUE)
+		s2, b2 := lt_begin({2026, 12, 21}), lt_begin({2026, 12, 21})
+		plat.user_state_for_test = 4
+		lt_frames(s2, 361, 5)
+		lt_frames(b2, 361, 5)
+		plat.user_state_for_test = plat.QUNS_ACCEPTS_NOTIFICATIONS
+		lt_chk(bad, lt_frames(s2, 30) && !lt_frames(b2, 50), "two windows at the end of a slide show: one of them shows it")
+		lt_end(s2)
+		lt_end(b2)
+		lt_state_put("newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2026-12-21\ndays_used 22\nday 2026-12-22\nday_seconds 300\n")
+		// The file goes away under an open window, and comes back old.
+		lt_quiet(&s.app)
 		_, state := lt_paths()
-		// The clock set back before the first run: the first run moves to today.
+		plat.file_delete(state)
+		lt_chk(bad, lt_day(s, {2026, 12, 23}) && strings.contains(lt_state(), "quiet_from 2026-12-01\nlast_reminder 2026-12-23\ndays_used 22\n"), "the file deleted under an open window: the window writes what it knows, a day less and not one more")
+		lt_state_put(LT_DUE)
+		lt_quiet(&s.app)
+		lt_chk(bad, !lt_frames(s, 361, 5) && !lt_frames(s, 90), "an old copy put back under an open window: not twice that day")
+		lt_end(s)
+		lt_end(b)
+		// ...and with no window open: it starts again, or it goes on from the old copy.
+		plat.file_delete(state)
+		s = lt_begin({2026, 12, 24})
+		lt_chk(bad, !lt_day(s, {2026, 12, 24}) && base.license_use_days(s.app.license.use) == 1, "the file deleted while Newtpad is closed: the quiet days start again")
+		lt_end(s)
+		for text in ([]string{"", "\x00\x01\x02", "quiet_from yesterday\ndays_used 9999\nday \xff\n", "days_used 40\nday 2026-12-23\nday_seconds 300\n", strings.repeat("quiet_from 2020-01-01\n", 400, context.temp_allocator)}) {
+			lt_state_put(text)
+			s = lt_begin({2026, 12, 24})
+			lt_chk(bad, !lt_day(s, {2026, 12, 24}) && strings.contains(lt_state(), "quiet_from 2026-12-24"), fmt.tprintf("a damaged file (%d bytes, %q): the quiet days start again", len(text), text[:min(len(text), 24)]))
+			lt_end(s)
+		}
+		// It is there and cannot be read now: nothing is written over it.
 		lt_clean()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2027-01-10\n"))
-		g_license_test_today = {2026, 12, 1}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
-		lt_chk(bad, strings.contains(lt_read(state), "quiet_from 2027-01-10"), "a first run in the future: kept as it is, not rewritten")
-		g_license_test_today = {2026, 12, 20}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "and not due before it")
-		g_license_test_today = {2027, 1, 23}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "13 days after it: quiet")
-		g_license_test_today = {2027, 1, 24}
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "14 days after it: the reminder")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
-		// Garbage in the state file: a first run of today.
-		lt_clean()
-		plat.file_write_atomic(state, transmute([]u8)string("quiet_from yesterday\nlast_reminder \x00\x01\n"))
-		g_license_test_today = {2026, 12, 1}
-		s2 := new(Lt_Save)
-		defer free(s2)
-		lt_open(s2, dir)
-		license_start(&s2.app)
-		lt_chk(bad, strings.contains(lt_read(state), "quiet_from 2026-12-01") && !lt_reminded(s2), "a state file that does not parse: the first run is today")
-		app_destroy(&s2.app)
-		plat.file_delete(s2.path)
-		delete(s2.path)
-		// The state file cannot be written: still once a day, never at every save.
-		lt_clean()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2026-11-01\nlast_reminder 2026-11-20\n"))
-		g_license_state_no_write = true
-		defer g_license_state_no_write = false
-		g_license_test_today = {2026, 12, 1}
-		s3 := new(Lt_Save)
-		defer free(s3)
-		lt_open(s3, dir)
-		license_start(&s3.app)
-		lt_chk(bad, lt_save(s3) && lt_reminded(s3), "no write possible: shown at the first save of the day")
-		lt_chk(bad, lt_save(s3) && !lt_reminded(s3) && lt_save(s3) && !lt_reminded(s3), "and not at the next saves (the in-memory guard)")
-		g_license_test_today = {2026, 12, 2}
-		lt_chk(bad, lt_save(s3) && lt_reminded(s3), "the next day: once")
-		app_destroy(&s3.app)
-		plat.file_delete(s3.path)
-		delete(s3.path)
+		lt_state_put(LT_DUE)
+		plat.stamp_fail_path, plat.stamp_fail_class = state, .Other
+		s = lt_begin({2026, 12, 21})
+		lt_chk(bad, !lt_day(s, {2026, 12, 21}) && lt_state() == LT_DUE, "a file that cannot be read now: no reminder, and it is left as it is")
+		plat.stamp_fail_path, plat.stamp_fail_class = "", .None
+		lt_chk(bad, lt_day(s, {2026, 12, 22}) && strings.contains(lt_state(), "days_used 21\n"), fmt.tprintf("and when it can: the count goes on (%q)", lt_state()))
+		lt_end(s)
 		lt_clean()
 	}
 
-	// A notice from the same save (keys.txt's refusal) is not replaced, and the day
-	// is not used up: the next save that has nothing to say shows the reminder.
+	// One day, `n` starts of Newtpad, each used for `seconds` with a rest and a close.
+	// How many reminders.
 	@(private = "file")
-	lt_reminder_busy :: proc(bad: ^int, dir: string) {
-		fmt.println("-- the reminder never replaces a notice from the same save --")
-		lt_clean()
-		_, state := lt_paths()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2026-11-01\n"))
-		g_license_test_today = {2026, 12, 1}
-		kp, kok := keymap_path()
-		lt_chk(bad, kok, "keymap_path in the test session")
-		plat.file_write_atomic(kp, transmute([]u8)string("this is not a binding\n"))
-		defer {
-			plat.file_delete(kp)
-			keymap_load()
+	lt_starts :: proc(date: [3]int, n: int, seconds := 361, rest := 90) -> (shown: int) {
+		for _ in 0 ..< n {
+			s := lt_begin(date)
+			if lt_frames(s, seconds, 5) || lt_frames(s, rest) {shown += 1}
+			license_close(&s.app)
+			lt_end(s)
 		}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
-		app_open_path(&s.app, kp)
-		lt_quiet(&s.app)
-		kd := app_active(&s.app)
-		kd.cursor = kd.pt.length
-		kd.anchor = kd.cursor
-		doc_insert_text(kd, transmute([]u8)string("x\n"))
-		r := save_request(&s.app, kd, kd.path, &s.w)
-		lt_chk(bad, r == .Saved && strings.has_prefix(s.app.notice, "keys.txt:") && s.app.notice_id != .License_Reminder, fmt.tprintf("saving keys.txt with a bad line: its notice stays (%q)", s.app.notice))
-		waiting := false
-		for wt in s.app.notice_wait {if wt.id == .License_Reminder {waiting = true}}
-		lt_chk(bad, !waiting, "and no reminder waits behind it")
-		lt_chk(bad, !strings.contains(lt_read(state), "last_reminder"), "the day is not used up (license-state.txt has no last_reminder)")
-		lt_quiet(&s.app)
-		for d, i in s.app.docs {if d.path == s.path {app_activate(&s.app, i)}}
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "the next save, with nothing to say: the reminder")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
+		return
+	}
+
+	// At most once a day: only when the date is in the file.
+	@(private = "file")
+	lt_reminder_store :: proc(bad: ^int, dir: string) {
+		fmt.println("-- no reminder when its date cannot be kept --")
+		lic, state := lt_paths()
+		today := [3]int{2026, 12, 21}
 		lt_clean()
+		lt_state_put(LT_DUE)
+		lt_chk(bad, lt_starts(today, 3) == 1, "three starts on one day: one reminder")
+		// A real read-only file.
+		lt_state_put(LT_DUE)
+		plat.file_readonly_for_test(state, true)
+		n := lt_starts(today, 3)
+		plat.file_readonly_for_test(state, false)
+		lt_chk(bad, n == 0 && lt_state() == LT_DUE, fmt.tprintf("a read-only state file, three starts: none (%d)", n))
+		lt_chk(bad, lt_starts({2026, 12, 22}, 2) == 1, "when it can be written again: one")
+		// The day was counted before the file became read-only.
+		counted := "newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2026-12-20\ndays_used 21\nday 2026-12-21\nday_seconds 300\n"
+		lt_state_put(counted)
+		plat.file_readonly_for_test(state, true)
+		n = lt_starts(today, 3)
+		k := lt_begin(today)
+		lt_frames(k, 361, 5)
+		before := g_license_state_tries
+		lt_frames(k, 90)
+		once := g_license_state_tries - before
+		lt_end(k)
+		plat.file_readonly_for_test(state, false)
+		lt_chk(bad, n == 0 && lt_state() == counted, fmt.tprintf("a counted day in a read-only file, three starts: none (%d)", n))
+		lt_chk(bad, once == 1, fmt.tprintf("and one try in a rest (%d)", once))
+		// It cannot be read at the moment of the notice, and it says "shown today".
+		k = lt_begin(today)
+		lt_frames(k, 361, 5)
+		seen := strings.concatenate({counted, "last_reminder 2026-12-21\n"}, context.temp_allocator)
+		lt_state_put(seen)
+		plat.stamp_fail_path, plat.stamp_fail_class = state, .Other
+		late := lt_frames(k, 90)
+		plat.stamp_fail_path, plat.stamp_fail_class = "", .None
+		lt_end(k)
+		lt_chk(bad, !late && lt_state() == seen, "shown today in a file that cannot be read now: none, and the file is left as it is")
+		// A folder in its place.
+		lt_clean()
+		plat.dir_create(state)
+		n = 0
+		for d in 0 ..< 20 {n += lt_starts(lt_date(today, d), 2)}
+		s := lt_begin(today)
+		for d in 0 ..< 20 {if lt_day(s, lt_date(today, d)) {n += 1}}
+		lt_end(s)
+		plat.dir_remove(state)
+		lt_chk(bad, n == 0, fmt.tprintf("a folder with its name: none, also in a window that is open for 20 days (%d)", n))
+		// A renewal key, and "shown today" is in a file that cannot be read.
+		g_license_test_build_date = {2029, 12, 21}
+		plat.file_write_atomic(lic, transmute([]u8)lt_good())
+		lt_state_put("newtpad-license-state 1\nquiet_from 2026-12-01\nlast_reminder 2030-01-05\n")
+		plat.stamp_fail_path, plat.stamp_fail_class = state, .Other
+		n = lt_starts({2030, 1, 5}, 2)
+		plat.stamp_fail_path, plat.stamp_fail_class = "", .None
+		lt_chk(bad, n == 0, fmt.tprintf("a renewal key and a file that cannot be read, two starts: none (%d)", n))
+		lt_chk(bad, lt_starts({2030, 1, 6}, 2) == 1, "the next day, when it can be read: one")
+		g_license_test_build_date = LT_BUILT
+		// The key file cannot be read: it can hold a good key.
+		lt_state_put(LT_DUE)
+		plat.stamp_fail_path, plat.stamp_fail_class = lic, .Other
+		n = lt_starts(today, 1)
+		plat.stamp_fail_path, plat.stamp_fail_class = "", .None
+		lt_chk(bad, n == 0 && lt_state() != "", "license.txt is there and cannot be read: no reminder")
+		plat.file_delete(lic)
+		// The write says yes, and the date is not there to read.
+		lt_state_put(LT_DUE)
+		@(static) lt_state_name: string
+		lt_state_name = state
+		s = lt_begin(today)
+		plat.user_state_for_test = 4
+		lt_frames(s, 361, 5)
+		lt_frames(s, 15)
+		plat.user_state_for_test = plat.QUNS_ACCEPTS_NOTIFICATIONS
+		plat.atomic_commit_fault = proc(step: string, attempt: int) -> u32 {
+			plat.stamp_fail_path, plat.stamp_fail_class = lt_state_name, .Other
+			return 0
+		}
+		shown := lt_frames(s, 40)
+		plat.atomic_commit_fault = nil
+		hit := plat.stamp_fail_path != ""
+		plat.stamp_fail_path, plat.stamp_fail_class = "", .None
+		lt_chk(bad, hit && !shown, "a date that was written and cannot be read back: none")
+		lt_end(s)
+
+		fmt.println("-- short visits, and when the file is written --")
+		lt_clean()
+		lt_starts({2026, 12, 1}, 5, 56, 3)
+		lt_chk(bad, strings.contains(lt_state(), "days_used 0\nday 2026-12-01\nday_seconds 275\n"), fmt.tprintf("five visits of 55 seconds: 275 seconds (%q)", lt_state()))
+		lt_starts({2026, 12, 1}, 1, 56, 3)
+		lt_chk(bad, strings.contains(lt_state(), "days_used 1\nday 2026-12-01\nday_seconds 300\n"), "the sixth: a day of use")
+		tries := g_license_state_tries
+		lt_starts({2026, 12, 1}, 5, 56, 3)
+		lt_chk(bad, g_license_state_tries == tries, "more visits that day: no more writes")
+		// A long day.
+		s = lt_begin({2026, 12, 2})
+		tries = g_license_state_tries
+		lt_frames(s, 1200, 5)
+		lt_chk(bad, g_license_state_tries == tries, "20 minutes of input: no write in all that time")
+		lt_frames(s, 15)
+		lt_chk(bad, g_license_state_tries == tries + 1 && strings.contains(lt_state(), "days_used 2\n"), "at the rest: one write")
+		g_license_test_today = {2026, 12, 3}
+		tries = g_license_state_tries
+		for _ in 0 ..< 60 {
+			lt_frames(s, 16, 5)
+			lt_frames(s, 12)
+		}
+		lt_chk(bad, g_license_state_tries - tries <= 5 && strings.contains(lt_state(), "days_used 3\n"), fmt.tprintf("60 short rests on one day: %d writes", g_license_state_tries - tries))
+		// Midnight.
+		lt_quiet(&s.app)
+		g_license_test_today = {2026, 12, 4}
+		s.now = time.tick_add(s.now, 14 * time.Hour)
+		s.w.active = false
+		lt_frames(s, 1)
+		s.w.active = true
+		lt_frames(s, 241, 5)
+		g_license_test_today = {2026, 12, 5}
+		lt_frames(s, 200, 5)
+		lt_frames(s, 15)
+		lt_chk(bad, base.license_use_days(s.app.license.use) == 3 && strings.contains(lt_state(), "days_used 3\nday 2026-12-05\n"), fmt.tprintf("four minutes before midnight and three after it: no day of use (%q)", lt_state()))
+		lt_end(s)
+		// Another program holds the file.
+		lt_clean()
+		s = lt_begin({2026, 12, 1})
+		plat.atomic_commit_fault = proc(step: string, attempt: int) -> u32 {return 32}
+		lt_frames(s, 361, 5)
+		tries = g_license_state_tries
+		t0 := time.tick_now()
+		lt_frames(s, 90)
+		took := time.duration_milliseconds(time.tick_since(t0))
+		one := g_license_state_tries - tries
+		lt_chk(bad, one == 1 && plat.atomic_commit_attempts[0] <= 1 && plat.atomic_commit_attempts[1] <= 1, fmt.tprintf("the file is held: one try in a rest, and no wait in it (%d, %v, %.0f ms)", one, plat.atomic_commit_attempts, took))
+		lt_frames(s, 1, 1)
+		lt_frames(s, 90)
+		lt_chk(bad, g_license_state_tries - tries == 2, "the next rest: one more")
+		plat.atomic_commit_fault = nil
+		lt_frames(s, 1, 1)
+		lt_frames(s, 15)
+		lt_chk(bad, strings.contains(lt_state(), "days_used 1\n"), "when it is free: the day is written")
+		lt_end(s)
+		lt_clean()
+	}
+
+	// The reminder, About and the offer tell one story.
+	@(private = "file")
+	lt_words :: proc(bad: ^int) {
+		fmt.println("-- the words --")
+		st := License_State{use = {first = 1, days = 15, day = 400}}
+		all := []string{license_reminder_text(&st), license_offer_text(), LICENSE_DAY_OF_USE}
+		for t, k in all {
+			low := strings.to_lower(t, context.temp_allocator)
+			lt_chk(bad, strings.contains(low, "of use") && !strings.contains(low, "one-time") && !strings.contains(low, "$") && (k == 2 || strings.contains(t, "Nothing is locked.")), t)
+		}
+		lt_chk(bad, license_days_text(1) == "1 day of use" && license_days_text(0) == "0 days of use", "1 day, 0 days")
 	}
 
 	// No keys, no sales: a build whose license_pubkey.txt says none shows no
@@ -492,17 +780,12 @@ when NEWTPAD_TESTS {
 	lt_no_keys :: proc(bad: ^int, dir: string) {
 		fmt.println("-- a build that trusts no license key sells nothing --")
 		lt_clean()
-		_, state := lt_paths()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2026-11-01\n"))
+		lt_state_put(LT_DUE)
 		g_license_test_keys_none = true
 		defer g_license_test_keys_none = false
-		g_license_test_today = {2026, 12, 1}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
+		s := lt_begin({2026, 12, 21})
 		lt_chk(bad, !license_selling(), "license_selling is false with no trusted key")
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "30 days after the first run, a save: no reminder")
+		lt_chk(bad, !lt_day(s, {2026, 12, 21}) && lt_state() == LT_DUE, "after 20 days of use, one more: no reminder, nothing written")
 		desc, buy, paste, remove := lt_about(&s.app)
 		lt_chk(bad, desc == "" && !buy && !paste && !remove, fmt.tprintf("About: no License row, no Buy (%q)", desc))
 		m: Sheet_Model
@@ -514,9 +797,7 @@ when NEWTPAD_TESTS {
 		n := g_license_buy_count
 		license_buy(&s.app)
 		lt_chk(bad, g_license_buy_count == n, "Buy by a keys.txt chord: nothing")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
+		lt_end(s)
 		lt_clean()
 	}
 
@@ -529,16 +810,11 @@ when NEWTPAD_TESTS {
 		g_license_test_major = 0
 		defer g_license_test_major = 1
 		lt_clean()
-		lic, state := lt_paths()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nquiet_from 2026-11-01\n"))
-		g_license_test_today = {2026, 12, 1}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
+		lic, _ := lt_paths()
+		lt_state_put(LT_DUE)
+		s := lt_begin({2026, 12, 21})
 		lt_chk(bad, !license_selling() && license_accepting(), "major 0: not selling, still taking keys")
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "30 days after the first run, a save: no reminder")
-		lt_chk(bad, !strings.contains(lt_read(state), "last_reminder"), "and no reminder day written")
+		lt_chk(bad, !lt_day(s, {2026, 12, 21}) && lt_state() == LT_DUE, "after 20 days of use, one more: no reminder, nothing written")
 		desc, buy, paste, remove := lt_about(&s.app)
 		lt_chk(bad, desc == "Newtpad is free until version 1.0. If you have a license key, copy it, then click Paste license key." && !buy && paste && !remove, fmt.tprintf("About: no price, no Buy, Paste license key (%q)", desc))
 		lt_chk(bad, !lt_palette_has(&s.app, .License_Buy) && lt_palette_has(&s.app, .License_Enter), "the palette: no Buy a License, Enter License Key offered")
@@ -555,20 +831,18 @@ when NEWTPAD_TESTS {
 		c1 := license_covered(&s.app.license)
 		g_license_test_build_date = {2029, 12, 21}
 		c2 := license_covered(&s.app.license)
-		g_license_test_build_date = {}
+		g_license_test_build_date = LT_BUILT
 		lt_chk(bad, c1 && !c2, "what it covers applies, to the day")
 		lt_quiet(&s.app)
 		license_remove(&s.app)
 		lt_chk(bad, !s.app.license.have && !lt_exists(lic), "Remove license key works")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
+		lt_end(s)
 		lt_clean()
 	}
 
 	// A key the running build is newer than: never
 	// a refusal; it acts as no key, with the reminder worded for a renewal, from
-	// the first day, once a day. Nothing in 0.x.
+	// the first day of use, once a day. Nothing in 0.x.
 	@(private = "file")
 	lt_expired :: proc(bad: ^int, dir: string) {
 		fmt.println("-- a key this build is newer than: as no key, a renewal reminder --")
@@ -576,34 +850,27 @@ when NEWTPAD_TESTS {
 		lic, _ := lt_paths()
 		plat.file_write_atomic(lic, transmute([]u8)lt_good()) // updates until 2029-12-20
 		g_license_test_build_date = {2029, 12, 21}
-		defer g_license_test_build_date = {}
-		g_license_test_today = {2030, 1, 5}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
+		defer g_license_test_build_date = LT_BUILT
+		s := lt_begin({2030, 1, 5})
 		app := &s.app
 		lt_chk(bad, app.license.have && !license_covered(&app.license), "the key is valid and does not cover this build")
-		ok := lt_save(s)
-		lt_chk(bad, ok && app.notice_id == .License_Reminder && app.notice == "Your license covers versions released until 2029-12-20. Renew for 3 more years of updates.", fmt.tprintf("the first save of the first day, no quiet days: the renewal reminder (%q)", app.notice))
+		lt_chk(bad, !lt_day(s, {2030, 1, 4}, 3), "three minutes of use: none")
+		lt_chk(bad, lt_day(s, {2030, 1, 5}) && app.notice == "Your license covers versions released until 2029-12-20. Renew for 3 more years of updates.", fmt.tprintf("the first day of use, no quiet days: the renewal reminder (%q)", app.notice))
 		lt_chk(bad, app.notice_n_acts == 2 && app.notice_acts[0].cmd == .License_Buy && app.notice_acts[0].label == "Renew license" && app.notice_acts[1].cmd == .License_Enter, "its actions: Renew license, Enter key")
 		lt_quiet(app)
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "the second save that day: none")
-		g_license_test_today = {2030, 1, 6}
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "the next day: once")
+		lt_chk(bad, !lt_frames(s, 600, 5) && !lt_frames(s, 90), "later that day: none")
+		lt_chk(bad, lt_day(s, {2030, 1, 6}), "the next day: once")
 		desc, buy, paste, remove := lt_about(app)
 		lt_chk(bad, desc == "Licensed to Jane Example. This version is newer than your license covers (updates until 2029-12-20)." && buy && paste && !remove, fmt.tprintf("About: says so, with Renew license and Paste license key (%q)", desc))
 		// The build released on the key's last day: covered, nothing shown.
 		g_license_test_build_date = {2029, 12, 20}
-		g_license_test_today = {2030, 1, 7}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "a build released on the last day the key covers: no reminder")
+		lt_chk(bad, !lt_day(s, {2030, 1, 7}), "a build released on the last day the key covers: no reminder")
 		desc, _, _, _ = lt_about(app)
 		lt_chk(bad, desc == "Licensed to Jane Example. Updates until 2029-12-20.", fmt.tprintf("and About is the plain line (%q)", desc))
 		// 0.x: nothing, also for a key the build is newer than.
 		g_license_test_build_date = {2029, 12, 21}
 		g_license_test_major = 0
-		g_license_test_today = {2030, 1, 8}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "0.x, the same key: no reminder")
+		lt_chk(bad, !lt_day(s, {2030, 1, 8}), "0.x, the same key: no reminder")
 		desc, buy, paste, remove = lt_about(app)
 		lt_chk(bad, strings.contains(desc, "newer than your license covers") && !buy && remove, fmt.tprintf("0.x About: says so, no Renew, Remove (%q)", desc))
 		g_license_test_major = 1
@@ -611,11 +878,41 @@ when NEWTPAD_TESTS {
 		lt_quiet(app)
 		plat.clipboard_set_text(nil, license_test_block("Jane Example", "txn_02renew", {2030, 1, 8}, {2033, 1, 8}))
 		license_enter_clipboard(app, nil)
-		g_license_test_today = {2030, 1, 9}
-		lt_chk(bad, license_covered(&app.license) && lt_save(s) && !lt_reminded(s), "after a renewal key: covered, no reminder")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
+		lt_chk(bad, license_covered(&app.license) && !lt_day(s, {2030, 1, 9}), "after a renewal key: covered, no reminder")
+		lt_end(s)
+		lt_clean()
+	}
+
+	// The quiet days start when selling starts: a 0.x build
+	// records nothing, and a first_run written by 0.141.0 to 0.142.1 is not read.
+	// What an earlier build that sold wrote (two dates and no count) is kept.
+	@(private = "file")
+	lt_quiet_from :: proc(bad: ^int, dir: string) {
+		fmt.println("-- the quiet days start at the first run of a build that sells --")
+		lt_clean()
+		lt_state_put("newtpad-license-state 1\nfirst_run 2027-01-01\n")
+		g_license_test_major = 0
+		s := lt_begin({2027, 1, 1})
+		seen := 0
+		for d in 0 ..< 60 {if lt_day(s, lt_date({2027, 1, 1}, d)) {seen += 1}}
+		lt_chk(bad, seen == 0 && lt_state() == "newtpad-license-state 1\nfirst_run 2027-01-01\n", "0.x, 60 days of use: no reminder, and nothing is counted")
+		lt_end(s)
+		g_license_test_major = 1
+		s = lt_begin({2027, 3, 2}) // the first run of 1.0
+		lt_chk(bad, strings.contains(lt_state(), "quiet_from 2027-03-02"), "the first 1.0 run: quiet_from is that day, the old first_run is not read")
+		for d in 0 ..< 14 {if lt_day(s, lt_date({2027, 3, 2}, d)) {seen += 1}}
+		lt_chk(bad, seen == 0, "14 days of use after the update: quiet")
+		lt_chk(bad, lt_day(s, {2027, 3, 16}), "the next: the reminder")
+		lt_end(s)
+		// An older file: the first day and the last reminder carry over, the count starts.
+		lt_clean()
+		lt_state_put("newtpad-license-state 1\nquiet_from 2027-01-01\nlast_reminder 2027-03-01\n")
+		s = lt_begin({2027, 3, 1})
+		lt_chk(bad, s.app.license.use.first == base.license_day_number({2027, 1, 1}) && s.app.license.use.shown == base.license_day_number({2027, 3, 1}), "a file with no count: its first day and its last reminder are kept")
+		for d in 0 ..< 14 {if lt_day(s, lt_date({2027, 3, 1}, d)) {seen += 1}}
+		lt_chk(bad, seen == 0 && strings.contains(lt_state(), "quiet_from 2027-01-01\nlast_reminder 2027-03-01\ndays_used 14\n"), "and the days are counted from now, so the number is true")
+		lt_chk(bad, lt_day(s, {2027, 3, 15}) && strings.has_prefix(s.app.notice, "15 days of use."), "then the reminder")
+		lt_end(s)
 		lt_clean()
 	}
 
@@ -647,58 +944,6 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
-	// The quiet days start when selling starts: a 0.x build
-	// records nothing, and a first_run written by 0.141.0 to 0.142.1 is not read.
-	@(private = "file")
-	lt_quiet_from :: proc(bad: ^int, dir: string) {
-		fmt.println("-- the 14 quiet days start at the first run of a build that sells --")
-		_, state := lt_paths()
-		// A fresh 1.0 install.
-		lt_clean()
-		g_license_test_today = {2027, 3, 1}
-		s := new(Lt_Save)
-		defer free(s)
-		lt_open(s, dir)
-		license_start(&s.app)
-		lt_chk(bad, strings.contains(lt_read(state), "quiet_from 2027-03-01"), "a fresh 1.0 install: quiet_from is today")
-		g_license_test_today = {2027, 3, 14}
-		lt_chk(bad, lt_save(s) && !lt_reminded(s), "day 13: quiet")
-		g_license_test_today = {2027, 3, 15}
-		lt_chk(bad, lt_save(s) && lt_reminded(s), "day 14: the reminder")
-		app_destroy(&s.app)
-		plat.file_delete(s.path)
-		delete(s.path)
-		// 0.x for 60 days, then 1.0. The 0.142.1 state file had first_run.
-		lt_clean()
-		plat.file_write_atomic(state, transmute([]u8)string("newtpad-license-state 1\nfirst_run 2027-01-01\n"))
-		g_license_test_major = 0
-		g_license_test_today = {2027, 1, 1}
-		s2 := new(Lt_Save)
-		defer free(s2)
-		lt_open(s2, dir)
-		license_start(&s2.app)
-		g_license_test_today = {2027, 3, 2}
-		lt_chk(bad, lt_save(s2) && !lt_reminded(s2) && !strings.contains(lt_read(state), "quiet_from"), "0.x, 60 days on: no reminder, and no quiet_from written")
-		app_destroy(&s2.app)
-		plat.file_delete(s2.path)
-		delete(s2.path)
-		g_license_test_major = 1
-		s3 := new(Lt_Save)
-		defer free(s3)
-		lt_open(s3, dir)
-		license_start(&s3.app) // the first run of 1.0, on 2027-03-02
-		lt_chk(bad, strings.contains(lt_read(state), "quiet_from 2027-03-02"), "the first 1.0 run: quiet_from is that day, the old first_run is not read")
-		lt_chk(bad, lt_save(s3) && !lt_reminded(s3), "the first save under 1.0: quiet")
-		g_license_test_today = {2027, 3, 15}
-		lt_chk(bad, lt_save(s3) && !lt_reminded(s3), "13 days after the upgrade: quiet")
-		g_license_test_today = {2027, 3, 16}
-		lt_chk(bad, lt_save(s3) && lt_reminded(s3), "14 days after the upgrade: the reminder")
-		app_destroy(&s3.app)
-		plat.file_delete(s3.path)
-		delete(s3.path)
-		lt_clean()
-	}
-
 	// No price anywhere: every string the license code can show,
 	// in every state, holds no "$".
 	@(private = "file")
@@ -716,7 +961,7 @@ when NEWTPAD_TESTS {
 			for state in 0 ..< 3 {
 				// No key; a key that covers the build; a key the build is newer than.
 				app.license = {}
-				g_license_test_build_date = {}
+				g_license_test_build_date = LT_BUILT
 				if state > 0 {app.license.have, app.license.lic = true, lic}
 				if state == 2 {g_license_test_build_date = {2030, 1, 1}}
 				append(&texts, license_about(&app), license_reminder_text(&app.license))
@@ -728,7 +973,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 		g_license_test_major = 1
-		g_license_test_build_date = {}
+		g_license_test_build_date = LT_BUILT
 		app_destroy(&app)
 		with := ""
 		for t in texts {if strings.contains(t, "$") {with = t;break}}
@@ -748,6 +993,8 @@ when NEWTPAD_TESTS {
 		g_license_test_major_on, g_license_test_major = true, 1
 		defer g_license_test_major_on = false
 		defer g_license_test_today = {}
+		g_license_test_build_date = LT_BUILT
+		defer g_license_test_build_date = {}
 		tmp := os.get_env("TEMP", context.temp_allocator)
 		dir := fmt.tprintf("%s\\newtpad-licensetest-%d", tmp, plat.process_id())
 		plat.dir_create(dir)
@@ -755,6 +1002,8 @@ when NEWTPAD_TESTS {
 		lt_enter(&bad)
 		lt_reminder(&bad, dir)
 		lt_reminder_edges(&bad, dir)
+		lt_reminder_store(&bad, dir)
+		lt_words(&bad)
 		lt_reminder_busy(&bad, dir)
 		lt_no_keys(&bad, dir)
 		lt_before_sales(&bad, dir)

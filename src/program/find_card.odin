@@ -49,9 +49,55 @@ fc_rrect :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
 // own in the filter, so "3 of 160" is the one that looks different there too.
 find_sel_is_current :: proc(doc: ^Document) -> bool {
 	f := &doc.find
-	if !f.active || f.current < 0 || f.current >= len(f.matches) || f.current >= len(f.match_len) {return false}
+	if !f.active {return false}
+	m, n, ok := find_current_match(doc)
+	if !ok {return false}
 	lo, hi := doc_view_sel_range(doc)
-	return lo == f.matches[f.current] && hi == lo + f.match_len[f.current]
+	return lo == m && hi == lo + n
+}
+
+// The find hits on the row of bytes [start, end), as spans for the text on them: the plain
+// text color, because the fill takes the contrast of a syntax color. Not where the selection
+// [sel_lo, sel_hi) lies over them. Row-relative, going up; temp-allocated.
+find_row_marks :: proc(doc: ^Document, start, end, sel_lo, sel_hi: int, col: [4]f32) -> [dynamic]plat.Text_Span {
+	out := make([dynamic]plat.Text_Span, context.temp_allocator)
+	if !doc.find.active || find_total(doc) == 0 {return out}
+	// Where the plain text cannot be read on the fill (high contrast, a theme file with a pale
+	// one), the color of the current hit's text can.
+	col := col
+	if theme_contrast(col, g_theme[.Find_Match_Bg]) < 4.5 {col = g_theme[.On_Match_Current]}
+	add :: proc(out: ^[dynamic]plat.Text_Span, start, a, b: int, col: [4]f32) {
+		if b > a {append(out, plat.Text_Span{start = a - start, len = b - a, color = col})}
+	}
+	// The first hit that ends after the row begins, as range_rects has it.
+	for k := range_from(doc, {find = true}, start); ; k += 1 {
+		m, n, ok := find_match(doc, k)
+		if !ok || m >= end {break}
+		a, b := max(m, start), min(m + n, end)
+		if sel_hi <= sel_lo || sel_hi <= a || sel_lo >= b {
+			add(&out, start, a, b, col)
+			continue
+		}
+		add(&out, start, a, sel_lo, col)
+		add(&out, start, max(a, sel_hi), b, col)
+	}
+	return out
+}
+
+// A hit is a little lower than its row, so hits on lines under each other stay apart.
+find_match_shape :: proc(q: ^plat.Quad) {
+	in_, r := sx(2), sx(2)
+	q.pos.y += in_
+	q.size.y = max(q.size.y - 2 * in_, 1)
+	q.radius = {r, r, r, r}
+}
+
+// The hits' rects (find_match_rects): the fill, then a line round each.
+find_match_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, rects: []plat.Quad) {
+	for &q in rects {find_match_shape(&q)}
+	plat.quads_draw(gfx, qp, rects)
+	for &q in rects {q.color, q.stroke = g_theme[.Find_Match_Edge], hairline()}
+	plat.quads_draw(gfx, qp, rects)
 }
 
 // The Options menu is the one open.
@@ -118,7 +164,7 @@ find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) 
 // Can Previous / Next go anywhere? The draw dims the two buttons when not, and
 // the tooltip says why (tooltip.odin): one predicate for both.
 find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
-	return len(doc.find.matches) > 0 || (env.scope.on && env.count != "" && !env.danger)
+	return find_total(doc) > 0 || (env.scope.on && env.count != "" && !env.danger)
 }
 
 // A box with a hairline ring: the bar's chips and its end button. On the bar's wash

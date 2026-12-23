@@ -690,11 +690,10 @@ shaped_draw :: proc(
 	base: [4]f32,
 	colors: [][4]f32 = nil,
 	lines: int = -1,
-	// High contrast: glyph i is drawn in `on_color` when on[i] is
-	// set -- the text on a selection. nil in every other frame, so nothing that
-	// is drawn today moves.
+	// Glyph i is drawn in its span's color of `on_colors` when on[i] is set: the text on a
+	// selection. nil with none.
 	on: []bool = nil,
-	on_color: [4]f32 = {},
+	on_colors: [][4]f32 = nil,
 ) {
 	if s == nil || len(s.glyphs) == 0 {return}
 	// 2026-07-29 review, F6: behaviorally redundant with the per-glyph filter
@@ -719,7 +718,7 @@ shaped_draw :: proc(
 		if si < len(colors) {color = colors[si]}
 		// After the span's color, so a span the caller made transparent (the
 		// synthetic-bold second pass) stays skipped.
-		if gi_ < len(on) && on[gi_] && color.a > 0 {color = on_color}
+		if gi_ < len(on) && on[gi_] && color.a > 0 && si < len(on_colors) {color = on_colors[si]}
 		// A fully transparent span emits nothing at all. That is what lets a
 		// caller run this twice over one Shaped to draw a SUBSET of its spans —
 		// the synthetic-bold second pass in the markdown preview, which must

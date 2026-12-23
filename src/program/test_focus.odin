@@ -204,7 +204,7 @@ when NEWTPAD_TESTS {
 					// (Heap: the loop frees the temp allocator at every stop.)
 					if first_bad == "" {first_bad = fmt.aprintf("page %d %v: drawn %v (%d on the sheet's layer, %d on the main window's, %d on the question's), the control's ring %v", page, ctl, r, n, n_main, n_q, w)}
 				}
-				if focus_id(app, d) != (Focus_Id{.Sheet, int(ctl)}) || focus_current(app, d) != .Sheet {id_bad += 1}
+				if focus_id(app, d) != (Focus_Id{region = .Sheet, index = int(ctl)}) || focus_current(app, d) != .Sheet {id_bad += 1}
 				own_total += ft_own_rings(app, h, W, H, false)
 			}
 			sheet_close(app)
@@ -243,7 +243,7 @@ when NEWTPAD_TESTS {
 			r, n := ft_layer(app, h, W, H, .Question)
 			_, n_sheet := ft_layer(app, h, W, H, .Sheet)
 			_, n_main := ft_layer(app, h, W, H, .None)
-			if w := ft_want(QL.buttons[k], 0, H); n != 1 || r != w || n_sheet != 0 || n_main != 0 || focus_id(app, d) != (Focus_Id{.Question, k}) {
+			if w := ft_want(QL.buttons[k], 0, H); n != 1 || r != w || n_sheet != 0 || n_main != 0 || focus_id(app, d) != (Focus_Id{region = .Question, index = k}) {
 				q_bad += 1
 				if q_first == "" {q_first = fmt.tprintf("button %d: drawn %v (%d, sheet %d, main %d), the button's ring %v, id %v", k, r, n, n_sheet, n_main, w, focus_id(app, d))}
 			}
@@ -321,7 +321,7 @@ when NEWTPAD_TESTS {
 		// Enter on the switch and on the end button does what a click does.
 		stops := find_focus_stops(V)
 		on := d.find.show_context
-		app.focus = {.Find, len(stops) - 2}
+		app.focus = {region = .Find, index = len(stops) - 2}
 		ft_key(app, h, .Enter)
 		ft_chk(&bad, d.find.show_context != on && app.focus.region == .Find, "Enter on the switch turns nearby lines on; the focus stays")
 		ft_key(app, h, .Enter)
@@ -330,7 +330,7 @@ when NEWTPAD_TESTS {
 		r2 := key_route(app, d, plat.Key_Event{key = .C, alt = true}, 20)
 		r3 := key_route(app, d, plat.Key_Event{key = .F3}, 20)
 		ft_chk(&bad, r.cmd == .Find_Toggle_Filter && r2.cmd == .Find_Toggle_Case && r3.cmd == .Find_Step_Next, fmt.tprintf("Ctrl+L, Alt+C and F3 on a button are Find's (%v, %v, %v)", r.cmd, r2.cmd, r3.cmd))
-		app.focus = {.Find, len(stops) - 1}
+		app.focus = {region = .Find, index = len(stops) - 1}
 		ft_key(app, h, .Enter)
 		ft_chk(&bad, !d.filter && !d.find.active && app.focus == {} && focus_current(app, d) == .Editor, "Enter on the end button ends the filter; the text has the keyboard")
 		return
@@ -404,16 +404,16 @@ when NEWTPAD_TESTS {
 		go :: proc(app: ^App, V: Find_Card_View, kind: ui.Find_Hit_Kind) -> bool {
 			for k in 0 ..< ui.FIND_STOP_MAX {
 				if find_focus_hit(V, k).kind == kind {
-					app.focus = {.Find, k}
+					app.focus = {region = .Find, index = k}
 					return true
 				}
 			}
 			return false
 		}
-		if go(app, V, .Next) && len(d.find.matches) > 1 {
+		if go(app, V, .Next) && find_total(d) > 1 {
 			at, cur := app.focus.index, d.find.current
 			ft_key(app, h, .Enter)
-			ft_chk(&bad, d.find.current != cur && app.focus == (Focus_Id{.Find, at}), fmt.tprintf("Enter on Next steps to the next hit and the focus stays on the button (%d -> %d)", cur, d.find.current))
+			ft_chk(&bad, d.find.current != cur && app.focus == (Focus_Id{region = .Find, index = at}), fmt.tprintf("Enter on Next steps to the next hit and the focus stays on the button (%d -> %d)", cur, d.find.current))
 		} else {
 			ft_chk(&bad, false, "the card has a Next button and more than one hit")
 		}
@@ -422,7 +422,7 @@ when NEWTPAD_TESTS {
 			ft_key(app, h, .Enter)
 			ft_chk(&bad, find_options_menu_open(app), "Enter on Options opens its menu")
 			ft_key(app, h, .Escape)
-			ft_chk(&bad, !menu_is_active(app) && app.focus == (Focus_Id{.Find, at}), "Esc closes the menu and the focus is back on Options")
+			ft_chk(&bad, !menu_is_active(app) && app.focus == (Focus_Id{region = .Find, index = at}), "Esc closes the menu and the focus is back on Options")
 		}
 		if go(app, V, .Chip_X) {
 			ft_key(app, h, .Enter)
@@ -554,7 +554,7 @@ when NEWTPAD_TESTS {
 				c = B.plus
 			case .Search:
 				c = B.search
-			case .Find, .Sheet, .Question:
+			case .Find, .Sheet, .Question, .Notice_Action, .Notice_Close, .Tab_Note:
 			}
 			r, stroke, ok := ft_drawn(&app, &h, W, H)
 			if w := ft_want(c, 0, B.height); !ok || r != w || stroke != sx(2) || c.w <= 0 {

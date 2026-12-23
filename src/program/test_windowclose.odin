@@ -331,7 +331,7 @@ when NEWTPAD_TESTS {
 		asked := a.question.asked
 		wc_leave(a)
 		got := wc_next()
-		wc_chk(bad, closed && asked == 0 && got == `f.txt*:"file\nedit", Untitled*:"scratch"`, fmt.tprintf("no question (%d), closed (%v); the next start: %s", asked, closed, got))
+		wc_chk(bad, closed && asked == 0 && got == `f.txt*:"file\nedit", scratch*:"scratch"`, fmt.tprintf("no question (%d), closed (%v); the next start: %s", asked, closed, got))
 
 		store = wc_store("clean")
 		b := wc_start()
@@ -369,11 +369,11 @@ when NEWTPAD_TESTS {
 				back := app_active(a).gen == on
 				wc_leave(a)
 				got := wc_next()
-				wc_chk(bad, closed && back && wc_disk(p) == body + "EDIT" && got == `big.log:"` + "0123456789012345678901234567890123456789\\nEDIT" + `", Untitled*:"small"`, fmt.tprintf("Save: closed (%v), the file has it, the next start opens on the user's tab (%v): %s", closed, back, got))
+				wc_chk(bad, closed && back && wc_disk(p) == body + "EDIT" && got == `big.log:"` + "0123456789012345678901234567890123456789\\nEDIT" + `", small*:"small"`, fmt.tprintf("Save: closed (%v), the file has it, the next start opens on the user's tab (%v): %s", closed, back, got))
 			case .Other:
 				wc_leave(a)
 				got := wc_next()
-				wc_chk(bad, closed && wc_disk(p) == body && got == `big.log:"` + "0123456789012345678901234567890123456789\\n" + `", Untitled*:"small"`, fmt.tprintf("Close without saving: closed (%v), the file as it was, the tab clean in the next start: %s", closed, got))
+				wc_chk(bad, closed && wc_disk(p) == body && got == `big.log:"` + "0123456789012345678901234567890123456789\\n" + `", small*:"small"`, fmt.tprintf("Close without saving: closed (%v), the file as it was, the tab clean in the next start: %s", closed, got))
 			case .Cancel:
 				still := !closed && !w.should_close && !a.closing && !question_active(a) && wc_text(d) == body + "EDIT" && app_active(a) == d
 				closed = wc_close(a, &w)
@@ -393,7 +393,7 @@ when NEWTPAD_TESTS {
 		closed := wc_answer(a, &w, .Other)
 		wc_leave(a)
 		got := wc_next()
-		wc_chk(bad, closed && said == "Save this text? | " + WC_LARGE + " | Save…, Close without saving, Cancel | 1" && got == `Untitled:""`, fmt.tprintf("untitled: %s; discarded, gone: %s", said, got))
+		wc_chk(bad, closed && said == "Save changes to “0123456789012345678901234567890123456789”? | " + WC_LARGE + " | Save…, Close without saving, Cancel | 1" && got == `Untitled:""`, fmt.tprintf("untitled: %s; discarded, gone: %s", said, got))
 		out := fmt.tprintf("%s\\picked.txt", store)
 		for ok in ([]bool{false, true}) {
 			b := wc_start()
@@ -463,7 +463,7 @@ when NEWTPAD_TESTS {
 			asked := a.question.asked
 			held := d.recovered_file != "" && wc_disk(d.recovered_file) == text && u.recovered_file != "" && wc_disk(u.recovered_file) == "scratch"
 			// Another window's process can write in the same second under the same number.
-			ours := strings.contains(d.recovered_file, fmt.tprintf("-%d001 f.txt.txt", plat.process_id())) && strings.contains(u.recovered_file, fmt.tprintf("-%d001 Untitled.txt", plat.process_id()))
+			ours := strings.contains(d.recovered_file, fmt.tprintf("-%d001 f.txt.txt", plat.process_id())) && strings.contains(u.recovered_file, fmt.tprintf("-%d001 scratch.txt", plat.process_id()))
 			quiet := ours && !d.backup_failed && !u.backup_failed && session_next_retry(a) == {}
 			if how == 2 {wc_block(store, "backups", false)}
 			wc_leave(a)
@@ -472,13 +472,13 @@ when NEWTPAD_TESTS {
 			right := false
 			switch how {
 			case 0:
-				right = got == fmt.tprintf(`f.txt:"file\n", Recovered - f.txt*:%q, Recovered - Untitled*:"scratch"`, text)
+				right = got == fmt.tprintf(`f.txt:"file\n", Recovered - f.txt*:%q, Recovered - scratch*:"scratch"`, text)
 			case 1:
 				// The folder is back with the older autosave in it, which nothing names: it
 				// comes back too, beside the newest text. One copy too many, none too few.
-				right = strings.has_prefix(got, `f.txt:"file\n", `) && strings.contains(got, fmt.tprintf(`Recovered - f.txt*:%q`, text)) && strings.contains(got, `Recovered - Untitled*:"file\nold"`) && strings.contains(got, `Recovered - Untitled*:"scratch"`)
+				right = strings.has_prefix(got, `f.txt:"file\n", `) && strings.contains(got, fmt.tprintf(`Recovered - f.txt*:%q`, text)) && strings.contains(got, `Recovered - file*:"file\nold"`) && strings.contains(got, `Recovered - scratch*:"scratch"`)
 			case 2:
-				right = got == fmt.tprintf(`f.txt*:%q, Recovered - Untitled*:"scratch"`, text)
+				right = got == fmt.tprintf(`f.txt*:%q, Recovered - scratch*:"scratch"`, text)
 			}
 			wc_chk(bad, closed && asked == 0 && held && quiet && right, fmt.tprintf("case %d: no question (%d), both texts in the Recovered folder (%v), each under this process's own name and with no retry waiting (%v); the next start: %s", how, asked, held, quiet, got))
 		}
@@ -504,7 +504,7 @@ when NEWTPAD_TESTS {
 		wc_leave(a)
 		wc_block_txt(store, false)
 		got := wc_next()
-		wc_chk(bad, closed && asked == 0 && one && two && strings.has_prefix(got, `f.txt*:"file\none two", Recovered - Untitled*:"never autosaved"`), fmt.tprintf("the session.txt on disk names the first tab's backup, so that is its one home (%v); it does not know the other tab, whose text goes to the Recovered folder (%v): %s", one, two, got))
+		wc_chk(bad, closed && asked == 0 && one && two && strings.has_prefix(got, `f.txt*:"file\none two", Recovered - never autosaved*:"never autosaved"`), fmt.tprintf("the session.txt on disk names the first tab's backup, so that is its one home (%v); it does not know the other tab, whose text goes to the Recovered folder (%v): %s", one, two, got))
 	}
 
 	// --- 5: nothing can be written ---------------------------------------------------------
@@ -558,7 +558,7 @@ when NEWTPAD_TESTS {
 		c3 := wc_answer(a, &w, .Other)
 		wc_leave(a)
 		got := wc_next(false)
-		wc_chk(bad, !closed && !c1 && !c2 && c3 && s1 == "Save changes to a.txt? | " + WC_ORDINARY + " | Save, Close without saving, Cancel | 3" && strings.has_prefix(s2, "Save changes to c.txt? | ") && s3 == "Save this text? | " + WC_UNTITLED + " | Save…, Close without saving, Cancel | 1", fmt.tprintf("one question for each unsaved tab, in tab order, none for b.txt: %q; %q; %q", s1, s2, s3))
+		wc_chk(bad, !closed && !c1 && !c2 && c3 && s1 == "Save changes to a.txt? | " + WC_ORDINARY + " | Save, Close without saving, Cancel | 3" && strings.has_prefix(s2, "Save changes to c.txt? | ") && s3 == "Save changes to “scratch”? | " + WC_UNTITLED + " | Save…, Close without saving, Cancel | 1", fmt.tprintf("one question for each unsaved tab, in tab order, none for b.txt: %q; %q; %q", s1, s2, s3))
 		wc_chk(bad, wc_disk(p1) == "a\nA" && wc_disk(p3) == "c\n" && got == `Untitled:""`, fmt.tprintf("saved, thrown away, thrown away; the next start is empty: %s", got))
 	}
 
@@ -679,7 +679,7 @@ when NEWTPAD_TESTS {
 			closed := wc_close(a, &w)
 			wc_leave(a)
 			got := wc_next()
-			wc_chk(bad, closed && got == `Untitled*:"text"`, fmt.tprintf("no settings file: kept, as the next start restores: %s", got))
+			wc_chk(bad, closed && got == `text*:"text"`, fmt.tprintf("no settings file: kept, as the next start restores: %s", got))
 		}
 		{
 			// Another window saves its settings at this moment: the name is gone, or the
@@ -1296,7 +1296,7 @@ when NEWTPAD_TESTS {
 		wc_leave(a)
 		got := wc_next()
 		all := true
-		for k in 0 ..< N {all = all && strings.contains(got, fmt.tprintf(`Untitled*:"text %d more"`, k))}
+		for k in 0 ..< N {all = all && strings.contains(got, fmt.tprintf(`text %d more*:"text %d more"`, k, k))}
 		wc_chk(bad, closed && asked == 0 && all && ms < 3000, fmt.tprintf("%d held: %.0f ms (300 ms each before), no question (%d), every text kept (%v)", N, ms, asked, all))
 	}
 
@@ -1499,7 +1499,7 @@ when NEWTPAD_TESTS {
 		wc_type(u, " more")
 		session_save(a)
 		got := wc_next() // killed here
-		wc_chk(bad, wc_disk(ru) == "<missing>" && strings.has_suffix(got, `f.txt*:"f\none two three", Untitled*:"scratch two more"`), fmt.tprintf("killed: each text once: %s", got))
+		wc_chk(bad, wc_disk(ru) == "<missing>" && strings.has_suffix(got, `f.txt*:"f\none two three", scratch two more*:"scratch two more"`), fmt.tprintf("killed: each text once: %s", got))
 		wc_free(a)
 	}
 
@@ -1727,7 +1727,7 @@ when NEWTPAD_TESTS {
 			end := query(a, true)
 			wc_free(a)
 			got := wc_next()
-			wc_chk(bad, known && no && !end && strings.contains(got, `Untitled*:"small"`) && !strings.contains(got, "EDIT"), fmt.tprintf("over the limit: no; forced, the small text is kept and the large edit is not: %s", got))
+			wc_chk(bad, known && no && !end && strings.contains(got, `small*:"small"`) && !strings.contains(got, "EDIT"), fmt.tprintf("over the limit: no; forced, the small text is kept and the large edit is not: %s", got))
 		}
 	}
 
@@ -1756,7 +1756,7 @@ when NEWTPAD_TESTS {
 			session_window_store_forget_for_test()
 			got := wc_next(restore)
 			if restore {
-				wc_chk(bad, closed && asked == 0 && got == `f.txt*:"f\ntyped", Untitled*:"scratch"`, fmt.tprintf("restore on: no question; the next primary adopts both: %s", got))
+				wc_chk(bad, closed && asked == 0 && got == `f.txt*:"f\ntyped", scratch*:"scratch"`, fmt.tprintf("restore on: no question; the next primary adopts both: %s", got))
 			} else {
 				wc_chk(bad, closed && asked == 2 && !strings.contains(got, "typed") && !strings.contains(got, "scratch"), fmt.tprintf("restore off: asked about both (%d); thrown away, they do not come back: %s", asked, got))
 			}
@@ -1789,7 +1789,7 @@ when NEWTPAD_TESTS {
 		closed = wc_close(b, &w, false)
 		wc_leave(b, false)
 		got := wc_next()
-		wc_chk(bad, closed && strings.contains(got, `Recovered - Untitled*:"typed"`), fmt.tprintf("the window itself destroyed: the loop ends, and the text is in the Recovered folder: %s", got))
+		wc_chk(bad, closed && strings.contains(got, `Recovered - typed*:"typed"`), fmt.tprintf("the window itself destroyed: the loop ends, and the text is in the Recovered folder: %s", got))
 	}
 
 	// --- 13b: the store cannot be looked up, or there is no memory for a text --------------------------------
@@ -1833,7 +1833,7 @@ when NEWTPAD_TESTS {
 			wc_leave(a, owns)
 			wc_lose_store(store, false)
 			ex, _ := plat.path_exists(fmt.tprintf("%s\\session.txt", store))
-			wc_chk(bad, !owns && !closed && closed_after && !ex && strings.has_prefix(said, "Save this text?"), fmt.tprintf("at the start: a window with no store (owns %v), which asks and writes nothing: %s", owns, said))
+			wc_chk(bad, !owns && !closed && closed_after && !ex && strings.has_prefix(said, "Save changes to “typed”?"), fmt.tprintf("at the start: a window with no store (owns %v), which asks and writes nothing: %s", owns, said))
 		}
 		{
 			// While it runs, for a moment. Restore session was off at the start, so an

@@ -418,29 +418,34 @@ verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Veri
 // order. A proc so csvedittest and tailfollowtest drive the sequence the product
 // runs rather than a copy of it.
 //
-//  1. AN OPEN GRID CELL IS SETTLED FIRST -- committed if its text changed, closed
-//     if not (table_edit_settle). It used to be CANCELED here whenever the tab was
-//     unmodified, on the grounds that the absorb or reload below rebuilds the
-//     buffer under the edit's captured span. But the tab is unmodified BECAUSE the
-//     typed text lives only in table_edit_buf, so the cancel threw it away with no
-//     notice and nothing to undo -- on every append, which since tail-follow is
-//     the normal life of a growing CSV. Committing instead puts the text in the
-//     buffer, which makes the tab modified, which sends doc_merge_disk_change down
-//     its MODIFIED branch: nothing is absorbed or reloaded, disk_changed is set and
-//     the user chooses. An untouched cell commits nothing, the tab stays clean, and
-//     the append is absorbed (or the rewrite reloaded) exactly as before.
-//     The commit's line-identity check reads the bytes the edit was opened on; a
-//     rewrite in place fails that check and the commit refuses -- the same
-//     "nowhere safe to write" answer it gives any moved line.
+//  1. AN OPEN GRID CELL STAYS OPEN: another program's write is not the user's "I am
+//     done", and they go on typing. Rows added to a clean tab are absorbed around it.
+//     Before anything that would read the file again, what is typed so far is written
+//     (table_edit_flush): that makes the tab modified, which sends the merge down its
+//     MODIFIED branch -- nothing is reloaded, disk_changed is set and the user chooses.
+//     With nothing typed the reload goes ahead, and the cell stays open if its line is
+//     still the same (table_edit_reread).
 //  2. Modified / wait / append / reload, and the tail-follow pin
 //     (doc_merge_disk_change). There used to be a step between: off the mapping
 //     (doc_detach_mapping), while it still held the file against truncation.
 //     Nothing maps a file since the block-read swap.
 doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text, last_copy := false) {
-	table_edit_settle(d)
+	if d.table_editing && !d.modified && !last_copy {
+		if doc_hashes_pending(d) && stamp.ok && stamp.size > d.disk_stamp.size {return} // as the merge: reported again
+		pinned, rev, old_len := doc_tail_pinned(d, t), d.revision, d.pt.length
+		if doc_absorb_append(d, stamp) {
+			if d.revision != rev {doc_tail_follow(d, t, pinned, old_len)}
+			return
+		}
+	}
+	if !d.modified {table_edit_flush(d)}
 	// Writing the cell can have read the file again already (doc_source_fresh).
 	if !d.disk_changed && plat.file_stamp_same(stamp, d.disk_stamp) {return}
+	open := d.table_editing
+	cell := table_cell_take(d)
 	doc_merge_disk_change(d, stamp, t, last_copy)
+	table_cell_put(d, &cell)
+	if open {table_edit_reread(d)}
 }
 
 // One report of the watcher about `d`'s file: what the frame loop does with it.
@@ -670,8 +675,8 @@ Reload_Carry :: struct {
 doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 	f := &doc.find
 	c.current_at = -1
-	if f.current >= 0 && f.current < len(f.matches) {c.current_at = f.matches[f.current]}
-	// The settings, not the results: matches/merged/current belong to a search
+	if at, _, ok := find_current_match(doc); ok {c.current_at = at}
+	// The settings, not the results: the view and `current` belong to a search
 	// over bytes that are about to be freed, and keeping them would be the
 	// stale-index shape the project notes calls Shape B.
 	c.find = Find {
@@ -682,6 +687,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		case_sens    = f.case_sens,
 		whole_word   = f.whole_word,
 		show_context = f.show_context,
+		owed         = f.owed, // it ends there, with a word (replace_all_tick)
 		query        = f.query,
 		replace      = f.replace,
 		fstate       = f.fstate,
@@ -693,6 +699,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		last_current = -1,
 	}
 	f.query, f.replace, f.good, f.history = {}, {}, {}, {}
+	c.find.owed.search = max(u64) // no search of the new text has this number
 	// The text's own history goes with the old text, so its order against the fields'
 	// goes too: what was typed in Find stays, and is all there is to take back.
 	for &s in c.find.history.undo {s.at = 0}

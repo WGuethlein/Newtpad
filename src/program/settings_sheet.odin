@@ -330,7 +330,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_part(m, .Wrap_Default, {kind = .Switch, on = s.wrap_default})
 		sm_row(m, "Tab size", "The columns a Tab moves to.")
 		sm_part(m, .Tab_Width, {kind = .Stepper, labels = one(fmt.tprintf("%d", s.tab_width))}, lo = s.tab_width <= plat.TAB_WIDTH_MIN, hi = s.tab_width >= plat.TAB_WIDTH_MAX)
-		sm_row(m, "Reflow column", "Where Reflow paragraph breaks lines.")
+		sm_row(m, "Line width for Reflow paragraph", "The number of characters in a line. The command is in Edit > Lines.")
 		sm_part(m, .Reflow_Col, {kind = .Stepper, labels = one(fmt.tprintf("%d", s.reflow_col))}, lo = s.reflow_col <= REFLOW_COL_MIN, hi = s.reflow_col >= REFLOW_COL_MAX)
 		sm_row(m, "Line numbers")
 		sm_part(m, .Gutter, {kind = .Switch, on = s.gutter})
@@ -398,6 +398,8 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			sm_row(m, "License", license_about(app))
 			sm_part(m, .License_Buy, {kind = .Primary, labels = one("Buy license")})
 			sm_part(m, .License_Paste, {kind = .Button, labels = one("Paste license key")})
+			label := license_days_text(base.license_use_days(app.license.use))
+			sm_row(m, label, LICENSE_DAY_OF_USE)
 		} else if license_accepting() {
 			// 0.x: a key can be entered, nothing is sold.
 			sm_row(m, "License", license_about(app))
@@ -460,6 +462,10 @@ sheet_area :: proc(W, H: f32) -> ui.Rect {
 	return {0, top, W, max(0, H - top)}
 }
 
+// The line under the heading. About has nothing to change.
+@(private = "file")
+sheet_sub_text :: proc(s: Sheet_Section) -> string {return "" if s == .About else "Changes apply at once."}
+
 // THE SHEET, LAID OUT: the one producer every consumer reads.
 @(optimization_mode = "favor_size")
 sheet_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Sheet_Layout, m: ^Sheet_Model) {
@@ -473,7 +479,7 @@ sheet_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Sheet
 		sections = SHEET_SECTION_NAMES[:],
 		section  = int(st.section),
 		heading  = SHEET_SECTION_NAMES[int(st.section)],
-		sub      = "Changes apply at once.",
+		sub      = sheet_sub_text(st.section),
 		rows     = m.rows[:m.n],
 		scroll   = st.scroll,
 	}
@@ -1306,7 +1312,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 		}
 	}
 	if L.sub_in {
-		chrome_text(dl, "Changes apply at once.", L.sub.x, chrome_baseline(text, L.sub.y, L.sub.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+		chrome_text(dl, sheet_sub_text(st.section), L.sub.x, chrome_baseline(text, L.sub.y, L.sub.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 	}
 	// --- the rows
 	for ri in 0 ..< L.n_rows {
@@ -1404,7 +1410,7 @@ sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: 
 		on := i == sel
 		if on {
 			rr(dl, c, g_theme[.Segment_On], R6)
-			rr(dl, c, g_theme[.Border_Subtle], R6, hairline())
+			segment_on_mark(dl, c, R6)
 		} else if i == hot {
 			rr(dl, c, g_theme[.Bg_Hover], R6)
 		}

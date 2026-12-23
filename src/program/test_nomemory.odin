@@ -112,10 +112,12 @@ when NEWTPAD_TESTS {
 		kind:                                    Edit_Kind,
 		count:                                   int,
 		marks:                                   [4]int,
+		fold, top, list:                         int,
+		place:                                   Filter_Return,
 	}
 	@(private = "file")
 	nm_marks :: proc(d: ^Document) -> (m: Nm_Marks) {
-		m = {d.cursor, d.anchor, len(d.undo), len(d.redo), d.hist_bytes, doc_line_count(d), d.state_id, d.saved_id, d.modified, block_active(d), d.eol, d.state_kind, d.state_count, {}}
+		m = {d.cursor, d.anchor, len(d.undo), len(d.redo), d.hist_bytes, doc_line_count(d), d.state_id, d.saved_id, d.modified, block_active(d), d.eol, d.state_kind, d.state_count, {}, d.md_fold_flips[0] if d.md_fold_epoch == d.offset_epoch else -1, d.top, d.filter_top, d.filter_return}
 		copy(m.marks[:], d.bookmarks[:])
 		return
 	}
@@ -265,8 +267,15 @@ when NEWTPAD_TESTS {
 		add(&ops, "Format Document, JSON", nil, proc(w: ^Nm_World) {nm_command(w, .Format_Document)}, text = "{\"a\":[1,2,{\"b\":null}],\r\n\"c\":\"d\"}", ext = "json")
 		add(&ops, "Format Document, CSS", nil, proc(w: ^Nm_World) {nm_command(w, .Format_Document)}, text = "/* c */ a{color:red;b:c}\nd{e:f}", ext = "css")
 		add(&ops, "Format Document, XML", nil, proc(w: ^Nm_World) {nm_command(w, .Format_Document)}, text = "<a><b c=\"d\">t</b><!-- e --><f/></a>", ext = "xml")
-		add(&ops, "Replace All", proc(w: ^Nm_World) {nm_find_setup(w, "i", "[i]", false)}, proc(w: ^Nm_World) {find_replace_all(w.d)})
-		add(&ops, "Replace All with a regex", proc(w: ^Nm_World) {nm_find_setup(w, "(l)i", "<$1>", true)}, proc(w: ^Nm_World) {find_replace_all(w.d)})
+		// A place in the text that a replace moves, beside the caret and the marks: a fold and
+		// the list's saved place.
+		places :: proc(d: ^Document) {
+			d.md_fold_epoch = d.offset_epoch
+			d.md_fold_flips[0] = 41
+			d.filter_return = {valid = true, key = 5, top_line = 40, anchor = 44, caret = 50, cur = 44}
+		}
+		add(&ops, "Replace All", proc(w: ^Nm_World) {nm_find_setup(w, "i", "[i]", false);places(w.d)}, proc(w: ^Nm_World) {find_replace_all(w.d)})
+		add(&ops, "Replace All with a regex", proc(w: ^Nm_World) {nm_find_setup(w, "(l)i", "<$1>", true);places(w.d)}, proc(w: ^Nm_World) {find_replace_all(w.d)})
 		add(&ops, "Replace of one match", proc(w: ^Nm_World) {
 			nm_find_setup(w, "(l)i", "<$1>", true)
 			w.d.find.current = 0
@@ -276,12 +285,13 @@ when NEWTPAD_TESTS {
 			nm_find_setup(w, "i", "[i]", false)
 			w.d.filter = true
 			nm_at(w.d, 60)
+			places(w.d)
 		}, proc(w: ^Nm_World) {find_replace_all(w.d)})
 		add(&ops, "Replace of one match in the filter", proc(w: ^Nm_World) {
 			nm_find_setup(w, "(l)i", "<$1>", true)
 			w.d.filter = true
 			w.d.find.current = 0
-			w.m = w.d.find.matches[0]
+			w.m = find_matches_all(w.d)[0]
 			nm_at(w.d, 60)
 		}, proc(w: ^Nm_World) {find_replace_current(w.d)})
 		add(&ops, "a grid cell", proc(w: ^Nm_World) {
@@ -372,9 +382,10 @@ when NEWTPAD_TESTS {
 				in_filter := strings.has_suffix(op.name, "in the filter")
 				if in_filter && w.m > 0 {
 					find_wait(d)
-					if f := &d.find; f.current < 0 || f.current >= len(f.matches) || f.matches[f.current] != w.m {fail(&wrong, &first, fmt.tprintf("%s: the match is not the next one any more (%d)", tag, f.current))}
+					if m, _, ok := find_current_match(d); !ok || m != w.m {fail(&wrong, &first, fmt.tprintf("%s: the match is not the next one any more (%d)", tag, d.find.current))}
 				}
-				if strings.has_prefix(op.name, "Replace") && !in_filter {after.cursor, after.anchor = before.cursor, before.anchor} // the search selects a match again
+				if strings.has_prefix(op.name, "Replace") && !strings.has_prefix(op.name, "Replace All") && !in_filter {after.cursor, after.anchor = before.cursor, before.anchor} // the search selects a match again
+				if !strings.has_prefix(op.name, "Replace All") {after.fold, after.top, after.list, after.place = before.fold, before.top, before.list, before.place}
 				if after != before {fail(&wrong, &first, fmt.tprintf("%s: the text stayed, and the rest did not: %v, before %v", tag, after, before))}
 				quiet := strings.has_prefix(op.name, "a line another") || (on && (op.name == "Cut" || strings.has_prefix(op.name, "Format"))) // no memory for their own notes either
 				if !d.no_memory && w.a.notice == "" && !quiet && want != old {fail(&wrong, &first, fmt.tprintf("%s: nothing is said", tag))}

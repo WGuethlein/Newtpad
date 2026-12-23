@@ -18,6 +18,7 @@ Tab_Metrics :: struct {
 
 Tab_Parts :: struct {
 	label:     Rect, // where the (fitted) label may draw
+	rest:      Rect, // ...and where it may while the slot is empty: to the card's right edge
 	slot:      Rect, // the drawn close slot: the × glyph, its hover fill, the dot
 	close_hit: Rect, // what a click closes on: 24 wide, the card's full height
 	dot:       Rect, // the dirty dot, centered in the slot
@@ -45,6 +46,7 @@ tab_layout :: proc(card: Rect, m: Tab_Metrics) -> (p: Tab_Parts) {
 	p.close_hit = {hx0, card.y, max(0, hx1 - hx0), card.h}
 	lx := card.x + m.pad_l
 	p.label = {lx, card.y, max(0, sx - m.slot_gap - lx), card.h}
+	p.rest = {lx, card.y, max(p.label.w, card.w - 2 * m.pad_l), card.h}
 	d := m.dot
 	p.dot = {sx + f32(int((m.slot - d) * 0.5)), sy + f32(int((m.slot - d) * 0.5)), d, d}
 	return

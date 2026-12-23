@@ -4,7 +4,7 @@
 //   license_parse          the pasted block -> fields (strict, mail-tolerant)
 //   license_check          parse -> trusted key -> signature -> revoked -> .Ok
 //   license_covers         whether a key covers a build (its release date)
-//   license_reminder_due   the reminder rule (14 quiet days, once a day)
+// When the reminder is due is license_use.odin.
 //
 // The block a buyer gets by email:
 //
@@ -70,7 +70,7 @@ LICENSE_FIELD_NAME_MAX :: 32 // without a leading "!"
 LICENSE_FIELD_LINES_MAX :: 24
 LICENSE_SIGNED_MAX :: 2048 // the format line + 24 lines of at most 76+1 bytes
 LICENSE_SEATS_MAX :: 1_000_000
-LICENSE_QUIET_DAYS :: 14 // owner decision P01
+LICENSE_QUIET_DAYS :: 14 // owner decision P01; days of use (license_use.odin)
 LICENSE_YEARS :: 3 // owner decision D7
 
 License_Verdict :: enum u8 {
@@ -151,6 +151,20 @@ license_day_number :: proc(d: [3]int) -> int {
 	doy := (153 * mp + 2) / 5 + d[2] - 1
 	doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
 	return era * 146097 + doe - 719468
+}
+
+// The date of a day number: license_day_number's inverse.
+license_day_date :: proc(n: int) -> [3]int {
+	z := n + 719468
+	era := z / 146097
+	doe := z - era * 146097
+	yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+	y := yoe + era * 400
+	doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+	mp := (5 * doy + 2) / 153
+	d := doy - (153 * mp + 2) / 5 + 1
+	m := mp + 3 if mp < 10 else mp - 9
+	return {y + (1 if m <= 2 else 0), m, d}
 }
 
 // "YYYY-MM-DD", a real calendar day, 2026..2199 for a key (strict: one spelling).
@@ -655,30 +669,6 @@ license_version_before_sales :: proc(v: string) -> bool {
 // compile date (UTC), never the PC clock.
 license_covers :: proc(until, build_date: [3]int) -> bool {
 	return license_date_cmp(build_date, until) <= 0
-}
-
-// THE RENEWAL REMINDER: a key the running build is newer than. No quiet days:
-// the key was paid for and used; it is due the first day the build is not
-// covered, then once a day.
-license_renew_due :: proc(last_shown, today: int) -> bool {
-	return today > 0 && last_shown != today
-}
-
-// THE REMINDER. Day numbers (license_day_number) of the local
-// calendar; 0 = never. Shown at a save that succeeded, when this is true.
-license_reminder_due :: proc(licensed: bool, first_run, last_shown, today: int) -> bool {
-	if licensed || first_run <= 0 {return false}
-	if today - first_run < LICENSE_QUIET_DAYS {return false}
-	return last_shown != today
-}
-
-// The first-run day to keep: today when there is none; else the one stored,
-// also when it is in the future (the clock went back, or the file was edited).
-// A future first run already means "not due" (today - first_run < 14), so it is
-// kept and never rewritten.
-license_first_run_fix :: proc(first_run, today: int) -> int {
-	if first_run <= 0 {return today}
-	return first_run
 }
 
 // --- signing (tools/sign and the tests) -----------------------------------------

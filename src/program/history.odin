@@ -110,12 +110,12 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	h := sx(28) + f32(shown) * HISTORY_ROW + hint_h
 
 	// A floating surface: raised, with a flat Lift.
-	rd.rects(dl, []plat.Quad {
-			{pos = {x0 - sx(1), y0 + lift_px()}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Lift]},
-			{pos = {x0 - sx(1), y0}, size = {HISTORY_W + sx(2), h + sx(2)}, color = g_theme[.Border_Strong]},
-			{pos = {x0, y0 + sx(1)}, size = {HISTORY_W, h}, color = g_theme[.Bg_Raised]},
-		})
-	chrome_text(dl, "History", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary], .UI_Semibold)
+	R12, R6 := sx(12), sx(6)
+	rad := [4]f32{R12, R12, R12, R12}
+	rd.rect(dl, {pos = {x0, y0 + lift_px()}, size = {HISTORY_W, h}, color = g_theme[.Lift], radius = rad})
+	rd.rect(dl, {pos = {x0, y0}, size = {HISTORY_W, h}, color = g_theme[.Bg_Raised], radius = rad})
+	rd.rect(dl, {pos = {x0, y0}, size = {HISTORY_W, h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
+	chrome_text(dl, "Undo history", x0 + sx(12), y0 + sx(19), UI_PX, g_theme[.Text_Primary], .UI_Semibold)
 	if n > max_rows {
 		// Right-aligned on its measured width.
 		cnt := fmt.tprintf("%d of %d", app.history.sel + 1, n)
@@ -125,7 +125,7 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	y := y0 + sx(28)
 	for i in first ..< first + shown {
 		if i == app.history.sel {
-			rd.rects(dl, []plat.Quad{{pos = {x0, y}, size = {HISTORY_W, HISTORY_ROW}, color = g_theme[.Selection_List]}})
+			rd.rect(dl, {pos = {x0 + R6, y}, size = {HISTORY_W - 2 * R6, HISTORY_ROW}, color = g_theme[.Selection_List], radius = {R6, R6, R6, R6}})
 		}
 		// States after the current one are the redo stack: reachable, but not
 		// where the document is. Dim them so the present is obvious.
@@ -142,5 +142,5 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	}
 	// Inside the panel: y is now the bottom of the last row, and the box was
 	// sized with hint_h to spare.
-	chrome_text(dl, "Up/Down + Enter to jump    Esc closes", x0 + sx(10), y0 + sx(1) + h - sx(7), UI_SMALL_PX, g_theme[.Text_Muted])
+	chrome_text(dl, "Enter goes to that state  ·  Esc closes", x0 + sx(12), y0 + h - sx(8), UI_SMALL_PX, g_theme[.Text_Muted])
 }

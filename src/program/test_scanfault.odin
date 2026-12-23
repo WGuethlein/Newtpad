@@ -146,10 +146,8 @@ when NEWTPAD_TESTS {
 		d.search.query = transmute([]u8)strings.clone("(b+)x")
 		intrinsics.atomic_store(&d.search.done, true)
 		append(&d.find.replace, "[$1]")
-		m := make([]int, 1, context.temp_allocator)
-		l := make([]int, 1, context.temp_allocator)
-		m[0], l[0] = 4, 101
-		d.find.matches, d.find.match_len, d.find.current = m, l, 0
+		find_view_fake(d, {4}, {101}, {4}, {2})
+		d.find.current = 0
 		return d
 	}
 
@@ -159,7 +157,8 @@ when NEWTPAD_TESTS {
 			src: Sf_Src
 			d := sf_replace_doc(&src, 50, 60)
 			defer sf_free(d)
-			n, _, faulted := find_replace_all_ex(d)
+			r := find_replace_all_ex(d)
+			n, faulted := r.replaced, r.why == .Faulted
 			sf_chk(bad, faulted && n == 0, fmt.tprintf("Replace All with $1 over a refused read refuses as faulted (%d replaced, faulted=%v)", n, faulted))
 			sf_untouched(bad, d, "Replace All $1")
 		}
@@ -176,7 +175,8 @@ when NEWTPAD_TESTS {
 			src: Sf_Src
 			d := sf_replace_doc(&src, 0, 0)
 			defer sf_free(d)
-			n, _, faulted := find_replace_all_ex(d)
+			r := find_replace_all_ex(d)
+			n, faulted := r.replaced, r.why == .Faulted
 			got := string(base.pt_collect(&d.pt, context.temp_allocator))
 			sf_chk(bad, !faulted && n == 1 && got == want, fmt.tprintf("control: Replace All with $1 and nothing refused replaces (%d, faulted=%v, %q)", n, faulted, got))
 		}
@@ -187,6 +187,49 @@ when NEWTPAD_TESTS {
 			faulted := find_replace_current(d)
 			got := string(base.pt_collect(&d.pt, context.temp_allocator))
 			sf_chk(bad, !faulted && got == want, fmt.tprintf("control: Replace with $1 and nothing refused replaces (faulted=%v, %q)", faulted, got))
+		}
+	}
+
+	// A Replace all that is refused in the middle: what it had moved in its head until then
+	// stays where it was. In the filter it had saved the list's place too.
+	@(private = "file")
+	sf_replace_keeps :: proc(bad: ^int) {
+		text := strings.repeat("row ERROR\n", 60_000, context.temp_allocator)
+		for filter in ([]bool{false, true}) {
+			src: Sf_Src
+			d := sf_doc(&src, transmute([]u8)text, 0, 0)
+			defer sf_free(d)
+			append(&d.find.query, "ERROR")
+			append(&d.find.replace, "E")
+			find_open(d, true, true)
+			find_wait(d)
+			if filter {
+				find_set_filter(d, true)
+				d.filter_top = 7
+			}
+			d.filter_return = {valid = true, key = 5, top_line = 400_000, anchor = 400_004, caret = 400_009, cur = 400_004}
+			d.md_fold_epoch = d.offset_epoch
+			d.md_fold_flips[0] = 400_001
+			append(&d.bookmarks, 10, 400_000)
+			d.cursor, d.anchor, d.top = 300_000, 300_003, 200_000
+			if !filter {
+				d.block = true
+				d.block_anchor_line_start, d.block_cursor_line_start, d.block_cursor_cell = 10, 30, 2
+			}
+			Kept :: struct {
+				r:                                                   Filter_Return,
+				fold, mark, cursor, anchor, top, list, gen, current: int,
+				epoch, rev, state:                                   u64,
+				block:                                               bool,
+			}
+			kept :: proc(d: ^Document) -> Kept {
+				return {d.filter_return, d.md_fold_flips[0] if d.md_fold_epoch == d.offset_epoch else -1, d.bookmarks[1], d.cursor, d.anchor, d.top, d.filter_top, int(d.filter_gen), d.find.current, d.offset_epoch, d.revision, d.state_id, block_active(d)}
+			}
+			before := kept(d)
+			src.lo, src.hi = 500_000, 500_100
+			r := find_replace_all_ex(d)
+			sf_chk(bad, r.why == .Faulted && kept(d) == before, fmt.tprintf("a refused Replace all moves nothing, filter %v (%v)\n         now    %v\n         before %v", filter, r.why, kept(d), before))
+			sf_untouched(bad, d, "Replace All, refused late")
 		}
 	}
 
@@ -365,6 +408,7 @@ when NEWTPAD_TESTS {
 		}
 		sf_sort(&bad)
 		sf_replace(&bad)
+		sf_replace_keeps(&bad)
 		sf_home_end(&bad)
 		sf_select_all(&bad)
 		sf_goto_line(&bad)

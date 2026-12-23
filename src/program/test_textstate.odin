@@ -1214,7 +1214,7 @@ when NEWTPAD_TESTS {
 		{
 			many := strings.repeat(dash, 21, context.temp_allocator)
 			d := search(strings.concatenate({many, "a\x94b", many}, context.temp_allocator), "\x94", "'")
-			found := len(d.find.matches)
+			found := find_total(d)
 			n, _ := find_replace_all(d)
 			ts_chk(bad, found == 1 && n == 1 && text(d) == strings.concatenate({many, "a'b", many}, context.temp_allocator), fmt.tprintf("42 dashes and one stray 0x94: %d found, %d replaced, the dashes are whole", found, n))
 			doc_close(d)
@@ -1234,8 +1234,8 @@ when NEWTPAD_TESTS {
 			}
 			d := search(strings.to_string(b), "\x94", "")
 			cut := 0
-			for m in d.find.matches {if base.pt_char_floor(&d.pt, m) != m {cut += 1}}
-			ts_chk(bad, len(d.find.matches) == want && cut == 0, fmt.tprintf("1.5 MB: %d found (want %d), %d inside a dash", len(d.find.matches), want, cut))
+			for m in find_matches_all(d) {if base.pt_char_floor(&d.pt, m) != m {cut += 1}}
+			ts_chk(bad, find_total(d) == want && cut == 0, fmt.tprintf("1.5 MB: %d found (want %d), %d inside a dash", find_total(d), want, cut))
 			doc_close(d)
 			free(d)
 		}
@@ -1257,9 +1257,9 @@ when NEWTPAD_TESTS {
 				if strings.contains(q, "\n") {continue}
 				d := search(src, q, "")
 				tried += 1
-				for m, i in d.find.matches {
+				for m, i in find_matches_all(d) {
 					hits += 1
-					e := m + d.find.match_len[i]
+					e := m + find_matches_all(d, lens = true)[i]
 					if base.pt_char_floor(&d.pt, m) != m || base.pt_char_floor(&d.pt, e) != e {cut += 1}
 				}
 				doc_close(d)

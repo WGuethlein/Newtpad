@@ -1058,20 +1058,10 @@ main :: proc() {
 			}
 		}
 
-		// Plain click on a table cell starts editing it in place (commit any cell
-		// already being edited first). Before the read-only consume below, which
-		// swallows the press for the grid. Ctrl is the link modifier, handled above.
-		if doc.table && doc.kind == .Text && window.mouse_pressed && !plat.key_ctrl_down() &&
-		   f32(window.mouse_y) >= CONTENT_TOP + TOP_INSET && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {
-			if doc.table_editing {table_edit_commit(doc)}
-			why: Table_Cell_Refusal
-			if ok, r, col, fs, fe, val := table_cell_at(doc, f32(window.mouse_x), f32(window.mouse_y), px, char_w, trows, f32(window.width), &why); ok {
-				table_edit_start(doc, r, col, fs, fe, val)
-			} else if why != .None {
-				app_note(&app, table_cell_refusal_note(why))
-			}
-			// don't consume: let the read-only block below swallow it uniformly
-		}
+		// A press on a table cell makes it current, a double click opens it. Before the
+		// read-only consume below, which swallows the press for the grid. Ctrl is the link
+		// modifier, handled above.
+		table_press(&app, doc, &text, window, px, char_w, trows)
 
 		// The HTML reader's placeholder action: a plain click acts on the
 		// release over the same action, a Ctrl+click at once. Ahead of the read-only
@@ -1232,8 +1222,8 @@ main :: proc() {
 				want = .Arrow if sheet_menu_open(&app) && menu_dropdown_hit(&text, &app, f32(cx), f32(cy), f32(window.width), f32(window.height)) else k
 			} else if divider_drag || over_bar == .Divider {
 				want = .SizeWE
-			} else if notice_hovered(&app, window, &text) {
-				want = .Arrow
+			} else if k, over := notice_pointer(&app, window, &text); over {
+				want = k
 			} else if k, over := find_pointer(&app, doc, &text, f32(window.width), f32(cx), f32(cy)); over {
 				// The find card and the band: the same producers the press and the
 				// draw read. Over the card the pointer is the card's (an arrow, the
@@ -1533,6 +1523,7 @@ main :: proc() {
 		window_close_settle(&app, window, owns_store)
 		// The notice card's clock: the pause under the pointer, and the expiry.
 		notice_tick(&app, notice_hovered(&app, window, &text))
+		license_frame(&app, window, tip_input, app_now()) // the days of use, and the reminder
 
 		// Take whatever the search worker published since the last frame (and
 		// restart it if an edit invalidated the results).
@@ -1616,8 +1607,9 @@ main :: proc() {
 		// edited row's offset against where the view has finally settled. See
 		// table_sort_snap for which routes write doc.top without knowing a
 		// permutation exists.
-		if doc.table && doc.kind == .Text {table_sort_snap(doc, trows)}
-		if doc.table && doc.kind == .Text {table_edit_hold(doc, trows)}
+		//
+		// table_frame does both, and brings the current cell on screen in between.
+		table_frame(&app, doc, &text, px, char_w, f32(window.width), trows)
 
 		// Window title = [*]filename - Newtpad, set only when it changes.
 		{
@@ -1982,6 +1974,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		}
 		tg, ok := menu_cell_target(doc, r, col)
 		if !ok {break}
+		table_press_menu(doc, tg.v.(Cell_Target).line, col)
 		menu_open_target(app, table_cell_ctx_items, mx, my, tg)
 	case .Filter:
 		// filter_target_at: the producer the left Place reads (frame_filter_select),
@@ -2063,9 +2056,8 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 // keyboard -- its first row pre-armed -- at where the caret is DRAWN
 // (doc_caret_point, doc_draw's own producer), on the selection as it stands.
 // The filter list's menu opens at the FILTER caret (doc_caret_point draws through
-// doc_view_caret, which is the filter caret there); the grid's at the cell being
-// edited, settled first -- with no cell open the grid has no keyboard position,
-// so nothing opens.
+// doc_view_caret, which is the filter caret there); the grid's at the current
+// cell, an open one settled first.
 context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 	doc := app_active(app)
 	rc := active_render_ctx
@@ -2080,19 +2072,7 @@ context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 		return
 	}
 	if doc.table {
-		if !doc.table_editing {return}
-		r, col, line := doc.table_edit_row, doc.table_edit_col, doc.table_edit_line
-		// The column's x BEFORE the settle: a commit clears table_widths.
-		x := table_gutter_w()
-		for c in table_cols_layout(doc, rc.char_w, W) {if c.c == col {x = max(x, c.x)}}
-		table_edit_settle(doc)
-		// A commit that re-sorted moved the line out of that visible row: there is
-		// no honest cell to point at, so no menu rather than the row now there. (The
-		// row's own start never moves: the splice is inside it.)
-		if p, ok := table_row_start(doc, r); !ok || p != line {return}
-		tg, ok := menu_cell_target(doc, r, col)
-		if !ok {return}
-		menu_open_target(app, table_cell_ctx_items, x, table_row_rect_y(rc.px, r) + table_row_h(rc.px), tg, true)
+		table_menu_key(app, doc, rc, W)
 		return
 	}
 	if filter_list_owns(doc) {
@@ -2149,16 +2129,17 @@ frame_link_follow :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc
 Frame_Doc :: struct {
 	doc:                       ^Document,
 	gen:                       u64,
-	inset:                     f32, // the top inset the numbers were taken under
+	inset, foot:               f32, // the top inset and the message rows the numbers were taken under
 	rows, drawn, trows, srows: int,
 }
 
 frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
 	inset := doc_top_inset(doc) // doc_update_top_inset's TOP_INSET, before it is set
-	if fd.doc != doc || fd.gen != doc.gen || fd.inset != inset {
+	foot := tab_note_frame(app, doc, text, f32(window.width), f32(window.height), line_h)
+	if fd.doc != doc || fd.gen != doc.gen || fd.inset != inset || fd.foot != foot {
 		fd.doc = doc
 		fd.gen = doc.gen
-		fd.inset = inset
+		fd.inset, fd.foot = inset, foot
 		// The filter banner (Ctrl+L) insets the content top; set it before any
 		// row math so the rows, hit-test and count agree.
 		doc_update_top_inset(doc)
@@ -2255,7 +2236,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 				md_preview_scroll(doc, &c, text, md_scroll_px(&c, c.doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
 			}
 		} else if doc.table {
-			if doc.table_editing {table_edit_commit(doc)} // rows shift underfoot
+			// An open cell stays open and goes with its row (table_edit_hold).
 			if plat.key_shift_down() { // Shift+wheel pans the grid horizontally
 				// FOUR CELLS a notch, in pixels, which is the same distance the
 				// text view's Shift+wheel moves (`* 4` on doc.h_scroll, which is
@@ -2313,7 +2294,6 @@ frame_pan :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Docum
 		return
 	case .Cells:
 	case .Grid_Px:
-		if doc.table_editing {table_edit_commit(doc)} // the cell moves out from under its field
 		step *= int(char_w + 0.5)
 	}
 	hscroll_set(doc, m, m.pos + step)
@@ -2872,7 +2852,8 @@ md_split_click_sync :: proc(
 // — every match tick in the last 2.5% of the file (4.7% in replace mode), which
 // are exactly the off-screen matches the ticks exist to point at.
 scrollbar_track :: proc(doc: ^Document, winh: f32) -> (top, height: f32) {
-	return CHROME_TOP, max(1, winh - CHROME_TOP - doc_bottom_bar_h(doc))
+	_, band := filter_banner_band(doc) // the bar above the lines is not the list's
+	return CHROME_TOP + band, max(1, winh - CHROME_TOP - band - doc_bottom_bar_h(doc))
 }
 
 // The vertical scrollbar's track AND thumb, in client pixels. The hscrollbar_geo
@@ -2902,6 +2883,7 @@ vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text,
 	if doc == nil || doc.pt.length <= 0 {return}
 	total := f32(doc.pt.length)
 	edge := x + SCROLLBAR_W // `x` is the lane's left, as it always was
+	if filter_list_owns(doc) {return filter_vbar(doc, t, edge, winh, rows)}
 	// The thumb travels the track MINUS its own height, not the whole track --
 	// at the document end its BOTTOM meets the track's bottom, not its top. The
 	// clamp is kept as a belt for the ends, but it is no longer what does the
@@ -3086,6 +3068,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// path without going round the frame loop, so the loop's call is not enough.
 	menu_bar_apply(rc.app, f32(window.width))
 	doc_update_top_inset(doc) // filter banner inset; must match the main loop's value
+	tab_note_settle(rc.app, doc, text, f32(window.width), f32(window.height))
 	// The same split the frame loop makes (see its comment): `rows` is what
 	// fits wholly and feeds the scroll/scrollbar geometry, `drawn` adds the
 	// partial last row and feeds every pass that puts pixels on a text row.
@@ -3212,7 +3195,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		{
 			findq: [80]plat.Quad
 			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
-				plat.quads_draw(gfx, quad_pipe, findq[:nfq])
+				find_match_draw(gfx, quad_pipe, findq[:nfq])
 			}
 		}
 		if doc.filter {
@@ -3240,6 +3223,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				if !block_active(doc) && find_sel_is_current(doc) {
 					nr := ns
 					for k in 0 ..< nr {
+						find_match_shape(&selq[k])
 						selq[k].color = g_theme[.Find_Match_Current]
 						if ns < len(selq) {
 							selq[ns] = selq[k]
@@ -3400,7 +3384,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	bar_hot := bar_hover(rc.app, doc, text, window, char_w)
 	// The bars as drawn THIS frame: a bar that is not drawn leaves no stale latch.
 	g_vbar_editor, g_vbar_preview = {}, {}
-	if total > 0 && !doc.filter {
+	if total > 0 {
 		vb: Vbar
 		vb_id := Bar_Id.V_Editor
 		if doc.kind == .Text && doc.md_mode == .Preview {

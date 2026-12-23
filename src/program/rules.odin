@@ -486,7 +486,7 @@ rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	}
 	_, refused := rules_load()
 	if refused > 0 && app != nil {
-		app_note(app, fmt.tprintf("rules.txt: %d line%s refused. See the log (View > Open Logs Folder).", refused, "" if refused == 1 else "s"))
+		app_note(app, fmt.tprintf("rules.txt: %d line%s refused. To see why, open Settings > Advanced > Logs.", refused, "" if refused == 1 else "s"))
 	}
 	return true
 }
@@ -554,7 +554,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	w(&b, "# Where two different patterns match at the same spot, the LONGER one wins.\n")
 	strings.write_string(&b, fmt.tprintf("# At most %d rules are used, and a pattern may be at most %d bytes long.\n", RULES_MAX, RULES_PATTERN_MAX))
 	w(&b, "# A line that cannot be understood is ignored and noted in the log\n")
-	w(&b, "# (View > Open Logs Folder). Nothing in this file is ever fatal, and\n")
+	w(&b, "# (Settings > Advanced > Logs). Nothing in this file is ever fatal, and\n")
 	w(&b, "# deleting the file removes every rule.\n")
 	w(&b, "#\n")
 	w(&b, "# --- a starting point, all commented out -----------------------------------\n")
