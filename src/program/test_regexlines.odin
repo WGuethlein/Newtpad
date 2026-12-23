@@ -691,32 +691,32 @@ when NEWTPAD_TESTS {
 			pattern, want: string,
 		}
 		cases := []Case {
-			{strings.repeat("п", 70_000, context.temp_allocator), "Pattern: too large"},
-			{strings.concatenate({strings.repeat("(?:", 5000, context.temp_allocator), "a", strings.repeat(")", 5000, context.temp_allocator)}, context.temp_allocator), "Pattern: too many groups"},
-			{`a)b`, "Pattern: the ) at 2 closes nothing"},
-			{`日#(a))`, "Pattern: the ) at 6 closes nothing"},
-			{`#é#(*a)`, "Pattern: unexpected character at 5"},
-			{`##|*a`, "Pattern: unexpected character at 4"},
-			{`\##(?=a)`, "Pattern: unexpected character at 5"},
-			{`foo\`, "Pattern: ends too soon"},
-			{`a|[b`, "Pattern: ends too soon"},
-			{`a|(`, "Pattern: a ( or [ is not closed"},
-			{`(a|b`, "Pattern: a ( or [ is not closed"},
-			{`é#\x41`, `Pattern: \x at 3 is not supported`},
-			{`(a)\1`, `Pattern: \1 at 4 is not supported`},
-			{`\u00e9`, `Pattern: \u at 1 is not supported`},
-			{`\pL`, `Pattern: \p at 1 is not supported`},
-			{`[a\b]`, `Pattern: \b at 3 is not supported`},
-			{`#[z-a]`, "Pattern: the range at 3 is backward"},
-			{`a**`, "Pattern: nothing to repeat"},
-			{`a{2}{3}`, "Pattern: nothing to repeat"},
-			{`a{0}`, "Pattern: nothing to repeat"},
-			{"a|[\x00]", "Pattern: not valid text"},
-			{"a|\xff", "Pattern: not valid text"},
-			{"a|[\xff]", "Pattern: not valid text"},
-			{`a{99999999999999999999}`, "Pattern: too large"},
-			{`((a{9999}){9999}){9999}`, "Pattern: too large"},
-			{`(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)`, "Pattern: too many groups"},
+			{strings.repeat("п", 70_000, context.temp_allocator), "The regex is too large"},
+			{strings.concatenate({strings.repeat("(?:", 5000, context.temp_allocator), "a", strings.repeat(")", 5000, context.temp_allocator)}, context.temp_allocator), "Too many groups"},
+			{`a)b`, "The ) at 2 closes nothing"},
+			{`日#(a))`, "The ) at 6 closes nothing"},
+			{`#é#(*a)`, "Unexpected character at 5"},
+			{`##|*a`, "Unexpected character at 4"},
+			{`\##(?=a)`, "Unexpected character at 5"},
+			{`foo\`, "The regex is not complete"},
+			{`a|[b`, "The regex is not complete"},
+			{`a|(`, "A ( or [ is not closed"},
+			{`(a|b`, "A ( or [ is not closed"},
+			{`é#\x41`, `\x at 3 is not supported`},
+			{`(a)\1`, `\1 at 4 is not supported`},
+			{`\u00e9`, `\u at 1 is not supported`},
+			{`\pL`, `\p at 1 is not supported`},
+			{`[a\b]`, `\b at 3 is not supported`},
+			{`#[z-a]`, "The range at 3 is backward"},
+			{`a**`, "Nothing to repeat"},
+			{`a{2}{3}`, "Nothing to repeat"},
+			{`a{0}`, "Nothing to repeat"},
+			{"a|[\x00]", "The regex is not valid text"},
+			{"a|\xff", "The regex is not valid text"},
+			{"a|[\xff]", "The regex is not valid text"},
+			{`a{99999999999999999999}`, "The regex is too large"},
+			{`((a{9999}){9999}){9999}`, "The regex is too large"},
+			{`(a)(a)(a)(a)(a)(a)(a)(a)(a)(a)`, "Too many groups"},
 		}
 		for c in cases {
 			d := rxl_open("a", c.pattern)
@@ -1423,7 +1423,7 @@ when NEWTPAD_TESTS {
 		early = strings.clone(early, context.temp_allocator)
 		rxl_settle(d)
 		late, _ := find_bar_count(&app, d)
-		rxl_chk(&bad, strings.has_prefix(early, "1 of ") && strings.has_suffix(early, "+") && late == "1 of 6001", fmt.tprintf("a small file, a slow pattern: %q, then %q", early, late))
+		rxl_chk(&bad, strings.has_prefix(early, "1 of ") && strings.has_suffix(early, "+") && late == "1 of 6,001", fmt.tprintf("a small file, a slow pattern: %q, then %q", early, late))
 		clear(&d.find.query)
 		append(&d.find.query, `.{0,400}Q`)
 		d.find.last_total = 0 // as a new query does (find_query_changed)

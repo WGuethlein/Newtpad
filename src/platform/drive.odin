@@ -1209,7 +1209,8 @@ when NEWTPAD_TESTS {
 		sync.mutex_lock(&g_side.mu)
 		defer sync.mutex_unlock(&g_side.mu)
 		if !g_side.clip_ok {return "", false}
-		t, tok := clipboard_text_from_block(g_side.clip_text, allocator)
+		r := clipboard_text_from_block(g_side.clip_text, allocator)
+		t, tok := r.text, r.why == .None
 		return t, tok
 	}
 
@@ -1217,7 +1218,7 @@ when NEWTPAD_TESTS {
 	// copy elsewhere it empties the clipboard first, so Newtpad's private block
 	// goes too.
 	drive_clip_set :: proc(text: string) {
-		units, _, ok := clipboard_payload(text, context.temp_allocator)
+		units, _, ok, _ := clipboard_payload(text, context.temp_allocator)
 		if !ok {units = {0}}
 		drive_clip_set_blocks(units, nil)
 	}

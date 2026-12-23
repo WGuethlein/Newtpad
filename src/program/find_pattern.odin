@@ -126,28 +126,28 @@ pattern_fault_text :: proc(query: []u8, f: Pattern_Fault) -> string {
 	case .None:
 		return ""
 	case .Unclosed:
-		return "Pattern: a ( or [ is not closed"
+		return "A ( or [ is not closed"
 	case .Unopened:
-		return fmt.tprintf("Pattern: the ) at %d closes nothing", col)
+		return fmt.tprintf("The ) at %d closes nothing", col)
 	case .Ends_Early:
-		return "Pattern: ends too soon"
+		return "The regex is not complete"
 	case .Escape:
-		return fmt.tprintf("Pattern: \\%v at %d is not supported", at(query, f.at + 1), col)
+		return fmt.tprintf("\\%v at %d is not supported", at(query, f.at + 1), col)
 	case .Backward_Range:
-		return fmt.tprintf("Pattern: the range at %d is backward", col)
+		return fmt.tprintf("The range at %d is backward", col)
 	case .Repeat:
-		return "Pattern: nothing to repeat"
+		return "Nothing to repeat"
 	case .Unexpected:
-		return fmt.tprintf("Pattern: unexpected character at %d", col)
+		return fmt.tprintf("Unexpected character at %d", col)
 	case .Groups:
-		return "Pattern: too many groups"
+		return "Too many groups"
 	case .Too_Large:
-		return "Pattern: too large"
+		return "The regex is too large"
 	case .Text:
-		return "Pattern: not valid text"
+		return "The regex is not valid text"
 	case .Other:
 	}
-	return "Pattern: not valid"
+	return "The regex is not valid"
 }
 
 // --- the text ---------------------------------------------------------------------

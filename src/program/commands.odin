@@ -233,6 +233,10 @@ Command_Id :: enum u8 {
 	// the report this fixes.
 	Find_Replace_One,
 	Find_Replace_All,
+	// The Undo button of the "Replaced" notice: that replace and nothing else
+	// (find_undo.odin). Not Undo, which takes back whatever is the newest change.
+	Replace_Undo,
+	Show_As_Text, // the filter bar's button over a table and in the reader
 	Find_Filter_Page_Up,
 	Find_Filter_Page_Down,
 	// The filter view's own verbs. Targetless
@@ -496,6 +500,8 @@ command_table := [Command_Id]Command {
 	// the replace row to do, and they are what gets typed into the palette.
 	.Find_Replace_One         = {"Replace Match", "Search", .Active},
 	.Find_Replace_All         = {"Replace All", "Search", .Active},
+	.Replace_Undo             = {"Undo the Replace", "Search", .Active},
+	.Show_As_Text             = {"Show as Text", "Search", .Active},
 	.Find_Filter_Page_Up      = {"Find: Filter Page Up", "Search", .Active},
 	.Find_Filter_Page_Down    = {"Find: Filter Page Down", "Search", .Active},
 	// The filter view's context menu shows this title (filter_ctx_items); it is
@@ -731,8 +737,10 @@ default_bindings := []Binding {
 	// Only what differs from .Find and .Editor; resolve_key falls through to
 	// those for everything else (the arrows, Home/End, Ctrl+A, Ctrl+C...).
 	{.Enter, false, false, .Filter_List, .Filter_Jump, false},
-	{.Escape, false, false, .Filter_List, .Filter_Focus_Field, false}, // one level back; Esc again closes
-	{.Tab, false, false, .Filter_List, .Filter_Focus_Field, false},
+	// Esc ends the filter from here. From the field the same command first comes here
+	// (.Find_Close's arm), so one press never ends a filter that has lines to go to.
+	{.Escape, false, false, .Filter_List, .Find_Close, false},
+	{.Tab, false, false, .Filter_List, .Find_Field_Toggle, false}, // on to the buttons; Shift+Tab back to the field
 	// The page keys are the editor's own commands here, which filter_command
 	// turns into a scroll of the list -- as they scroll the editor (doc_scroll
 	// moves no caret either). Their own rows only so .Find's Find_Filter_Page_*
@@ -854,48 +862,39 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 
 // Show a save failure. Silence here is a data-loss bug: the user believes the
 // file was written, and in a release build (-subsystem:windows) stderr is gone.
-@(private = "file")
-// The UI design 13: "Errors take the whole bar in danger until dismissed -- Could not
+//
+// the UI design 13: "Errors take the whole bar in danger until dismissed -- Could not
 // save: file is read-only. NOTHING IN THIS APP SHOULD EVER NEED A MODAL DIALOG."
 // This proc was the modal that rule names: a failed save put up a message box
 // that had to be clicked before anything else could happen.
 //
 // Since Hearth batch 7 (spec: "errors are not questions") a failed save is
-// an Error notice with two actions, Save as… and Try again (notice.odin). `app`
+// an Error notice with the actions that can help (save_error_actions). `app`
 // is never nil on a real path (every save starts at command_dispatch, which has
 // one); without one the failure goes to the log and stderr, never to a modal.
-report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Window, gen: u64 = 0) -> bool {
-	if err == .None {
+report_save :: proc(app: ^App, out: Save_Outcome, path: string, doc: ^Document) -> bool {
+	if out.err == .None {
 		fmt.printfln("Newtpad: saved %s", path)
 		return true
 	}
-	if app != nil {
-		notice_error(app, save_error_text(err, path), .Save_Failed, {{"Save as…", .Save_As, ""}, {"Try again", .Save, ""}}, gen)
-	} else {
-		base.log_error("save failed with no window to tell: %s", plat.write_error_text(err, path))
-		fmt.eprintln(plat.write_error_text(err, path))
+	if app == nil {
+		base.log_error("save failed with no window to tell: %s", plat.write_error_text(out.err, path))
+		fmt.eprintln(plat.write_error_text(out.err, path))
+		return false
 	}
+	// In place of the card of an earlier try: it would go on showing the old reason, and
+	// this one would wait behind it.
+	save_error_clear(app, doc.gen)
+	acts, n := save_error_actions(out.err, doc.path != "" && save_same_path(path, doc.path))
+	id := Notice_Id.Save_Read_Only if out.err == .Read_Only else .Save_Failed
+	notice_error(app, save_error_text(out, path), id, acts[:n], doc.gen)
 	return false
 }
 
-// A failed save, as the notice says it: the file's name and the reason, in two
-// sentences. plat.write_error_text is the long form, kept for the log.
-save_error_text :: proc(err: plat.Write_Error, path: string) -> string {
-	name := filepath.base(path)
-	switch err {
-	case .Create_Temp:
-		return fmt.tprintf("Could not save %s. Newtpad could not create a temporary file in its folder.", name)
-	case .Write:
-		return fmt.tprintf("Could not save %s. Not all of it could be written; the disk may be full.", name)
-	case .Replace:
-		return fmt.tprintf("Could not save %s. Another program may have the file open; your changes are not saved.", name)
-	case .Flush:
-		return fmt.tprintf("Could not save %s. The disk or network share did not confirm the write; the file on disk was not changed.", name)
-	case .Source_Changed:
-		return fmt.tprintf("Could not save %s. The original changed on disk while saving; nothing was written. Use Save as.", name)
-	case .None:
-	}
-	return ""
+// The card of a failed save of this tab goes: what it said is answered.
+save_error_clear :: proc(app: ^App, gen: u64) {
+	notice_clear_for(app, .Save_Failed, gen)
+	notice_clear_for(app, .Save_Read_Only, gen)
 }
 
 // Save, after checking the document's encoding can actually hold its contents.
@@ -1013,7 +1012,9 @@ save_secure_others :: proc(app: ^App, doc: ^Document, path: string) -> bool {
 save_reread_others :: proc(app: ^App, doc: ^Document, path: string) {
 	for o in app.docs {
 		if o == nil || o == doc || o.modified || doc_text_here(o) || save_same_file(o, path) == .Different {continue}
-		if plat.file_source_look(o.fsrc) == .Gone {doc_reload(o)}
+		// Not only Gone: a save into the file itself (doc_save_into) leaves the same file,
+		// longer or not, with other bytes in it.
+		if plat.file_source_look(o.fsrc) != .Same {doc_reload(o)}
 	}
 }
 
@@ -1022,6 +1023,14 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
 	table_edit_settle(doc)
+	// The file that this save writes, found once: everything below that looks at the
+	// disk looks at `target.real`. A save that cannot start says so before it asks
+	// anything.
+	target := plat.save_target(path)
+	if target.err != .None {
+		report_save(app, {err = target.err, code = target.code}, path, doc)
+		return .Failed
+	}
 	// Is the target the document's own file, however it is spelled? Asked once,
 	// by file identity (save_same_file; data safety spec): a Save As dialog
 	// hands back its own spelling, and an 8.3 name, a mapped drive, a junction or
@@ -1054,13 +1063,17 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// file that is NOT FOUND may be written back without a question.
 		// Access denied, a pending delete or a share error is a file that may still
 		// hold another program's bytes, and the unknown case is the one that asks.
-		now, why := plat.file_stamp_why(path)
+		//
+		// Through a link the file's identity is asked too: a link that names another
+		// file since the open can show the size and the time of the first one.
+		now, why := plat.file_stamp_why(target.real)
+		if target.link && now.ok {now, why = plat.file_identity_why(target.real)}
 		unreadable := !now.ok && why != .Not_Found
 		if now.ok || unreadable {
 			// file_stamp_same, never ==: `now` carries no file ID.
 			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
 			if changed && !save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable) {
-				if !unreadable && save_disk_same_bytes(doc, now, path) {
+				if !unreadable && save_disk_same_bytes(doc, now, target.real) {
 					// A new timestamp over the same bytes (a sync tool, a touch, a
 					// save of identical text): nothing of theirs to lose.
 					doc.disk_stamp = now
@@ -1073,13 +1086,12 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 			}
 		}
 	}
-	if !skip_lossy && doc.enc == .CP1252 {
-		body := base.pt_collect(&doc.pt, context.temp_allocator)
-		if lost := base.encode_lossy_count(body, doc.enc); lost > 0 {
+	if !skip_lossy {
+		if lost := doc_save_lost(doc); lost > 0 {
 			if app == nil {return .Failed}
 			// A Save As target travels whole (question_ask keeps a heap copy); the
 			// document's own path does not travel at all.
-			question_ask(app, Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost, target = path}, doc)
+			question_ask(app, Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost - int(doc_odd_lost(doc)), odd = doc_odd_lost(doc), target = path}, doc)
 			return .Asked
 		}
 	}
@@ -1087,7 +1099,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// actions run on that tab or on none (notice_press), never on whatever tab
 	// happens to be active, and never on a card posted earlier.
 	if !save_secure_others(app, doc, path) {return .Failed}
-	saved := report_save(app, doc_save_err(doc, path), path, w, doc.gen)
+	saved := report_save(app, doc_save_to(doc, path, target, app), path, doc)
 	if saved && app != nil {
 		save_reread_others(app, doc, path)
 		// The UI design 13: "Saved for 1.5s in success, then gone. No toast, no dialog,
@@ -1111,7 +1123,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// And settings.txt, opened from Settings ▸ Advanced.
 		settings_reload_if_active(app, path)
 		// A save that failed earlier and now went through: its error is answered.
-		notice_clear_for(app, .Save_Failed, doc.gen)
+		save_error_clear(app, doc.gen)
 		// The license reminder (license.odin): at most once a day, after 14 days,
 		// never for a licensed copy. The save is already on disk; this only posts
 		// a quiet notice and cannot stop, delay or change it.
@@ -1413,6 +1425,8 @@ reload_discarding :: proc(app: ^App, d: ^Document, force_enc: Maybe(base.Encodin
 		d.recovered_file, d.recovered_stamp = strings.clone(file), stamp // the reload let go of it
 		recovered_release(app, d)
 	}
+	half_saved_let_go(d)
+	half_saved_open_say(app, d)
 	return true
 }
 
@@ -1530,6 +1544,10 @@ alt_char_claimed :: proc(k: plat.Key, events: []plat.Key_Event) -> bool {
 find_fallback_writes_doc :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
 	case .Find_Replace_One, .Find_Replace_All:
+		return false
+	// Not the text's Undo from here: the last ACTION, which can be letters in the field
+	// or the replace that was just made (find_undo_run, ahead of every other arm).
+	case .Undo, .Redo:
 		return false
 	}
 	return command_mutates_doc(cmd)
@@ -1734,13 +1752,29 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		// same reason, so a menu opened from a focused title hands the keys back
 		// to that title when it closes.
 		ctx = .Region
-	} else if ad := app_active(app); ad.find.active {
+	} else if ad := app_active(app); ad.find.active && !find_text_has_keys(ad) {
 		ctx = .Find
 		// The list has the keyboard: fsel.focus, and only while it actually owns
 		// the view, so a stale focus flag can never route arrows anywhere.
 		if find_list_has_keys(ad) {ctx = .Filter_List}
 	}
 	cmd := resolve_key(ev.key, ev.ctrl, ev.alt, ctx, ev.shift)
+	// The TEXT has the keyboard and Find is still open: the editor's keys, and two of
+	// Find's own where the editor has nothing better for them -- F3 steps on from the
+	// caret, and Esc closes Find (with no column selection for it to end first).
+	if ad := app_active(app); ctx == .Editor && find_text_has_keys(ad) && (cmd == .None || cmd == .Clear_Selection) {
+		#partial switch f := resolve_key(ev.key, ev.ctrl, ev.alt, .Find, ev.shift); f {
+		case .Find_Step_Next, .Find_Step_Prev:
+			cmd = f
+		case .Find_Close:
+			if !block_active(ad) {cmd = f}
+		}
+	}
+	// A BUTTON of Find has the keyboard: Find's own chords work from it as from its
+	// fields (Ctrl+L, Alt+C, F3...), not the text's.
+	if ctx == .Region && app.focus.region == .Find && (ev.ctrl || ev.alt || ev.key == .F3) {
+		if f := lookup_binding(ev.key, ev.ctrl, ev.alt, .Find, ev.shift); f != .None {cmd = f}
+	}
 	// A writer the list refused (Delete, Ctrl+Z, Ctrl+X... with list focus) says
 	// so. resolve_key refuses it -- it never reaches command_dispatch, so no
 	// later frame can send it to a different document -- and the notice is the
@@ -1847,7 +1881,11 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 		return
 	}
 	if !all {
-		if find_replace_current(doc) {app_note(app, REPLACE_FAULTED_NOTE)}
+		replace_next(app, doc)
+		return
+	}
+	if search_bad_pattern(doc) {
+		app_note(app, REGEX_BAD_NOTE)
 		return
 	}
 	// Find in All Tabs: one question for the whole operation, with the number
@@ -1858,6 +1896,49 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 		return
 	}
 	replace_one_tab_run(app, doc)
+}
+
+// REPLACE, one match: the button, its key, and Enter in the replace field. One press
+// replaces the match that the view shows as the current one, and the next one below it
+// becomes the current one. What the person does not look at is not replaced:
+//
+//   - with no current match, or with the caret somewhere else, the press only shows the
+//     match it comes to from there;
+//   - below the last match it stops and says so. It does not start again at the top.
+replace_next :: proc(app: ^App, doc: ^Document) {
+	if search_bad_pattern(doc) {
+		app_note(app, REGEX_BAD_NOTE)
+		return
+	}
+	f := &doc.find
+	if f.aim != 0 || f.dirty {find_merge(doc)}
+	if f.aim != 0 {return} // the search has not come to the next match yet
+	if find_ended(doc) {
+		app_note(app, replace_ended_text(app, doc))
+		return
+	}
+	if f.current < 0 || find_current_left(doc) {
+		if len(f.matches) > 0 {find_step(app, doc, true)}
+		return
+	}
+	if find_replace_current(doc) {
+		app_note(app, REPLACE_FAULTED_NOTE)
+		return
+	}
+	if find_ended(doc) {app_note(app, replace_ended_text(app, doc))}
+}
+
+@(private = "file")
+replace_ended_text :: proc(app: ^App, doc: ^Document) -> string {
+	n := len(doc.find.matches)
+	more, how := n > 0, "from the top"
+	if find_scope(app).on {
+		if t := find_all_totals(app); t.total > n {more, how = true, "in the next tab"}
+	}
+	if !more {return "That was the last match."}
+	ch := command_chord(.Find_Step_Next)
+	if ch == "" {ch = "Next match"}
+	return fmt.tprintf("No more matches below. %s goes on %s.", ch, how)
 }
 
 // Ask Replace_Tabs about the tabs as they are now, and FREEZE what was asked
@@ -1884,18 +1965,32 @@ replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 // in the confirmed tabs only.
 replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 	n, tabs, skipped, done := find_all_replace_all(app, only)
-	note := fmt.tprintf("Replaced %d occurrence%s in %d tab%s.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")
-	if skipped > 0 {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. %d read-only view%s skipped.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s", skipped, "" if skipped == 1 else "s")}
-	if !done {note = fmt.tprintf("Replaced %d occurrence%s in %d tab%s. Stopped at the match limit: run it again.", n, "" if n == 1 else "s", tabs, "" if tabs == 1 else "s")}
-	app_note(app, note)
+	note := fmt.tprintf("Replaced %s in %s.", count_noun(n, "match", "matches"), count_noun(tabs, "tab", "tabs"))
+	if skipped > 0 {note = fmt.tprintf("%s %s skipped.", note, count_noun(skipped, "read-only view", "read-only views"))}
+	if !done {note = fmt.tprintf("Replaced %s in %s. Stopped at the match limit: run it again.", count_noun(n, "match", "matches"), count_noun(tabs, "tab", "tabs"))}
+	replaced_notice(app, note, 0)
+}
+
+// "Replaced ...", with its Undo while there is something to undo.
+@(private = "file")
+replaced_notice :: proc(app: ^App, note: string, gen: u64) {
+	if !replace_undo_live(app) {
+		app_note(app, note)
+		return
+	}
+	notice_post(app, note, .Info, .Replaced, {{"Undo", .Replace_Undo, ""}}, gen)
 }
 
 // A `$` group could not be read: the file changed on disk (find_replace_all_ex).
+REPLACE_VIEW_NOTE :: "This view takes no replace. Show it as text first."
 REPLACE_FAULTED_NOTE :: "Replace was not done. The file changed on disk while it was read."
 
 @(private = "file")
 replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
+	before := doc.state_id
+	replace_undo_reset(app)
 	replaced, complete, faulted := find_replace_all_ex(doc)
+	replace_undo_add(app, doc, before)
 	if faulted {
 		if app != nil {app_note(app, REPLACE_FAULTED_NOTE)}
 		return
@@ -1908,9 +2003,9 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	if !complete {
 		if app != nil && search_faulted(doc) {
 			// Replacing again would stop at the same place.
-			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. The rest of the file could not be read: another program changed it.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {}, doc.gen)
+			notice_error(app, fmt.tprintf("Replaced %s. The rest of the file could not be read: another program changed it.", count_noun(replaced, "match", "matches")), .Replace_Incomplete, {{"Undo", .Replace_Undo, ""}}, doc.gen)
 		} else if app != nil {
-			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All, ""}}, doc.gen)
+			notice_error(app, fmt.tprintf("Replaced %s. There may be more: the search had not finished, or found more matches than it tracks at once.", count_noun(replaced, "match", "matches")), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All, ""}, {"Undo", .Replace_Undo, ""}}, doc.gen)
 		}
 		return
 	}
@@ -1919,7 +2014,11 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	// .Unchanged note makes. The success count is worth saying too: the whole
 	// complaint behind this feature was a row that never told you anything.
 	if app != nil {
-		app_note(app, "No matches to replace." if replaced == 0 else fmt.tprintf("Replaced %d %s.", replaced, "match" if replaced == 1 else "matches"))
+		if replaced == 0 {
+			app_note(app, "No matches to replace.")
+		} else {
+			replaced_notice(app, fmt.tprintf("Replaced %s.", count_noun(replaced, "match", "matches")), doc.gen)
+		}
 	}
 }
 
@@ -2069,7 +2168,7 @@ edit_refused_note :: proc(app: ^App, doc: ^Document, fresh: Source_Fresh) {
 // begin an edit there, or one of a kind that needs no such guard.
 command_edits_text :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
-	case .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm:
+	case .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm, .Replace_Undo:
 		return true
 	}
 	return command_mutates_doc(cmd)
@@ -2362,7 +2461,7 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 	case .Unreadable:
 		app_error(app, "Could not copy: part of the file could not be read")
 	case .Ok:
-		ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd if w != nil else nil, s)
+		ok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd if w != nil else nil, s)
 		if !ok {
 			app_error(app, clip_fail_text(why, false))
 			return
@@ -2370,7 +2469,7 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 		// One note per copy: a partial copy and NUL characters can both apply
 		// (a filtered crash log is where NULs are likeliest).
 		note := filter_copy_notice(doc, lines, unread)
-		if nul := clip_nul_text(nuls, false); nul != "" {
+		if nul := clip_inexact_text(nuls, stray, false); nul != "" {
 			note = nul if note == "" else fmt.tprintf("%s %s", note, strings.trim_prefix(nul, "Copied. "))
 		}
 		if note != "" {app_note(app, note)}
@@ -2384,26 +2483,35 @@ clip_fail_text :: proc(why: plat.Clip_Set_Fail, cut: bool) -> string {
 	case .Too_Large:
 		return "The selection is too large to copy. Nothing was deleted." if cut else "The selection is too large to copy."
 	case .Exact:
-		return "Could not cut: the clipboard did not take the NUL characters in the selection. Nothing was deleted" if cut else "Could not copy: the clipboard did not take the NUL characters in the selection"
+		return "Could not cut: the clipboard did not take the exact text of the selection. Nothing was deleted" if cut else "Could not copy: the clipboard did not take the exact text of the selection"
 	}
 	return "Could not cut: the clipboard could not be written. Nothing was deleted" if cut else "Could not copy: the clipboard did not accept the text"
 }
 
-// Said once per Copy or Cut whose text holds NUL characters: other programs
-// get the symbol in their place (the Windows clipboard cannot carry a NUL), and
-// a paste in Newtpad gets them back (data safety 1, A6).
-clip_nul_note :: proc(app: ^App, nuls: int, cut: bool) {
-	if t := clip_nul_text(nuls, cut); t != "" {app_note(app, t)}
+// Said once per Copy or Cut that other programs do not get exactly: NUL characters, which
+// the Windows clipboard cannot carry, and bytes that are no character. A paste in Newtpad
+// gets both back (the private block, clipboard.odin).
+clip_inexact_note :: proc(app: ^App, nuls, stray: int, cut: bool) {
+	if t := clip_inexact_text(nuls, stray, cut); t != "" {app_note(app, t)}
 }
 
-// The note's words; "" when there is no NUL.
-clip_nul_text :: proc(nuls: int, cut: bool) -> string {
-	if nuls <= 0 {return ""}
-	verb := "Cut" if cut else "Copied"
-	if nuls == 1 {
-		return fmt.tprintf("%s. 1 NUL character shows as ␀ in other programs; a paste in Newtpad keeps it.", verb)
+// The note's words; "" when the copy is exact.
+clip_inexact_text :: proc(nuls, stray: int, cut: bool) -> string {
+	if nuls <= 0 && stray <= 0 {return ""}
+	t := "Cut." if cut else "Copied."
+	switch {
+	case nuls == 1:
+		t = fmt.tprintf("%s 1 NUL character shows as ␀ in other programs; a paste in Newtpad keeps it.", t)
+	case nuls > 1:
+		t = fmt.tprintf("%s %d NUL characters show as ␀ in other programs; a paste in Newtpad keeps them.", t, nuls)
 	}
-	return fmt.tprintf("%s. %d NUL characters show as ␀ in other programs; a paste in Newtpad keeps them.", verb, nuls)
+	switch {
+	case stray == 1:
+		t = fmt.tprintf("%s 1 character could not be copied exactly. Other programs get \uFFFD in its place; a paste in Newtpad keeps it.", t)
+	case stray > 1:
+		t = fmt.tprintf("%s %d characters could not be copied exactly. Other programs get \uFFFD in their place; a paste in Newtpad keeps them.", t, stray)
+	}
+	return t
 }
 
 // A copy that succeeded but is not the whole story says so, in the same words
@@ -2412,17 +2520,15 @@ clip_nul_text :: proc(nuls: int, cut: bool) -> string {
 // crossed `unread` lines too long to show, which the copy left out (`--` in
 // their place).
 filter_copy_notice :: proc(doc: ^Document, lines: int, unread := 0) -> string {
+	copied := count_lines(lines)
 	if doc.find.truncated {
-		return fmt.tprintf("Copied %d lines. The filter stopped at the match limit, so there can be more.", lines)
+		return fmt.tprintf("Copied %s. The filter stopped at the match limit, so there can be more.", copied)
 	}
 	if filter_searching(doc) {
-		return fmt.tprintf("Copied %d lines. The filter is still searching, so there can be more.", lines)
+		return fmt.tprintf("Copied %s. The filter is still searching, so there can be more.", copied)
 	}
-	if unread == 1 {
-		return fmt.tprintf("Copied %d lines. 1 line too long to show was left out.", lines)
-	}
-	if unread > 1 {
-		return fmt.tprintf("Copied %d lines. %d lines too long to show were left out.", lines, unread)
+	if unread > 0 {
+		return fmt.tprintf("Copied %s. %s too long to show %s left out.", copied, count_lines(unread), "was" if unread == 1 else "were")
 	}
 	return ""
 }
@@ -2469,7 +2575,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	     .Format_Document,
 	     .Eol_LF, .Eol_CRLF, .History_Jump, .Md_Toggle_Task:
 		return .Writer
-	case .Find_Confirm, .Find_Step_Next, .Find_Step_Prev, .Find_Replace_One, .Find_Replace_All:
+	case .Find_Confirm, .Find_Step_Next, .Find_Step_Prev, .Find_Replace_One, .Find_Replace_All, .Replace_Undo:
 		return .Bar
 	case .Filter_Jump, .Find_Open:
 		return .Jump
@@ -2494,7 +2600,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// The find bar's state and fields, and the list's own focus and paging.
 	case .Find_Close, .Find_Backspace, .Find_Paste, .Find_Field_Toggle, .Find_Toggle_Regex, .Find_Toggle_Case, .Find_Toggle_Word,
-	     .Find_Toggle_Filter, .Find_Toggle_Replace_Mode, .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Focus_List, .Filter_Focus_Field:
+	     .Find_Toggle_Filter, .Find_Toggle_Replace_Mode, .Show_As_Text, .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Focus_List, .Filter_Focus_Field:
 		return .Pass
 	// The chrome fields' caret keys: a field's bytes and caret, never the
 	// document's (resolve_key does not hand them to the list).
@@ -2588,15 +2694,14 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		case .Find_Open:
 			// Ctrl+F leaves the filter for the plain search. The seed is read
 			// FIRST, from the filter selection the user can see; then the filter
-			// is left at the filter caret exactly as Enter leaves it (Ctrl+L comes
-			// back), and Find's own nearest-match select runs from there.
+			// ends as it always does (Ctrl+L comes back), and Find's own
+			// nearest-match select runs from where the text is then.
 			seed, has := find_seed(doc)
-			if filter_sel_live(doc) {
-				filter_jump_to(doc, doc.fsel.caret)
-			} else {
-				find_set_filter(doc, false)
-			}
+			had := focus_in_field(app, doc)
+			filter_end(doc)
 			find_open_seeded(doc, false, seed, has)
+			if !had {field_select_all(&doc.find.fstate[0], doc.find.query[:])}
+			focus_chrome_leave(app)
 			return true
 		}
 		return false // .Filter_Jump: its own arm
@@ -2648,6 +2753,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		app.cmd_used[cmd] = app.cmd_clock
 	}
 	doc := app_active(app)
+	defer find_row_settle(app_active(app))
 	// A pending task-checkbox click is CONSUMED by the first dispatch after it was
 	// set, whatever that dispatch does: if a guard below refuses the click's
 	// Md_Toggle_Task, the click must not survive to be acted on by a later palette
@@ -2661,6 +2767,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// no note to show, because on a pseudo-tab there is no document the user
 	// meant this for.
 	if !command_allowed_on(cmd, doc) {return}
+	// Ctrl+Z with the keyboard in Find: the last action first (find_undo.odin). Ahead of
+	// the read-only guards, which are about the text: a field is always editable.
+	if (cmd == .Undo || cmd == .Redo) && find_undo_run(app, doc, cmd == .Redo) {return}
 	// A rendered view is read-only. Block every document-mutating command so a
 	// caret left over from text view can't silently corrupt the file at an
 	// unrelated offset, and so an in-cell edit's captured byte span can't be
@@ -2881,8 +2990,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if block_active(doc) {
 			if s, ok := block_text(doc, t); ok {
 				if s != "" {
-					if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
-						clip_nul_note(app, nuls, false)
+					if ok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+						clip_inexact_note(app, nuls, stray, false)
 					} else {
 						app_error(app, clip_fail_text(why, false))
 					}
@@ -2898,8 +3007,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// The return value used to be dropped, so a clipboard that refused
 			// the text (05-04's invalid UTF-8 makes that reachable) was a Ctrl+C
 			// that silently did nothing. Filter-selection spec.
-			if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
-				clip_nul_note(app, nuls, false)
+			if ok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+				clip_inexact_note(app, nuls, stray, false)
 			} else {
 				app_error(app, clip_fail_text(why, false))
 			}
@@ -2910,12 +3019,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				// Delete only what reached the clipboard: a refused copy used to
 				// fall through to the delete below (data safety 1, A6).
 				if s != "" {
-					cok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s)
+					cok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd, s)
 					if !cok {
 						app_error(app, clip_fail_text(why, true))
 						return
 					}
-					clip_nul_note(app, nuls, true)
+					clip_inexact_note(app, nuls, stray, true)
 				}
 				// block_cut_delete runs even when s == "" (a single
 				// all-short row has nothing to copy) -- it always clears
@@ -2940,32 +3049,39 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// neither place -- data loss on a path as ordinary as another app
 			// holding the clipboard for a moment, or a stray high byte making the
 			// UTF-16 conversion refuse.
-			if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+			if ok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
 				doc_backspace(doc) // deletes the selection
-				clip_nul_note(app, nuls, true)
+				clip_inexact_note(app, nuls, stray, true)
 			} else {
 				app_error(app, clip_fail_text(why, true))
 			}
 		}
 	case .Paste:
-		if s, ok := plat.clipboard_get_text(w.hwnd, context.temp_allocator); ok {
+		clip := plat.clipboard_read(w.hwnd, context.temp_allocator)
+		if clip.why == .No_Memory {doc.no_memory = true}
+		if s := clip.text; s != "" {
 			// The Windows clipboard is CRLF by convention, so pasting into an LF
 			// file mixed the endings silently -- through the most common way
 			// multi-line text enters a buffer. Copy and Cut are deliberately NOT
 			// converted: what leaves the document is what the document holds, and
 			// rewriting on the way out would corrupt a paste into another editor.
 			norm := base.convert_line_endings(transmute([]u8)s, doc.eol, context.temp_allocator)
+			if norm == nil && len(s) > 0 {
+				doc.no_memory = true
+				break
+			}
 			was_empty := doc.pt.length == 0
 			// Never typed in: no edit of any kind yet (every edit bumps revision,
 			// so typing and deleting it again does not count as fresh).
 			fresh := was_empty && doc.revision == 0
-			doc_insert_text(doc, norm)
+			if !doc_insert_text(doc, norm) {break}
 			// An untitled buffer gets one look at its content: the first paste
 			// into it while empty (doc_type_resolve bounds it). Typing never does.
 			// Markdown is called only on a never-typed tab, and said quietly.
 			if was_empty && doc_type_resolve(doc, .Pasted_Into_Empty, fresh) {
 				app_note(app, "Detected Markdown — File Type… to change")
 			}
+			if clip.replaced > 0 {app_note(app, paste_replaced_text(clip.replaced))}
 		}
 	case .Save:
 		p := doc.path
@@ -2993,11 +3109,26 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// pressing it while filtering used to hit Find_Close and drop to the
 		// viewport instead of switching to the normal search. Always leave filter
 		// mode and focus the query; Escape is the way to close find.
-		doc.filter = false
-		find_open(doc, false)
+		had := focus_in_field(app, doc)
+		filter_end(doc)
+		find_open_keyed(doc, false, had)
+		focus_chrome_leave(app)
 	case .Replace_Open:
-		find_open(doc, true)
+		find_open_keyed(doc, true, focus_in_field(app, doc))
+		focus_chrome_leave(app)
+		if !find_replace_row(doc) {app_note(app, REPLACE_VIEW_NOTE)}
 	case .Filter_Open:
+		// The seed and the keyboard's place are read first: once the filter is on, the
+		// text is not on the screen, so it has neither.
+		seed, has := find_seed(doc)
+		had := focus_in_field(app, doc)
+		// The menu's row has a check mark while the filter is on, and picking a checked
+		// row takes the mark off, as Ctrl+L does. Not when the field is still empty and a
+		// word was named (the text's context menu): then the row says what to show.
+		if doc.filter && doc.find.active && command_named(ev) && (doc_filtering(doc) || !has) {
+			command_dispatch(.Find_Toggle_Filter, ev, app, w, t, rows)
+			return
+		}
 		// Arm the filter and open find. With no query yet there is nothing to
 		// filter, so the view stays whole until matches arrive — which is what
 		// makes this filter-as-you-type rather than a blank screen.
@@ -3009,7 +3140,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// 09-10: this used to run find_open first and set `jumped` after it, by
 		// when a file small enough to search in-line had already moved the caret.
 		find_set_filter(doc, true, restore = false)
-		find_open(doc, false, no_jump = true)
+		find_open_seeded(doc, doc.find.active && doc.find.replace_mode, seed, has, no_jump = true)
+		if !had {field_select_all(&doc.find.fstate[0], doc.find.query[:])}
+		focus_chrome_leave(app) // a button of the card is no button of the bar
 		// The restore waits for find_open's run, which re-publishes the rows (and
 		// bumps filter_gen -- the revision check is what keeps the selection): it
 		// resolves now, or from find_merge once the worker gets there.
@@ -3110,14 +3243,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if block_active(doc) {block_clear(doc)}
 		if note := select_next_note(doc_select_next(doc)); note != "" {app_note(app, note)}
 	case .Reopen_Closed_Tab:
-		r, name := closed_reopen(app)
-		switch r {
-		case .Reopened:
-		case .Empty:
-			app_note(app, "No closed tabs to reopen.")
-		case .Gone:
-			app_note(app, fmt.tprintf("Could not reopen %s. The file is gone.", name))
-		}
+		// (.Gone: app_open_path says why.)
+		if r, _ := closed_reopen(app); r == .Empty {app_note(app, "No closed tabs to reopen.")}
 	case .Open_Recent:
 		if !palette_open_recent(app) {app_note(app, "No recent files.")}
 	case .Sort_Lines:
@@ -3167,10 +3294,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			app_note(app, "Nothing to format. Format works on JSON, CSS and XML.")
 			break
 		}
-		src := base.pt_collect(&doc.pt, context.allocator)
-		if len(src) != doc.pt.length {
-			delete(src)
+		src, have := base.pt_collect(&doc.pt, context.allocator)
+		if !have {
 			app_note(app, FORMAT_NO_MEMORY_NOTE)
+			break
+		}
+		// Zeros where a read was refused are not the text, and a formatter that takes
+		// them for content would write them. Peeked: the frame's recovery needs the flag.
+		if base.pt_faulted(&doc.pt) {
+			delete(src)
+			app_note(app, "Could not format. A part of the file could not be read.")
 			break
 		}
 		// The tab width, in spaces. The owner's call: the output matches how the editor
@@ -3204,6 +3337,15 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			what, why = "HTML", base.xml_error_text(e)
 			limit = format_limit_note(e == .Output_Too_Large, e == .No_Memory)
 		case .None:
+		}
+		// The formatters write LF. The text goes back with the line endings it had, and
+		// before the compare below, or a formatted CRLF file would never be one.
+		eol := eol_to_keep(src, doc.eol)
+		if out != nil && (eol == .CRLF || strings.index_byte(string(out), '\r') >= 0) {
+			lf := out
+			out = base.convert_line_endings(lf, eol, context.allocator)
+			delete(lf)
+			if out == nil {limit = FORMAT_NO_MEMORY_NOTE}
 		}
 		// COMPUTED BEFORE `src` IS FREED. This compared against `src` after the
 		// delete below for one commit -- a use-after-free that the "already
@@ -3243,7 +3385,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			break
 		}
 		if block_active(doc) {block_clear(doc)} // a rectangle cannot survive a whole-buffer rewrite
-		doc_replace_range(doc, 0, doc.pt.length, out)
+		if !doc_replace_range(doc, 0, doc.pt.length, out) {break}
+		doc.eol = eol // every line break of the text is this one now
 		doc.cursor, doc.anchor, doc.top = 0, 0, 0
 		app_note(app, "Formatted.")
 	case .Toggle_Wrap:
@@ -3673,11 +3816,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Tab_New:
 		app_new_scratch(app)
 	case .Tab_Open:
-		if p, ok := plat.file_open_dialog(w.hwnd); ok {
-			if !app_open_path(app, p) {
-				fmt.eprintfln("Newtpad: could not open %s", p)
-			}
-		}
+		if p, ok := plat.file_open_dialog(w.hwnd); ok {app_open_path(app, p)}
 	case .Tab_Close:
 		request_close_tab(app, app.active, w)
 	case .Tab_Next:
@@ -3699,9 +3838,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Reopen_CP1252:
 		reopen_with_encoding(app, doc, w, .CP1252)
 	case .Eol_LF:
-		doc_set_line_ending(doc, .LF)
+		line_ending_dispatch(app, doc, .LF)
 	case .Eol_CRLF:
-		doc_set_line_ending(doc, .CRLF)
+		line_ending_dispatch(app, doc, .CRLF)
 
 	case .Reload:
 		// Discards unsaved edits, so confirm when there are any. The buffer is
@@ -3897,12 +4036,19 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		context_menu_key(app, t, w)
 	// --- find mode ---
 	case .Find_Close:
+		// ESC GOES BACK ONE STEP, and one press never loses a search. In the filter the
+		// first one, from a field, gives the list the keyboard and the filter stays; the
+		// next one ends it. With no line listed there is nowhere to go, and it ends at
+		// once. The end button and the palette (no key) always end it. Either way the
+		// text, its options and the place in the list stay in the tab, and Ctrl+L brings
+		// them back.
+		if ev.key == .Escape && !find_list_has_keys(doc) && filter_focus_list(doc) {return}
+		filter_end(doc)
 		find_close(doc)
 	case .Find_Backspace:
 		// From the filter list too (its keys fall through to .Find's): the edit
-		// goes to the query, so the query takes the keyboard back first -- the
-		// typing-refocuses rule, find_input_rune's twin.
-		doc.fsel.focus = false
+		// goes to the search text, as a letter typed there does (find_list_to_field).
+		find_list_to_field(doc)
 		find_backspace(doc)
 	case .Find_Paste:
 		// Guarded on find being open, not on the chord. NOT because the palette
@@ -3915,7 +4061,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// it anyway, so opening the Windows clipboard first would be work done
 		// for a refusal. Guard the effect where the effect is.
 		if doc != nil && doc.find.active {
-			doc.fsel.focus = false // pasting into the query refocuses it, as typing does
+			find_list_to_field(doc) // as typing does
 			if s, ok := plat.clipboard_get_text(w.hwnd, context.temp_allocator); ok {
 				find_paste(doc, s)
 			}
@@ -3944,33 +4090,21 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// Silent, matching every other refusal these two views make; the Enter
 			// simply does nothing, exactly as it does for Backspace or Paste.
 			if doc_read_only_view(doc) {return}
-			// Enter in the replace field replaces the current match and advances
-			// (find_recompute re-selects the caret-nearest match, which after the
-			// splice is the next one). Replace All used to hang off `ev.ctrl` here
-			// and was unreachable: Ctrl+Enter matched no Binding row, so the branch
-			// never ran. It is .Find_Replace_All now -- a command with a chord, a
-			// palette entry and a button.
-			if find_replace_current(doc) {app_note(app, REPLACE_FAULTED_NOTE)}
+			replace_next(app, doc)
 		} else {
 			find_step(app, doc, !ev.shift)
 		}
 	case .Find_Field_Toggle:
-		// Tab: between the two fields in replace mode, as before; with a filter
-		// list showing and no replace field, from the query into the list (the
-		// list's own Tab row brings it back, .Filter_Focus_Field).
-		//
-		// Hearth batch 9c: the card's buttons and chips are Tab stops. The two old moves are kept -- query to replace field, query to
-		// the list -- and Tab goes on to the buttons where it used to do nothing
-		// or turn back: from the LAST field forwards, from the query backwards
-		// (Shift+Tab). focus.odin owns the walk.
+		// Tab, from a field or from the list: one place on in the round of Find --
+		// the search field, the replace field, the list, then the buttons and the
+		// chips (find_focus_walk). Shift+Tab goes back.
 		back := ev.key == .Tab && ev.shift
-		if !back && doc.find.replace_mode && doc.find.field == 0 {
-			find_toggle_field(doc)
-		} else if !back && !doc.find.replace_mode && filter_focus_list(doc) {
-		} else if w != nil {
-			find_focus_from_field(app, doc, t, w, -1 if back else 1)
-		} else if doc.find.replace_mode {
-			find_toggle_field(doc)
+		if w != nil {
+			find_focus_tab(app, doc, t, w, -1 if back else 1)
+		} else if find_replace_row(doc) && !find_list_has_keys(doc) {
+			find_give_field_keys(doc, 1 - doc.find.field)
+		} else {
+			_ = filter_focus_list(doc)
 		}
 	case .Find_Toggle_Case:
 		find_toggle_case(doc)
@@ -3998,13 +4132,36 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// filter view -- it also drops a live column rectangle, and its comment
 		// is where the reason lives. Clicking a filtered row leaves through the
 		// same proc.
-		find_set_filter(doc, !doc.filter)
+		focus_chrome_leave(app) // a button of the card is no button of the bar
+		if doc.filter {
+			filter_end(doc)
+			if find_sel_is_current(doc) {doc.fsel.reveal = true} // the card shows the match it counts from
+		} else {
+			filter_back_on(doc)
+		}
 	case .Find_Replace_One:
 		replace_dispatch(app, doc, w, false)
 	case .Find_Replace_All:
 		replace_dispatch(app, doc, w, true)
+	case .Replace_Undo:
+		if app != nil {replace_undo_run(app)}
 	case .Find_Toggle_Replace_Mode:
+		// The row that goes takes no letters any more, and the one that comes is there to
+		// be used: from the list or a button, the field gets the keyboard.
+		find_give_field_keys(doc, 0)
+		focus_chrome_leave(app)
+		if doc.filter && doc_read_only_view(doc) {
+			app_note(app, REPLACE_VIEW_NOTE)
+			return
+		}
 		doc.find.replace_mode = !doc.find.replace_mode
+	case .Show_As_Text:
+		// The filter bar's button over a table and in the reader, which show the whole
+		// file: the text, and in it the lines that match.
+		if doc.table {command_dispatch(.Toggle_Table, ev, app, w, t, rows)}
+		if doc.md_mode == .Preview {md_view_set(app, doc, .Off)}
+		find_give_field_keys(doc, 0)
+		filter_show_current(doc)
 	case .Find_Filter_Page_Up:
 		if doc.filter {filter_scroll(doc, t, -(rows - 1), rows)}
 	case .Find_Filter_Page_Down:
@@ -4014,7 +4171,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Filter_Focus_List:
 		_ = filter_focus_list(doc)
 	case .Filter_Focus_Field:
-		if doc != nil {doc.fsel.focus = false}
+		find_give_field_keys(doc, doc.find.field if doc != nil else 0)
 	case .Md_Toggle_Task:
 		md_task_toggle_dispatch(app, doc, task_click, task_done)
 	case .Html_Show_Remote_Images:

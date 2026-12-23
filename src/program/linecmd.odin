@@ -40,6 +40,7 @@ Line_Result :: enum u8 {
 	Faulted, // the file source refused the read: refused, nothing changed
 	No_Comment, // Toggle Line Comment on a type with no line comment token
 	No_Line_Below, // Join Lines on the last line
+	No_Memory, // refused, nothing changed; notice_tick says it
 }
 
 Case_Mode :: enum u8 {
@@ -110,6 +111,10 @@ doc_byte :: proc(doc: ^Document, i: int) -> u8 {
 @(private = "file")
 line_read :: proc(doc: ^Document, lo, hi: int) -> (buf: []u8, res: Line_Result) {
 	buf = make([]u8, hi - lo)
+	if len(buf) != hi - lo {
+		doc.no_memory = true
+		return nil, .No_Memory
+	}
 	if base.pt_read(&doc.pt, lo, buf) != len(buf) || base.pt_faulted(&doc.pt) {
 		delete(buf)
 		return nil, .Faulted
@@ -124,14 +129,16 @@ doc_eol_bytes :: proc(doc: ^Document) -> string {return "\r\n" if doc.eol == .CR
 // One write, one undo step. `edits` (original coordinates, relative to nothing --
 // absolute) carry the selection across; `region_lo/hi` are what is replaced.
 @(private = "file")
-line_write :: proc(doc: ^Document, region_lo, region_hi: int, out: []u8, edits: []Line_Edit) {
+line_write :: proc(doc: ^Document, region_lo, region_hi: int, out: []u8, edits: []Line_Edit) -> Line_Result {
+	if edit_mem_failed(doc) {return .No_Memory}
 	a, c := doc.anchor, doc.cursor
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, region_lo, region_hi - region_lo, out)
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return .No_Memory}
 	doc.anchor = line_map_offset(edits, a, a < c)
 	doc.cursor = line_map_offset(edits, c, c < a)
 	doc.last_edit_at = doc.cursor
+	return .Ok
 }
 
 // --- Duplicate Line -----------------------------------------------------------
@@ -143,6 +150,7 @@ line_write :: proc(doc: ^Document, region_lo, region_hi: int, out: []u8, edits: 
 // final newline still has none.
 doc_duplicate_lines :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	lo, hi, term, res := line_cmd_region(doc)
 	if res != .Ok {return res}
 	if 2 * (hi - lo) > LINE_CMD_MAX_BYTES {return .Too_Big}
@@ -153,12 +161,13 @@ doc_duplicate_lines :: proc(doc: ^Document) -> Line_Result {
 	if term == 2 {sep = "\r\n"} else if term == 1 {sep = "\n"}
 	out := make([]u8, len(sep) + len(buf))
 	defer delete(out)
+	if edit_mem_failed(doc) {return .No_Memory}
 	copy(out, sep)
 	copy(out[len(sep):], buf)
 	a, c := doc.anchor, doc.cursor
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, hi, 0, out)
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return .No_Memory}
 	shift := len(out)
 	doc.anchor, doc.cursor = a + shift, c + shift
 	doc.last_edit_at = doc.cursor
@@ -182,7 +191,7 @@ doc_delete_lines :: proc(doc: ^Document) -> Line_Result {
 	if to <= from {return .Unchanged}
 	doc_batch_begin(doc, .Delete)
 	doc_replace_range(doc, from, to - from, nil, .Delete)
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return .No_Memory}
 	at := from
 	if from < lo {
 		// Landed at the end of the previous line: go to its start.
@@ -206,6 +215,7 @@ is_blank_byte :: proc(b: u8) -> bool {return b == ' ' || b == '\t'}
 // at the join; a joined selection stays selected.
 doc_join_lines :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	lo, hi, term, res := line_cmd_region(doc)
 	if res != .Ok {return res}
 	// One line in the region: extend it through the next line.
@@ -257,9 +267,10 @@ doc_join_lines :: proc(doc: ^Document) -> Line_Result {
 		append(&edits, Line_Edit{at = lo + i, del = j - i, ins = ins})
 		i = j
 	}
+	if edit_mem_failed(doc) {return .No_Memory}
 	if len(edits) == 0 {return .Unchanged}
 	had_sel := doc_has_sel(doc)
-	line_write(doc, lo, last, out[:], edits[:])
+	if r := line_write(doc, lo, last, out[:], edits[:]); r != .Ok {return r}
 	if !had_sel {
 		// The caret goes to the (first) join point.
 		p := edits[0].at + edits[0].ins
@@ -284,6 +295,7 @@ doc_line_comment_token :: proc(doc: ^Document) -> string {
 // each. Blank lines are never touched. VS Code's rule, both halves.
 doc_toggle_line_comment :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	token := doc_line_comment_token(doc)
 	if token == "" {return .No_Comment}
 	lo, hi, _, res := line_cmd_region(doc)
@@ -349,9 +361,9 @@ doc_toggle_line_comment :: proc(doc: ^Document) -> Line_Result {
 		s = e + 1
 	}
 	append(&out, ..buf[prev:])
+	if edit_mem_failed(doc) {return .No_Memory}
 	if len(edits) == 0 {return .Unchanged}
-	line_write(doc, lo, hi, out[:], edits[:])
-	return .Ok
+	return line_write(doc, lo, hi, out[:], edits[:])
 }
 
 // --- Trim Trailing Whitespace -------------------------------------------------
@@ -361,6 +373,7 @@ doc_toggle_line_comment :: proc(doc: ^Document) -> Line_Result {
 // not whitespace.
 doc_trim_trailing :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text || doc.pt.length == 0 {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	lo, hi: int
 	if doc_has_sel(doc) {
 		res: Line_Result
@@ -394,9 +407,9 @@ doc_trim_trailing :: proc(doc: ^Document) -> Line_Result {
 		s = e + 1
 	}
 	append(&out, ..buf[prev:])
+	if edit_mem_failed(doc) {return .No_Memory}
 	if len(edits) == 0 {return .Unchanged}
-	line_write(doc, lo, hi, out[:], edits[:])
-	return .Ok
+	return line_write(doc, lo, hi, out[:], edits[:])
 }
 
 // --- Change case --------------------------------------------------------------
@@ -409,10 +422,11 @@ case_convert :: proc(src: []u8, mode: Case_Mode, allocator := context.allocator)
 	in_word := false
 	i := 0
 	for i < len(src) {
-		r, n := utf8.decode_rune(src[i:])
-		if r == utf8.RUNE_ERROR && n <= 1 {
-			append(&out, src[i])
-			i += 1
+		ch := base.char_at(src[i:])
+		r, n := ch.r, ch.size
+		if ch.bad {
+			append(&out, ..src[i:i + n])
+			i += n
 			in_word = false
 			continue
 		}
@@ -447,6 +461,7 @@ case_convert :: proc(src: []u8, mode: Case_Mode, allocator := context.allocator)
 // stays selected over the converted text.
 doc_change_case :: proc(doc: ^Document, mode: Case_Mode) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	lo, hi := doc_sel_range(doc)
 	if lo == hi {
 		ws, we, ok := word_range_at(doc, doc.cursor)
@@ -459,13 +474,14 @@ doc_change_case :: proc(doc: ^Document, mode: Case_Mode) -> Line_Result {
 	defer delete(buf)
 	out := case_convert(buf, mode)
 	defer delete(out)
+	if edit_mem_failed(doc) {return .No_Memory}
 	if string(out) == string(buf) {return .Unchanged}
 	forward := doc.anchor <= doc.cursor
 	had_sel := doc_has_sel(doc)
 	caret := doc.cursor
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, lo, hi - lo, out)
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return .No_Memory}
 	if had_sel {
 		if forward {doc.anchor, doc.cursor = lo, lo + len(out)} else {doc.anchor, doc.cursor = lo + len(out), lo}
 	} else {
@@ -483,7 +499,7 @@ doc_change_case :: proc(doc: ^Document, mode: Case_Mode) -> Line_Result {
 // command in the note, as sort_lines_dispatch does.
 line_result_note :: proc(doc: ^Document, r: Line_Result, what: string) -> string {
 	switch r {
-	case .Ok:
+	case .Ok, .No_Memory:
 	case .Unchanged:
 		return fmt.tprintf("%s: nothing to change.", what)
 	case .Too_Big:

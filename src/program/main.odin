@@ -70,7 +70,8 @@ caret_blinking :: proc(app: ^App, win: ^plat.Window) -> bool {
 	// doc_read_only_view is the existing producer of "this view draws no caret" --
 	// its own comment says so in as many words -- so the blink asks it rather than
 	// restating which views have one.
-	return d != nil && !doc_read_only_view(d)
+	// A field of Find has the keyboard: its caret does not blink, and the text has none.
+	return d != nil && !doc_read_only_view(d) && !find_field_has_keys(d) && !focus_in_chrome(app)
 }
 
 // One integer from the command line, or `fallback` when it is not one.
@@ -87,42 +88,19 @@ arg_i32 :: proc(s: string, fallback: i32) -> i32 {
 
 // Drain a batch of paths handed over by another instance or dropped onto the
 // window: open each as a tab (app_open_path activates an existing tab if the
-// file is already open, so re-opening one just focuses it), skip directories
-// with a status-bar note, and focus the FIRST successfully opened tab rather
+// file is already open, so re-opening one just focuses it), leave out what
+// is no file, and focus the FIRST successfully opened tab rather
 // than the last — the natural read order for a multi-file Explorer drop.
 // Exported as its own proc (not inlined in the frame loop) so droptest drives
 // the exact code the frame loop runs, rather than a parallel copy of it.
 app_consume_open_requests :: proc(a: ^App, paths: []string) {
 	first := -1
-	folders := 0
-	unreadable := 0
 	for p in paths {
-		if plat.path_is_directory(p) {
-			folders += 1
-			continue // a folder is not a document; project trees are out of scope
-		}
-		if !app_open_path(a, p) {
-			fmt.eprintfln("Newtpad: could not open %q", p)
-			unreadable += 1
-			continue
-		}
-		if first < 0 {first = a.active}
+		// What does not open, a folder too, is said at the end of the frame, all of it in
+		// one card (open_fails_say).
+		if app_open_path(a, p) && first < 0 {first = a.active}
 	}
 	if first >= 0 {app_activate(a, first)} // focus the first, not the last
-	if folders > 0 || unreadable > 0 {
-		// [BRACKETED CAPS] matches the status line's other loud conditions
-		// ([CHANGED ON DISK ...], [GLYPH CACHE FULL ...]) -- this is the same
-		// class of message and should read as one. Folders and unreadable files
-		// are counted separately: they are different problems, and one message
-		// covering both made the user guess which had happened.
-		if folders > 0 && unreadable > 0 {
-			app_note(a, fmt.tprintf("%d folder%s not opened: Newtpad opens files, not folders. Also, %d file%s could not be read.", folders, "" if folders == 1 else "s", unreadable, "" if unreadable == 1 else "s"))
-		} else if folders > 0 {
-			app_note(a, fmt.tprintf("%d folder%s not opened. Newtpad opens files, not folders.", folders, "" if folders == 1 else "s"))
-		} else {
-			app_note(a, fmt.tprintf("Not opened: %d file%s could not be read.", unreadable, "" if unreadable == 1 else "s"))
-		}
-	}
 }
 
 @(optimization_mode = "favor_size")
@@ -541,8 +519,12 @@ main :: proc() {
 			// A session kept dirty only to retry a failed backup does not poll: the
 			// 1 s wait still reaches the retry, and 5 wakes a second for the length
 			// of a full disk would be a cost of its own.
-			polling := (session_dirty && sched.txt_hold == {}) || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
+			polling := (session_dirty && sched.txt_hold == {}) || !doc_index_done(d0) || lex_index_pending(d0) || !find_settled(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
 			idle := 200 if polling else 1000
+			// A search that is really running publishes in milliseconds, and until its
+			// matches are merged the field says "Searching…" and an edited text shows no
+			// marks. (find_settled is over when the last match is merged, so this ends.)
+			if !find_settled(d0) {idle = min(idle, 33)}
 			// The caret blink is the ONE timer in this app, so it
 			// shortens this sleep to the next phase change and to nothing else --
 			// wake, flip the caret, sleep again. Only while a caret is actually
@@ -692,7 +674,7 @@ main :: proc() {
 				if window.chars[i] == ' ' {
 					doc = frame_command(.Footer_Activate if app.footer.focus else .Region_Activate, {}, &app, window, &text, srows)
 				}
-			} else if doc.find.active {
+			} else if doc.find.active && !find_text_has_keys(doc) {
 				find_input_rune(doc, window.chars[i])
 			} else if doc_read_only_view(doc) {
 				// A rendered view, not an editable one. Table view is read-only
@@ -955,6 +937,10 @@ main :: proc() {
 		if window.mouse_pressed {
 			bar_pressed = bar_at(doc, &text, f32(window.width), f32(window.height), app.settings.split_frac, char_w, f32(window.mouse_x), f32(window.mouse_y))
 		}
+		// A press that nothing above took and that is on no bar is a press in the
+		// content -- the text, a cell, the reader: the keyboard goes there from Find, and
+		// the card stays open (find_keys.odin). The filter's list has its own rule.
+		if window.mouse_pressed && bar_pressed == .None && f32(window.mouse_y) >= CHROME_TOP {find_give_text_keys(doc)}
 		// In full Preview there IS no editor pane, so the one bar at the window
 		// edge belongs to the preview and is handled by the branch below. Without
 		// this the same pixels would start a byte-model drag on doc.top, and the
@@ -1507,7 +1493,9 @@ main :: proc() {
 		// after frame). A press in a filtering view the list does not own (no
 		// find bar, a read-only view) is still consumed, as it always was.
 		if filter_list_owns(doc) {
-			fact := filter_press_route(true, f32(window.mouse_x) < ed_right, f32(window.mouse_y), row_rect_y(px, 0), window.mouse_pressed, window.mouse_down, window.mouse_shift, plat.key_ctrl_down(), window.mouse_count, doc.fsel.drag)
+			// (An empty list has no line for a caret: a press there is consumed below, and
+			// the keyboard stays in the field.)
+			fact := filter_press_route(filter_list_takes_keys(doc), f32(window.mouse_x) < ed_right, f32(window.mouse_y), row_rect_y(px, 0), window.mouse_pressed, window.mouse_down, window.mouse_shift, plat.key_ctrl_down(), window.mouse_count, doc.fsel.drag)
 			if frame_filter_select(&text, window, doc, px, char_w, drawn, fact) {
 				doc = frame_command(.Filter_Jump, {}, &app, window, &text, srows)
 				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
@@ -1704,7 +1692,7 @@ main :: proc() {
 		// Keep the caret on screen only when it moved on this tab this frame -- or
 		// when something asked to reveal it, which a Find in All Tabs step does on
 		// the tab it just switched to (find_merge's hop).
-		if !doc.filter && (app.active == active_before || doc.fsel.reveal) && (doc.cursor != cursor_before || doc.fsel.reveal) {
+		if !doc_filtering(doc) && (app.active == active_before || doc.fsel.reveal) && (doc.cursor != cursor_before || doc.fsel.reveal) {
 			doc_ensure_cursor_visible(doc, &text, rows, drawn)
 		} else if filter_list_owns(doc) && app.active == active_before && (doc.fsel.caret != fcaret_before || doc.fsel.reveal) {
 			// The filter view's branch: its own caret, its own rows. The
@@ -2098,6 +2086,11 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 		mx, my, CHROME_TOP, top, bot, GUTTER.clip_x, doc_editor_right(doc, W, app.settings.split_frac),
 		on_header,
 	)
+	#partial switch route {
+	case .None, .Swallow, .Filter:
+	case:
+		find_give_text_keys(doc) // as a left press there
+	}
 	switch route {
 	case .None, .Swallow:
 	case .Table_Header:
@@ -3563,6 +3556,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// `rc.caret_on` is the blink phase the frame loop settled before calling here.
 	// A document that draws no caret at all short-circuits on `caret` first, so a
 	// hidden blink phase and a caret-less view are still two different things.
+	// ONE CARET ON THE SCREEN: with the keyboard in a field of Find, the field's; in the
+	// footer or the title row, none.
+	if find_field_has_keys(doc) || focus_in_chrome(rc.app) {caret = false}
 	when NEWTPAD_TESTS {g_drive_caret = {cx, cy - px, sx(2), line_h, caret}}
 	if caret && rc.caret_on {
 		bars[nb] = {pos = {cx, cy - px}, size = {sx(2), line_h}, color = g_theme[.Caret]};nb += 1
@@ -3680,12 +3676,15 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	dl := &dl_store
 	rd.begin(dl, gfx, quad_pipe, text)
 
-	// The matching-lines band: a row under the
-	// chrome, above the first text row, in the inset doc_update_top_inset
-	// reserved for it. filter_band is its one producer (find_card.odin).
+	// THE FILTER BAR (find_card's other shape): a row under the chrome, above the
+	// first line, in the inset doc_update_top_inset reserved for it; and the one line of
+	// text of a list with no lines.
 	//
-	// Drawn BEFORE the chrome: menus and the palette drop down over it.
-	if doc.filter && doc.find.active {filter_band_draw(dl, text, doc, window, w)}
+	// Drawn BEFORE the chrome: the menus, the history panel and the palette lie over it.
+	if doc.filter && doc.find.active {
+		find_card_draw(dl, text, rc.app, doc, window, w)
+		filter_empty_draw(dl, text, rc.app, doc, w, rc.px)
+	}
 	// The empty tab's one hint line (spec, empty_hint.odin), under the chrome.
 	empty_hint_draw(dl, text, rc.app, doc, w, rc.px, rc.char_w)
 
@@ -3696,7 +3695,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// THE FIND CARD: floating over the top right of
 	// the editor, drawn before the menus so the Options menu lies over it.
 	// find_card is its one producer (find.odin); the paint is find_card.odin's.
-	find_card_draw(dl, text, rc.app, doc, window, w)
+	if !doc.filter {find_card_draw(dl, text, rc.app, doc, window, w)}
 	// THE NOTICE CARD (Hearth batch 7, notice.odin): above the footer, under the
 	// menus (a footer flyout opens over it).
 	notice_draw(dl, text, rc.app, window, w, h)

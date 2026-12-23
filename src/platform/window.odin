@@ -2,6 +2,8 @@
 // This file owns the OS window and its message pump.
 package platform
 
+import "base:runtime"
+import "core:strings"
 import win "core:sys/windows"
 
 // Not present in core:sys/windows; hand-declare (used for click-count timing).
@@ -304,16 +306,17 @@ Caption_Rect :: struct {
 // maximum fits).
 CAPTION_CONTROLS_MAX :: 128
 
-// Per-frame capacity for cross-instance open requests (selecting a batch of
-// files in Explorer sends one per file). Overflow is dropped, not truncated.
+// How many paths ONE FRAME takes from the queue of files to open (dropped on the
+// window, or handed over by other launches: a batch in Explorer sends one launch per
+// file). The queue itself has no limit; what a frame leaves stays for the next one.
 //
 // Paths on this queue are deliberately NOT \\?\-prefixed. They arrive from
 // another process (WM_COPYDATA) or from Explorer (WM_DROPFILES) and are carried
 // as plain UTF-8; the prefix is applied at the syscall, inside platform/file.odin.
-// OPEN_PATH_MAX is 1024, well past MAX_PATH, so a long dropped path survives the
-// queue and is opened correctly by the file layer.
-OPEN_QUEUE :: 16
-OPEN_PATH_MAX :: 1024
+OPEN_QUEUE :: 1024
+// The longest path that Windows has, in UTF-16 units with the NUL. In UTF-8 a unit is
+// three bytes at most.
+OPEN_PATH_MAX :: 32768
 
 // A single top-level OS window. Platform types stay in this layer; upper
 // layers see only this opaque handle and the procs below.
@@ -712,11 +715,14 @@ Window :: struct {
 	// does -- a right press that lands where nothing reads it has no terminal
 	// consumer to fall through to.
 	mouse_right_pressed:  bool,
-	// paths handed over by other instances this frame (see instance.odin);
-	// copied out of the WM_COPYDATA payload, which is only valid during the call
-	open_paths:    [OPEN_QUEUE][OPEN_PATH_MAX]u8,
-	open_lens:     [OPEN_QUEUE]int,
+	// Paths to open, dropped or handed over by other instances (instance.odin): one
+	// block of the process heap, each path as its length (u32) and its bytes
+	// (window_open_push). open_taken of the open_count are with the program now.
+	open_buf:      [^]u8,
+	open_len:      int,
+	open_cap:      int,
 	open_count:    int,
+	open_taken:    int,
 	// internal click-count tracking
 	last_click_ms: u32,
 	last_click_x:  i32,
@@ -1061,25 +1067,96 @@ window_set_title :: proc(w: ^Window, title: string) {
 	win.SetWindowTextW(w.hwnd, win.utf8_to_wstring(title, context.temp_allocator))
 }
 
-// Files handed to us by other instances since the last clear. The returned
-// strings alias the window's buffers — use or copy them before clearing.
+// The first files to open, oldest first, up to len(out). Copies, in temp memory: a
+// path that arrives while the program opens these can move the queue.
 window_open_requests :: proc(w: ^Window, out: []string) -> int {
-	n := min(w.open_count, len(out))
-	for i in 0 ..< n {
-		out[i] = string(w.open_paths[i][:w.open_lens[i]])
+	w.open_taken = min(w.open_count, len(out))
+	at := 0
+	for i in 0 ..< w.open_taken {
+		n := open_entry_len(w, at)
+		out[i] = strings.clone(string(w.open_buf[at + 4:][:n]), context.temp_allocator)
+		at += 4 + n
 	}
-	return n
+	return w.open_taken
 }
 
-window_clear_open_requests :: proc(w: ^Window) {w.open_count = 0}
+// The paths of the last window_open_requests are done with, and only those. When more
+// are waiting, the window gets a message, so that the frame loop does not sleep on them.
+window_clear_open_requests :: proc(w: ^Window) {
+	at := 0
+	for _ in 0 ..< w.open_taken {at += 4 + open_entry_len(w, at)}
+	if at > 0 {runtime.mem_copy(w.open_buf, w.open_buf[at:], w.open_len - at)}
+	w.open_len -= at
+	w.open_count -= w.open_taken
+	w.open_taken = 0
+	if w.open_count > 0 {
+		if w.hwnd != nil {win.PostMessageW(w.hwnd, win.WM_NULL, 0, 0)}
+	} else if w.open_buf != nil {
+		win.HeapFree(win.GetProcessHeap(), 0, w.open_buf)
+		w.open_buf, w.open_cap = nil, 0
+	}
+}
 
-// Would DragQueryFileW's true required length (queried with a nil buffer,
-// which per MS docs reports the size *including* the null terminator) fit the
-// fixed wide buffer WM_DROPFILES reads into? "contextless" so it can be called
-// straight from wnd_proc, a raw WNDPROC with no Odin context of its own. Split
-// out of the handler so the exact skip-vs-truncate boundary -- fits, exactly
-// at the cap, one over it -- is something a test can drive directly, without
-// a live HDROP.
+@(private = "file")
+open_entry_len :: proc "contextless" (w: ^Window, at: int) -> int {
+	n: u32
+	runtime.mem_copy(&n, w.open_buf[at:], size_of(n))
+	return int(n)
+}
+
+// Room for `n` more bytes of the queue, or false (no memory). The process heap and no
+// Odin allocator: this runs in wnd_proc, which has no context (WM_DROPFILES says why).
+@(private = "file")
+open_reserve :: proc "contextless" (w: ^Window, n: int) -> bool {
+	if w.open_len + n <= w.open_cap {return true}
+	cap := max(w.open_len + n, w.open_cap * 2, 4096)
+	heap := win.GetProcessHeap()
+	p := win.HeapAlloc(heap, 0, uint(cap)) if w.open_buf == nil else win.HeapReAlloc(heap, 0, w.open_buf, uint(cap))
+	if p == nil {return false}
+	w.open_buf, w.open_cap = ([^]u8)(p), cap
+	return true
+}
+
+// One more path at the end of the queue. False when it is empty, longer than a path
+// can be, or when there is no memory: then the caller still has it.
+window_open_push :: proc "contextless" (w: ^Window, path: []u8) -> bool {
+	if len(path) == 0 || len(path) > 3 * OPEN_PATH_MAX || !open_reserve(w, 4 + len(path)) {return false}
+	n := u32(len(path))
+	runtime.mem_copy(w.open_buf[w.open_len:], &n, size_of(n))
+	runtime.mem_copy(w.open_buf[w.open_len + 4:], raw_data(path), len(path))
+	w.open_len += 4 + len(path)
+	w.open_count += 1
+	return true
+}
+
+// Every path of a drop, into the queue. The wide path is read into the queue's own
+// free end, past the room for its UTF-8 form, so no path needs a buffer of its own.
+// Never inlined: wnd_proc runs for every message of the window.
+@(private = "file")
+drop_take :: #force_no_inline proc "contextless" (w: ^Window, hdrop: win.HDROP) {
+	for i in 0 ..< win.DragQueryFileW(hdrop, 0xFFFFFFFF, nil, 0) {
+		// The length without the NUL. DragQueryFileW cuts a path into a buffer that is
+		// too small and does not say so, so the buffer is made for this path.
+		units := int(win.DragQueryFileW(hdrop, i, nil, 0))
+		if !drop_wide_fits(units + 1) {continue}
+		room := 4 + 3 * units + 1 // one more, to start the wide path at an even address
+		if !open_reserve(w, room + 2 * (units + 1)) {continue}
+		at := w.open_len + room
+		if (uintptr(w.open_buf) + uintptr(at)) & 1 != 0 {at -= 1}
+		wide := ([^]u16)(w.open_buf[at:])
+		got := int(win.DragQueryFileW(hdrop, i, win.LPWSTR(wide), u32(units + 1)))
+		s, ok := drop_path_convert(wide[:got], w.open_buf[w.open_len + 4:][:3 * units])
+		if !ok {continue}
+		n := u32(len(s))
+		runtime.mem_copy(w.open_buf[w.open_len:], &n, size_of(n))
+		w.open_len += 4 + len(s)
+		w.open_count += 1
+	}
+}
+
+// Is this a length that a path can have, the null terminator included? Anything longer
+// is skipped, never cut: a cut path can be another file's. "contextless" so it can be
+// called from wnd_proc, a raw WNDPROC with no Odin context of its own.
 drop_wide_fits :: proc "contextless" (need: int) -> bool {
 	return need > 0 && need <= OPEN_PATH_MAX
 }
@@ -1095,15 +1172,16 @@ drop_wide_fits :: proc "contextless" (need: int) -> bool {
 // whole frame loop -- see main.odin). Going straight to the Win32 call keeps
 // this "contextless" and sidesteps the question entirely.
 //
-// Fails (empty path, ok=false) if the conversion itself fails, or if the
-// UTF-8 expansion of a wide string that fit `drop_wide_fits` still overflows
-// `out` (three-byte-per-character scripts can do this well under the
-// wide-character cap) -- split out so that case has a test too.
+// A name with half a surrogate pair in it has no UTF-8 form. It arrives with the
+// replacement character there, so the open of it fails and says so.
+//
+// Fails (empty path, ok=false) if the UTF-8 form does not fit in `out`: three bytes
+// per UTF-16 unit always do.
 drop_path_convert :: proc "contextless" (wide: []u16, out: []u8) -> (path: string, ok: bool) {
 	if len(wide) == 0 {return}
-	need := win.WideCharToMultiByte(win.CP_UTF8, win.WC_ERR_INVALID_CHARS, win.wstring(raw_data(wide)), win.c_int(len(wide)), nil, 0, nil, nil)
+	need := win.WideCharToMultiByte(win.CP_UTF8, 0, win.wstring(raw_data(wide)), win.c_int(len(wide)), nil, 0, nil, nil)
 	if need == 0 || int(need) > len(out) {return}
-	got := win.WideCharToMultiByte(win.CP_UTF8, win.WC_ERR_INVALID_CHARS, win.wstring(raw_data(wide)), win.c_int(len(wide)), raw_data(out), need, nil, nil)
+	got := win.WideCharToMultiByte(win.CP_UTF8, 0, win.wstring(raw_data(wide)), win.c_int(len(wide)), raw_data(out), need, nil, nil)
 	if got == 0 {return}
 	return string(out[:got]), true
 }
@@ -1151,13 +1229,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// for the duration of this call, so copy it out now.
 		cds := (^win.COPYDATASTRUCT)(uintptr(lparam))
 		if cds == nil || cds.dwData != OPEN_REQUEST || cds.lpData == nil {break}
-		n := int(cds.cbData)
-		if n > 0 && n <= OPEN_PATH_MAX && w.open_count < OPEN_QUEUE {
-			copy(w.open_paths[w.open_count][:], (cast([^]u8)cds.lpData)[:n])
-			w.open_lens[w.open_count] = n
-			w.open_count += 1
-		}
-		return 1
+		// 0: not taken, and the other instance opens the file itself.
+		return 1 if window_open_push(w, (cast([^]u8)cds.lpData)[:cds.cbData]) else 0
 	case win.WM_QUERYENDSESSION:
 		// Logoff, restart or shutdown. The program writes its unsaved text NOW,
 		// synchronously (the process may be ended at any point after this returns),
@@ -1183,12 +1256,10 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if wparam != 0 && w.on_end_session != nil {w.on_end_session(w.end_session_user, true)}
 		return 0
 	case win.WM_DROPFILES:
-		// Explorer drop. Same queue, same cap, same overflow rule as WM_COPYDATA
-		// above — one producer contract, one consumer.
+		// Explorer drop. The same queue as WM_COPYDATA above.
 		//
-		// No Odin context needed: DragQueryFileW is a raw Win32 call, and
-		// drop_path_convert writes straight into a stack buffer, so nothing
-		// here allocates or reads `context`. That matters because wnd_proc is
+		// No Odin context needed: DragQueryFileW and the process heap are raw Win32
+		// calls, so nothing here reads `context`. That matters because wnd_proc is
 		// invoked directly by the OS as a raw WNDPROC and has no context
 		// flowing in the way an ordinary call gets one -- establishing one
 		// with `context = runtime.default_context()` (the fix that made this
@@ -1203,31 +1274,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// there directly -- this file (package platform) cannot reach
 		// diag_assert_fail without inverting the platform/program layering.
 		hdrop := win.HDROP(uintptr(wparam))
-		n := int(win.DragQueryFileW(hdrop, 0xFFFFFFFF, nil, 0))
-		for i in 0 ..< n {
-			if w.open_count >= OPEN_QUEUE {break} // overflow is dropped, as documented
-
-			// wbuf is sized in wide characters; OPEN_PATH_MAX bounds UTF-8
-			// bytes for the queue slot below, a different unit entirely.
-			// Query the true required length before ever calling with a real
-			// buffer -- DragQueryFileW truncates silently into a too-small
-			// one and returns only the count it managed to copy, with no way
-			// to tell a genuine 1023-wide-char path from one clipped down to
-			// it. Skip rather than truncate.
-			need := int(win.DragQueryFileW(hdrop, u32(i), nil, 0))
-			if !drop_wide_fits(need) {continue}
-
-			wbuf: [OPEN_PATH_MAX]u16
-			got := win.DragQueryFileW(hdrop, u32(i), &wbuf[0], u32(len(wbuf)))
-			if got == 0 {continue}
-
-			u8buf: [OPEN_PATH_MAX]u8
-			s, ok := drop_path_convert(wbuf[:got], u8buf[:])
-			if !ok {continue} // conversion failed, or UTF-8 expansion overflowed u8buf
-			copy(w.open_paths[w.open_count][:], s)
-			w.open_lens[w.open_count] = len(s)
-			w.open_count += 1
-		}
+		drop_take(w, hdrop)
 		win.DragFinish(hdrop)
 		return 0
 	case win.WM_NCCALCSIZE:

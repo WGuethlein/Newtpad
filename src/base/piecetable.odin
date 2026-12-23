@@ -52,6 +52,10 @@ Piece_Table :: struct {
 	stream:     bool,
 	add_chunks: [dynamic][]u8,
 	add_used:   int, // bytes used in the last chunk (only the last is ever written)
+	// Nodes made in advance (linked by `right`): what lets an edit that has begun not
+	// fail for want of memory. See pt_ready.
+	spare:      ^Node,
+	spare_n:    int,
 	root:       ^Node,
 	length:     int,
 	fault:      bool, // a read out of `src` came back short (see pt_take_fault)
@@ -103,9 +107,45 @@ upd :: proc(n: ^Node) {
 	}
 }
 
+// AN EDIT HAPPENS COMPLETELY, OR NOT AT ALL.
+//
+// A tree operation cuts pieces as it goes, so one that ran out of memory half-way would
+// leave a tree that is neither the old text nor the new one. So nothing in the middle of
+// one allocates: every operation first makes the nodes it can need (pt_ready) and the
+// room for its bytes (pt_reserve), and returns false, with nothing changed, when it
+// cannot. A caller that deletes and then inserts does both once, before the delete:
+// then neither can fail.
+//
+// A cut takes two nodes and gives one back. An insert cuts one piece and adds one; a
+// delete cuts two. NODES_PER_EDIT ready before a delete leaves enough for an insert
+// after it.
+NODES_PER_INSERT :: 3
+NODES_PER_DELETE :: 4
+NODES_PER_EDIT :: NODES_PER_INSERT + NODES_PER_DELETE
+
+// `nodes` of them ready. False when there is no memory; the ones made stay for later.
+pt_ready :: proc(pt: ^Piece_Table, nodes := NODES_PER_EDIT) -> bool {
+	for pt.spare_n < nodes {
+		n := new(Node)
+		if n == nil {return false}
+		give_back(pt, n)
+	}
+	return true
+}
+
 @(private = "file")
-mk :: proc(p: Piece) -> ^Node {
-	n := new(Node)
+give_back :: proc(pt: ^Piece_Table, n: ^Node) {
+	n^ = {right = pt.spare}
+	pt.spare = n
+	pt.spare_n += 1
+}
+
+@(private = "file")
+mk :: proc(pt: ^Piece_Table, p: Piece) -> ^Node {
+	n := pt.spare
+	pt.spare = n.right
+	pt.spare_n -= 1
+	n^ = {}
 	n.piece = p
 	n.priority = rprio()
 	n.sub = p.len
@@ -137,17 +177,17 @@ merge :: proc(a, b: ^Node) -> ^Node {
 
 // split so `l` holds the first `pos` bytes and `r` the rest (may split a piece).
 @(private = "file")
-split :: proc(t: ^Node, pos: int) -> (l, r: ^Node) {
+split :: proc(pt: ^Piece_Table, t: ^Node, pos: int) -> (l, r: ^Node) {
 	if t == nil {return nil, nil}
 	lb := subbytes(t.left)
 	if pos <= lb {
-		a, b := split(t.left, pos)
+		a, b := split(pt, t.left, pos)
 		t.left = b
 		upd(t)
 		return a, t
 	}
 	if pos >= lb + t.piece.len {
-		a, b := split(t.right, pos - lb - t.piece.len)
+		a, b := split(pt, t.right, pos - lb - t.piece.len)
 		t.right = a
 		upd(t)
 		return t, b
@@ -157,27 +197,38 @@ split :: proc(t: ^Node, pos: int) -> (l, r: ^Node) {
 	lp := Piece{t.piece.from_add, t.piece.chunk, t.piece.start, local}
 	rp := Piece{t.piece.from_add, t.piece.chunk, t.piece.start + local, t.piece.len - local}
 	tl, tr := t.left, t.right
-	free(t)
-	return merge(tl, mk(lp)), merge(mk(rp), tr)
+	give_back(pt, t)
+	return merge(tl, mk(pt, lp)), merge(mk(pt, rp), tr)
 }
 
 // A table over memory: the wrapper every test and every memory document uses.
-pt_init :: proc(original: []u8) -> (pt: Piece_Table) {
+pt_init :: proc(original: []u8) -> (pt: Piece_Table, ok: bool) #optional_ok {
 	return pt_init_src(src_from_bytes(original))
 }
 
-pt_init_src :: proc(src: Source) -> (pt: Piece_Table) {
+// Not ok, and an empty table, when there is no memory: the caller must not take it for
+// an empty text.
+pt_init_src :: proc(src: Source) -> (pt: Piece_Table, ok: bool) #optional_ok {
 	pt.src = src
-	pt.add_chunks = make([dynamic][]u8, 0, 8)
 	if src.len > 0 {
-		pt.root = mk(Piece{false, 0, 0, src.len})
+		if !pt_ready(&pt) {
+			pt_destroy(&pt)
+			return {}, false
+		}
+		pt.root = mk(&pt, Piece{false, 0, 0, src.len})
 		pt.length = src.len
 	}
-	return
+	return pt, true
 }
 
 pt_destroy :: proc(pt: ^Piece_Table) {
 	free_tree(pt.root)
+	for pt.spare != nil {
+		n := pt.spare
+		pt.spare = n.right
+		free(n)
+	}
+	pt.spare_n = 0
 	for c in pt.add_chunks {delete(c)}
 	delete(pt.add_chunks)
 }
@@ -186,23 +237,34 @@ pt_destroy :: proc(pt: ^Piece_Table) {
 // last one can't hold them. Chunk sizes double up to ADD_CHUNK_MAX so a scratch
 // buffer doesn't pay a megabyte for one keystroke; an insert larger than the max
 // gets an exact-size chunk of its own, so an insert never spans chunks.
-@(private = "file")
-add_reserve :: proc(pt: ^Piece_Table, n: int) -> (chunk: i32, start: int) {
-	if len(pt.add_chunks) > 0 {
-		last := pt.add_chunks[len(pt.add_chunks) - 1]
-		if pt.add_used + n <= len(last) {
-			chunk, start = i32(len(pt.add_chunks) - 1), pt.add_used
-			pt.add_used += n
+//
+// The caller writes into `bytes`, and then puts them in with pt_insert_span: a large
+// text needs no copy of its own beside the arena's. Not ok, and nothing taken, when
+// there is no memory.
+pt_reserve :: proc(pt: ^Piece_Table, n: int) -> (s: Span, bytes: []u8, ok: bool) {
+	if n <= 0 {return}
+	last := len(pt.add_chunks) - 1
+	if last < 0 || pt.add_used + n > len(pt.add_chunks[last]) {
+		size := ADD_CHUNK_MIN if last < 0 else min(len(pt.add_chunks[last]) * 2, ADD_CHUNK_MAX)
+		c := make([]u8, max(size, n))
+		if len(c) < n {return}
+		if got, _ := append(&pt.add_chunks, c); got != 1 {
+			delete(c)
 			return
 		}
+		pt.add_used = 0
+		last += 1
 	}
-	size := ADD_CHUNK_MIN
-	if len(pt.add_chunks) > 0 {
-		size = min(len(pt.add_chunks[len(pt.add_chunks) - 1]) * 2, ADD_CHUNK_MAX)
-	}
-	append(&pt.add_chunks, make([]u8, max(size, n)))
-	pt.add_used = n
-	return i32(len(pt.add_chunks) - 1), 0
+	s = Span{i32(last), pt.add_used, n}
+	pt.add_used += n
+	return s, pt.add_chunks[last][s.start:s.start + n], true
+}
+
+// The last pt_reserve was for an edit that did not happen: its room can be used again.
+// Only while no piece names those bytes.
+pt_unreserve :: proc(pt: ^Piece_Table, s: Span) {
+	last := len(pt.add_chunks) - 1
+	if s.len > 0 && int(s.chunk) == last && s.start + s.len == pt.add_used {pt.add_used = s.start}
 }
 
 pt_len :: proc(pt: ^Piece_Table) -> int {return pt.length}
@@ -219,13 +281,67 @@ pt_is_original :: proc(pt: ^Piece_Table) -> bool {
 
 // Returns where the bytes went, for a caller that may put them back later with
 // pt_insert_span (most ignore it).
-pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) -> (s: Span) {
-	if len(text) == 0 {return}
-	chunk, start := add_reserve(pt, len(text))
-	copy(pt.add_chunks[chunk][start:], text)
-	s = Span{chunk, start, len(text)}
-	pt_insert_span(pt, pos, s)
-	return
+//
+// TEXT THAT CONTINUES THE LAST INSERT joins its piece: what is typed at one place is
+// one node, not one for each character. The tree is copied whole for every undo step
+// and every worker's view, and every read walks it, so a node for each character
+// made both cost the length of everything typed.
+//
+// Snapshots and views stay right without knowing of it. They are deep copies, so the
+// node that grows is in no other tree, and their own pieces name their own lengths:
+// the new bytes lie after all of them. Only a piece that ends where the arena's used
+// part ends can grow, and growing moves that end, so no arena byte is ever given to
+// two texts (after an undo the restored piece ends before it, and a new piece starts).
+//
+// Not ok, with nothing changed, when there is no memory.
+pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) -> (s: Span, ok: bool) #optional_ok {
+	if len(text) == 0 {return {}, true}
+	bytes: []u8
+	s, bytes, ok = pt_reserve(pt, len(text))
+	if !ok {return}
+	copy(bytes, text)
+	if !pt_insert_span(pt, pos, s) {
+		pt_unreserve(pt, s)
+		return {}, false
+	}
+	return s, true
+}
+
+// Make the piece that ends at `pos` longer by `n`, when it is an add piece that ends
+// at `end` in `chunk`. False, with nothing changed, when it is not.
+@(private = "file")
+grow_piece :: proc(root: ^Node, pos: int, chunk: i32, end, n: int) -> bool {
+	if pos <= 0 {return false}
+	// The node that holds byte pos-1.
+	t, p := root, pos
+	for t != nil {
+		lb := subbytes(t.left)
+		if p <= lb {
+			t = t.left
+			continue
+		}
+		p -= lb
+		if p <= t.piece.len {break}
+		p -= t.piece.len
+		t = t.right
+	}
+	if t == nil || p != t.piece.len || !t.piece.from_add || t.piece.chunk != chunk || t.piece.start + t.piece.len != end {return false}
+	// Its byte count, and that of every node above it.
+	last := t
+	p = pos
+	for t = root; t != last; {
+		t.sub += n
+		lb := subbytes(t.left)
+		if p <= lb {
+			t = t.left
+		} else {
+			p -= lb + t.piece.len
+			t = t.right
+		}
+	}
+	last.sub += n
+	last.piece.len += n
+	return true
 }
 
 // The bytes of a span. nil for one that is not inside this table's arena.
@@ -237,23 +353,35 @@ pt_span_bytes :: proc(pt: ^Piece_Table, s: Span) -> []u8 {
 }
 
 // Insert bytes that are in the add arena already: one more piece over them, no
-// copy. Any number of pieces may name the same bytes (an undo snapshot's do).
-pt_insert_span :: proc(pt: ^Piece_Table, pos: int, s: Span) {
-	if pt_span_bytes(pt, s) == nil {return}
-	l, r := split(pt.root, clamp(pos, 0, pt.length))
-	pt.root = merge(merge(l, mk(Piece{true, s.chunk, s.start, s.len})), r)
+// copy, or a longer one when they lie right after the piece before `pos`. Any number of
+// pieces may name the same bytes (an undo snapshot's do). False, with nothing changed,
+// for a span that is not in the arena, or without memory for a node.
+pt_insert_span :: proc(pt: ^Piece_Table, pos: int, s: Span) -> bool {
+	if pt_span_bytes(pt, s) == nil {return false}
+	at := clamp(pos, 0, pt.length)
+	if grow_piece(pt.root, at, s.chunk, s.start, s.len) {
+		pt.length += s.len
+		return true
+	}
+	if !pt_ready(pt, NODES_PER_INSERT) {return false}
+	l, r := split(pt, pt.root, at)
+	pt.root = merge(merge(l, mk(pt, Piece{true, s.chunk, s.start, s.len})), r)
 	pt.length += s.len
+	return true
 }
 
-pt_delete :: proc(pt: ^Piece_Table, pos, count: int) {
+// False, with nothing changed, without memory for the nodes the cuts need.
+pt_delete :: proc(pt: ^Piece_Table, pos, count: int) -> bool {
 	p := clamp(pos, 0, pt.length)
 	n := min(count, pt.length - p)
-	if n <= 0 {return}
-	l, m := split(pt.root, p)
-	mid, r := split(m, n)
+	if n <= 0 {return true}
+	if !pt_ready(pt, NODES_PER_DELETE) {return false}
+	l, m := split(pt, pt.root, p)
+	mid, r := split(pt, m, n)
 	free_tree(mid)
 	pt.root = merge(l, r)
 	pt.length -= n
+	return true
 }
 
 // One src_read per original piece, however many blocks it spans: the source
@@ -303,26 +431,57 @@ pt_read_ex :: proc(pt: ^Piece_Table, pos: int, dst: []u8, stream: bool) -> int {
 	return d
 }
 
-pt_collect :: proc(pt: ^Piece_Table, allocator := context.allocator) -> []u8 {
+// The whole text in one slice. NOT OK MEANS NO MEMORY, and there is no text: a caller
+// that writes it somewhere must ask, or it writes an empty one. (A refused read is the
+// other way to a wrong text, and pt_faulted tells of it.)
+pt_collect :: proc(pt: ^Piece_Table, allocator := context.allocator) -> (text: []u8, ok: bool) #optional_ok {
 	out := make([]u8, pt.length, allocator)
+	if len(out) != pt.length {return nil, false}
 	pt_read(pt, 0, out)
-	return out
+	return out, true
 }
 
 // --- undo support: clone/restore the tree (nodes reference the append-only add
 // arena, which is never truncated, so a cloned old tree stays valid) ---
 
+// `count` is the nodes made. `ok` turns false, and the copy ends early, without memory.
 @(private = "file")
-clone :: proc(t: ^Node) -> ^Node {
-	if t == nil {return nil}
+clone :: proc(t: ^Node, count: ^int, ok: ^bool) -> ^Node {
+	if t == nil || !ok^ {return nil}
 	n := new(Node)
+	if n == nil {
+		ok^ = false
+		return nil
+	}
 	n^ = t^
-	n.left = clone(t.left)
-	n.right = clone(t.right)
+	count^ += 1
+	n.left = clone(t.left, count, ok)
+	n.right = clone(t.right, count, ok)
 	return n
 }
 
-pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
+pt_snapshot :: proc(pt: ^Piece_Table) -> (root: ^Node, ok: bool) #optional_ok {
+	root, _, ok = pt_snapshot_counted(pt)
+	return
+}
+
+// The same, and how many nodes it is: what the snapshot costs. Not ok, and nothing
+// kept, when there is no memory for all of it.
+pt_snapshot_counted :: proc(pt: ^Piece_Table) -> (root: ^Node, nodes: int, ok: bool) {
+	ok = true
+	root = clone(pt.root, &nodes, &ok)
+	if !ok {
+		free_tree(root)
+		return nil, 0, false
+	}
+	return
+}
+
+pt_node_count :: proc(root: ^Node) -> int {
+	if root == nil {return 0}
+	return pt_node_count(root.left) + 1 + pt_node_count(root.right)
+}
+pt_piece_count :: proc(pt: ^Piece_Table) -> int {return pt_node_count(pt.root)}
 
 // --- worker views ---
 
@@ -343,16 +502,23 @@ pt_snapshot :: proc(pt: ^Piece_Table) -> ^Node {return clone(pt.root)}
 // Views are for workers, so `stream` defaults to true: a worker's sequential
 // scan must not go through the main thread's block cache (which is not thread
 // safe, and which it would flush).
-pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator, stream := true) -> Piece_Table {
-	v: Piece_Table
+//
+// Not ok, and an empty view, when there is no memory.
+pt_view :: proc(pt: ^Piece_Table, allocator := context.allocator, stream := true) -> (v: Piece_Table, ok: bool) #optional_ok {
 	v.src = pt.src
 	v.stream = stream
 	v.add_chunks = make([dynamic][]u8, len(pt.add_chunks), allocator)
+	if len(v.add_chunks) != len(pt.add_chunks) {return}
 	copy(v.add_chunks[:], pt.add_chunks[:])
 	v.add_used = pt.add_used
-	v.root = clone(pt.root)
+	v.root, ok = pt_snapshot(pt)
+	if !ok {
+		delete(v.add_chunks)
+		v.add_chunks = nil
+		return
+	}
 	v.length = pt.length
-	return v
+	return
 }
 
 // Free a view. Releases only what pt_view allocated — the cloned tree and the
@@ -368,10 +534,17 @@ pt_view_destroy :: proc(v: ^Piece_Table) {
 pt_restore :: proc(pt: ^Piece_Table, root: ^Node, length: int) {
 	// The new tree in place first, the old one freed after: at no point does
 	// pt.root name freed nodes (the crash journal reads it from another thread).
-	old := pt.root
+	old, _ := pt_swap(pt, root, length)
+	free_tree(old)
+}
+
+// The same, but the old tree goes to the caller: an undo keeps it for its redo, with
+// no copy, so it cannot fail for want of memory.
+pt_swap :: proc(pt: ^Piece_Table, root: ^Node, length: int) -> (old: ^Node, old_length: int) {
+	old, old_length = pt.root, pt.length
 	pt.root = root
 	pt.length = length
-	free_tree(old)
+	return
 }
 
 pt_free_node_tree :: proc(root: ^Node) {free_tree(root)}

@@ -824,7 +824,7 @@ when NEWTPAD_TESTS {
 		key_chk(bad, resolve_key(.S, true, false, .Find, true), .Save_As, "Ctrl+Shift+S / Find")
 		key_chk(bad, resolve_key(.S, true, false, .Find, false), .Save, "Ctrl+S / Find")
 		// Redo writes to the document, so the find card refuses it like Ctrl+Y.
-		key_chk(bad, resolve_key(.Z, true, false, .Find, true), .None, "Ctrl+Shift+Z / Find (a writer)")
+		key_chk(bad, resolve_key(.Z, true, false, .Find, true), .Redo, "Ctrl+Shift+Z / Find (the last action)")
 		key_chk(bad, resolve_key(.Z, true, false, .Editor, false), .Undo, "Ctrl+Z (unchanged)")
 		// The key route carries Shift to the lookup.
 		{
@@ -911,8 +911,8 @@ when NEWTPAD_TESTS {
 		// behind an invisible caret, under a bar whose viewport takes no keystrokes --
 		// so nothing typed there could be taken back without closing the bar first.
 		// find_fallback_writes_doc refuses the class, not the six chords.
-		key_chk(&bad, resolve_key(.Z, true, false, .Find), .None, "Ctrl+Z / Find (no write)")
-		key_chk(&bad, resolve_key(.Y, true, false, .Find), .None, "Ctrl+Y / Find (no write)")
+		key_chk(&bad, resolve_key(.Z, true, false, .Find), .Undo, "Ctrl+Z / Find (the last action)")
+		key_chk(&bad, resolve_key(.Y, true, false, .Find), .Redo, "Ctrl+Y / Find (the last action)")
 		key_chk(&bad, resolve_key(.X, true, false, .Find), .None, "Ctrl+X / Find (no write)")
 		key_chk(&bad, resolve_key(.Up, false, true, .Find), .None, "Alt+Up / Find (no write)")
 		key_chk(&bad, resolve_key(.Down, false, true, .Find), .None, "Alt+Down / Find (no write)")
@@ -2160,14 +2160,12 @@ when NEWTPAD_TESTS {
 		li_chk(bad, wrong == 0, fmt.tprintf("nothing above the floor is answered wrong after the restart (%d wrong of %d exact)", wrong, exacts))
 	}
 
-	// The same restart, through the product path that makes it worst: a line-ending
-	// conversion rewrites every terminator and then re-indexes the UNCONVERTED
-	// original, so document offsets are wrong by one byte per preceding line all
-	// the way down. Nothing here may be answered at all above offset 0, and
-	// certainly nothing wrongly.
+	// A line-ending conversion moves every line start by one byte per preceding line,
+	// and the index counted the unconverted original. The checkpoints come from the new
+	// text instead (ckpt_extend): every line number is known, and right.
 	@(private = "file")
 	li_part_eolconv :: proc(bad: ^int) {
-		fmt.println("-- a line-ending conversion re-indexes the old original --")
+		fmt.println("-- a line-ending conversion numbers the new text --")
 		lf := li_fixture(256 * 1024)
 		defer delete(lf)
 		b := make([dynamic]u8, 0, 2 * len(lf))
@@ -2188,20 +2186,20 @@ when NEWTPAD_TESTS {
 
 		doc_set_line_ending(&d, .LF)
 		li_chk(bad, d.eol == .LF, "the conversion ran")
-		li_chk(bad, !d.idx.ckpt_doc, "...and it put the array back into content coordinates")
-		for !doc_index_done(&d) {time.sleep(time.Millisecond)}
+		li_chk(bad, d.idx.ckpt_doc && doc_index_done(&d), "...and the array describes the new text, with no new scan")
 
 		body := base.pt_collect(&d.pt)
 		defer delete(body)
 		li_chk(bad, len(body) < d.idx.total, fmt.tprintf("the document really is shorter than what is indexed (%d vs %d)", len(body), d.idx.total))
-		wrong, exacts := 0, 0
+		wrong, asked, exacts := 0, 0, 0
 		for at := 0; at <= len(body); at += LINE_CKPT_STRIDE / 8 {
 			got, exact := doc_line_no_at(&d, at)
+			asked += 1
 			if !exact {continue}
 			exacts += 1
 			if got != li_truth(body, at) {wrong += 1}
 		}
-		li_chk(bad, wrong == 0, fmt.tprintf("nothing is answered off the unconverted original (%d wrong of %d exact)", wrong, exacts))
+		li_chk(bad, wrong == 0 && exacts == asked, fmt.tprintf("every line number is known and right (%d wrong of %d known, %d asked)", wrong, exacts, asked))
 	}
 
 	// What the repair costs per edit, measured as a difference rather than
@@ -3436,7 +3434,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, set_ok && got_ok && got == "drive-virtual \u2713", fmt.tprintf("clipboard set/get round-trips through the VIRTUAL clipboard (set %v, get %v %q)", set_ok, got_ok, got))
 		bad_bytes := []u8{'a', 0xFF, 'b'}
 		bad_utf8 := string(bad_bytes)
-		li_chk(bad, !plat.clipboard_set_text(nil, bad_utf8), "invalid UTF-8 still fails before the virtual write (a cut still refuses to delete)")
+		plat.clip_test_max_bytes = 2
+		li_chk(bad, !plat.clipboard_set_text(nil, bad_utf8), "a copy that is refused fails before the virtual write (a cut still refuses to delete)")
+		plat.clip_test_max_bytes = 0
 		li_chk(bad, plat.drive_clipboard_sequence() == seq0, fmt.tprintf("GetClipboardSequenceNumber unchanged (%d -> %d): the owner's clipboard was never opened", seq0, plat.drive_clipboard_sequence()))
 		evs := take()
 		li_chk(bad, has(evs, .Clipboard, "set") && has(evs, .Clipboard, "get"), "events.clipboard records the set and the get")
@@ -4821,7 +4821,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, doc.fsel.drag, "precondition (restart): a filter drag is under way")
 			for r in "#nomatch#" {find_input_rune(doc, r)}
 			find_wait(doc)
-			li_chk(&bad, !filter_list_owns(doc) && doc.fsel.drag, fmt.tprintf("precondition: the restart emptied the list (rows %d) with the latch still set", filter_row_count(doc)))
+			li_chk(&bad, filter_row_count(doc) == 0 && !filter_list_takes_keys(doc) && doc.fsel.drag, fmt.tprintf("precondition: the restart emptied the list (rows %d) with the latch still set", filter_row_count(doc)))
 			win.mouse_down = false;_, _ = step2(&h, &win, doc, fr)
 			li_chk(&bad, !doc.fsel.drag, "a release while the restart has the list empty ends the latch")
 			for _ in "#nomatch#" {find_backspace(doc)}
@@ -5216,11 +5216,21 @@ when NEWTPAD_TESTS {
 		r = fk_key(&k, t, .Down)
 		li_chk(bad, r.ctx == .Filter_List && r.cmd == .Cursor_Down, fmt.tprintf("with list focus the context is .Filter_List and Down is a caret move (%v, %v)", r.ctx, r.cmd))
 		r = fk_key(&k, t, .Escape)
-		li_chk(bad, r.cmd == .Filter_Focus_Field && !d.fsel.focus && d.find.active, fmt.tprintf("Esc in the list goes back to the field, the bar stays (%v)", r.cmd))
+		li_chk(bad, r.cmd == .Find_Close && !d.filter && !d.find.active, fmt.tprintf("Esc in the list ends the filter (%v)", r.cmd))
+		win0: plat.Window
+		command_dispatch(.Filter_Open, {key = .L, ctrl = true}, &k.app, &win0, t, 20)
+		li_chk(bad, d.filter && string(d.find.query[:]) == "x" && filter_row_count(d) == 20 && find_list_has_keys(d), fmt.tprintf("...and Ctrl+L brings the text and the place back (%q, %d rows)", string(d.find.query[:]), filter_row_count(d)))
+		find_give_field_keys(d, 0)
+		find_field_move(d, .End, false) // Ctrl+L from outside selects the whole text
+		r = fk_key(&k, t, .Escape)
+		li_chk(bad, r.cmd == .Find_Close && d.filter && find_list_has_keys(d), fmt.tprintf("Esc in the field only gives the list the keyboard; the filter stays (%v)", r.cmd))
+		find_give_field_keys(d, 0)
 		r = fk_key(&k, t, .Tab)
 		li_chk(bad, d.fsel.focus, fmt.tprintf("Tab in the field focuses the list (%v)", r.cmd))
 		r = fk_key(&k, t, .Tab)
-		li_chk(bad, !d.fsel.focus && r.cmd == .Filter_Focus_Field, "...and Tab in the list gives the field back")
+		li_chk(bad, !d.fsel.focus && k.app.focus.region == .Find, "...and Tab in the list goes on to the bar's buttons")
+		k.app.focus = {}
+		d.cursor, d.anchor = 3, 0 // the find above ended with the caret where it was
 		_ = fk_key(&k, t, .Down)
 
 		// The writers, from list focus: keys and named commands alike.
@@ -5272,10 +5282,12 @@ when NEWTPAD_TESTS {
 		lo, hi, ok := filter_sel_range(d)
 		r0, _ := filter_row_at(d, 0)
 		li_chk(bad, ok && d.fsel.all && lo == r0.line_start && hi == d.pt.length, fmt.tprintf("Ctrl+A selects every listed row ([%d, %d))", lo, hi))
-		// Esc twice: list -> field -> closed.
+		// Esc twice from the field: the list, then closed.
+		find_give_field_keys(d, 0)
 		_ = fk_key(&k, t, .Escape)
+		still := d.find.active && d.filter
 		_ = fk_key(&k, t, .Escape)
-		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
+		li_chk(bad, still && !d.find.active, "Esc from the field, then Esc again, ends the filter")
 	}
 
 	// --- `newtpad regexlinetest` -- regex is line-scoped ---
@@ -5724,10 +5736,10 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, d.filter && d.filter_top == 10 && fr_top_line(d) == top, fmt.tprintf("Ctrl+L comes back at the same top row (%d, want 10)", d.filter_top))
 			li_chk(&bad, live && s0 == lo && s1 == hi && d.fsel.focus, fmt.tprintf("...with the same selection, list focused ([%d, %d) live %v focus %v; want [%d, %d))", s0, s1, live, d.fsel.focus, lo, hi))
 			li_chk(&bad, !d.filter_return.valid, "...and the saved place is spent")
-			// Ctrl+L again from here is the ordinary toggle, not a second restore.
+			// Ctrl+L off saves the place by itself, for the next one.
 			fk_key(&k, &t, .L, ctrl = true)
 			fk_key(&k, &t, .L, ctrl = true)
-			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
+			li_chk(&bad, d.filter && d.filter_top == 10 && filter_sel_live(d), fmt.tprintf("Ctrl+L, Ctrl+L with no jump keeps the list's place too (%d, want 10)", d.filter_top))
 		}
 
 		// The project notes: wheel to the bottom, Enter, Ctrl+L came back one row HIGHER
@@ -6032,9 +6044,9 @@ when NEWTPAD_TESTS {
 			note := filter_copy_notice(d, 7)
 			banner := filter_banner_text(d)
 			li_chk(&bad, strings.contains(note, "match limit") && strings.contains(note, "7 lines"), fmt.tprintf("a copy from a truncated list says so (%q)", note))
-			li_chk(&bad, strings.contains(banner, "+ lines") && strings.contains(banner, "match limit"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
+			li_chk(&bad, strings.contains(banner, "+ of ") && strings.contains(banner, "from the first 100,000 matches"), fmt.tprintf("...and the banner shows the count is a floor (09-07: %q)", banner))
 			d.find.truncated = false
-			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+ lines"),fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
+			li_chk(&bad, filter_copy_notice(d, 7) == "" && !strings.contains(filter_banner_text(d), "+"),fmt.tprintf("a complete list adds no notice and no + (%q, %q, searching %v)", filter_copy_notice(d, 7), filter_banner_text(d), filter_searching(d)))
 
 			// A query change discards the selection.
 			filter_sel_set(d, r0.line_start, false)
@@ -6266,7 +6278,10 @@ when NEWTPAD_TESTS {
 		allowed :: proc(c: Command_Id) -> bool {
 			#partial switch c {
 			case .Filter_Jump, // Enter: leaves the filter AT the filter caret
-			     .Find_Open, //    Ctrl+F: leaves the filter the same way, for the plain search
+			     .Find_Open, //    Ctrl+F: leaves the filter, for the plain search
+			     // The filter ends, and the text is at the line that was clicked in the
+			     // list (filter_end): from the menu's checked row, Ctrl+L, the end button.
+			     .Filter_Open, .Find_Toggle_Filter, .Find_Close,
 			     .Find_Replace_All: // the bar's own verb over the query's matches
 				return true
 			}
@@ -6479,13 +6494,12 @@ when NEWTPAD_TESTS {
 		defer app_destroy(&k.app)
 		d := k.doc
 		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
-			// The footer: the position cell, and the selection cell
-			// -- or, with none, the filter's "N of M lines" cell.
+			// The footer: the position cell, and the selection cell. How many lines the
+			// filter shows is the bar's to say.
 			F := doc_footer_layout(&k.app, k.doc, t, 1280, 900)
 			for c in F.cells {
 				if c.kind == .Position {lncol = c.label}
 				if c.kind == .Selection {count, accent = c.label, true}
-				if c.kind == .Filter && count == "" {count = c.label}
 			}
 			return
 		}
@@ -6498,7 +6512,7 @@ when NEWTPAD_TESTS {
 		ln, cnt, acc := cells(&k, t)
 		f := strings.fields(ln, context.temp_allocator)
 		li_chk(bad, len(f) == 4 && f[1] == "11," && f[3] == "5", fmt.tprintf("Ln/Col are the FILTER caret's: line 11, col 5 (%q)", ln))
-		li_chk(bad, !acc && strings.has_suffix(cnt, "lines") && !strings.contains(cnt, "selected"), fmt.tprintf("...and the hidden selection is not counted (%q)", cnt))
+		li_chk(bad, !acc && cnt == "", fmt.tprintf("...and the hidden selection is not counted (%q)", cnt))
 		r7, _ := filter_row_at(d, 7)
 		filter_sel_set(d, r7.line_start + 3, true)
 		s, _, n := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
@@ -6544,13 +6558,14 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	sc_want :: proc(chars, lines: int) -> string {
 		// footer.odin's frpad, spelled out: a test that called it could not see it break.
+		// The grouping too: no number here passes 999,999.
 		pad :: proc(n, w: int) -> string {
-			digits := fmt.tprintf("%d", n)
+			digits := fmt.tprintf("%d", n) if n < 1000 else fmt.tprintf("%d,%03d", n / 1000, n % 1000)
 			s := digits
 			for k := len(digits); k < w; k += 1 {s = strings.concatenate({STATUS_FIGURE_SPACE, s}, context.temp_allocator)}
 			return s
 		}
-		return fmt.tprintf("%s selected, %s lines", pad(chars, 4), pad(lines, 2))
+		return fmt.tprintf("%s selected, %s %s", pad(chars, 4), pad(lines, 2), "line" if lines == 1 else "lines")
 	}
 
 	// Right-arrow presses from lo until the caret reaches hi, through the real
@@ -6683,7 +6698,8 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, got == sc_want(SEL_LINE_CAP - 1, 1), fmt.tprintf("one byte under the cap: %q", got))
 			got = sc_cell(&d, 0, SEL_LINE_CAP)
 			li_chk(&bad, got == sc_want(SEL_LINE_CAP, 1), fmt.tprintf("at the cap, still exact: %q", got))
-			want := fmt.tprintf("%d+ selected", SEL_LINE_CAP)
+			want := "262,144+ selected"
+			#assert(SEL_LINE_CAP == 262_144)
 			got = sc_cell(&d, 0, SEL_LINE_CAP + 2)
 			li_chk(&bad, got == want, fmt.tprintf("one character over: %q (want %q, the cap's characters and no more)", got, want))
 			got = sc_cell(&d, 0, d.pt.length)
@@ -8660,8 +8676,6 @@ when NEWTPAD_TESTS {
 			li_chk(bad, doc.find.show_context && at == r.line_start && filter_sel_live(&doc), fmt.tprintf("%s: Show Context keeps the caret's row on screen row 10 (drawn there: %d, want %d)", label, at, r.line_start))
 			above, _ := filter_row_at(&doc, fr.trace.rows[9].ri)
 			li_chk(bad, above.kind == .Context && above.line_no == r.line_no - 1, fmt.tprintf("%s: ...with its neighbors opened around it (row 9 is %v line %d)", label, above.kind, above.line_no))
-			banner := filter_banner_text(&doc)
-			li_chk(bad, strings.contains(banner, "· context ±3"), fmt.tprintf("%s: the banner says so (%q)", label, banner))
 			// The context menu's anchor: a different row than the caret's.
 			// (A Match row: a context row is not there once context is off.)
 			sk := -1
@@ -27398,7 +27412,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			nc, _ := find_all_tab_count(&a, dc, find_query_key(da))
 			chk(&bad, nb == big_lit && !pb && nc == 2, fmt.tprintf("the background counts: big %d (want %d, partial %v), c %d (want 2)", nb, big_lit, pb, nc))
 			txt, none := find_bar_count(&a, da)
-			want := fmt.tprintf("%d of %d in 3 tabs", da.find.current + 1, total)
+			want := fmt.tprintf("%d of %s in 3 tabs", da.find.current + 1, count_text(total))
 			chk(&bad, txt == want && !none, fmt.tprintf("the bar reads %q (%q)", want, txt))
 			chk(&bad, db.find.active == false, "counting a background tab does not open its find bar")
 			chk(&bad, db.fcount.s.th == nil && db.fcount.s.matches == nil, "the 20 MB count kept no result arrays, and its worker was reaped")
@@ -27414,7 +27428,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			chk(&bad, a.active == sb_slot && db.find.active && db.find.current == 0 && len(db.find.matches) > 0 && db.anchor == db.find.matches[0], fmt.tprintf("F3 past a's last match opens the big tab on its FIRST match (active %d, current %d)", a.active, db.find.current))
 			chk(&bad, string(db.find.query[:]) == "ERROR", fmt.tprintf("...with the query (%q)", string(db.find.query[:])))
 			txt, _ := find_bar_count(&a, db)
-			want := fmt.tprintf("3 of %d in 3 tabs", total)
+			want := fmt.tprintf("3 of %s in 3 tabs", count_text(total))
 			chk(&bad, txt == want, fmt.tprintf("the bar there reads %q (%q)", want, txt))
 			db.find.current = len(db.find.matches) - 1
 			find_step(&a, db, true)
@@ -27708,7 +27722,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// SetClipboardData of both blocks. Newtpad's paste gets the NUL back from
 		// the private format; CF_UNICODETEXT alone, as another program reads it,
 		// has U+2400 there.
-		nul_ok, nuls, _ := plat.clipboard_set_text_nuls(nil, "a\x00b")
+		nul_ok, nuls, _, _ := plat.clipboard_set_text_nuls(nil, "a\x00b")
 		nul_back, nul_back_ok := plat.clipboard_get_text(nil, context.temp_allocator)
 		std, std_ok := plat.clipboard_real_standard_text(nil, context.temp_allocator)
 		chk(&bad, nul_ok && nuls == 1 && nul_back_ok && nul_back == "a\x00b" && std_ok && std == "a\u2400b", fmt.tprintf("a NUL round-trips: set %v (%d), Newtpad's paste %q, CF_UNICODETEXT %q", nul_ok, nuls, nul_back, std))
@@ -27732,7 +27746,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		got, got_ok := plat.clipboard_get_text(nil, context.temp_allocator)
 		chk(&bad, set_ok && got_ok && got == "clipguardtest ✓", fmt.tprintf("virtual set/get round-trips (set %v, get %v %q)", set_ok, got_ok, got))
 		raw := [3]u8{'a', 0xFF, 'b'}
-		chk(&bad, !plat.clipboard_set_text(nil, string(raw[:])), "invalid UTF-8 still fails before the virtual write")
+		plat.clip_test_max_bytes = 2
+		chk(&bad, !plat.clipboard_set_text(nil, string(raw[:])), "a copy that is refused fails before the virtual write")
+		plat.clip_test_max_bytes = 0
 		_, paste_ok := plat.clipboard_get_text(nil, context.temp_allocator)
 		chk(&bad, paste_ok, "a paste after the refused copy still reads the virtual clipboard")
 		chk(&bad, plat.clipboard_real_opens() == 0, fmt.tprintf("OpenClipboard was never reached (%d)", plat.clipboard_real_opens()))
@@ -28105,7 +28121,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				find_wait(&doc)
 				fp_chk(&bad, len(doc.filter_lines) == 1, fmt.tprintf("the worker then finds the line the budget could not reach: %d rows", len(doc.filter_lines)))
-				fp_chk(&bad, !filter_searching(&doc) && strings.contains(state(&doc), "Showing 1 "), fmt.tprintf("...and the banner switches to the count: %q", state(&doc)))
+				fp_chk(&bad, !filter_searching(&doc) && strings.has_prefix(state(&doc), "1 "), fmt.tprintf("...and the banner switches to the count: %q", state(&doc)))
 				// A line START and a line NUMBER produced by the WORKER, 8 MB
 				// past the handoff: both are carried across it in Scan_State, and
 				// the number is the one the filter gutter draws.
@@ -29048,8 +29064,6 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			for b in ([]Blocked {
 					{.X, true, false, .Cut},
-					{.Z, true, false, .Undo},
-					{.Y, true, false, .Redo},
 					{.Backspace, true, false, .Delete_Word_Back},
 					{.Up, false, true, .Move_Line_Up},
 					{.Down, false, true, .Move_Line_Down},
@@ -29064,6 +29078,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				editor_has := command_chord(b.was) == chord
 				fk_chk(&bad, got == .None && editor_has, fmt.tprintf("Find: %s -> .None (editor still binds it to %v; got %v, chord %q)", chord, b.was, got, command_chord(b.was)))
 			}
+			// Ctrl+Z and Ctrl+Y DO reach Undo and Redo from the field: there they mean the
+			// last action, letters in the field or a replace (find_undo_run), and undotest
+			// of filterbartest holds what they may touch.
+			fk_chk(&bad, resolve_key(.Z, true, false, .Find) == .Undo && resolve_key(.Y, true, false, .Find) == .Redo, "Find: Ctrl+Z and Ctrl+Y are Undo and Redo")
 			fk_chk(&bad, resolve_key(.V, true, false, .Find) == .Find_Paste, fmt.tprintf("Find: Ctrl+V -> .Find_Paste (got %v)", resolve_key(.V, true, false, .Find)))
 			// Unmodified Delete never fell through (resolve_key's fallback needs
 			// ctrl or alt), and it must still not -- asserted so the claim in the
@@ -29135,7 +29153,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// lead byte in any position.
 				bad_utf8 := "keep\xffme"
 				okc := plat.clipboard_set_text(nil, bad_utf8)
-				fk_chk(&bad, !okc, fmt.tprintf("clipboard_set_text refuses invalid UTF-8 and returns false (got %v, and reaching this line at all is the no-crash half)", okc))
+				bad_read, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+				fk_chk(&bad, okc && bad_read == bad_utf8, fmt.tprintf("clipboard_set_text takes a byte that is no character, and a paste here gives it back (%v, %q)", okc, bad_read))
+				plat.clipboard_set_text(nil, "PASTED")
+				// A copy that IS refused, here for its size.
+				plat.clip_test_max_bytes = 4
+				defer plat.clip_test_max_bytes = 0
+				fk_chk(&bad, !plat.clipboard_set_text(nil, bad_utf8), "a copy over the limit is refused")
 				// AND IT LEFT THE CLIPBOARD ALONE. This is the assertion that found a
 				// second bug: the proc used to Open and Empty the clipboard before
 				// attempting the conversion, so a copy it could not perform destroyed
@@ -30210,10 +30234,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad := 0
 			target := os.args[2]
 
-			// A directory that does not exist: the temp file cannot be created.
+			// A directory that does not exist: said as that, before anything is tried.
 			e1 := plat.file_write_atomic_err(fmt.tprintf("%s\\nope\\deep\\x.txt", target), transmute([]u8)string("hi"))
-			fmt.printfln("missing dir      -> %-12v %s", e1, "OK" if e1 == .Create_Temp else "FAIL")
-			if e1 != .Create_Temp {bad += 1}
+			fmt.printfln("missing dir      -> %-12v %s", e1, "OK" if e1 == .No_Folder else "FAIL")
+			if e1 != .No_Folder {bad += 1}
 
 			// A normal write succeeds.
 			good := fmt.tprintf("%s\\ok.txt", target)
@@ -30286,16 +30310,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if mid != 1 {bad += 1}
 
 			// The cap must hold, and dropping the oldest must not corrupt the rest.
+			undo_max = 200
+			defer undo_max = UNDO_MAX
 			doc2: Document
 			doc2.pt = base.pt_init(nil)
 			defer base.pt_destroy(&doc2.pt)
-			for i in 0 ..< UNDO_MAX + 50 {
+			for i in 0 ..< undo_max + 50 {
 				doc2.cursor = 0 // force a new entry every time
 				doc2.anchor = 0
 				doc_insert_rune(&doc2, 'z')
 			}
-			capped := len(doc2.undo) <= UNDO_MAX
-			fmt.printfln("%d edits -> %d entries (cap %d)  %s", UNDO_MAX + 50, len(doc2.undo), UNDO_MAX, "OK" if capped else "FAIL")
+			capped := len(doc2.undo) == undo_max
+			fmt.printfln("%d edits -> %d entries (cap %d)  %s", undo_max + 50, len(doc2.undo), undo_max, "OK" if capped else "FAIL")
 			if !capped {bad += 1}
 			doc_history_goto(&doc2, 0) // walk to the oldest surviving state
 			fmt.printfln("walk to oldest after eviction: len %d  OK", doc2.pt.length)
@@ -31519,6 +31545,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// only. In the palette it would be a verb with no
 						// question in front of it.
 						case .Install_Decline:
+							continue
+						// The Undo of the "Replaced" notice: that replace only, so it is the
+						// notice's button and nothing else's. Undo is the command.
+						case .Replace_Undo:
+							continue
+						// The filter bar's button, where the bar has it. The view itself is
+						// changed in the View menu.
+						case .Show_As_Text:
 							continue
 						}
 						append(&missing, c)
@@ -41297,7 +41331,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{"replace: 1175 x4 (the last retry) lands", {4, 0, 1175}, .None, 5, 0, true},
 				{"replace: 5 always -> the rename, which lands", {99, 0, 5}, .None, 5, 1, true},
 				{"replace: 1176 always, rename 32 x2 -> lands", {99, 2, 1176}, .None, 5, 3, true},
-				{"both refuse every attempt -> Replace, target untouched", {99, 99, 32}, .Replace, 5, 5, false},
+				{"both refuse every attempt -> In_Use, target untouched", {99, 99, 32}, .In_Use, 5, 5, false},
 				{"a non-sharing error is not retried", {99, 99, 87}, .Replace, 1, 1, false},
 			}
 			for r in rows {
@@ -47991,7 +48025,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// a silent no-op.
 		if os.args[1] == "replacetest" {
 			bad := 0
-			N :: 300 // > UNDO_MAX (200): the whole point
+			undo_max = 200
+			defer undo_max = UNDO_MAX
+			N :: 300 // > undo_max (200): the whole point
 			tmpf := fmt.tprintf("%s%cnewtpad_repl.txt", os.get_env("TEMP", context.temp_allocator), '\\')
 
 			sb := strings.builder_make(context.temp_allocator)
@@ -47999,7 +48035,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			original := strings.to_string(sb)
 			plat.file_write_atomic(tmpf, transmute([]u8)original)
 
-			fmt.printfln("--- Replace All over %d matches (UNDO_MAX=%d) ---", N, UNDO_MAX)
+			fmt.printfln("--- Replace All over %d matches (UNDO_MAX=%d) ---", N, undo_max)
 			doc, _ := doc_open(tmpf)
 			find_open(&doc, true)
 			for r in "alpha" {find_input_rune(&doc, r)}
@@ -52498,7 +52534,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				find_wait(&od)
 				info := find_status_info(&od)
 				mt_chk(&bad, search_bad_pattern(&od), "an uncompilable pattern is flagged")
-				mt_chk(&bad, strings.has_prefix(info, "Pattern: "), fmt.tprintf("...and the count says so, with the reason (Hearth batch 6): %q", info))
+				mt_chk(&bad, info == "A ( or [ is not closed", fmt.tprintf("...and the count says so, with the reason (Hearth batch 6): %q", info))
 				// And a corrected pattern clears it -- a sticky flag would mark
 				// every later search invalid, including the fixed one.
 				find_close(&od)
@@ -54483,6 +54519,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// actually exercised (the first queue entry is not the one that should
 			// end up focused).
 			app_consume_open_requests(&a, []string{subdir, fileA, fileB, missing})
+			notice_tick(&a, false) // the end of the frame says what did not open
 
 			live := app_live_count(&a)
 			want_live := 2 // fileA, fileB -- subdir and missing produced no tab
@@ -54495,20 +54532,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("  %-6s focus on first opened: %q", "ok" if ok2 else "FAIL", focused.path if focused != nil else "<nil>")
 			if !ok2 {fail = true}
 
-			// The note has to be findable, which is a wording property as much as a
-			// color one: it rides at the end of a status line that already carries
-			// line/column, encoding, line ending and line count. The loud
-			// conditions on that line use a [BRACKETED CAPS] idiom ([CHANGED ON
-			// DISK ...], [GLYPH CACHE FULL ...]); this asserts the folder note
-			// joins them, and that the two kinds are counted separately rather than
-			// summed into the old "2 items skipped", which made the user guess
-			// which had happened.
-			ok3 :=
-				app_notice_active(&a) &&
-				strings.contains(a.notice, "not opened") &&
-				strings.contains(a.notice, "1 folder") &&
-				strings.contains(a.notice, "1 file")
-			fmt.printfln("  %-6s notice names folders and unreadable files separately: %q", "ok" if ok3 else "FAIL", a.notice)
+			// Each with its name and its own reason: "2 items skipped" made the user guess
+			// which, and why.
+			ok3 := a.notice == fmt.tprintf("Could not open 2 files. %s: a folder; %s: not there.", filepath.base(subdir), filepath.base(missing))
+			fmt.printfln("  %-6s the notice names the folder and the missing file: %q", "ok" if ok3 else "FAIL", a.notice)
 			if !ok3 {fail = true}
 
 			// Re-dropping a path that is already open must activate the existing tab
@@ -54579,10 +54606,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&fail, "over cap: drop_wide_fits rejects (skip, not truncate)", need == plat.OPEN_PATH_MAX + 1 && !plat.drop_wide_fits(need))
 			}
 
-			// 4. Wide length fits, but the UTF-8 expansion doesn't: 400 CJK
-			// characters are 400 UTF-16 code units (well under the cap) but
-			// 1200 UTF-8 bytes (over it). Confirms the byte-cap check still
-			// catches what the wide-cap check structurally cannot.
+			// 4. The UTF-8 form does not fit the room it is given: 400 CJK characters
+			// are 400 UTF-16 code units and 1200 UTF-8 bytes. Refused, never cut.
 			{
 				cjk_count :: 400
 				runes: [cjk_count]rune
@@ -54590,9 +54615,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				wide: [plat.OPEN_PATH_MAX]u16
 				n := utf16.encode(wide[:], runes[:])
 				chk(&fail, "utf8 overflow: wide length fits", plat.drop_wide_fits(n + 1))
-				out: [plat.OPEN_PATH_MAX]u8
-				_, ok := plat.drop_path_convert(wide[:n], out[:])
-				chk(&fail, "utf8 overflow: drop_path_convert rejects (byte cap)", !ok)
+				out: [3 * cjk_count]u8
+				_, ok := plat.drop_path_convert(wide[:n], out[:len(out) - 1])
+				chk(&fail, "utf8 overflow: drop_path_convert rejects one byte too few", !ok)
+				_, ok = plat.drop_path_convert(wide[:n], out[:])
+				chk(&fail, "utf8 overflow: three bytes per unit are enough", ok)
 			}
 
 			return mode_done_flag("dropfittest", fail)
@@ -56187,7 +56214,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// work in the document, or this would pass by the binding failing.
 				load("ctrl+j = Undo\nalt+j = Paste\n")
 				chk(&bad, resolve_key(.J, true, false, .Editor) == .Undo, fmt.tprintf("the overlay binds ctrl+j = Undo in the editor -> %v", resolve_key(.J, true, false, .Editor)))
-				chk(&bad, resolve_key(.J, true, false, .Find) == .None, fmt.tprintf("...but an overlaid Undo still cannot reach the find field -> %v (want None)", resolve_key(.J, true, false, .Find)))
+				chk(&bad, resolve_key(.J, true, false, .Find) == .Undo, fmt.tprintf("...and in the find field, where Undo is the last action -> %v", resolve_key(.J, true, false, .Find)))
 				chk(&bad, resolve_key(.J, false, true, .Editor) == .Paste, fmt.tprintf("the overlay binds alt+j = Paste in the editor -> %v", resolve_key(.J, false, true, .Editor)))
 				chk(&bad, resolve_key(.J, false, true, .Find) == .None, fmt.tprintf("...nor can an overlaid Paste -> %v (want None)", resolve_key(.J, false, true, .Find)))
 
@@ -56745,13 +56772,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- Encoding > LF/CRLF --------------------------------------------------
 			//
-			// doc_set_line_ending rewrites the whole buffer, so every bookmark
-			// inside it goes -- there is no correct shift without re-walking, and
-			// undo brings them back. What must NOT happen is the one this used to
-			// do: a bookmark on the TRAILING EMPTY LINE is at offset == length,
-			// outside the replaced range, and as a separate delete-then-insert it
-			// collapsed to 0 and stayed there. The user set no bookmark on line 1
-			// and got one.
+			// doc_set_line_ending rewrites the whole buffer and knows where each byte
+			// goes, so every bookmark stays on its line, one on the TRAILING EMPTY
+			// LINE (offset == length) included.
 			bm_eol :: proc(bad: ^int, fix: string, set: proc(d: ^Document, offs: []int), inv: proc(d: ^Document) -> bool) {
 				fmt.println("--- LF -> CRLF ---")
 				d := doc_from_content(transmute([]u8)strings.clone(fix), "", .UTF8)
@@ -56760,8 +56783,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				doc_set_line_ending(&d, .CRLF)
 				// 26 LF bytes -> 30 CRLF bytes; the trailing empty line is the new end.
-				ok := len(d.bookmarks) == 1 && d.bookmarks[0] == d.pt.length && d.pt.length == 30
-				bm_chk(bad, ok, fmt.tprintf("the trailing-line bookmark follows the end, and NOTHING lands on line 1: %v (want [%d])", d.bookmarks[:], d.pt.length))
+				ok := len(d.bookmarks) == 2 && d.bookmarks[0] == 14 && d.bookmarks[1] == d.pt.length && d.pt.length == 30
+				bm_chk(bad, ok, fmt.tprintf("each bookmark stays on its line: %v (want [14 %d])", d.bookmarks[:], d.pt.length))
 				bm_chk(bad, inv(&d), "...invariant holds")
 
 				doc_undo(&d)
@@ -60044,6 +60067,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("savechangedtest")
 			return mode_done("savechangedtest", save_changed_test())
 		}
+		// `newtpad saveopentest` -- one-argument, sweepable (save and open paths): links,
+		// files with two names, refused saves and opens, and their reasons. The body is in
+		// test_saveopen.odin.
+		if os.args[1] == "saveopentest" {
+			require_scratch_session("saveopentest")
+			if len(os.args) > 7 && os.args[2] == "child" {save_open_child(os.args[3:])}
+			return mode_done("saveopentest", save_open_test())
+		}
+		// `newtpad halfsavedtest` -- one-argument, sweepable (save and open paths, review
+		// 1): what a person can do after a write into a file that stopped in the middle.
+		// `halfsavedtest kills <count> <megabytes> [autosave | outside]` ends the process at any
+		// moment. The body is in test_halfsaved.odin.
+		if os.args[1] == "halfsavedtest" {
+			require_scratch_session("halfsavedtest")
+			if len(os.args) > 5 && os.args[2] == "child" {half_saved_child(os.args[3:])}
+			if len(os.args) > 4 && os.args[2] == "kills" {return mode_done("halfsavedtest kills", half_saved_kills(os.args[3:]))}
+			return mode_done("halfsavedtest", half_saved_test())
+		}
 		// `newtpad samefiletest` -- one-argument, sweepable: Save As onto the tab's own file under another spelling is the
 		// same file, by identity. The body is in test_samefile.odin.
 		if os.args[1] == "samefiletest" {
@@ -60083,6 +60124,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "storeguardtest" {
 			require_scratch_session("storeguardtest")
 			return mode_done("storeguardtest", store_guard_test())
+		}
+		// `newtpad filterbartest` -- one-argument, sweepable: Find's words, a list with no
+		// lines, a regex that does not compile, Ctrl+Z in Find and the filter bar's seam. The
+		// body is in test_filterbar.odin; the keyboard's place is tools/drive/filterbartest.py.
+		if os.args[1] == "filterbartest" {
+			if !require_scratch_session("filterbartest") {return true}
+			return mode_done("filterbartest", filter_bar_test())
+		}
+		// `newtpad findrandomtest` -- one-argument, sweepable: Find, the filter, Replace, Undo
+		// and typing in random order against a model of the text. test_findrandom.odin.
+		if os.args[1] == "findrandomtest" {
+			if !require_scratch_session("findrandomtest") {return true}
+			return mode_done("findrandomtest", find_random_test())
 		}
 		// `newtpad clipnultest` -- one-argument, sweepable (data safety 1, A6): Copy
 		// and Cut carry every character, NULs included. Virtual clipboard only. The
@@ -60125,6 +60179,24 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "windowclosetest" {
 			if !require_scratch_session("windowclosetest") {return true}
 			return mode_done("windowclosetest", window_close_test())
+		}
+		// `newtpad undomemtest` -- one-argument, sweepable: the memory and time of
+		// typed text and its undo history. The body is in test_undomem.odin.
+		if os.args[1] == "undomemtest" {
+			require_scratch_session("undomemtest")
+			return mode_done("undomemtest", undo_mem_test())
+		}
+		// `newtpad nomemorytest` -- one-argument, sweepable: every operation with each of
+		// its requests for memory refused in turn. The body is in test_nomemory.odin.
+		if os.args[1] == "nomemorytest" {
+			require_scratch_session("nomemorytest")
+			return mode_done("nomemorytest", no_memory_test())
+		}
+		// `newtpad textstatetest` -- one-argument, sweepable: line endings, undo runs
+		// and limits, damaged encodings. The body is in test_textstate.odin.
+		if os.args[1] == "textstatetest" {
+			require_scratch_session("textstatetest")
+			return mode_done("textstatetest", text_state_test())
 		}
 		// `newtpad orphanbackuptest` -- one-argument, sweepable: an unsaved text that cannot be restored at a start is moved to
 		// the Recovered folder and comes back, never deleted. The body is in
@@ -61014,6 +61086,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("mdimagetest", md_image_test_run())
 		}
 		// A Markdown link from the text to what it opens: titles, `<a the project notes>`, wikilinks.
+		if os.args[1] == "mdreadtest" {
+			require_scratch_session("mdreadtest")
+			return mode_done("mdreadtest", md_read_test())
+		}
 		if os.args[1] == "mdlinktest" {
 			require_scratch_session("mdlinktest")
 			return mode_done("mdlinktest", md_link_open_test_run())

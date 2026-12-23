@@ -1,10 +1,10 @@
 // Layer: program -- `focustest`: the keyboard
 // focus regions and the one focus ring.
 //
-//   1. F6 visits the regions in order (title row, editor, find card, band,
-//      footer) and skips the ones not shown; Shift+F6 goes back;
-//   2. inside the title row, the band and the footer, Tab reaches every control
-//      and Shift+Tab goes back; the arrows do the same;
+//   1. F6 visits the regions in order (title row, editor or list, Find, footer)
+//      and skips the ones not shown; Shift+F6 goes back;
+//   2. inside the title row, Find and the footer, Tab reaches every control and
+//      Shift+Tab goes back; the arrows do the same;
 //   3. THE SEAM: for every control of every region, the ring that is DRAWN (the
 //      rect focus_ring_pass appends) is the ring of that control's own layout
 //      rect, read here from the producer and not from focus.odin;
@@ -274,6 +274,68 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
+	// THE FILTER BAR: Tab goes round the fields, the list and every control of the bar,
+	// forwards and backwards, and the ring is each control's own rect.
+	@(private = "file")
+	ft_bar_part :: proc(app: ^App, h: ^Headless_Gpu, d: ^Document, W, H: f32) -> (bad: int) {
+		t := &h.text
+		if !d.find.replace_mode {command_dispatch(.Find_Toggle_Replace_Mode, {}, app, &h.window, t, 20)}
+		if !d.find.case_sens {
+			find_toggle_case(d)
+			find_wait(d)
+		}
+		find_give_field_keys(d, 0)
+		V := find_card(d, t, W, find_env(app, d))
+		rects := [?]ui.Rect{V.prev, V.next, V.options, V.acts[0], V.acts[1], V.chips[0].box, V.sw, V.close}
+		names := [?]string{"Previous", "Next", "Options", "Replace", "Replace all", "the chip", "the switch", "the end button"}
+		want := 0
+		for r in rects {if r.w > 0 {want += 1}}
+		ft_chk(&bad, V.bar && want >= 6 && V.n_chips == 1, fmt.tprintf("precondition: the bar shows its controls (%d, %d chips)", want, V.n_chips))
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, d.find.field == 1 && app.focus == {} && !find_list_has_keys(d), "Tab from the search field is the replace field")
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, find_list_has_keys(d) && app.focus == {} && focus_current(app, d) == .Editor, "...then the list")
+		seen, ring_bad, first_bad := 0, 0, ""
+		for r, k in rects {
+			if r.w <= 0 {continue}
+			ft_key(app, h, .Tab)
+			if app.focus.region == .Find && !find_list_has_keys(d) {seen += 1}
+			got, _, ok := ft_drawn(app, h, W, H)
+			if w := ft_want(r, V.card.y, V.card.y + V.card.h); !ok || got != w {
+				ring_bad += 1
+				if first_bad == "" {first_bad = fmt.tprintf("%s: drawn %v, the control's ring %v", names[k], got, w)}
+			}
+		}
+		ft_chk(&bad, seen == want && ring_bad == 0, fmt.tprintf("...then every control of the bar, the end button last, each with its ring (%d of %d, %d wrong%s%s)", seen, want, ring_bad, " -- first: " if ring_bad > 0 else "", first_bad))
+		ft_key(app, h, .Tab)
+		ft_chk(&bad, app.focus == {} && d.find.field == 0 && find_field_has_keys(d), "...and the search field again")
+		back := 0
+		for _ in 0 ..< want {
+			ft_key(app, h, .Tab, true)
+			if app.focus.region == .Find {back += 1}
+		}
+		ft_key(app, h, .Tab, true)
+		list := find_list_has_keys(d)
+		ft_key(app, h, .Tab, true)
+		ft_chk(&bad, back == want && list && d.find.field == 1 && find_field_has_keys(d), fmt.tprintf("Shift+Tab goes the same way back (%d of %d, the list %v, field %d)", back, want, list, d.find.field))
+		// Enter on the switch and on the end button does what a click does.
+		stops := find_focus_stops(V)
+		on := d.find.show_context
+		app.focus = {.Find, len(stops) - 2}
+		ft_key(app, h, .Enter)
+		ft_chk(&bad, d.find.show_context != on && app.focus.region == .Find, "Enter on the switch turns nearby lines on; the focus stays")
+		ft_key(app, h, .Enter)
+		// Find's own chords work from a button of it.
+		r := key_route(app, d, plat.Key_Event{key = .L, ctrl = true}, 20)
+		r2 := key_route(app, d, plat.Key_Event{key = .C, alt = true}, 20)
+		r3 := key_route(app, d, plat.Key_Event{key = .F3}, 20)
+		ft_chk(&bad, r.cmd == .Find_Toggle_Filter && r2.cmd == .Find_Toggle_Case && r3.cmd == .Find_Step_Next, fmt.tprintf("Ctrl+L, Alt+C and F3 on a button are Find's (%v, %v, %v)", r.cmd, r2.cmd, r3.cmd))
+		app.focus = {.Find, len(stops) - 1}
+		ft_key(app, h, .Enter)
+		ft_chk(&bad, !d.filter && !d.find.active && app.focus == {} && focus_current(app, d) == .Editor, "Enter on the end button ends the filter; the text has the keyboard")
+		return
+	}
+
 	// The find card: Tab from its fields reaches every button and chip, goes
 	// round, and the ring is each control's own rect from ui.find_card_layout.
 	@(private = "file")
@@ -379,18 +441,24 @@ when NEWTPAD_TESTS {
 		V = find_card(d, t, W, find_env(app, d))
 		ft_chk(&bad, !d.find.replace_mode && app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Prev, "with no replace row, Tab from the query is the first button")
 		ft_key(app, h, .Escape)
-		// The filter view: Tab from the query is still the list.
+		// The filter view: Tab from the search field is the list, and from there it goes on
+		// to the buttons (it turned back to the field, so Tab never reached them).
 		find_set_filter(d, true)
 		find_recompute(d)
 		find_wait(d)
 		ft_key(app, h, .Tab)
-		ft_chk(&bad, find_list_has_keys(d) && app.focus == {}, "in the filter view Tab from the query is the list, as before")
+		ft_chk(&bad, find_list_has_keys(d) && app.focus == {}, "in the filter Tab from the search field is the list, as before")
 		ft_key(app, h, .Tab)
-		ft_chk(&bad, !find_list_has_keys(d) && focus_current(app, d) == .Find, "...and Tab from the list is the query")
+		V = find_card(d, t, W, find_env(app, d))
+		ft_chk(&bad, !find_list_has_keys(d) && app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Prev, "...and from the list the first button")
+		ft_key(app, h, .Tab, true)
+		ft_key(app, h, .Tab, true)
+		ft_chk(&bad, find_field_has_keys(d) && app.focus == {} && d.find.field == 0, "...and Shift+Tab, twice, the search field")
 		ft_key(app, h, .Tab, true)
 		V = find_card(d, t, W, find_env(app, d))
-		ft_chk(&bad, app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Link, "...and Shift+Tab from the query reaches the buttons there")
+		ft_chk(&bad, app.focus.region == .Find && find_focus_hit(V, app.focus.index).kind == .Close, "...and once more the last control, the end button")
 		ft_key(app, h, .Escape)
+		ft_chk(&bad, d.filter && app.focus == {} && find_field_has_keys(d), "Esc on a button is the field again; the filter stays")
 		return
 	}
 
@@ -436,24 +504,23 @@ when NEWTPAD_TESTS {
 		for r in "ERROR" {find_input_rune(d, r)}
 		find_wait(d)
 		ft_chk(&bad, focus_current(&app, d) == .Find, "with the find card up the keys are in its field")
-		got = ft_walk(&app, &h, 4)
-		ft_chk(&bad, got == "Find Footer Title Find", fmt.tprintf("F6 with the card: the text is skipped, it takes no keys (%s)", got))
+		got = ft_walk(&app, &h, 5)
+		ft_chk(&bad, got == "Find Footer Title Editor Find", fmt.tprintf("F6 with the card: the text is a place too, the card stays open (%s)", got))
 
 		find_set_filter(d, true)
 		find_recompute(d)
 		find_wait(d)
-		got = ft_walk(&app, &h, 6)
-		ft_chk(&bad, got == "Find Band Footer Title Editor Find", fmt.tprintf("F6 in the filter view: all five (%s)", got))
-		ft_chk(&bad, !find_list_has_keys(d), "...and the find card has the keys again, not the list")
-		// The band goes when the filter does: its focus must not survive it.
-		ft_key(&app, &h, .F6)
-		ft_chk(&bad, focus_current(&app, d) == .Band && focus_chrome(&app, d), "F6 from the card is the band")
-		find_set_filter(d, false)
-		find_recompute(d)
+		got = ft_walk(&app, &h, 5)
+		ft_chk(&bad, got == "Find Footer Title Editor Find", fmt.tprintf("F6 in the filter: the bar is Find, the list stands in for the text (%s)", got))
+		ft_chk(&bad, !find_list_has_keys(d), "...and Find has the keys again, not the list")
+		// A list with no line takes no keys: F6 skips it.
+		clear(&d.find.query)
+		for r in "zzzz" {find_input_rune(d, r)}
 		find_wait(d)
-		ft_chk(&bad, !focus_chrome(&app, d) && app.focus == {} && focus_current(&app, d) == .Find, "the filter ends under a focused band: the focus drops to the card")
-		find_set_filter(d, true)
-		find_recompute(d)
+		got = ft_walk(&app, &h, 4)
+		ft_chk(&bad, got == "Find Footer Title Find", fmt.tprintf("F6 over an empty list goes past it (%s)", got))
+		clear(&d.find.query)
+		for r in "ERROR" {find_input_rune(d, r)}
 		find_wait(d)
 
 		// --- 2 and 3. every control: reachable by Tab, and ringed where it is -----
@@ -487,7 +554,7 @@ when NEWTPAD_TESTS {
 				c = B.plus
 			case .Search:
 				c = B.search
-			case .Band_Switch, .Band_Link, .Band_Close, .Find, .Sheet, .Question:
+			case .Find, .Sheet, .Question:
 			}
 			r, stroke, ok := ft_drawn(&app, &h, W, H)
 			if w := ft_want(c, 0, B.height); !ok || r != w || stroke != sx(2) || c.w <= 0 {
@@ -500,30 +567,12 @@ when NEWTPAD_TESTS {
 		ft_chk(&bad, ring_bad == 0, fmt.tprintf("title row: the ring drawn is the ring of each control's layout rect (%d wrong%s%s)", ring_bad, " -- first: " if ring_bad > 0 else "", first_bad))
 		ft_chk(&bad, app.focus.index == len(stops) - 1, "Tab stops on the last control: F6 is the way out")
 
-		// The band.
-		focus_region_set(&app, d, .Band, t, &h.window)
-		FB := filter_band(d, t, W)
-		by, bh := filter_banner_band(d)
-		bstops := band_focus_stops(FB)
-		brects := [3]ui.Rect{FB.sw, FB.link, FB.close}
-		nb := 0
-		for r in brects {if r.w > 0 {nb += 1}}
-		ft_chk(&bad, len(bstops) == nb && nb >= 1, fmt.tprintf("the band has one stop per control it shows (%d stops, %d controls)", len(bstops), nb))
-		seen, ring_bad, first_bad = 0, 0, ""
-		k := 0
-		for c in brects {
-			if c.w <= 0 {continue}
-			if app.focus.index == k {seen += 1}
-			r, _, ok := ft_drawn(&app, &h, W, H)
-			if w := ft_want(c, by, by + bh); !ok || r != w {
-				ring_bad += 1
-				if first_bad == "" {first_bad = fmt.tprintf("stop %d: drawn %v, the control's ring %v", k, r, w)}
-			}
-			ft_key(&app, &h, .Tab)
-			k += 1
-		}
-		ft_chk(&bad, seen == nb, fmt.tprintf("Tab reaches every band control (%d of %d)", seen, nb))
-		ft_chk(&bad, ring_bad == 0, fmt.tprintf("band: the ring drawn is the ring of each control's layout rect (%d wrong%s%s)", ring_bad, " -- first: " if ring_bad > 0 else "", first_bad))
+		// The filter bar.
+		focus_region_set(&app, d, .Find, t, &h.window)
+		bad += ft_bar_part(&app, &h, d, W, H)
+		find_open(d, false, true)
+		find_set_filter(d, true)
+		find_wait(d)
 
 		// The footer.
 		// The log tab's cells, then the Markdown tab's, whose Write | Split | Read

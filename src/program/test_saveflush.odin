@@ -104,7 +104,7 @@ when NEWTPAD_TESTS {
 		{
 			// 5. Both texts exist and name the file.
 			long := plat.write_error_text(.Flush, p)
-			short := save_error_text(.Flush, p)
+			short := save_error_text({err = .Flush}, p)
 			name := "npflush_"
 			sf_chk(bad, len(long) > 20 && strings.contains(long, p) && len(short) > 20 && strings.contains(short, name), fmt.tprintf("A3-5 the texts: %q / %q", short, long))
 		}

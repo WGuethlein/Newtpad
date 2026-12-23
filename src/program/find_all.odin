@@ -109,7 +109,7 @@ find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partia
 		f := &d.find
 		n = len(f.matches)
 		// Mid-restart after an edit, the last published figure (find_status_info).
-		if n == 0 && search_running(d) {n = f.last_total}
+		if n == 0 && !find_settled(d) {n = f.last_total}
 		return n, !find_settled(d) || f.truncated
 	}
 	if !find_count_current(d, key) {return 0, true}
@@ -144,22 +144,26 @@ find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 // The find bar's count text and whether it is the "nothing found" state (drawn
 // in danger). ONE producer for both, so the color cannot describe one scope
 // while the text describes the other. Off scope it is find_status_info's text.
+// Danger is for three states only: a regex that does not compile, and a search that
+// is OVER and found nothing, or could not read the file to its end. One that still runs
+// has found nothing yet.
 find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) {
 	f := &doc.find
-	if !find_scope(app).on || len(f.query) == 0 || search_bad_pattern(doc) {
+	if search_bad_pattern(doc) {return find_status_info(doc), true}
+	if !find_scope(app).on || len(f.query) == 0 {
 		return find_status_info(doc), len(f.matches) == 0 && len(f.query) > 0 && find_settled(doc)
 	}
 	t := find_all_totals(app)
 	plus := "+" if t.partial || t.unread else ""
-	noun := "tab" if t.tabs == 1 else "tabs"
 	if t.total == 0 {
 		if t.partial {return FIND_SEARCHING, false} // still counting: no number yet, like one tab
 		return FIND_UNREADABLE if t.unread else "No matches", true
 	}
-	if f.current >= 0 && f.current < len(f.matches) {
-		return fmt.tprintf("%d of %d%s in %d %s", t.before + f.current + 1, t.total, plus, t.tabs, noun), false
+	where_ := count_noun(t.tabs, "tab", "tabs")
+	if f.current >= 0 && f.current < len(f.matches) && !find_current_left(doc) {
+		return fmt.tprintf("%s of %s%s in %s", count_text(t.before + f.current + 1), count_text(t.total), plus, where_), false
 	}
-	return fmt.tprintf("%d%s in %d %s", t.total, plus, t.tabs, noun), false
+	return fmt.tprintf("%s%s in %s", count_text(t.total), plus, where_), false
 }
 
 // Step through matches with the scope on. Inside the active tab it is
@@ -173,7 +177,12 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 // has been published so far is not the end of the tab.
 find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
 	if doc == nil || !doc.find.active {return}
+	at, from_caret := find_step_from_caret(doc, forward)
 	if app != nil && find_all_step(app, doc, forward) {return}
+	if from_caret {
+		find_aim(doc, 1 if forward else -1, at)
+		return
+	}
 	if forward {find_next(doc)} else {find_prev(doc)}
 }
 
@@ -200,7 +209,9 @@ find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool)
 		if d == nil || d.kind != .Text {continue}
 		if c, _ := find_all_tab_count(app, d, key); c == 0 {continue}
 		app_activate(app, slot)
+		text_keys := find_text_has_keys(src)
 		find_all_adopt(d, src)
+		d.find.text_keys = text_keys // the keyboard stays where it was, a field or the text
 		d.find.jumped = true // the step selects, not the caret-nearest jump
 		// The first match as soon as one is published, the last once the scan is
 		// done: at once when the search ran inline.
@@ -244,6 +255,7 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced,
 	src := app_active(app)
 	complete = true
 	if src == nil {return}
+	replace_undo_reset(app)
 	key := find_query_key(src)
 	for d in app.docs {
 		if d == nil || d.kind != .Text {continue}
@@ -268,7 +280,9 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced,
 		was_open := d.find.active
 		if d != src {find_all_adopt(d, src)}
 		find_wait(d)
+		before := d.state_id
 		n, c := find_replace_all(d)
+		replace_undo_add(app, d, before)
 		if !c {complete = false}
 		if n > 0 {
 			replaced += n

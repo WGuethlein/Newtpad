@@ -184,7 +184,8 @@ test_encoding_cp1252 :: proc(t: ^testing.T) {
 	testing.expect_value(t, enc, Encoding.CP1252)
 	testing.expect_value(t, bom, 0)
 
-	out, alloc := decode_to_utf8(raw, enc, bom)
+	out_d := decode_to_utf8(raw, enc, bom)
+	out, alloc := out_d.text, out_d.allocated
 	defer if alloc {delete(out)}
 	testing.expect(t, alloc, "CP1252 must be transcoded, not aliased")
 	testing.expect_value(t, string(out), "café naïve")

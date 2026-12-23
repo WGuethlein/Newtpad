@@ -22,7 +22,7 @@
 // the platform layer for the chrome fields to use.
 package main
 
-import "core:unicode/utf8"
+import base "src:base"
 import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
@@ -60,24 +60,18 @@ field_sync :: proc(st: ^Field_State, buf: []u8) {
 
 @(private = "file")
 rune_floor :: proc(buf: []u8, i: int) -> int {
-	k := i
-	for k > 0 && k < len(buf) && (buf[k] & 0xC0) == 0x80 {k -= 1}
-	return k
+	return base.char_floor(buf, i)
 }
 
 @(private = "file")
 rune_prev :: proc(buf: []u8, i: int) -> int {
-	if i <= 0 {return 0}
-	k := i - 1
-	for k > 0 && (buf[k] & 0xC0) == 0x80 {k -= 1}
-	return k
+	return i - base.char_before(buf[:i])
 }
 
 @(private = "file")
 rune_next :: proc(buf: []u8, i: int) -> int {
 	if i >= len(buf) {return len(buf)}
-	_, n := utf8.decode_rune(buf[i:])
-	return min(len(buf), i + max(1, n))
+	return i + base.char_at(buf[i:]).size
 }
 
 field_sel :: proc(st: Field_State) -> (lo, hi: int) {
@@ -175,13 +169,14 @@ Chrome_Field :: struct {
 
 chrome_field_layout :: proc(t: ^plat.Text, buf: []u8, st: Field_State, x, y, w, h, pad, px: f32) -> (cf: Chrome_Field) {
 	s := string(buf)
-	n := utf8.rune_count_in_string(s)
+	n := base.char_count(s)
 	stops := make([]f32, n + 1, context.temp_allocator)
 	offs := make([]int, n + 1, context.temp_allocator)
 	plat.text_x_stops(t, s, px, .UI, stops)
 	{
 		k := 0
-		for _, off in s {
+		it := base.char_iter(s)
+		for _, off in base.char_next(&it) {
 			offs[k] = off
 			k += 1
 		}

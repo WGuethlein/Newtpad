@@ -211,7 +211,10 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     // instead of silently toggling a mode with no visible UI.
 	     .Find_Toggle_Filter,
 	     // The install offer's answer, not a command anyone looks for.
-	     .Install_Decline:
+	     .Install_Decline,
+	     // The button of the "Replaced" notice, likewise; Undo is the command. And the
+	     // filter bar's; the view commands have rows of their own.
+	     .Replace_Undo, .Show_As_Text:
 		return false
 	}
 	return true
@@ -796,7 +799,7 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 		chrome_text(dl, label, x, y, UI_PX, fg)
 		return
 	}
-	n := utf8.rune_count_in_string(label)
+	n := base.char_count(label)
 	stops := make([]f32, n + 1, context.temp_allocator)
 	plat.text_x_stops(text, label, UI_PX, .UI, stops)
 	ox := f32(int(x + 0.5))
@@ -804,7 +807,8 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 	k := 0
 	run_k, run_b := 0, 0
 	run_hit := false
-	for r, bi in label {
+	it := base.char_iter(label)
+	for r, bi in base.char_next(&it) {
 		hit := false
 		if r < 0x80 && qi < len(query) && ascii_lower(u8(r)) == ascii_lower(query[qi]) {
 			hit = true

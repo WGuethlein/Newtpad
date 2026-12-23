@@ -48,7 +48,7 @@ window_byte :: proc(t: ^Text_Window, i: int) -> u8 {
 
 // The character at `i` and its length: 0 at the end of the line's TEXT, which is a
 // "\n", the "\r" of a "\r\n", or the end of the document. Any other CR is text. A byte
-// that is not UTF-8 is a character of one byte, as in the rest of the program.
+// that is not UTF-8 is a character of its own, as in the rest of the program (base.char_at).
 window_rune :: proc(t: ^Text_Window, i: int) -> (r: rune, n: int) {
 	// The character, the one before it, and the "\n" after a CR.
 	if i < t.lo || i == t.lo && t.lo > 0 || i + utf8.UTF_MAX > t.hi && t.hi < t.pt.length {
@@ -61,11 +61,11 @@ window_rune :: proc(t: ^Text_Window, i: int) -> (r: rune, n: int) {
 		if b == '\n' || b == '\r' && i + 1 < t.hi && t.buf[i + 1 - t.lo] == '\n' {return 0, 0}
 		return rune(b), 1
 	}
-	return utf8.decode_rune(t.buf[i - t.lo:t.hi - t.lo])
+	c := base.char_at(t.buf[i - t.lo:t.hi - t.lo])
+	return c.r, c.size
 }
 
-// Is `i` inside a character: after the first byte of a valid UTF-8 sequence and before
-// its end?
+// Is `i` inside a character: after its first byte and before its end?
 window_inside_rune :: proc(t: ^Text_Window, i: int) -> bool {
 	if i <= 0 || i >= t.pt.length || utf8.rune_start(window_byte(t, i)) {return false}
 	b: [utf8.UTF_MAX]u8
@@ -76,8 +76,7 @@ window_inside_rune :: proc(t: ^Text_Window, i: int) -> bool {
 			b[have] = window_byte(t, i - k + have)
 			have += 1
 		}
-		_, n := utf8.decode_rune(b[:have])
-		return n > k
+		return base.char_at(b[:have]).size > k
 	}
 	return false
 }

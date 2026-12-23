@@ -326,7 +326,5 @@ recent_open :: proc(app: ^App, path: string, missing_then: bool) {
 		app_note(app, fmt.tprintf("%s is gone. It was removed from Recent Files.", filepath.base(path)))
 		return
 	}
-	if !app_open_path(app, path) {
-		app_error(app, fmt.tprintf("Could not open %s", path))
-	}
+	app_open_path(app, path)
 }

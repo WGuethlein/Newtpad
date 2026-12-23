@@ -30,7 +30,6 @@ import ui "src:ui"
 Footer_Kind :: enum u8 {
 	// The left side, left to right.
 	Saved,
-	Filter,
 	Selection,
 	Following,
 	Field_Wrap, // "Field wrap" / "Field wrap: no fields found" while it is on (the old bar's view name)
@@ -222,6 +221,7 @@ frpad :: proc(s: string, w: int) -> string {
 // (the position) -- right-aligned in the slot's width, on a whole pixel.
 footer_label_x :: proc(text: ^plat.Text, c: ^Footer_Cell) -> f32 {
 	if c.slot == "" {return c.o.tx}
+	if c.kind == .Selection {return c.o.tx} // on the left side: the room is at its end
 	return f32(int(c.o.tx + max(0, c.o.label_w - chrome_text_w(text, c.label, UI_SMALL_PX)) + 0.5))
 }
 
@@ -288,7 +288,11 @@ footer_position_slot :: proc(doc: ^Document, text: ^plat.Text) -> string {
 // The number is CHARACTERS, line breaks counting none (doc_sel_measure), so a
 // selection of only line breaks reads `0 selected, 3 lines`: the cell still says
 // a selection exists, and the lines are what it holds.
-footer_selection_text :: proc(doc: ^Document) -> string {
+//
+// `slot`: the same words with their widest numbers and the plural, which size the cell:
+// a growing selection moves nothing beside it until it passes 9,999 characters or 99
+// lines. The text itself starts at the cell's left edge (footer_label_x).
+footer_selection_text :: proc(doc: ^Document, slot := false) -> string {
 	nc, nl: int
 	exact: bool
 	if filter_list_owns(doc) {
@@ -300,13 +304,18 @@ footer_selection_text :: proc(doc: ^Document) -> string {
 		if hi <= lo {return ""}
 		nc, nl, exact = doc_sel_measure(doc)
 	}
+	chars, lines := frpad(count_text(nc), 4), frpad(count_text(nl), 2)
+	if slot {
+		if nc < 10_000 {chars = "0,000"}
+		if nl < 100 {lines = "00"}
+	}
 	switch {
 	case !exact:
-		return fmt.tprintf("%s+ selected", frpad(fmt.tprintf("%d", nc), 4))
+		return fmt.tprintf("%s+ selected", chars)
 	case nl > 0:
-		return fmt.tprintf("%s selected, %s lines", frpad(fmt.tprintf("%d", nc), 4), frpad(fmt.tprintf("%d", nl), 2))
+		return fmt.tprintf("%s selected, %s %s", chars, lines, "line" if nl == 1 && !slot else "lines")
 	}
-	return fmt.tprintf("%s selected", frpad(fmt.tprintf("%d", nc), 4))
+	return fmt.tprintf("%s selected", chars)
 }
 
 // The file's size as the Info cell says it, or "" for an empty buffer.
@@ -323,13 +332,6 @@ footer_size_text :: proc(doc: ^Document) -> string {
 		return fmt.tprintf("%.1f KB", f64(l) / 1024)
 	}
 	return fmt.tprintf("%d B", l)
-}
-
-// "18 of 340 lines" while the filter view shows (a `+` on a count still growing).
-footer_filter_text :: proc(doc: ^Document) -> string {
-	if !doc_filtering(doc) {return ""}
-	plus := "+" if doc.find.truncated || filter_searching(doc) else ""
-	return fmt.tprintf("%d%s of %d lines", len(doc.filter_lines), plus, doc_line_count(doc))
 }
 
 FOOTER_MD_SEGS :: [3]string{"Write", "Split", "Read"}
@@ -386,11 +388,8 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	if app != nil && app_saved_active(app) {
 		add(&cells, &ins, text, {kind = .Saved, label = "Saved", role = .Success}, .Left, false, false)
 	}
-	if s := footer_filter_text(doc); s != "" {
-		add(&cells, &ins, text, {kind = .Filter, label = s, role = .Text_Muted, cmd = .Filter_Focus_List}, .Left, false, false)
-	}
 	if s := footer_selection_text(doc); s != "" {
-		add(&cells, &ins, text, {kind = .Selection, label = s, role = .Accent}, .Left, false, false)
+		add(&cells, &ins, text, {kind = .Selection, label = s, slot = footer_selection_text(doc, true), role = .Accent}, .Left, false, false)
 	}
 	// `Following`: the view is pinned to the bottom of a file that grew while open.
 	// A click scrolls a page up, which is what stops following.
@@ -405,7 +404,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		add(&cells, &ins, text, {kind = .Field_Wrap, label = lbl, role = .Text_Muted, cmd = .Toggle_Field_Wrap}, .Left, false, false)
 	}
 	{
-		info := fmt.tprintf("%d lines", doc_line_count(doc))
+		info := count_lines(doc_line_count(doc))
 		if sz := footer_size_text(doc); sz != "" {info = fmt.tprintf("%s · %s", info, sz)}
 		add(&cells, &ins, text, {kind = .Info, label = info, role = .Text_Muted}, .Left, true, false)
 	}

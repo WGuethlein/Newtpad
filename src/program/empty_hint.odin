@@ -27,7 +27,7 @@ Empty_Hint :: struct {
 }
 
 empty_hint :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, px, char_w: f32) -> (E: Empty_Hint) {
-	if !empty_hint_shown(doc) {return}
+	if !empty_hint_shown(doc) || doc_filtering(doc) {return} // an empty filter list has its own line
 	x := col_x(char_w, 0, 0)
 	right := doc_editor_right(doc, W, app.settings.split_frac if app != nil else 0.5) - sx(24)
 	if right - x < sx(40) {return}

@@ -873,14 +873,10 @@ when NEWTPAD_TESTS {
 			// and, while a question shows, waits. The client checks
 			// the path is inside the instance's scratch (newtpad_drive.dialog_path).
 			p, has := jstring(obj, "path")
-			if !has || p == "" || len(p) > plat.OPEN_PATH_MAX {
+			if !has || p == "" {
 				drive_fail(c, "bad_args", "open needs a \"path\"")
-			} else if w.open_count >= plat.OPEN_QUEUE {
-				drive_fail(c, "refused", "the open queue is full")
-			} else {
-				copy(w.open_paths[w.open_count][:], p)
-				w.open_lens[w.open_count] = len(p)
-				w.open_count += 1
+			} else if !plat.window_open_push(w, transmute([]u8)p) {
+				drive_fail(c, "refused", "the open queue did not take it")
 			}
 		case "answer":
 			// Answer the in-app question shown -- the driver's
@@ -1724,12 +1720,18 @@ when NEWTPAD_TESTS {
 		if doc.find.active {
 			V := find_card(doc, text, W, find_env(app, doc))
 			if V.shown {
-				add(&out, "find.card", V.card.x, V.card.y, V.card.w, V.card.h, "eaten")
+				// "band": the filter bar, Find's shape while lines are filtered. Its
+				// controls have the card's names, but for the switch.
+				if V.bar {
+					add(&out, "band", V.card.x, V.card.y, V.card.w, V.card.h, "eaten", .None, -1, V.lines_text)
+				} else {
+					add(&out, "find.card", V.card.x, V.card.y, V.card.w, V.card.h, "eaten")
+				}
 				add(&out, "find.field", V.field.x, V.field.y, V.field.w, V.field.h, "field", .None, 0, string(doc.find.query[:]))
 				add(&out, "find.prev", V.prev.x, V.prev.y, V.prev.w, V.prev.h, "command", .Find_Step_Prev)
 				add(&out, "find.next", V.next.x, V.next.y, V.next.w, V.next.h, "command", .Find_Step_Next)
 				add(&out, "find.options", V.options.x, V.options.y, V.options.w, V.options.h, "menu_ctx", .None, -1, "Options")
-				add(&out, "find.close", V.close.x, V.close.y, V.close.w, V.close.h, "command", .Find_Close)
+				add(&out, "find.close", V.close.x, V.close.y, V.close.w, V.close.h, "command", .Find_Close, -1, V.end_label if V.bar else "Close")
 				for k in 0 ..< V.n_chips {
 					ch := V.chips[k]
 					add(&out, fmt.tprintf("find.chip[%d]", k), ch.box.x, ch.box.y, ch.box.w, ch.box.h, "menu_ctx", .None, k, V.chip_label[k])
@@ -1742,14 +1744,9 @@ when NEWTPAD_TESTS {
 					a := V.acts[k]
 					if a.w > 0 {add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", acts[k], k, names[k])}
 				}
-				add(&out, "find.link", V.link.x, V.link.y, V.link.w, V.link.h, "command", .Find_Toggle_Filter, -1, V.link_label)
-			}
-			B := filter_band(doc, text, W)
-			if B.shown {
-				add(&out, "band", B.band.x, B.band.y, B.band.w, B.band.h, "eaten", .None, -1, filter_banner_text(doc))
-				if B.sw.w > 0 {add(&out, "band.switch", B.sw.x, B.sw.y, B.sw.w, B.sw.h, "command", .Filter_Context_Toggle, -1, B.sw_label)}
-				if B.link.w > 0 {add(&out, "band.show_all", B.link.x, B.link.y, B.link.w, B.link.h, "command", .Find_Toggle_Filter, -1, B.link_label)}
-				add(&out, "band.close", B.close.x, B.close.y, B.close.w, B.close.h, "command", .Find_Close)
+				if V.link.w > 0 {add(&out, "find.link", V.link.x, V.link.y, V.link.w, V.link.h, "command", .Find_Toggle_Filter, -1, V.link_label)}
+				if V.sw.w > 0 {add(&out, "band.switch", V.sw.x, V.sw.y, V.sw.w, V.sw.h, "command", .Filter_Context_Toggle, -1, FIND_BAR_SWITCH[1 if V.sw_short else 0])}
+				if V.show.w > 0 {add(&out, "band.show_text", V.show.x, V.show.y, V.show.w, V.show.h, "command", .Show_As_Text, -1, FIND_BAR_AS_TEXT)}
 			}
 		}
 
@@ -2371,6 +2368,11 @@ when NEWTPAD_TESTS {
 				fmt.sbprintf(b, ",\"find\":{{\"active\":%v,\"replace_mode\":%v,\"field\":%d", fd.active, fd.replace_mode, fd.field)
 				jkv_s(b, "query", string(fd.query[:]))
 				jkv_s(b, "replace", string(fd.replace[:]))
+				// The words beside the text and whether they are red (find_bar_count, what
+				// the draw shows), and the search field's caret and selection.
+				count, danger := find_bar_count(app, doc)
+				jkv_s(b, "count", count)
+				fmt.sbprintf(b, ",\"danger\":%v,\"field_caret\":%d,\"field_anchor\":%d", danger, fd.fstate[0].caret, fd.fstate[0].anchor)
 				fmt.sbprintf(b, ",\"regex\":%v,\"case\":%v,\"word\":%v,\"matches\":%d,\"current\":%d,\"truncated\":%v,\"dirty\":%v}}", fd.regex, fd.case_sens, fd.whole_word, len(fd.matches), fd.current, fd.truncated, fd.dirty)
 			}
 			fmt.sbprintf(b, ",\"history\":{{\"open\":%v}}}}", app.history.open)
@@ -2469,6 +2471,7 @@ when NEWTPAD_TESTS {
 			fs := &doc.fsel
 			fmt.sbprintf(b, ",\"filter\":{{\"owns\":%v,\"list_has_keys\":%v,\"rows\":%d,\"top_ri\":%d,\"top_off\":%d,\"gen\":%d", filter_list_owns(doc), find_list_has_keys(doc), filter_row_count(doc), doc.filter_top, doc.filter_top_off, doc.filter_gen)
 			jkv_s(b, "banner", filter_banner_text(doc) if doc.filter && doc.find.active else "")
+			jkv_s(b, "empty", filter_empty_text(doc))
 			by, bh := filter_banner_band(doc)
 			fmt.sbprintf(b, ",\"banner_y\":%v,\"banner_h\":%v", by, bh)
 			line_of :: proc(b: ^strings.Builder, doc: ^Document, k: string, off: int) {

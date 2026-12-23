@@ -5,7 +5,7 @@
 //      chips and with and without the replace row: every glyph the card draws is
 //      inside the card, inside the control it labels, and every label holds ink;
 //   2. the current match is never under the card -- plain, wrapped, field-wrapped,
-//      panned, in Split and in the filter view, and on line 1 (headroom);
+//      panned, in Split, and on line 1 (headroom); the filter bar covers nothing;
 //   3. a press one pixel outside the card is the text's, one pixel inside is the
 //      card's (and so is a right press);
 //   4. one chip per option that is on, and the Options menu's rows and chords;
@@ -204,7 +204,6 @@ when NEWTPAD_TESTS {
 		Field_Wrap,
 		H_Scroll,
 		Split,
-		Filter,
 	}
 
 	@(private = "file")
@@ -258,7 +257,7 @@ when NEWTPAD_TESTS {
 					case .H_Scroll:
 						for _ in 0 ..< col + 600 {strings.write_byte(&sb, '.')}
 						strings.write_string(&sb, NEEDLE)
-					case .Plain, .Line_One, .Split, .Filter:
+					case .Plain, .Line_One, .Split:
 						for _ in 0 ..< col {strings.write_byte(&sb, '.')}
 						strings.write_string(&sb, NEEDLE)
 					}
@@ -303,17 +302,7 @@ when NEWTPAD_TESTS {
 		d.find.current = 0
 		d.anchor, d.cursor = lo, lo + len(NEEDLE)
 		label := fmt.tprintf("%v @%d%%", view, dpi * 100 / 96)
-		if view == .Filter {
-			find_set_filter(d, true)
-			find_wait(d)
-			rows, drawn, _, _ = frame_doc_resync(&fd, &app, t, &win, d, lh, px, char_w)
-			filter_sel_set(d, lo, false)
-			filter_sel_set(d, lo + len(NEEDLE), true)
-			// The match row on the top row, then the main loop's reveal.
-			ri, _ := filter_row_of(d, lo)
-			d.filter_top, d.filter_top_off = ri, 0
-			filter_ensure_caret_visible(d, t, rows, drawn)
-		} else {
+		{
 			// The match's row on the top row of the view: where it would sit under
 			// the card. Then the main loop's own ensure-visible (it pans an h-scroll).
 			if view != .Line_One {
@@ -494,9 +483,9 @@ when NEWTPAD_TESTS {
 		cases := [?]Case {
 			{"cat", false, "1 of 3", false},
 			{"zzz", false, "No matches", true},
-			{"(ab", true, "Pattern: a ( or [ is not closed", true},
-			{"*a", true, "Pattern: unexpected character at 1", true},
-			{"c[a", true, "Pattern: ends too soon", true},
+			{"(ab", true, "A ( or [ is not closed", true},
+			{"*a", true, "Unexpected character at 1", true},
+			{"c[a", true, "The regex is not complete", true},
 		}
 		for c in cases {
 			d.find.regex = c.regex
@@ -634,10 +623,9 @@ when NEWTPAD_TESTS {
 			d.filter_top = saved_top
 		}
 		by, bh := filter_banner_band(d)
-		B := filter_band(d, &h.text, 1280)
-		fc_chk(&bad, by == CHROME_TOP && bh == sx(40) && B.shown, fmt.tprintf("the band is the first row under the chrome, 40 tall (y %.0f, h %.0f)", by, bh))
-		txt := filter_banner_text(d)
-		fc_chk(&bad, strings.has_prefix(txt, "Showing 8 of 301 lines with \"ERROR\"") && strings.contains(txt, "context ±"), fmt.tprintf("its sentence: %q", txt))
+		B := find_card(d, &h.text, 1280, find_env(&app, d))
+		fc_chk(&bad, by == CHROME_TOP && bh == sx(40) && B.bar && B.card.y == by && B.card.h == bh, fmt.tprintf("the filter bar is the first row under the chrome, 40 tall (y %.0f, h %.0f)", by, bh))
+		fc_chk(&bad, B.lines_text == "8 of 301 lines", fmt.tprintf("it says how many lines show: %q", B.lines_text))
 		// The first Gap row on screen, and its pixels: Bg_Sunk, not the canvas.
 		W := int(h.gfx.width)
 		gap_row := -1

@@ -52,6 +52,7 @@ Question_Kind :: enum u8 {
 	Save_Changed, // save_request: another program changed the file since Newtpad read it
 	Replace_Tabs, // Replace all with Find in All Tabs on
 	Open_Network, // link_follow: a link to a server that is not allowed (trust.odin, an earlier change)
+	Delete_Copy, // half_saved_press: the whole text of a file that a stopped save damaged
 }
 
 // What was answered, by ROLE rather than by button index, so a kind's button
@@ -85,6 +86,7 @@ Question :: struct {
 	// Payload, per kind.
 	enc:      base.Encoding, // Reopen_Encoding: the encoding asked for; Lossy: the document's
 	lost:     int, // Lossy_Encoding: characters with no form in `enc`
+	odd:      bool, // ...and the odd last byte of a UTF-16 file, which no other encoding has a place for
 	// Lossy_Encoding, Save_Damaged, Save_Changed: where the save writes when that
 	// is NOT the document's own path string (a Save As target the document cannot
 	// give back; for the two Save_ kinds, another spelling of the document's own
@@ -112,6 +114,10 @@ Question :: struct {
 	// Close_Tab: asked because the WINDOW closes (window_close_request), and why the
 	// text cannot be kept.
 	closing:    bool,
+	// Close_Tab, Reload, Reopen_Encoding: a save of the file stopped in the middle, and the
+	// Recovered folder has the text of it (half_saved.odin): what the file is now, or
+	// .Fine. Asked for once, by question_ask.
+	half:       Half_State,
 	why:        Close_Risk,
 }
 
@@ -194,6 +200,9 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	}
 	if len(app.question.queue) >= QUESTION_QUEUE_MAX {return false}
 	was_empty := len(app.question.queue) == 0
+	if q.kind == .Close_Tab || q.kind == .Reload || q.kind == .Reopen_Encoding {
+		if _, look, ok := half_saved_for(d); ok {nq.half = look.state}
+	}
 	// The caller's target is borrowed; the queue owns a copy of the exact bytes. A
 	// target that IS the document's path is not stored: the answer reads it back.
 	nq.target = ""
@@ -294,6 +303,12 @@ question_file_name :: proc(q: ^Question, tab_name: string) -> string {
 	return tab_name
 }
 
+@(private = "file")
+question_half_body :: proc(s: Half_State) -> string {
+	if s == .Damaged {return "The file on disk is damaged: its last save stopped in the middle. Its whole text stays in the Recovered folder. What you changed after that save is lost."}
+	return "A save of this file stopped in the middle. The text of that save stays in the Recovered folder. What you changed after it is lost."
+}
+
 @(optimization_mode = "favor_size")
 question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	d, _ := question_doc(app, q)
@@ -330,7 +345,10 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		}
 		// A window close that asks about this tab and not about the others says why.
 		// Not over the text for a file that is gone: that is the news there.
-		if d == nil || !(d.disk_gone || (d.disk_changed && !doc_edited(d))) {
+		if q.half != .Fine {
+			v.body = question_half_body(q.half)
+			if d != nil && d.path == "" {v.body = "This is the text of a save that stopped in the middle. A copy stays in the Recovered folder. What you changed in this tab is lost."}
+		} else if d == nil || !(d.disk_gone || (d.disk_changed && !doc_edited(d))) {
 			#partial switch q.why {
 			case .Too_Large:
 				v.body = "Newtpad cannot keep unsaved changes in a file this large. If you close without saving, they are lost."
@@ -342,20 +360,30 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 	case .Reload:
 		v.oracle = "confirm_discard"
 		v.title = fmt.tprintf("Reload %s from disk?", name)
-		v.body = "Newtpad reads the file again. The changes you have not saved in this tab are lost."
+		v.body = "Newtpad reads the file again. The changes you have not saved in this tab are lost." if q.half == .Fine else question_half_body(q.half)
 		set(&v, {"Reload", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1 // the primary loses data: Cancel has focus
 	case .Reopen_Encoding:
 		v.oracle = "confirm_reopen"
 		v.title = fmt.tprintf("Reopen %s as %s?", name, enc_name(q.enc))
-		v.body = "Newtpad reads the file again from disk. The changes you have not saved in this tab are lost."
+		v.body = "Newtpad reads the file again from disk. The changes you have not saved in this tab are lost." if q.half == .Fine else question_half_body(q.half)
 		set(&v, {"Reopen", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1
 	case .Lossy_Encoding:
 		v.oracle = "confirm_lossy_encoding"
 		e := enc_name(q.enc)
+		if q.lost == 0 {
+			// Only the last byte. No "Save as UTF-8" beside another encoding: that leaves it
+			// out as well.
+			v.title = fmt.tprintf("The last byte cannot be saved as %s", e)
+			v.body = fmt.tprintf("%s ends with half a character. It has no %s form and will be left out.", name, e)
+			if q.enc == .UTF8 {set(&v, {"Save as UTF-8", "Cancel"}, {.Primary, .Cancel}, {'u', 'c'}, {true, false})} else {set(&v, {fmt.tprintf("Save as %s", e), "Cancel"}, {.Other, .Cancel}, {'d', 'c'}, {true, false})}
+			v.focus = 1
+			return
+		}
 		v.title = fmt.tprintf("Some text cannot be saved as %s", e)
-		v.body = fmt.tprintf("%d character%s in %s %s no %s form and will be saved as \"?\".", q.lost, "" if q.lost == 1 else "s", name, "has" if q.lost == 1 else "have", e)
+		v.body = fmt.tprintf("%d character%s in %s %s no %s form and will be saved as \"%s\".", q.lost, "" if q.lost == 1 else "s", name, "has" if q.lost == 1 else "have", e, "?" if q.enc == .CP1252 else "\uFFFD")
+		if q.odd {v.body = fmt.tprintf("%s The file also ends with half a character, which is left out in UTF-8 too.", v.body)}
 		set(&v, {"Save as UTF-8", fmt.tprintf("Save as %s", e), "Cancel"}, {.Primary, .Other, .Cancel}, {'u', 'd', 'c'}, {false, true, false})
 		v.focus = 0 // UTF-8 keeps every character
 	case .Save_Damaged:
@@ -382,10 +410,19 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.focus = 0 // a new file overwrites nothing
 	case .Replace_Tabs:
 		v.oracle = "confirm_question"
-		v.title = fmt.tprintf("Replace %d%s matches in %d tab%s?", q.total, "+" if q.partial else "", q.tabs, "" if q.tabs == 1 else "s")
+		v.title = fmt.tprintf("Replace %s%s %s in %s?", count_text(q.total), "+" if q.partial else "", "match" if q.total == 1 && !q.partial else "matches", count_noun(q.tabs, "tab", "tabs"))
 		v.body = "Each tab gets one undo step for its changes."
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
+	case .Delete_Copy:
+		v.oracle = "confirm_question"
+		// `target` is the copy's own name, "<date> <time> <number> <name>.txt".
+		if n, ok := recovered_shape(q.target); ok {name = n}
+		v.name = name
+		v.title = fmt.tprintf("Delete the copy of %s?", name)
+		v.body = "No other file has the whole text of that save, and the file on disk stays as it is. Open tabs keep their text."
+		set(&v, {"Delete", "Keep"}, {.Primary, .Cancel}, {'d', 'k'}, {true, false})
+		v.focus = 1
 	case .Open_Network:
 		// Open and Always send the user's sign-in to that computer: they are
 		// marked destructive (Alt+letter only; Enter reaches them only once focused),
@@ -436,7 +473,7 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 		case "no":
 			return .Primary
 		}
-	case .Replace_Tabs:
+	case .Replace_Tabs, .Delete_Copy:
 		if ans == "yes" {return .Primary}
 	case .Open_Network:
 		switch ans {
@@ -850,6 +887,8 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		replace_all_tabs_run(app, q.set)
 	case .Open_Network:
 		link_net_answer(app, q, d, a)
+	case .Delete_Copy:
+		if a == .Primary {half_saved_delete(app, q.target)}
 	}
 }
 
@@ -863,6 +902,8 @@ close_now :: proc(app: ^App, slot: int) {
 	// too, or it would come back at every start. Only here: a tear-off and the
 	// exit close through app_close, and keep it.
 	if app.docs[slot].recovered_file != "" {recovered_release(app, app.docs[slot])}
+	half_saved_let_go(app.docs[slot])
+	half_saved_open_say(app, app.docs[slot]) // before the tab goes: which file it was
 	closed_push(app, app.docs[slot])
 	app_close(app, slot)
 }

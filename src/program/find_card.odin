@@ -1,139 +1,13 @@
-// Layer: program -- the find card's and the matching-lines band's PAINT, press,
-// pointer and hover.
+// Layer: program -- PAINT, press and pointer of the find surface: the card and the filter bar (filter bar design, 2026-12-23).
 //
-// Geometry is not computed here. The card's comes from find_card (find.odin) over
-// ui.find_card_layout, the band's from filter_band over ui.filter_band_layout,
-// and every procedure below reads those rects: the draw, the press, the pointer
-// shape. This file decides what they look like and what a press on them does.
+// Geometry is not computed here. It comes from find_card (find.odin), in either shape,
+// and every procedure below reads those rects: the draw, the press, the pointer shape.
+// This file decides what they look like and what a press on them does.
 package main
 
-import "core:fmt"
-import "core:strings"
 import rd "src:renderer"
 import plat "src:platform"
 import ui "src:ui"
-
-// --- the band ------------------------------------------------------------------
-
-Filter_Band_View :: struct {
-	using L:   ui.Filter_Band,
-	runs:      [10]Band_Run,
-	n_runs:    int,
-	sw_label:  string,
-	link_label: string,
-}
-
-// One piece of the band's sentence: the numbers are semibold Text_Primary, the
-// rest Text_Secondary. `query` marks the quoted query, the one run
-// that ellipsizes (at FILTER_BAND_QUERY_MAX of the band) when the sentence is long.
-Band_Run :: struct {
-	s:      string,
-	strong: bool,
-	query:  bool,
-}
-
-FILTER_BAND_SWITCH :: "Show nearby lines"
-FILTER_BAND_LINK :: "Show all lines"
-FILTER_BAND_QUERY_MAX :: f32(0.4)
-
-filter_band_metrics :: proc() -> ui.Filter_Band_Metrics {
-	return {
-		h = sx(FILTER_BANNER_H_96), pad_l = sx(20), pad_r = sx(10), icon = sx(16), icon_gap = sx(10),
-		sw_w = sx(32), sw_h = sx(18), sw_gap = sx(8), gap = sx(16), btn = sx(28), link_pad = sx(4),
-		bar = max(1, sx(2)), text_max = FILTER_BAND_QUERY_MAX,
-	}
-}
-
-// The band's sentence, as runs. ONE producer of the wording: filter_banner_text
-// flattens these, and the draw paints them. The states it keeps apart are the ones
-// the 22 px banner already kept apart (the project notes; the first-paint tests): still
-// searching is never "no lines", and a list stopped at the match limit says so.
-filter_band_runs :: proc(doc: ^Document) -> (runs: [10]Band_Run, n: int) {
-	add :: proc(runs: ^[10]Band_Run, n: ^int, s: string, strong := false, query := false) {
-		if n^ < len(runs) {runs[n^] = {s, strong, query};n^ += 1}
-	}
-	q := fmt.tprintf("\"%s\"", string(doc.find.query[:]))
-	nl := len(doc.filter_lines)
-	switch {
-	case doc_filtering(doc) && doc.find.truncated:
-		add(&runs, &n, "Showing ")
-		add(&runs, &n, fmt.tprintf("%d+", nl), true)
-		add(&runs, &n, " lines with ")
-		add(&runs, &n, q, false, true)
-		add(&runs, &n, " · stopped at the match limit")
-	case doc_filtering(doc) && filter_searching(doc):
-		add(&runs, &n, fmt.tprintf("%d", nl), true)
-		add(&runs, &n, " lines so far with ")
-		add(&runs, &n, q, false, true)
-		add(&runs, &n, "…")
-	case doc_filtering(doc):
-		add(&runs, &n, "Showing ")
-		add(&runs, &n, fmt.tprintf("%d", nl), true)
-		// "of 340" only once the line index knows the total; a large file still
-		// indexing says how many it shows and no total it cannot back.
-		if doc_index_done(doc) {
-			add(&runs, &n, " of ")
-			add(&runs, &n, fmt.tprintf("%d", doc_line_count(doc)), true)
-		}
-		add(&runs, &n, " lines with ")
-		add(&runs, &n, q, false, true)
-	case len(doc.find.query) == 0:
-		// Ctrl+L arms the filter before anything is typed; nothing is missing.
-		add(&runs, &n, "Type to show only the lines with your text")
-	case filter_searching(doc):
-		add(&runs, &n, "Searching for ")
-		add(&runs, &n, q, false, true)
-		add(&runs, &n, "…")
-	case:
-		add(&runs, &n, "No lines with ")
-		add(&runs, &n, q, false, true)
-	}
-	// Context lines say so in words, beside the switch that sets them.
-	if doc.find.show_context {add(&runs, &n, fmt.tprintf(" · context ±%d", FILTER_CONTEXT_LINES))}
-	if doc.find.regex && len(doc.find.query) > 0 {add(&runs, &n, " · pattern")}
-	return
-}
-
-// The band's sentence as one string (the tests and the driver read this).
-filter_banner_text :: proc(doc: ^Document) -> string {
-	runs, n := filter_band_runs(doc)
-	b := strings.builder_make(context.temp_allocator)
-	for r in runs[:n] {strings.write_string(&b, r.s)}
-	return strings.to_string(b)
-}
-
-// THE BAND, laid out. Empty (shown false) when the filter view is not engaged.
-@(optimization_mode = "favor_size")
-filter_band :: proc(doc: ^Document, text: ^plat.Text, winw: f32) -> (V: Filter_Band_View) {
-	by, bh := filter_banner_band(doc)
-	if bh <= 0 {return}
-	V.sw_label = FILTER_BAND_SWITCH
-	V.link_label = FILTER_BAND_LINK
-	in_ := ui.Filter_Band_In {
-		band     = {0, by, winw, bh},
-		sw_lbl_w = chrome_text_w(text, V.sw_label, UI_SMALL_PX),
-		link_w   = chrome_text_w(text, V.link_label, UI_SMALL_PX),
-		progress = -1,
-	}
-	if filter_searching(doc) && doc.search.total > 0 {
-		in_.progress = f32(f64(doc.search.scanned) / f64(doc.search.total))
-	}
-	V.L = ui.filter_band_layout(in_, filter_band_metrics())
-	V.runs, V.n_runs = filter_band_runs(doc)
-	return
-}
-
-filter_band_cmd :: proc(h: ui.Band_Hit) -> Command_Id {
-	#partial switch h {
-	case .Switch:
-		return .Filter_Context_Toggle
-	case .Show_All:
-		return .Find_Toggle_Filter
-	case .Close:
-		return .Find_Close
-	}
-	return .None
-}
 
 @(private = "file")
 fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool, on_fill := false) {
@@ -162,65 +36,6 @@ fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool, on_fill := false
 	fc_rrect(dl, {kx, r.y + sx(3), k, k}, g_theme[.On_Accent] if on else g_theme[.Text_Muted], k * 0.5)
 }
 
-filter_band_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, doc: ^Document, window: ^plat.Window, w: f32) {
-	B := filter_band(doc, text, w)
-	if !B.shown {return}
-	b := B.band
-	rd.rects(dl, []plat.Quad {
-			{pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Accent_Wash]},
-			{pos = {b.x, b.y + b.h - hairline()}, size = {b.w, hairline()}, color = g_theme[.Border_Subtle]},
-		},
-	)
-	if B.bar.w > 0 {rd.rect(dl, {pos = {B.bar.x, B.bar.y}, size = {B.bar.w, B.bar.h}, color = g_theme[.Accent]})}
-	icon_draw(dl, .Lines, B.icon.x, B.icon.y, B.icon.w, g_theme[.Accent_Text])
-	mx, my := plat.window_cursor_client(window)
-	hov := ui.filter_band_hit(B.L, f32(mx), f32(my))
-
-	// The sentence: measure, then ellipsize the query run (and only it) when the
-	// whole does not fit; anything still over is cut at the box.
-	base_y := chrome_baseline(text, b.y, b.h, UI_PX)
-	set :: proc(r: Band_Run) -> plat.Font_Set {return .UI_Semibold if r.strong else .UI}
-	total := f32(0)
-	for r in B.runs[:B.n_runs] {total += chrome_text_w(text, r.s, UI_PX, set(r))}
-	runs := B.runs
-	if total > B.text.w {
-		for &r in runs[:B.n_runs] {
-			if !r.query {continue}
-			rw := chrome_text_w(text, r.s, UI_PX)
-			room := max(sx(24), min(b.w * FILTER_BAND_QUERY_MAX, rw - (total - B.text.w)))
-			r.s = chrome_text_fit(text, r.s, room, UI_PX)
-		}
-	}
-	x := B.text.x
-	for r in runs[:B.n_runs] {
-		left := B.text.x + B.text.w - x
-		if left <= 0 {break}
-		s := chrome_text_fit(text, r.s, left, UI_PX, set(r))
-		col := g_theme[.Text_Primary] if r.strong else g_theme[.Text_Secondary]
-		chrome_text(dl, s, x, base_y, UI_PX, col, set(r))
-		x += chrome_text_w(text, s, UI_PX, set(r))
-	}
-
-	small_y := chrome_baseline(text, b.y, b.h, UI_SMALL_PX)
-	if B.sw.w > 0 {
-		if hov == .Switch {fc_rrect(dl, B.sw, g_theme[.Bg_Hover], R6())}
-		fc_switch_draw(dl, B.sw_track, doc.find.show_context, hov == .Switch)
-		if B.sw_tx >= 0 {chrome_text(dl, B.sw_label, B.sw_tx, small_y, UI_SMALL_PX, on_hover(hov == .Switch, g_theme[.Text_Primary] if hov == .Switch else g_theme[.Text_Secondary]))}
-	}
-	if B.link.w > 0 {
-		chrome_text(dl, B.link_label, B.link_tx, small_y, UI_SMALL_PX, g_theme[.Accent_Text])
-		if hov == .Show_All {
-			lw := chrome_text_w(text, B.link_label, UI_SMALL_PX)
-			rd.rect(dl, {pos = {B.link_tx, small_y + sx(2)}, size = {lw, hairline()}, color = g_theme[.Accent_Text]})
-		}
-	}
-	if hov == .Close {fc_rrect(dl, B.close, g_theme[.Bg_Hover], R6())}
-	ic := sx(16)
-	icon_draw(dl, .Close, B.close.x + (B.close.w - ic) * 0.5, B.close.y + (B.close.h - ic) * 0.5, ic, on_hover(hov == .Close, g_theme[.Text_Secondary]))
-}
-
-// --- the card ------------------------------------------------------------------
-
 @(private = "file")
 R6 :: proc() -> f32 {return sx(6)}
 
@@ -230,12 +45,12 @@ fc_rrect :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
 }
 
 // Is the selection the match find last stepped to? Then it is drawn as the
-// CURRENT hit (main.odin's selection pass). Never in the filter view, whose
-// selection is a different thing.
+// CURRENT hit (main.odin's selection pass): the selection the view SHOWS, the list's
+// own in the filter, so "3 of 160" is the one that looks different there too.
 find_sel_is_current :: proc(doc: ^Document) -> bool {
 	f := &doc.find
-	if !f.active || doc_filtering(doc) || f.current < 0 || f.current >= len(f.matches) || f.current >= len(f.match_len) {return false}
-	lo, hi := doc_sel_range(doc)
+	if !f.active || f.current < 0 || f.current >= len(f.matches) || f.current >= len(f.match_len) {return false}
+	lo, hi := doc_view_sel_range(doc)
 	return lo == f.matches[f.current] && hi == lo + f.match_len[f.current]
 }
 
@@ -244,8 +59,8 @@ find_options_menu_open :: proc(app: ^App) -> bool {
 	return app.menu.ctx && len(app.menu.ctx_items) > 0 && raw_data(app.menu.ctx_items) == raw_data(find_option_items)
 }
 
-// The card (and the band) at the frame's press, before every content handler
-// (main.odin). A press anywhere in the card's box is the card's: on a control it
+// The card or the bar at the frame's press, before every content handler
+// (main.odin). A press anywhere in its box is its own: on a control it
 // runs it, on a field it places the caret (the drag continues in main.odin's
 // field-drag block), elsewhere it is simply eaten. Middle presses inside are
 // eaten too. A right press is frame_context_press's, which also stops at the card.
@@ -272,21 +87,19 @@ frame_find_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc:
 		case .Options, .Chip:
 			find_options_open(app, V)
 		case:
-			if c := find_hit_cmd(V, h); c != .None {doc^ = frame_command(c, {}, app, window, text, srows)}
+			c := find_hit_cmd(V, h)
+			// A Replace button pressed while the list has the keyboard. The list refuses a
+			// replace (it is read-only), but this press is not made in the list: the replace
+			// field takes the keyboard with it.
+			if (h.kind == .Replace || h.kind == .Replace_All) && find_list_has_keys(d) {find_give_field_keys(d, 1)}
+			if c != .None {doc^ = frame_command(c, {}, app, window, text, srows)}
 		}
-		window.mouse_pressed = false
-		window.mouse_down = false
-		return
-	}
-	B := filter_band(d, text, W)
-	if bh := ui.filter_band_hit(B.L, mx, my); bh != .None {
-		if c := filter_band_cmd(bh); c != .None {doc^ = frame_command(c, {}, app, window, text, srows)}
 		window.mouse_pressed = false
 		window.mouse_down = false
 	}
 }
 
-// The pointer over the card and the band: from the same producers as the press.
+// The pointer over the card or the bar: from the same producer as the press.
 find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) -> (k: plat.Cursor_Kind, over: bool) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
 	V := find_card(doc, text, W, find_env(app, doc))
@@ -299,10 +112,6 @@ find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) 
 		}
 		return .Hand, true
 	}
-	B := filter_band(doc, text, W)
-	if bh := ui.filter_band_hit(B.L, x, y); bh != .None {
-		return .Arrow if bh == .Band else .Hand, true
-	}
 	return
 }
 
@@ -312,7 +121,16 @@ find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
 	return len(doc.find.matches) > 0 || (env.scope.on && env.count != "" && !env.danger)
 }
 
-// The card's paint. Drawn before the menus, so the Options menu lies over it.
+// A box with a hairline ring: the bar's chips and its end button. On the bar's wash
+// they are raised, and high contrast, where every fill is the window's, shows the ring.
+@(private = "file")
+fc_pill :: proc(dl: ^rd.Draw_List, r: ui.Rect, hot: bool, radius: f32, ring: [4]f32) {
+	fc_rrect(dl, r, g_theme[.Bg_Hover] if hot else g_theme[.Bg_Raised], radius)
+	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = ring, radius = {radius, radius, radius, radius}, stroke = hairline()})
+}
+
+// The paint of either shape. The bar is drawn under the title row and its menus, the
+// card before the menus, so the Options menu lies over both (render_frame).
 find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, window: ^plat.Window, w: f32) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
 	f := &doc.find
@@ -320,12 +138,25 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 	V := find_card(doc, text, w, env)
 	if !V.shown {return}
 	c := V.card
-	R8 := sx(8)
-	rad := [4]f32{R8, R8, R8, R8}
-	// A floating surface: a flat Lift under it, Bg_Raised, a 1 px ring.
-	rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
-	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
-	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
+	if V.bar {
+		// A row of the window: the wash that says "this is not the whole file", a
+		// hairline to the lines, and the scan's progress on it.
+		rd.rects(dl, []plat.Quad {
+				{pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Accent_Wash]},
+				{pos = {c.x, c.y + c.h - hairline()}, size = {c.w, hairline()}, color = g_theme[.Border_Subtle]},
+			},
+		)
+		if V.progress.w > 0 {rd.rect(dl, {pos = {V.progress.x, V.progress.y}, size = {V.progress.w, V.progress.h}, color = g_theme[.Accent]})}
+	} else {
+		R8 := sx(8)
+		rad := [4]f32{R8, R8, R8, R8}
+		// A floating surface: a flat Lift under it, Bg_Raised, a 1 px ring.
+		rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
+		rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
+		rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})
+	}
+	field_fill := g_theme[.Bg_Base] if V.bar else g_theme[.Bg_Sunk]
+	field_edge := g_theme[.Control_Border] if V.bar else g_theme[.Border_Subtle]
 
 	mx, my := plat.window_cursor_client(window)
 	hov := ui.find_card_hit(V.L, f32(mx), f32(my))
@@ -333,20 +164,21 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 
 	// ONE focus at a time: with the filter LIST holding the keys, the list draws
 	// the caret and the field must not.
-	// ...and with a button or a chip of the card focused (Tab), neither field.
-	field_keys := !find_list_has_keys(doc) && app.focus.region != .Find
-	for row in 0 ..= (1 if f.replace_mode else 0) {
+	// ...and with a button or a chip of the card focused (Tab), or the footer or the
+	// title row (F6), neither field.
+	field_keys := focus_in_field(app, doc)
+	for row in 0 ..= (1 if find_replace_row(doc) else 0) {
 		box := V.field if row == 0 else V.r_field
 		focused := field_keys && f.field == row
 		danger := row == 0 && env.danger
-		fc_rrect(dl, box, g_theme[.Bg_Sunk], R6())
+		fc_rrect(dl, box, field_fill, R6())
 		switch {
 		case danger:
-			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = g_theme[.Danger], radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
+			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = g_theme[.Danger], radius = {R6(), R6(), R6(), R6()}, stroke = max(1, sx(2)) if focused else hairline()})
 		case focused:
 			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = g_theme[.Accent], radius = {R6(), R6(), R6(), R6()}, stroke = max(1, sx(2))})
 		case:
-			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = g_theme[.Border_Subtle], radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
+			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = field_edge, radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
 		}
 		ic := V.icon if row == 0 else V.r_icon
 		icon_draw(dl, .Search if row == 0 else .Replace, ic.x, ic.y, ic.w, g_theme[.Text_Muted])
@@ -362,7 +194,12 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 	// The count (or the reason a pattern does not compile), right-aligned inside
 	// the field: "the number you stare at while you type" sits where you type.
 	if env.count != "" && V.count.w > 0 {
-		s := chrome_text_fit(text, env.count, V.count.w, UI_SMALL_PX)
+		s := env.count
+		// "160 matches" with no room for the word is "160"; other texts are cut.
+		if chrome_text_w(text, s, UI_SMALL_PX) > V.count.w && f.current < 0 && !env.danger {
+			if head, _ := find_lines_split(s); head != "" {s = head}
+		}
+		s = chrome_text_fit(text, s, V.count.w, UI_SMALL_PX)
 		cy := chrome_baseline(text, V.count.y, V.count.h, UI_SMALL_PX)
 		chrome_text(dl, s, f32(int(V.count.x + V.count.w - chrome_text_w(text, s, UI_SMALL_PX))), cy, UI_SMALL_PX, g_theme[.Danger] if env.danger else g_theme[.Text_Muted])
 	}
@@ -382,13 +219,21 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 	btn(dl, V.next, .Chevron, hov.kind == .Next, false, step)
 	opts_open := find_options_menu_open(app)
 	btn(dl, V.options, .Options, hov.kind == .Options, opts_open, g_theme[.Text_Primary] if opts_open else g_theme[.Text_Secondary])
-	btn(dl, V.close, .Close, hov.kind == .Close, false, g_theme[.Text_Secondary])
+	if V.close_tx < 0 || !V.bar {
+		btn(dl, V.close, .Close, hov.kind == .Close, false, g_theme[.Text_Secondary])
+	} else {
+		// The bar's end button: its words and its x are one target.
+		hot := hov.kind == .Close
+		fc_pill(dl, V.close, hot, R6(), g_theme[.Border_Strong])
+		chrome_text(dl, V.end_label, V.close_tx, chrome_baseline(text, V.close.y, V.close.h, UI_SMALL_PX), UI_SMALL_PX, on_hover(hot, g_theme[.Accent_Text]))
+		icon_draw(dl, .Close, V.close_x.x, V.close_x.y, V.close_x.w, on_hover(hot, g_theme[.Accent_Text]))
+	}
 
 	// The chips: one per option that is ON (S2 = A), each with its ×.
 	for k in 0 ..< V.n_chips {
 		ch := V.chips[k]
 		on_body := hov.kind == .Chip && hov.index == k
-		fc_rrect(dl, ch.box, g_theme[.Accent_Wash], sx(4))
+		if V.bar {fc_pill(dl, ch.box, false, sx(4), g_theme[.Border_Strong])} else {fc_rrect(dl, ch.box, g_theme[.Accent_Wash], sx(4))}
 		if on_body {rd.rect(dl, {pos = {ch.box.x, ch.box.y}, size = {ch.box.w, ch.box.h}, color = g_theme[.Accent_Text], radius = {sx(4), sx(4), sx(4), sx(4)}, stroke = hairline()})}
 		cy := chrome_baseline(text, ch.box.y, ch.box.h, UI_SMALL_PX)
 		chrome_text(dl, V.chip_label[k], ch.tx, cy, UI_SMALL_PX, g_theme[.Accent_Text])
@@ -411,8 +256,27 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		chrome_text(dl, labels[k], f32(int(a.x + (a.w - lw) * 0.5 + 0.5)), chrome_baseline(text, a.y, a.h, UI_PX), UI_PX, on_hover(hov.kind == hk, g_theme[.Text_Primary]))
 	}
 
-	// The filter link (Ctrl+L): "Show only lines with this text", or the way back.
-	{
+	if V.bar {
+		// The number of lines, its number semibold; cut at its box, the end first.
+		by := chrome_baseline(text, V.lines.y, V.lines.h, UI_PX)
+		head, rest := find_lines_split(V.lines_text)
+		head = chrome_text_fit(text, head, V.lines.w, UI_PX, .UI_Semibold)
+		hw := chrome_text_w(text, head, UI_PX, .UI_Semibold)
+		chrome_text(dl, head, V.lines.x, by, UI_PX, g_theme[.Text_Primary], .UI_Semibold)
+		chrome_text(dl, chrome_text_fit(text, rest, V.lines.w - hw, UI_PX), V.lines.x + hw, by, UI_PX, g_theme[.Text_Secondary])
+		if V.sw.w > 0 {
+			hot := hov.kind == .Switch
+			if hot {fc_rrect(dl, V.sw, g_theme[.Bg_Hover], R6())}
+			fc_switch_draw(dl, V.sw_track, f.show_context, hot)
+			chrome_text(dl, FIND_BAR_SWITCH[1 if V.sw_short else 0], V.sw_tx, chrome_baseline(text, V.sw.y, V.sw.h, UI_SMALL_PX), UI_SMALL_PX, on_hover(hot, g_theme[.Text_Primary] if hot else g_theme[.Text_Secondary]))
+		}
+		if V.show.w > 0 {
+			hot := hov.kind == .Show_Text
+			fc_pill(dl, V.show, hot, R6(), g_theme[.Border_Strong])
+			chrome_text(dl, FIND_BAR_AS_TEXT, V.show_tx, chrome_baseline(text, V.show.y, V.show.h, UI_SMALL_PX), UI_SMALL_PX, on_hover(hot, g_theme[.Accent_Text]))
+		}
+	} else {
+		// The filter link (Ctrl+L): "Show only lines with this text".
 		l := V.link
 		ly := chrome_baseline(text, l.y, l.h, UI_SMALL_PX)
 		s := chrome_text_fit(text, V.link_label, l.w - sx(8), UI_SMALL_PX)
@@ -423,6 +287,20 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		if hx > V.link_tx + chrome_text_w(text, s, UI_SMALL_PX) + sx(12) {chrome_text(dl, hint, hx, ly, UI_SMALL_PX, g_theme[.Text_Muted])}
 		if hov.kind == .Link {rd.rect(dl, {pos = {V.link_tx, ly + sx(2)}, size = {chrome_text_w(text, s, UI_SMALL_PX), hairline()}, color = g_theme[.Accent_Text]})}
 	}
+}
+
+// The one line of text of an empty list, on its first row (filter_empty_text).
+filter_empty_box :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, px: f32) -> (r: ui.Rect, s: string) {
+	s = filter_empty_text(doc)
+	if s == "" || doc.kind != .Text || doc_read_only_view(doc) {return {}, ""}
+	x := TEXT_MARGIN_X
+	r = {x, row_rect_y(px, 0), max(0, doc_editor_right(doc, W, app.settings.split_frac if app != nil else 0.5) - sx(24) - x), line_height(px)}
+	return r, chrome_text_fit(t, s, r.w, UI_PX)
+}
+
+filter_empty_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, doc: ^Document, W, px: f32) {
+	r, s := filter_empty_box(app, doc, t, W, px)
+	if s != "" {chrome_text(dl, s, r.x, chrome_baseline(t, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Secondary])}
 }
 
 // The card's box last frame, so the obstruction pass runs when it changes size

@@ -5234,30 +5234,23 @@ table_edit_rune :: proc(doc: ^Document, rn: rune) {
 
 table_edit_backspace :: proc(doc: ^Document) {
 	if doc.table_edit_caret <= 0 {return}
-	p := doc.table_edit_caret - 1
-	for p > 0 && (doc.table_edit_buf[p] & 0xC0) == 0x80 {p -= 1}
+	p := doc.table_edit_caret - base.char_before(doc.table_edit_buf[:doc.table_edit_caret])
 	remove_range(&doc.table_edit_buf, p, doc.table_edit_caret)
 	doc.table_edit_caret = p
 }
 
 table_edit_delete :: proc(doc: ^Document) {
 	if doc.table_edit_caret >= len(doc.table_edit_buf) {return}
-	e := doc.table_edit_caret + 1
-	for e < len(doc.table_edit_buf) && (doc.table_edit_buf[e] & 0xC0) == 0x80 {e += 1}
-	remove_range(&doc.table_edit_buf, doc.table_edit_caret, e)
+	remove_range(&doc.table_edit_buf, doc.table_edit_caret, doc.table_edit_caret + base.char_at(doc.table_edit_buf[doc.table_edit_caret:]).size)
 }
 
 table_edit_move :: proc(doc: ^Document, dir: int) {
 	if dir < 0 {
 		if doc.table_edit_caret <= 0 {return}
-		p := doc.table_edit_caret - 1
-		for p > 0 && (doc.table_edit_buf[p] & 0xC0) == 0x80 {p -= 1}
-		doc.table_edit_caret = p
+		doc.table_edit_caret -= base.char_before(doc.table_edit_buf[:doc.table_edit_caret])
 	} else {
 		if doc.table_edit_caret >= len(doc.table_edit_buf) {return}
-		p := doc.table_edit_caret + 1
-		for p < len(doc.table_edit_buf) && (doc.table_edit_buf[p] & 0xC0) == 0x80 {p += 1}
-		doc.table_edit_caret = p
+		doc.table_edit_caret += base.char_at(doc.table_edit_buf[doc.table_edit_caret:]).size
 	}
 }
 
@@ -5338,8 +5331,14 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 		q: [1]u8
 		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
 	}
-	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted)
-	doc_replace_range(doc, at, n, transmute([]u8)ser)
+	// Without memory the cell stays open, with what was typed in it: closing it would
+	// throw that away.
+	_, temp := edit_mem_begin()
+	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted, allocator = temp)
+	if edit_mem_failed(doc) || !doc_replace_range(doc, at, n, transmute([]u8)ser) {
+		doc.table_editing = true
+		return
+	}
 	clear(&doc.table_widths) // re-fit columns next frame
 
 	// THE SCROLL IS AN OFFSET AND THE SPLICE MOVED BYTES UNDER IT. Same rule

@@ -26,6 +26,7 @@ import plat "src:platform"
 doc_tail_pinned :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 	if doc == nil || doc.kind != .Text || doc_read_only_view(doc) || doc.view_rows <= 0 {return false}
 	if doc_filtering(doc) {
+		if filter_row_count(doc) == 0 {return false} // an empty list has no bottom to be at
 		// (row, sub-row) against filter_max_top, so a wrapped list pins too (F7).
 		mri, moff := filter_max_top(doc, t, doc.view_rows)
 		return doc.filter_top > mri || (doc.filter_top == mri && doc.filter_top_off >= moff)
@@ -216,12 +217,18 @@ verify_slot :: proc(i: int) -> int {
 }
 
 // Captured through the source's own read, a stream read checked like any other.
-// A short read means the capture itself failed.
+// A short read means the capture itself failed, and so does no memory for it. nil: not
+// even that could be noted.
 verify_snap_capture :: proc(src: ^base.Source) -> ^Verify_Snap {
 	s := new(Verify_Snap)
+	if s == nil {return nil}
 	s.len = src.len
 	s.regs = verify_regions(src.len)
 	s.data = make([]u8, 2 * VERIFY_EDGE + VERIFY_SAMPLES * VERIFY_SAMPLE)
+	if len(s.data) == 0 {
+		s.len = -1
+		return s
+	}
 	for g, i in s.regs {
 		dst := s.data[verify_slot(i):][:g.len]
 		if base.src_read(src, g.off, dst, stream = true) != g.len {s.len = -1}
@@ -252,6 +259,10 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	old_tail := slot[:s.regs[1].len]
 	// The new tail is the last `e` bytes of (old tail ++ chunk).
 	tmp := make([]u8, len(old_tail) + len(chunk), context.temp_allocator)
+	if len(tmp) == 0 { // no memory: this witness is of no use for the next growth
+		s.len = -1
+		return
+	}
 	copy(tmp, old_tail)
 	copy(tmp[len(old_tail):], chunk)
 	copy(slot, tmp[len(tmp) - e:])
@@ -297,6 +308,7 @@ doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> boo
 	if s := doc.vsnap; s != nil {
 		if s.len < 0 {return false}
 		disk := make([]u8, VERIFY_EDGE, context.temp_allocator)
+		if len(disk) == 0 {return false} // no memory to look: not proven
 		for g, i in s.regs {
 			if g.off + g.len > old {return false} // cannot happen while lengths only grow
 			if plat.file_reader_read(r, i64(g.off), disk[:g.len]) != g.len {return false}
@@ -325,6 +337,7 @@ verify_against_hashes :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) ->
 	n := base.stride_hash_published(hs)
 	if n == 0 {return true}
 	buf := make([]u8, B, context.temp_allocator)
+	if len(buf) == 0 {return false}
 	one :: proc(r: ^plat.File_Reader, hs: ^base.Stride_Hashes, buf: []u8, k, L, old: int) -> bool {
 		s := k * B
 		e := min(s + B, L)
@@ -389,6 +402,7 @@ verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Veri
 	most = min(most, VERIFY_CHUNK)
 	disk := make([]u8, most, context.temp_allocator)
 	mine := make([]u8, most, context.temp_allocator)
+	if len(disk) != most || len(mine) != most {return false}
 	for g in regs {
 		for at := g.off; at < g.off + g.len; at += most {
 			n := min(most, g.off + g.len - at)
@@ -490,10 +504,12 @@ doc_disk_same :: proc(d: ^Document, now: plat.File_Stamp, keep := false) -> bool
 		if !(keep || d.modified || len(d.redo) > 0) || !doc_disk_is_text_large(d, now) {return false}
 		same_text = true
 	} else {
-		raw, text, ok := doc_disk_text(d, now)
+		raw, t, ok := doc_disk_text(d, now)
 		if !ok {return false}
 		hash = base.disk_hash_bytes(raw)
-		same_text = doc_text_equal(d, 0, text) && len(text) == d.pt.length
+		same_text = doc_text_equal(d, 0, t.text) && len(t.text) == d.pt.length
+		// The byte that is no text goes with the version of the file it is in.
+		if same_text {d.odd, d.odd_byte, d.form_unknown = t.odd, t.odd_byte, false}
 		if !same_text && !(known && hash == d.disk_hash) {return false}
 	}
 	if same_text {
@@ -512,10 +528,11 @@ doc_disk_same :: proc(d: ^Document, now: plat.File_Stamp, keep := false) -> bool
 	return true
 }
 
-// The file as this tab reads it: `raw` its first now.size bytes, `text` the same
+// The file as this tab reads it: `raw` its first now.size bytes, `t` the same
 // without the byte order mark and decoded. Both temp-allocated. Not ok when it cannot
-// be read, is shorter than that, has no mark where the tab has one, or is large.
-doc_disk_text :: proc(d: ^Document, now: plat.File_Stamp) -> (raw, text: []u8, ok: bool) {
+// be read, is shorter than that, has no mark where the tab has one, is large, or when
+// there is no memory for it.
+doc_disk_text :: proc(d: ^Document, now: plat.File_Stamp) -> (raw: []u8, t: base.Decoded, ok: bool) {
 	if !now.ok || now.size >= plat.FILE_SOURCE_THRESHOLD {return}
 	b, rok := plat.file_read_all(d.path, context.temp_allocator)
 	if !rok || i64(len(b)) < now.size {return}
@@ -523,8 +540,8 @@ doc_disk_text :: proc(d: ^Document, now: plat.File_Stamp) -> (raw, text: []u8, o
 	bom: [3]u8
 	n := base.encoding_bom(bom[:], d.enc, d.had_bom)
 	if len(raw) < n || string(raw[:n]) != string(bom[:n]) {return}
-	text, _ = base.decode_to_utf8(raw, d.enc, n, context.temp_allocator)
-	return raw, text, true
+	t, ok = base.decode_to_utf8(raw, d.enc, n, context.temp_allocator)
+	return
 }
 
 // Is `text` what the tab holds at `at`? False when a read of the original failed.
@@ -667,10 +684,20 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		show_context = f.show_context,
 		query        = f.query,
 		replace      = f.replace,
+		fstate       = f.fstate,
+		bad          = f.bad,
+		good         = f.good,
+		text_keys    = f.text_keys,
+		history      = f.history,
 		current      = -1,
 		last_current = -1,
 	}
-	f.query, f.replace = {}, {}
+	f.query, f.replace, f.good, f.history = {}, {}, {}, {}
+	// The text's own history goes with the old text, so its order against the fields'
+	// goes too: what was typed in Find stays, and is all there is to take back.
+	for &s in c.find.history.undo {s.at = 0}
+	for &s in c.find.history.redo {s.at = 0}
+	clear(&c.find.history.replaced)
 	c.filter = doc.filter
 	c.filter_top_line, c.filter_top_back, _ = filter_top_ref(doc)
 	c.bookmarks, doc.bookmarks = doc.bookmarks, nil
@@ -714,8 +741,7 @@ doc_reload_carry_put :: proc(doc: ^Document, c: ^Reload_Carry) {
 	delete(c.bm_prefix)
 	c.bm_prefix = nil
 
-	delete(doc.find.query)
-	delete(doc.find.replace)
+	find_fields_free(&doc.find)
 	doc.find = c.find
 	c.find = {}
 	doc.filter = c.filter && doc.find.active

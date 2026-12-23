@@ -198,7 +198,11 @@ find_open :: proc(doc: ^Document, replace_mode: bool, no_jump := false) {
 // filter selection's visible text, never the hidden document selection (which
 // sits wherever it was when the filter engaged). Under FIND_SEED_MAX bytes only.
 FIND_SEED_MAX :: 255
+//
+// Only a selection the person made: not while the keyboard is in the field (the text
+// there is what they are working on), and not the match Find itself selected.
 find_seed :: proc(doc: ^Document) -> (string, bool) {
+	if find_field_has_keys(doc) || find_sel_is_own(doc) {return "", false}
 	return doc_view_sel_text(doc, FIND_SEED_MAX)
 }
 
@@ -207,10 +211,12 @@ find_seed :: proc(doc: ^Document) -> (string, bool) {
 find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_seed: bool, no_jump := false) {
 	doc.find.active = true
 	doc.find.replace_mode = replace_mode
-	doc.find.field = 0
+	find_give_field_keys(doc, 0)
 	if has_seed {
+		find_edit_begin(doc, .Seed) // Ctrl+Z brings back what the seed replaced
 		clear(&doc.find.query)
 		append(&doc.find.query, ..transmute([]u8)seed)
+		find_edit_end(doc)
 	}
 	doc.find.last_total = 0
 	doc.find.last_current = -1
@@ -218,7 +224,9 @@ find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_s
 }
 
 find_close :: proc(doc: ^Document) {
+	find_own_keep(doc)
 	doc.find.active = false
+	doc.find.text_keys = false
 	doc.find.headroom = 0
 	doc.filter = false
 	doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false // no list, no keys, no held press
@@ -226,21 +234,20 @@ find_close :: proc(doc: ^Document) {
 	search_release(doc)
 }
 
-find_toggle_field :: proc(doc: ^Document) {doc.find.field = 1 - doc.find.field}
-// --- the find card ---------------------------
+// --- the find surface: a card, or the filter bar ------------------------------
 //
-// A floating card over the top right of the editor replaces the full-width find
-// bar. ONE producer for its geometry, ui.find_card_layout; find_card below feeds
-// it measured widths and the editor's box, and every consumer reads what it
-// returns: the draw (main.odin's find_card_draw), the press and the drag in the
-// fields, the hover, the pointer shape, the driver's `layout`, and the
-// ensure-visible obstruction (find_card_clear). The bar's producers it replaces --
-// find_controls, find_actions, find_input_box, find_count_right -- are gone.
+// Find shows in one of two shapes (the UI design; filter bar design, 2026-12-23): a
+// card over the top right of the editor, or, while the filter is on, the bar above
+// the lines. ONE producer for both, find_card below: it feeds ui.find_card_layout or
+// ui.find_bar_layout measured widths and a box, and every consumer reads what it
+// returns: the draw (find_card.odin), the press and the drag in the fields, the hover,
+// the pointer shape, the tooltip, the Tab walk, the driver's `layout`, and the
+// ensure-visible obstruction (find_card_clear).
 //
-// The card does NOT push the document down. The bar did (doc_top_bar_h, which
-// a dozen readers took as the row grid's origin); the card instead takes exactly
-// its own box from the editor -- a press there is the card's, one pixel outside is
-// the text's -- and a match scrolled into view is scrolled clear of it.
+// The card does NOT push the document down: it takes exactly its own box from the
+// editor -- a press there is the card's, one pixel outside is the text's -- and a match
+// scrolled into view is scrolled clear of it. The bar does push it down
+// (filter_banner_band), so it covers nothing.
 //
 // Options (owner's S2 = A): an Options button opens a menu through the menu
 // panel producer (find_option_items, four checked rows with their Alt chords), and
@@ -292,7 +299,7 @@ Find_Option :: struct {
 FIND_OPTIONS := [ui.FIND_CHIP_MAX]Find_Option {
 	{"Match case", "Match case", .Find_Toggle_Case},
 	{"Whole word", "Match whole words", .Find_Toggle_Word},
-	{"Regex", "Use a pattern (regex)", .Find_Toggle_Regex},
+	{"Regex", "Use a regex", .Find_Toggle_Regex},
 	{"All tabs", "Search all open tabs", .Find_Toggle_All_Tabs},
 }
 
@@ -311,32 +318,57 @@ find_option_on :: proc(doc: ^Document, scope: Find_Scope, k: int) -> bool {
 }
 
 FIND_LINK_FILTER :: "Show only lines with this text" // spec / the owner's picture
-FIND_LINK_ALL :: "Show all lines" // while the filter is on: the way back
+// The bar's one way out of the filter. "Show all lines" says what comes; where all
+// lines show already (nothing typed yet, a table, the reader) that would be no change.
+FIND_BAR_ENDS := [2]string{"Show all lines", "Close filter"}
+FIND_BAR_SWITCH := [2]string{"Show nearby lines", "Nearby"} // the second for want of room
+FIND_BAR_AS_TEXT :: "Show as text"
 
 Find_Card_View :: struct {
 	using L:    ui.Find_Card,
 	chip_cmd:   [ui.FIND_CHIP_MAX]Command_Id, // .None on a folded chip (it opens the menu)
 	chip_label: [ui.FIND_CHIP_MAX]string,
 	link_label: string,
+	end_label:  string, // the bar's end button
+	lines_text: string, // the bar: the number of lines, in the form that fits
+	lines_full: string, // ...and its long form (the tooltip, when the short one shows)
 	env:        Find_Env,
 }
 
-// The editor box the card floats over: below the chrome and the filter band (the
-// band is a row; the card is not), from the window's left to the editor pane's
-// right edge -- the divider in Split, so the card never covers the preview.
-find_card_editor :: proc(doc: ^Document, winw, split: f32) -> ui.Rect {
-	_, bh := filter_banner_band(doc)
-	return {0, CHROME_TOP + bh, doc_editor_right(doc, winw, split), 1 << 20}
+find_bar_metrics :: proc() -> ui.Find_Bar_Metrics {
+	return {
+		row = sx(40), row_repl = sx(36), row_lines = sx(32), pad_l = sx(14), pad_r = sx(10),
+		field_min = sx(260), field_max = sx(440), share = 0.28, gap = sx(12), group = sx(16),
+		sw_w = sx(32), sw_h = sx(18), sw_gap = sx(8), end_pad = sx(8), end_gap = sx(6), progress = max(1, sx(2)),
+	}
 }
 
-// THE CARD, laid out. Empty (shown false) when find is closed.
+// The width under which the bar puts the lines and the switch on a row of their own.
+FILTER_BAR_NARROW_96 :: f32(900)
+
+// Is the window that narrow? A flag, as MENU_ROW_SHOWN is, set for the frame by the
+// same call (menu_bar_apply), because the bar's height is part of the row grid's
+// origin and the procedures that ask for it have no window.
+FILTER_BAR_TWO_ROWS := false
+
+// The editor box the card floats over: below the chrome, from the window's left to the
+// editor pane's right edge -- the divider in Split, so the card never covers the
+// preview.
+find_card_editor :: proc(doc: ^Document, winw, split: f32) -> ui.Rect {
+	return {0, CHROME_TOP, doc_editor_right(doc, winw, split), 1 << 20}
+}
+
+// THE SURFACE, laid out in the shape it has now. Empty (shown false) when find is
+// closed.
 @(optimization_mode = "favor_size")
 find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) -> (V: Find_Card_View) {
 	if doc == nil || !doc.find.active {return}
 	V.env = env
-	in_: ui.Find_Card_In
-	in_.editor = find_card_editor(doc, winw, env.split)
-	in_.replace = doc.find.replace_mode
+	in_: ui.Find_Bar_In
+	by, bh := filter_banner_band(doc)
+	bar := bh > 0
+	in_.editor = ui.Rect{0, by, winw, bh} if bar else find_card_editor(doc, winw, env.split)
+	in_.replace = find_replace_row(doc)
 	if env.count != "" {in_.count_w = chrome_text_w(text, env.count, UI_SMALL_PX)}
 	for o, k in FIND_OPTIONS {
 		if !find_option_on(doc, env.scope, k) {continue}
@@ -345,12 +377,37 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 		in_.chip_w[in_.n_chips] = chrome_text_w(text, o.chip, UI_SMALL_PX)
 		in_.n_chips += 1
 	}
-	fold := fmt.tprintf("%d options", in_.n_chips)
+	fold := count_noun(in_.n_chips, "option", "options")
 	in_.fold_w = chrome_text_w(text, fold, UI_SMALL_PX)
-	V.link_label = FIND_LINK_ALL if doc.filter else FIND_LINK_FILTER
-	in_.link_w = chrome_text_w(text, V.link_label, UI_SMALL_PX)
 	in_.act_w = {chrome_text_w(text, "Replace", UI_PX), chrome_text_w(text, "Replace all", UI_PX)}
-	V.L = ui.find_card_layout(in_, find_card_metrics())
+	if bar {
+		in_.two_rows = FILTER_BAR_TWO_ROWS
+		// The room for the line text is that of its widest number, so that what gives
+		// way does not change while the number grows.
+		long, short := filter_lines_text(doc)
+		wl, ws := filter_lines_text(doc, widest = true)
+		in_.lines_w = {max(find_lines_w(text, long), find_lines_w(text, wl)), max(find_lines_w(text, short), find_lines_w(text, ws))}
+		for s, i in FIND_BAR_SWITCH {in_.sw_lbl_w[i] = chrome_text_w(text, s, UI_SMALL_PX)}
+		hides := doc_filtering(doc) && !doc_read_only_view(doc)
+		V.end_label = FIND_BAR_ENDS[0 if hides else 1]
+		in_.end_w = chrome_text_w(text, V.end_label, UI_SMALL_PX)
+		for s in FIND_BAR_ENDS {in_.end_wide = max(in_.end_wide, chrome_text_w(text, s, UI_SMALL_PX))}
+		if doc_read_only_view(doc) && !about_tab(doc) {
+			in_.show_w = chrome_text_w(text, FIND_BAR_AS_TEXT, UI_SMALL_PX)
+			in_.line_w = {find_lines_w(text, long), find_lines_w(text, short)}
+		}
+		in_.scan = -1
+		if !find_settled(doc) && doc.search.total > 0 {
+			in_.scan = f32(f64(find_scanned(doc)) / f64(doc.search.total))
+		}
+		V.L = ui.find_bar_layout(in_, find_card_metrics(), find_bar_metrics())
+		V.lines_full = long
+		V.lines_text = long if V.lines_long else short
+	} else {
+		V.link_label = FIND_LINK_FILTER
+		in_.link_w = chrome_text_w(text, V.link_label, UI_SMALL_PX)
+		V.L = ui.find_card_layout(in_.c, find_card_metrics())
+	}
 	if V.folded {
 		V.chip_cmd[0] = .None
 		V.chip_label[0] = fold
@@ -381,8 +438,25 @@ find_hit_cmd :: proc(V: Find_Card_View, h: ui.Find_Hit) -> Command_Id {
 		return .Find_Replace_All
 	case .Link:
 		return .Find_Toggle_Filter
+	case .Switch:
+		return .Filter_Context_Toggle
+	case .Show_Text:
+		return .Show_As_Text
 	}
 	return .None
+}
+
+// The line text's width as it is drawn: its number is semibold (find_lines_split).
+find_lines_w :: proc(text: ^plat.Text, s: string) -> f32 {
+	head, rest := find_lines_split(s)
+	return chrome_text_w(text, head, UI_PX, .UI_Semibold) + chrome_text_w(text, rest, UI_PX)
+}
+
+// "160 of 401 lines" -> "160", " of 401 lines". No head when the text starts with a word.
+find_lines_split :: proc(s: string) -> (head, rest: string) {
+	i := 0
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == ',' || s[i] == '+') {i += 1}
+	return s[:i], s[i:]
 }
 
 find_card_opens_menu :: proc(h: ui.Find_Hit) -> bool {return h.kind == .Options || h.kind == .Chip}
@@ -394,8 +468,9 @@ find_control_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_E
 }
 
 // The Options menu (S2 = A), through the menu panel producer like every popup.
-// Hangs under the Options button, its right edge on the button's (the Point
-// anchor flips left at the window edge, which is where the card always is).
+// Hangs under the Options button: in the card its right edge on the button's (the
+// Point anchor flips left at the window edge, which is where the card always is), in
+// the bar its left edge on the button's.
 @(private = "file")
 fo_has_doc :: proc(app: ^App) -> bool {d := app_active(app);return d != nil && d.kind == .Text}
 @(private = "file")
@@ -412,14 +487,14 @@ fo_can_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
 find_option_items := []Menu_Item {
 	{cmd = .Find_Toggle_Case, text = "Match case", checked = fo_case, enabled = fo_has_doc},
 	{cmd = .Find_Toggle_Word, text = "Match whole words", checked = fo_word, enabled = fo_has_doc},
-	{cmd = .Find_Toggle_Regex, text = "Use a pattern (regex)", checked = fo_regex, enabled = fo_has_doc},
+	{cmd = .Find_Toggle_Regex, text = "Use a regex", checked = fo_regex, enabled = fo_has_doc},
 	{},
 	{cmd = .Find_Toggle_All_Tabs, text = "Search all open tabs", checked = fo_all, enabled = fo_can_all},
 }
 
 find_options_open :: proc(app: ^App, V: Find_Card_View, keyboard := false) {
 	o := V.options
-	menu_open_target(app, find_option_items, o.x + o.w, o.y + o.h + sx(4), {}, keyboard)
+	menu_open_target(app, find_option_items, o.x if V.bar else o.x + o.w, o.y + o.h + sx(4), {}, keyboard)
 }
 
 // A find card field -- row 0 the query, row 1 the replace field -- as one
@@ -459,8 +534,7 @@ find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env
 // (Shift+click, and every frame of a drag after the press).
 find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, row: int, mx: f32, extend: bool) {
 	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
-	doc.find.field = row
-	doc.fsel.focus = false // a click in the field gives it the keyboard back
+	find_give_field_keys(doc, row) // a click in the field gives it the keyboard back
 	cf := find_field(doc, text, winw, env, row)
 	st := &doc.find.fstate[row]
 	field_sync(st, (doc.find.query[:] if row == 0 else doc.find.replace[:]))
@@ -518,6 +592,10 @@ find_headroom :: proc(doc: ^Document) -> f32 {
 
 find_card_clear :: proc(doc: ^Document, t: ^plat.Text, card: ui.Rect, px, char_w: f32, winh: f32) -> bool {
 	if doc == nil || !doc.find.active || card.w <= 0 || doc.kind != .Text || doc.table {return false}
+	if doc.filter { // the bar is a row above the lines: nothing to clear, no headroom
+		doc.find.headroom = 0
+		return false
+	}
 	if doc.md_mode == .Preview {return false}
 	lh := line_height(px)
 	bottom := card.y + card.h + sx(4) // a little air below the card
@@ -574,10 +652,12 @@ active_buf :: proc(doc: ^Document) -> ^[dynamic]u8 {
 find_input_rune :: proc(doc: ^Document, r: rune) {
 	// Typing with the filter list focused goes to the query and gives it the
 	// keyboard back (filter-selection spec, owner decision: typing refocuses).
-	doc.fsel.focus = false
+	find_list_to_field(doc)
 	bytes, n := utf8.encode_rune(r)
 	// At the caret, replacing any selection (chrome_field.odin). It appended.
+	find_edit_begin(doc, .Type)
 	field_insert(active_state(doc), active_buf(doc), string(bytes[:n]))
+	find_edit_end(doc)
 	if doc.find.field == 0 {find_query_changed(doc)}
 }
 
@@ -595,7 +675,10 @@ find_field_move :: proc(doc: ^Document, mv: Field_Move, extend: bool) {
 
 find_field_delete :: proc(doc: ^Document) {
 	if doc == nil || !doc.find.active {return}
-	if field_delete(active_state(doc), active_buf(doc)) && doc.find.field == 0 {find_query_changed(doc)}
+	find_edit_begin(doc, .Delete)
+	changed := field_delete(active_state(doc), active_buf(doc))
+	find_edit_end(doc)
+	if changed && doc.find.field == 0 {find_query_changed(doc)}
 }
 
 find_field_select_all :: proc(doc: ^Document) {
@@ -642,14 +725,19 @@ find_paste :: proc(doc: ^Document, s: string) {
 		line = line[:n]
 	}
 	if len(line) == 0 {return}
+	find_edit_begin(doc, .Paste)
 	field_insert(active_state(doc), active_buf(doc), line)
+	find_edit_end(doc)
 	if doc.find.field == 0 {find_query_changed(doc)}
 }
 
 // The selection, else the whole rune before the caret (it was always the last
 // rune, the field being append-only until Hearth batch 2).
 find_backspace :: proc(doc: ^Document) {
-	if field_backspace(active_state(doc), active_buf(doc)) && doc.find.field == 0 {find_query_changed(doc)}
+	find_edit_begin(doc, .Delete)
+	changed := field_backspace(active_state(doc), active_buf(doc))
+	find_edit_end(doc)
+	if changed && doc.find.field == 0 {find_query_changed(doc)}
 }
 
 // --- search lifecycle ---
@@ -982,6 +1070,7 @@ search_reset :: proc(doc: ^Document) {
 	f.tail_owed = false // a restart scans the tail anyway
 	f.reselect = 0
 	f.aim, f.aim_reveal = 0, false // a new query is not the step that waited here
+	f.aim_stop, f.ended = false, false
 	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
 	filter_lines_reset(doc)
 	doc.filter_top, doc.filter_top_off = 0, 0
@@ -994,15 +1083,22 @@ search_reset :: proc(doc: ^Document) {
 // A query change invalidates the previous count; a buffer change (replace) does
 // not. Deliberately not folded into find_recompute, which both call: keeping the
 // last count across a replace is exactly what stops the flicker to zero.
-@(private = "file")
 find_query_changed :: proc(doc: ^Document) {
+	// A regex that does not compile starts nothing: what is on screen stays, and the
+	// field says why (find_text.odin).
+	doc.find.bad = find_text_bad(doc)
+	if doc.find.bad && len(doc.find.good.query) > 0 {return}
 	doc.find.last_total = 0
 	doc.find.last_current = -1
 	find_recompute(doc)
 }
 
+//
+// An edit made with the keyboard in the TEXT searches again and selects nothing: the
+// jump to the nearest match would take the caret from under the person's hands, and
+// the next letter would replace that match.
 find_recompute :: proc(doc: ^Document) {
-	find_recompute_core(doc, false)
+	find_recompute_core(doc, find_text_has_keys(doc))
 }
 
 // `no_jump`: start the new search with the auto-select already spent, so its
@@ -1013,6 +1109,11 @@ find_recompute :: proc(doc: ^Document) {
 // find_rerun_held). Taken BEFORE search_reset, which frees and clears all of it.
 @(private = "file")
 find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
+	// The search that runs is always of a text that compiles (find_text.odin).
+	bad := find_text_bad(doc)
+	doc.find.bad = bad
+	if bad {find_good_swap(&doc.find)} else {find_good_keep(&doc.find)}
+	defer if bad {find_good_swap(&doc.find)}
 	h: Find_Hold
 	cur := -1
 	lines, nos: [dynamic]int
@@ -1351,9 +1452,12 @@ find_aimed :: proc(matches: []int, dir, at, scanned: int, done: bool) -> (i: int
 }
 
 // Select the match find_aimed names, now or as soon as it is published (find_merge).
-find_aim :: proc(doc: ^Document, dir, at: int, reveal := false) {
+//
+// `stop`: it is not the person's step but what comes after a replace. It does not go
+// round to the first match (find_ended), and in the filter the list keeps its place.
+find_aim :: proc(doc: ^Document, dir, at: int, reveal := false, stop := false) {
 	f, s := &doc.find, &doc.search
-	f.aim, f.aim_at, f.aim_reveal = dir, at, reveal
+	f.aim, f.aim_at, f.aim_reveal, f.aim_stop, f.ended = dir, at, reveal, stop, false
 	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
 	// What is merged is all there is only if the scan is done and merged to its end.
 	done := intrinsics.atomic_load(&s.done) && f.merged == intrinsics.atomic_load(&s.count) && !f.hold.on
@@ -1366,13 +1470,26 @@ find_aim_try :: proc(doc: ^Document, dir, at, scanned: int, done: bool) {
 	i, ok := find_aimed(f.matches, dir, at, scanned, done)
 	if !ok {return}
 	reveal := f.aim != 0 && f.aim_reveal
+	stop := f.aim != 0 && f.aim_stop
+	if stop && i >= 0 && f.matches[i] < at {i = -1} // find_aimed went round
 	f.aim, f.jumped = 0, true
 	f.current = i
+	f.ended = stop && i < 0
 	if i < 0 {return}
-	find_select_current(doc)
+	find_select_current(doc, stay = stop)
 	// The main loop's ensure-visible otherwise skips the frame a tab switch happened
 	// in, and a small tab resolves the step inside that frame.
 	if reveal {doc.fsel.reveal = true}
+}
+
+// The text was changed from Find, by a replace or by its undo: search again, and go on at
+// the first match at or after `at`. In the filter the list goes back to the place that
+// filter_return holds, or, when its line is gone, to the line after it. `at` < 0: no
+// match becomes the current one.
+find_search_again :: proc(doc: ^Document, at: int) {
+	find_recompute_core(doc, true)
+	if doc.filter {filter_return_apply(doc)}
+	if at >= 0 {find_aim(doc, 1, at, stop = true)}
 }
 
 // Block until the running search finishes, merging as it goes. Headless-test
@@ -1404,7 +1521,7 @@ search_faulted :: proc(doc: ^Document) -> bool {
 // being valid, and calling that an error while the user is still typing would
 // paint the field red on almost every keystroke.
 search_bad_pattern :: proc(doc: ^Document) -> bool {
-	return doc.find.regex && len(doc.find.query) > 0 && intrinsics.atomic_load(&doc.search.bad_pattern)
+	return doc.find.bad || (doc.find.regex && len(doc.find.query) > 0 && intrinsics.atomic_load(&doc.search.bad_pattern))
 }
 
 // A background search worker is alive (or a restart is pending), so the main loop
@@ -1477,6 +1594,10 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 	ql := make([]u8, len(q))
 	defer delete(ql)
 	for i in 0 ..< len(q) {ql[i] = q[i] if s.case_sens else lower(q[i])}
+	// A stray byte at an end of the query can be a part of a good character in the text:
+	// 0x94 is the last byte of a dash. Then both ends of a hit must be between two
+	// characters, or Replace breaks every dash. A query of whole characters cuts none.
+	edges := base.char_at(q).bad || base.char_at(q[len(q) - base.char_before(q):]).bad
 
 	// Overlap by len(q) so a match spanning a block boundary is still found AND
 	// whole-word can still judge it. len(q)-1 is enough to FIND the last candidate
@@ -1527,6 +1648,7 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 					break
 				}
 			}
+			if hit && edges && (base.pt_char_floor(pt, pos + k) != pos + k || base.pt_char_floor(pt, pos + k + len(q)) != pos + k + len(q)) {hit = false}
 			// Whole word: neither side may be a word character. The byte BEFORE
 			// the match is buf[k-1] within this block, or the carried `prev` at
 			// the block's first byte. The byte after is inside the forward
@@ -1923,17 +2045,20 @@ SUBST_WINDOW :: 64 << 10
 
 // --- navigation & replace ---
 
+// `stay`: in the filter, leave the list where it is and only ask for the line to be
+// brought on the screen (the frame's ensure-visible).
 @(private = "file")
-find_select_current :: proc(doc: ^Document) {
+find_select_current :: proc(doc: ^Document, stay := false) {
 	f := &doc.find
 	if f.current < 0 || f.current >= len(f.matches) {
 		return
 	}
 	m := f.matches[f.current]
-	// With the filter LIST focused (F3 from the list), the hidden document caret
-	// stays where it is; the step selects in the list below. From the query
-	// field it moves as it always has -- Replace Match picks up from it.
-	if !(doc.fsel.focus && filter_list_owns(doc)) {
+	// While the filter's list is up, the text's caret is hidden and stays where the
+	// person left it: that is where the text is when the filter ends (filter_end). The
+	// step selects in the list below.
+	if !filter_list_owns(doc) {
+		doc_run_end(doc) // the caret goes somewhere else: what is typed after it is another undo step
 		doc.anchor = m // select the match: highlights it + scrolls it into view
 		doc.cursor = m + f.match_len[f.current]
 	}
@@ -1950,8 +2075,12 @@ find_select_current :: proc(doc: ^Document) {
 			// Clamp so the screen stays full. Scrolling to the match's index
 			// directly meant a match near the end left the view showing the
 			// last two or three lines with empty rows beneath.
-			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
-			doc.filter_top_off = 0
+			if stay {
+				doc.fsel.reveal = true
+			} else {
+				doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
+				doc.filter_top_off = 0
+			}
 			// Stepping matches in the filter view selects the match in the LIST
 			// too, focus unchanged, so Ctrl+C or Enter-to-jump after
 			// F3/Enter acts on what is highlighted there.
@@ -1971,14 +2100,15 @@ find_next :: proc(doc: ^Document) {
 	stale := f.dirty
 	find_merge(doc) // what is published by now
 	if stale {return} // an edit landed: the search began again, and selects the match after the caret itself
+	f.ended = false
 	if f.current >= 0 && f.current + 1 < len(f.matches) {
 		f.aim = 0
 		f.current += 1
 		find_select_current(doc)
 		return
 	}
-	at := 0 // no current match in the filter list: its first row
-	if f.current >= 0 && f.current < len(f.matches) {at = f.matches[f.current] + 1} else if !doc.filter {at = min(doc.cursor, doc.anchor)}
+	at := find_from(doc)
+	if f.current >= 0 && f.current < len(f.matches) {at = f.matches[f.current] + 1}
 	find_aim(doc, 1, at)
 }
 
@@ -1987,18 +2117,26 @@ find_prev :: proc(doc: ^Document) {
 	stale := f.dirty
 	find_merge(doc)
 	if stale {return}
+	f.ended = false
 	if f.current > 0 && f.current <= len(f.matches) {
 		f.aim = 0
 		f.current -= 1
 		find_select_current(doc)
 		return
 	}
-	at := 0
-	if f.current < 0 && !doc.filter {at = min(doc.cursor, doc.anchor)}
-	find_aim(doc, -1, at)
+	find_aim(doc, -1, find_from(doc) if f.current < 0 else 0)
 }
 
-// Replace the current match with the replace text, then re-find.
+// Where a step starts when no match is the current one: at the caret that the view
+// shows; in a list without one, at its first row.
+@(private = "file")
+find_from :: proc(doc: ^Document) -> int {
+	if doc.filter && !filter_sel_live(doc) {return 0}
+	lo, _ := doc_view_sel_range(doc)
+	return lo
+}
+
+// Replace the current match with the replace text, then go on to the next one below it.
 //
 // block_clear first: this mutates the buffer at the match's own offsets, not
 // at a rectangle's, so a live column selection is describing rows this edit
@@ -2019,17 +2157,44 @@ find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	if f.current < 0 || f.current >= len(f.matches) {
 		return
 	}
-	m := f.matches[f.current]
+	m, n := f.matches[f.current], f.match_len[f.current]
 	// BEFORE the edit, not inside doc_replace_sel's wake: doc_replace_sel ends in
 	// find_invalidate -> search_stop, which frees search.query -- the pattern the
 	// expansion has to be re-matched with.
 	had := subst_fault_begin(doc)
-	rep := find_replacement_for(doc, m, f.match_len[f.current])
+	rep: []u8
+	{
+		// An expansion that ran out of memory is short (editmem.odin).
+		context.allocator, context.temp_allocator = edit_mem_begin()
+		rep = find_replacement_for(doc, m, n)
+		if edit_mem_failed(doc) {
+			subst_fault_end(doc, had)
+			return false
+		}
+	}
 	if subst_fault_end(doc, had) {return true}
-	doc.anchor = m
-	doc.cursor = m + f.match_len[f.current]
-	doc_replace_sel(doc, rep) // handles an empty replacement as a delete
-	find_recompute(doc)
+	at := m + len(rep)
+	if n > 0 || len(rep) > 0 {
+		p := find_replace_begin(doc, m)
+		// A batch of one, begun before the caret goes to the match: the step in the text's
+		// history then remembers where the caret was.
+		doc_batch_begin(doc, .Replace)
+		doc.anchor = m
+		doc.cursor = m + n
+		doc_replace_sel(doc, rep) // handles an empty replacement as a delete
+		done := doc_batch_end(doc, 1)
+		if done {find_replace_moved(&p, m, n, len(rep))}
+		find_replace_end(doc, &p)
+		if !done {
+			// No memory: the text is as it was, and this match is still the next one.
+			find_search_again(doc, m)
+			return false
+		}
+	}
+	// On from the end of what was written, so that text is not searched again. A match
+	// of no length is still there, right behind it (`$`): one further, as Replace All
+	// steps over it (find_keep_set).
+	find_search_again(doc, at + (1 if n == 0 else 0))
 	return false
 }
 
@@ -2164,7 +2329,12 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 	// matches at the same offset both pass `>= next` and the replacement is
 	// inserted there twice. This is the same rule a global regex replace uses
 	// everywhere else for the same reason.
+	// The list and the expansions below: short ones, for want of memory, are not used
+	// (editmem.odin).
+	heap, temp := context.allocator, context.temp_allocator
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	keep := make([]int, n, context.temp_allocator)
+	if edit_mem_failed(doc) {return 0, complete, false}
 	kept := find_keep_set(f.matches, f.match_len, keep)
 	if kept == 0 {return 0, complete, false}
 
@@ -2194,6 +2364,7 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 	if use_sub {
 		blob = make([dynamic]u8, 0, kept * (len(f.replace) + 8), context.temp_allocator)
 		ends = make([]int, kept, context.temp_allocator)
+		if edit_mem_failed(doc) {return 0, complete, false}
 		had := subst_fault_begin(doc)
 		for j in 0 ..< kept {
 			i := keep[j]
@@ -2202,12 +2373,16 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 		}
 		if subst_fault_end(doc, had) {return 0, complete, true}
 	}
+	if edit_mem_failed(doc) {return 0, complete, false}
+	context.allocator, context.temp_allocator = heap, temp
 
 	// Applied last->first so the offsets ahead of each edit are still the ones
 	// the scan measured. Nothing is re-scanned in this pass, which is what makes
 	// a replacement CONTAINING the search term terminate: "cat" -> "cat cat"
 	// replaces the matches that existed when the button was pressed and stops,
 	// rather than finding the ones it just wrote.
+	p := find_replace_begin(doc, f.matches[f.current] if f.current >= 0 && f.current < n else -1)
+	unmoved := p
 	doc_batch_begin(doc, .Replace)
 	for j := kept - 1; j >= 0; j -= 1 {
 		i := keep[j]
@@ -2220,10 +2395,14 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 		doc.anchor = m
 		doc.cursor = m + f.match_len[i]
 		doc_replace_sel(doc, rep)
+		find_replace_moved(&p, m, f.match_len[i], len(rep))
 	}
-	doc_batch_end(doc, kept)
+	done := doc_batch_end(doc, kept)
+	if !done {p = unmoved} // the text is as it was, and notice_tick says why
+	find_replace_end(doc, &p)
 	find_recompute(doc)
-	return kept, complete, false
+	if doc.filter {filter_return_apply(doc)}
+	return kept if done else 0, complete, false
 }
 
 // Highlight rectangles for visible matches (dim; behind text and the selection).
@@ -2403,6 +2582,7 @@ filter_searching :: proc(doc: ^Document) -> bool {
 find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	was := doc.filter
 	doc.filter = on
+	if on {doc.find.headroom = 0} // the bar is a row of its own and covers no line
 	doc.filter_top, doc.filter_top_off = 0, 0
 	if was != on && block_active(doc) {block_clear(doc)}
 	if was && !on {doc.find.jumped, doc.find.aim = true, 0}
@@ -2441,6 +2621,7 @@ Filter_Return :: struct {
 	top_off:       int, // wrap's sub-row within top_line (F7); filter_top_start snaps it
 	top_back:      int, // Gap rows above top_line's row that were on top (filter_top_ref)
 	anchor, caret: int, // the selection (shifted by edits)
+	cur:           int, // the current match (shifted by edits), -1: none
 	all, focus:    bool,
 	gen:           u64, // doc.filter_gen at the jump
 	rev:           u64, // doc.revision at the jump
@@ -2465,17 +2646,17 @@ find_query_key :: proc(doc: ^Document) -> u64 {
 filter_return_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	r := &doc.filter_return
 	if !r.valid {return}
-	d := len(text) - n
-	shift :: proc(p: ^int, at, n, d: int) {
-		if p^ >= at + n {
-			p^ += d
-		} else if p^ > at {
-			p^ = at
-		}
+	for o in ([]^int{&r.top_line, &r.anchor, &r.caret, &r.cur}) {offset_shift(o, at, n, len(text) - n)}
+}
+
+// The offset `p` after an edit put n + d bytes in the place of the n at `at`. One inside
+// that range goes to its start.
+offset_shift :: proc(p: ^int, at, n, d: int) {
+	if p^ >= at + n {
+		p^ += d
+	} else if p^ > at {
+		p^ = at
 	}
-	shift(&r.top_line, at, n, d)
-	shift(&r.anchor, at, n, d)
-	shift(&r.caret, at, n, d)
 }
 
 // Restore the saved place if the filter view is back on the same query. Called
@@ -2523,8 +2704,8 @@ filter_return_apply :: proc(doc: ^Document) {
 		doc.fsel.on, doc.fsel.gen = true, doc.filter_gen
 		doc.fsel.focus = r.focus
 		md_sel_clear(md_pdoc(doc))
-	} else {
-		filter_sel_clear(doc)
+	} else if !filter_sel_live(doc) {
+		filter_sel_clear(doc) // of the rows before; one that a step has set since stays
 	}
 	r^ = {}
 }
@@ -2552,6 +2733,37 @@ filter_jump :: proc(doc: ^Document) -> bool {
 // selection the return keeps the place and restores no selection (-1 is never a
 // listed offset).
 filter_jump_to :: proc(doc: ^Document, at: int) {
+	filter_return_save(doc)
+	at := clamp(at, 0, doc.pt.length)
+	doc.cursor, doc.anchor = at, at
+	// Through the one path out of the filter (it also drops a live rectangle
+	// and the list's focus and drag).
+	find_set_filter(doc, false)
+	find_give_text_keys(doc) // the line was asked for to work on it
+	doc.fsel.reveal = true
+}
+
+// THE END OF THE FILTER, whichever way: Esc in the list, the end button, Ctrl+L, Ctrl+F,
+// the menu. The text shows the line that the person went to in the list, with a click, a
+// key or a step to a match, and the caret on it. When they went nowhere the text is as
+// they left it: caret, selection and view.
+filter_end :: proc(doc: ^Document) {
+	if !doc.filter {return}
+	find_current_settle(doc)
+	filter_return_save(doc)
+	if s := doc.fsel; filter_sel_live(doc) && s.moved {
+		// A match stays selected, as the card shows it. Another selection does not: in
+		// the text it would hold the lines between the listed ones too.
+		doc.cursor, doc.anchor = s.caret, s.anchor if find_sel_is_current(doc) else s.caret
+		doc.fsel.reveal = true
+	}
+	find_set_filter(doc, false)
+}
+
+// The place in the list, for Ctrl+L to come back to: a jump, and the end of the
+// filter (filter_end), save it.
+filter_return_save :: proc(doc: ^Document) {
+	if !filter_list_takes_keys(doc) {return} // nothing listed: no place to come back to
 	live := filter_sel_live(doc)
 	// Remember the place for Ctrl+L to come back to.
 	top_line, top_back, tok := filter_top_ref(doc)
@@ -2564,17 +2776,12 @@ filter_jump_to :: proc(doc: ^Document, at: int) {
 		top_back = top_back,
 		anchor   = doc.fsel.anchor if live else -1,
 		caret    = doc.fsel.caret if live else -1,
+		cur      = doc.find.matches[doc.find.current] if doc.find.current >= 0 && doc.find.current < len(doc.find.matches) else -1,
 		all      = doc.fsel.all && live,
 		focus    = doc.fsel.focus,
 		gen      = doc.filter_gen,
 		rev      = doc.revision,
 	}
-	at := clamp(at, 0, doc.pt.length)
-	doc.cursor, doc.anchor = at, at
-	// Through the one path out of the filter (it also drops a live rectangle
-	// and the list's focus and drag).
-	find_set_filter(doc, false)
-	doc.fsel.reveal = true
 }
 
 // --- the find bar's status text ---
@@ -2599,14 +2806,15 @@ find_status_info :: proc(doc: ^Document) -> string {
 		return find_pattern_reason(doc)
 	case len(f.matches) > 0:
 		// "+": the number is not final, because the scan is still running (in a small
-		// file too, REGEX_WORK) or stopped at the match limit. "3 of 26":
-		// the card's count sits inside the field, where "3 / 26" read as a fraction.
-		return fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), "" if find_settled(doc) && !f.truncated && !search_faulted(doc) else "+")
+		// file too, REGEX_WORK), stopped at the match limit, or met bytes that cannot be
+		// read. The words are find_count_words'.
+		// With the caret gone from the current match no match is marked, so none is counted.
+		return find_count_words(-1 if find_current_left(doc) else f.current, len(f.matches), !find_settled(doc) || f.truncated || search_faulted(doc))
 	case !find_settled(doc) && f.last_total > 0:
 		// Mid-restart after an edit: the matches are cleared but the search is
 		// still running, so the last published figure is the honest one. Saying
 		// "(no matches)" here made every replace flicker to zero.
-		return fmt.tprintf("%d of %d+", f.last_current + 1, f.last_total)
+		return find_count_words(f.last_current, f.last_total, true)
 	case !find_settled(doc):
 		return FIND_SEARCHING
 	case search_faulted(doc):
@@ -2630,6 +2838,9 @@ FIND_UNREADABLE :: "Could not read the file"
 // compiles the same pattern with the same flags on the main thread, into the
 // frame's scratch memory, and only while the bad flag is up -- a pattern is
 // short and compiling it is microseconds, so there is nothing to cache.
+//
+// "" for a regex that compiles: the same question, asked before a search starts
+// (find_query_changed).
 find_pattern_reason :: proc(doc: ^Document) -> string {
 	_, fault := pattern_compile(doc.find.query[:], doc.find.case_sens, context.temp_allocator)
 	return pattern_fault_text(doc.find.query[:], fault)

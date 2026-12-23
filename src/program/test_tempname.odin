@@ -163,6 +163,61 @@ when NEWTPAD_TESTS {
 			tn_chk(&bad, rok && bok && len(strings.split(before, " ", context.temp_allocator)) == 2 && nb != fmt.tprintf("%s.newtpad~", slot) && left(backups) == "", fmt.tprintf("%q before, %q after", before, left(backups)))
 		}
 
+		fmt.println("-- 1. ...and session.txt's, and a half copy in the Recovered folder --")
+		{
+			// A store of its own: an earlier mode of a sweep can have left files in this one.
+			home := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+			os.set_env("NEWTPAD_SESSION_DIR", fmt.tprintf("%s\\tempname-store", home))
+			defer os.set_env("NEWTPAD_SESSION_DIR", home)
+			root, _ := session_dir()
+			txt := fmt.tprintf("%s\\session.txt", root)
+			plat.file_write_atomic(txt, bytes("newtpad-session 6\nactive 0\n"))
+			put :: proc(p: string) {
+				h, _ := os.open(p, {.Write, .Create, .Trunc})
+				os.write(h, transmute([]u8)string("half"))
+				os.close(h)
+			}
+			a, _ := plat.atomic_write_begin(txt)
+			b, bok := plat.atomic_write_begin(txt)
+			ours := [2]string{strings.clone(a.tmp, context.temp_allocator), strings.clone(b.tmp, context.temp_allocator)}
+			plat.atomic_write_abort(&a)
+			plat.atomic_write_abort(&b)
+			// Names that are near and are not ours.
+			others := [?]string{"session.txt.old", "my-session.txt.newtpad~", "session.txt.x.newtpad~", "session.tx.newtpad~", "session.tx\u00e9.newtpad~"}
+			for p in ours {put(p)}
+			for n in others {put(fmt.tprintf("%s\\%s", root, n))}
+			session_sweep_own_tmp(true)
+			left := ""
+			for p in ours {if ex, _ := plat.path_exists(p); ex {left = p}}
+			kept := 0
+			for n in others {if ex, _ := plat.path_exists(fmt.tprintf("%s\\%s", root, n)); ex {kept += 1}}
+			ex, _ := plat.path_exists(txt)
+			tn_chk(&bad, bok && ours[1] != ours[0] && left == "" && kept == len(others) && ex, fmt.tprintf("%q and %q: left %q; %d of %d other files stay, session.txt too %v", ours[0][len(root) + 1:], ours[1][len(root) + 1:], left, kept, len(others), ex))
+			for n in others {plat.file_delete(fmt.tprintf("%s\\%s", root, n))}
+
+			// The copy that a save into a file writes first, and a crash in the middle of it.
+			// Only an old one: another window can be writing it now.
+			dir, _ := recovered_dir()
+			half := fmt.tprintf("%s\\2026-01-02 030405 0-77001 notes.txt.txt", dir)
+			c, _ := plat.atomic_write_begin(half)
+			d, _ := plat.atomic_write_begin(half)
+			tmps := [2]string{strings.clone(c.tmp, context.temp_allocator), strings.clone(d.tmp, context.temp_allocator)}
+			plat.atomic_write_abort(&c)
+			plat.atomic_write_abort(&d)
+			for p in tmps {put(p)}
+			put(half)
+			put(fmt.tprintf("%s\\a file of the user.txt.newtpad~", dir))
+			session_sweep_own_tmp(true)
+			young := len(strings.split(tn_list(dir), "~", context.temp_allocator)) - 1
+			g_recovered_tmp_age_s = -1
+			session_sweep_own_tmp(false) // a window of its own: the folder is not its business
+			window := len(strings.split(tn_list(dir), "~", context.temp_allocator)) - 1
+			session_sweep_own_tmp(true)
+			g_recovered_tmp_age_s = 600
+			tn_chk(&bad, young == 3 && window == 3 && tn_list(dir) == "2026-01-02 030405 0-77001 notes.txt.txt a file of the user.txt.newtpad~", fmt.tprintf("half copies: %d while they are new, %d for a window without the main store, then left: %q", young, window, tn_list(dir)))
+			for n in ([]string{"2026-01-02 030405 0-77001 notes.txt.txt", "a file of the user.txt.newtpad~"}) {plat.file_delete(fmt.tprintf("%s\\%s", dir, n))}
+		}
+
 		fmt.println("-- 2. symbols come from this exe's folder --")
 		{
 			buf: [1024]u16

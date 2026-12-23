@@ -666,7 +666,8 @@ when NEWTPAD_TESTS {
 		plat.file_delete(p2)
 		a.notice = ""
 		command_dispatch(.Reopen_Closed_Tab, {}, &a, &dummy, &t, 10)
-		ec_chk(bad, strings.contains(a.notice, "Could not reopen") && len(a.closed) == 0, fmt.tprintf("a gone file: %q, stack %d", a.notice, len(a.closed)))
+		notice_tick(&a, false) // the end of the frame says why (open_fails_say)
+		ec_chk(bad, strings.contains(a.notice, "Could not open") && strings.contains(a.notice, "There is no file with this name") && len(a.closed) == 0, fmt.tprintf("a gone file: %q, stack %d", a.notice, len(a.closed)))
 		// The cap, and a second close of one path replacing its entry.
 		for k in 0 ..< CLOSED_MAX + 5 {
 			fake := new(Document)

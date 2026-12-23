@@ -193,13 +193,13 @@ has_sel :: proc(app: ^App) -> bool {
 @(private = "file")
 can_undo :: proc(app: ^App) -> bool {
 	d := app_active(app)
-	return d != nil && len(d.undo) > 0
+	return d != nil && (len(d.undo) > 0 || find_can_undo(d, false))
 }
 
 @(private = "file")
 can_redo :: proc(app: ^App) -> bool {
 	d := app_active(app)
-	return d != nil && len(d.redo) > 0
+	return d != nil && (len(d.redo) > 0 || find_can_undo(d, true))
 }
 
 @(private = "file")
@@ -402,9 +402,7 @@ menu_filter_query_rune :: proc(app: ^App, r: rune) -> bool {
 menu_filter_query_back :: proc(app: ^App) -> bool {
 	if !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return false}
 	if app.menu.query_len == 0 {return false} // nothing to delete: let Backspace mean what it means
-	p := app.menu.query_len - 1
-	for p > 0 && (app.menu.query[p] & 0xC0) == 0x80 {p -= 1}
-	app.menu.query_len = p
+	app.menu.query_len -= base.char_before(app.menu.query[:app.menu.query_len])
 	menu_filter_requery(app)
 	return true
 }
@@ -1869,9 +1867,11 @@ menu_init :: proc(m: ^Menu_State) {
 // Hearth batch 3: the setting alone decides. The width no longer
 // does -- a narrow window folds the titles into ☰ inside the title row instead
 // (ui.title_bar_layout), and the own row never folds -- and Alt no longer
-// reveals anything. `winw` is kept so the call sites read as before.
+// reveals anything. `winw` decides the filter bar's number of rows, which is part of
+// the same vertical layout and must be the same for the draw and the hit test.
 menu_bar_apply :: proc(app: ^App, winw: f32) {
 	MENU_ROW_SHOWN = app.settings.menu_own_row
+	FILTER_BAR_TWO_ROWS = winw < sx(FILTER_BAR_NARROW_96)
 	chrome_apply()
 }
 

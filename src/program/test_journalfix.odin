@@ -1093,7 +1093,7 @@ when NEWTPAD_TESTS {
 			app_new_scratch(&a)
 			once := "Newtpad closed unexpectedly last time. Your unsaved changes were recovered and saved in the Recovered folder. " + OTHER_SESSION_NOTE
 			notice_post(&a, once, .Info, .Other_Session, {{"Open folder", .Open_Recovered_Folder, ""}})
-			app_consume_open_requests(&a, {"Z:\\no\\such\\file.txt"})
+			app_note(&a, "Not opened: 1 file could not be read.")
 			kept := a.notice == once
 			waiting := len(a.notice_wait) == 1 && strings.has_prefix(a.notice_wait[0].text, "Not opened")
 			jm_chk(bad, kept && waiting, fmt.tprintf("Z2 the one-time note stays; the other waits (%q, %d waiting)", a.notice, len(a.notice_wait)))
@@ -1106,6 +1106,16 @@ when NEWTPAD_TESTS {
 			for w in a.notice_wait {if w.text == once && w.id == .Crash_Recovered {found = true}}
 			jm_chk(bad, a.notice == "an error" && found, fmt.tprintf("Z2 an Error shows first; the one-time note waits (%q, waiting %v)", a.notice, found))
 			app_destroy(&a)
+			// So does the card of a file that a start could not open.
+			e: App
+			app_new_scratch(&e)
+			notice_post(&e, once, .Info, .Other_Session)
+			app_consume_open_requests(&e, {"Z:\\no\\such\\file.txt"})
+			notice_tick(&e, false)
+			front := strings.has_prefix(e.notice, "Could not open file.txt")
+			notice_next(&e)
+			jm_chk(bad, front && e.notice == once, fmt.tprintf("Z2 a file that does not open is said first (%v), and then the one-time note: %q", front, e.notice))
+			app_destroy(&e)
 		}
 
 		fmt.println("-- Z2c: three one-time notes and an ordinary one in one start --")
@@ -1119,7 +1129,7 @@ when NEWTPAD_TESTS {
 			crash := "Newtpad closed unexpectedly last time. Your unsaved changes were recovered."
 			notice_post(&a, crash, .Info, .Crash_Recovered)
 			notice_post(&a, OTHER_SESSION_NOTE, .Info, .Other_Session)
-			app_consume_open_requests(&a, {"Z:\\no\\such\\file.txt"})
+			app_note(&a, "Not opened: 1 file could not be read.")
 			now := gfx_software_note(&a, &soft)
 			again := gfx_software_note(&a, &soft) // a device recovery while it waits: not twice
 			recorded_early := a.settings.gfx_note_shown
@@ -1141,7 +1151,7 @@ when NEWTPAD_TESTS {
 			app_new_scratch(&c)
 			c.settings = settings_load()
 			first := gfx_software_note(&c, &soft)
-			app_consume_open_requests(&c, {"Z:\\no\\such\\file.txt"})
+			app_note(&c, "Not opened: 1 file could not be read.")
 			jm_chk(bad, first && c.notice == GFX_SOFTWARE_NOTE && len(c.notice_wait) == 1, fmt.tprintf("Z2c the software note is not replaced by an ordinary notice (%v, %q, %d waiting)", first, c.notice, len(c.notice_wait)))
 			app_destroy(&c)
 		}

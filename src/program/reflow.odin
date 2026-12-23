@@ -40,6 +40,7 @@ Reflow_Result :: enum u8 {
 	Too_Big,
 	Unresolved, // a line runs longer than the scan can resolve
 	Faulted, // the file changed on disk mid-read
+	No_Memory, // refused, nothing changed; notice_tick says it
 }
 
 // Does this line START a block, rather than continue the one above?
@@ -230,6 +231,7 @@ reflow_unresolved :: proc(doc: ^Document) -> Reflow_Result {
 // identifies as coming from the single write rather than from the batch pair.
 doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	// An empty document has no paragraph to be "already like that".
 	if doc.pt.length == 0 {return .No_Paragraph}
 
@@ -264,6 +266,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	// edit the user never asked for.
 	if !doc_has_sel(doc) {
 		own := make([]u8, hi - lo, context.temp_allocator)
+		if edit_mem_failed(doc) {return .No_Memory}
 		if base.pt_read(&doc.pt, lo, own) != len(own) {return .Faulted}
 		if reflow_block_start(string(own)) {return .No_Paragraph}
 	}
@@ -308,6 +311,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	// The same refusal doc_sort_lines carries, for the same reason: a faulted read
 	// out of a file-backed original leaves the tail ZEROED, and this proc would write
 	// those NULs back as a real edit.
+	if edit_mem_failed(doc) {return .No_Memory} // the loops above too: a paragraph found by a short read is a wrong one
 	if base.pt_read(&doc.pt, lo, buf) != len(buf) || base.pt_faulted(&doc.pt) {return .Faulted}
 
 	// Split into lines, then into runs at every block start. Every line carries
@@ -341,6 +345,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	}
 	flush(t, &run, cols, doc.eol, &out)
 
+	if edit_mem_failed(doc) {return .No_Memory}
 	// Checked BEFORE doc_batch_begin, whose push_undo would otherwise mark the
 	// document modified and push an entry restoring the state it is already in.
 	if len(out) == len(buf) {
@@ -356,7 +361,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, lo, hi - lo, out[:]) // a COUNT, not an end offset
-	doc_batch_end(doc, 1) // one write, so one undo entry
+	if !doc_batch_end(doc, 1) {return .No_Memory} // one write, so one undo entry
 	// The caret lands at the end of what was rewritten, and the selection is
 	// dropped: the old range's offsets do not survive a rewrite that changes the
 	// region's length, and leaving an anchor pointing into moved bytes is the
@@ -379,7 +384,7 @@ reflow_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cols: int) {
 		return
 	}
 	switch doc_reflow(doc, t, cols) {
-	case .Ok:
+	case .Ok, .No_Memory:
 	// Visibly changed; a note would be noise.
 	case .Unchanged:
 		if doc != nil && doc.kind == .Text {

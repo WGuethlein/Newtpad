@@ -148,9 +148,10 @@ instance_send_open :: proc(path: string) -> bool {
 		win.GetWindowThreadProcessId(hwnd, &pid)
 		AllowSetForegroundWindow(pid)
 		// Synchronous: the target copies the bytes out before this returns.
-		// False = the primary did not answer; this launch runs normally.
-		if !instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), HANDOVER_TIMEOUT_MS) {return false}
-	} else if !instance_ask(hwnd, win.WM_NULL, 0, HANDOVER_TIMEOUT_MS) {
+		// False = the primary did not answer, or did not take the path; this launch
+		// runs normally.
+		if answered, res := instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), HANDOVER_TIMEOUT_MS); !answered || res == 0 {return false}
+	} else if answered, _ := instance_ask(hwnd, win.WM_NULL, 0, HANDOVER_TIMEOUT_MS); !answered {
 		// Nothing to send, but still ask: a launch must not "focus" a primary
 		// that is hung and then exit, or Newtpad cannot be opened at all.
 		return false
@@ -166,15 +167,15 @@ instance_send_open :: proc(path: string) -> bool {
 @(private = "file")
 HANDOVER_TIMEOUT_MS :: u32(3000)
 
-// Send one message to the primary's window and say if it was ANSWERED. Never
+// Send one message to the primary's window and say if it was ANSWERED, and what. Never
 // SendMessageW: that waits forever on a window whose thread does not pump, and
 // the launch that called it becomes one more process that never ends (the project notes -- the ghost primary). ABORTIFHUNG gives up at once on a window the system
 // already knows is hung.
 @(private = "file")
-instance_ask :: proc(hwnd: win.HWND, msg: win.UINT, lparam: win.LPARAM, timeout_ms: u32) -> bool {
+instance_ask :: proc(hwnd: win.HWND, msg: win.UINT, lparam: win.LPARAM, timeout_ms: u32) -> (answered: bool, res: win.DWORD_PTR) {
 	SMTO_ABORTIFHUNG :: 0x0002
-	res: win.DWORD_PTR
-	return win.SendMessageTimeoutW(hwnd, msg, 0, lparam, SMTO_ABORTIFHUNG, timeout_ms, &res) != 0
+	answered = win.SendMessageTimeoutW(hwnd, msg, 0, lparam, SMTO_ABORTIFHUNG, timeout_ms, &res) != 0
+	return
 }
 
 // The window property that marks the primary instance's window. Only the
@@ -271,7 +272,8 @@ when NEWTPAD_TESTS {
 		if hwnd == nil {return false, false}
 		b := transmute([]u8)payload
 		cds := win.COPYDATASTRUCT{dwData = OPEN_REQUEST, cbData = win.DWORD(len(b)), lpData = raw_data(b)}
-		return true, instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), timeout_ms)
+		answered, _ = instance_ask(hwnd, win.WM_COPYDATA, win.LPARAM(uintptr(&cds)), timeout_ms)
+		return true, answered
 	}
 }
 

@@ -897,7 +897,9 @@ md_cont_geometry :: proc(e: ^Md_Layout, m: ^Md_Metrics, base_col: ^[4]f32, lead,
 			// depth (tasks, task-in-quote: input x = li text x - 24).
 			e.marker = max(0, e.indent - md_scale(m.s, 1.5))
 		} else {
-			e.marker = max(0, e.indent - m.list_hang)
+			// A number needs its own width. The bullet's hang here put "1." against the
+			// text and "10." into it (2026-12-10 to v0.143.3).
+			e.marker = md_number_x(e) if e.marker_w > 0 else max(0, e.indent - m.list_hang)
 		}
 	case .Quote:
 		e.indent = content

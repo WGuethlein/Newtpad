@@ -1180,8 +1180,7 @@ when NEWTPAD_TESTS {
 			u := wc_untitled(a, "x") if noted else nil
 			wc_close(a, &w)
 			if noted {wc_answer(a, &w, .Other)} // a.txt's text may go
-			copy(w.open_paths[0][:], q)
-			w.open_lens[0], w.open_count = len(q), 1
+			plat.window_open_push(&w, transmute([]u8)q)
 			closed := wc_answer(a, &w, .Other)
 			stays := !closed && !w.should_close && !a.closing && !question_active(a) && wc_text(d) == "a\nA" && doc_unsaved(d)
 			if u != nil {stays = stays && wc_text(u) == "x"}

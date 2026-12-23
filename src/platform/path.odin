@@ -232,6 +232,7 @@ path_long_name :: proc(path: string) -> (string, bool) {
 	n := win.GetLongPathNameW(wp, nil, 0)
 	if n == 0 {return "", false}
 	buf := make([]u16, n + 1, context.temp_allocator)
+	if len(buf) == 0 {return "", false} // no memory
 	got := win.GetLongPathNameW(wp, win.LPCWSTR(raw_data(buf)), n + 1)
 	if got == 0 || got > n {return "", false}
 	s, err := win.wstring_to_utf8(win.wstring(raw_data(buf)), int(got), context.temp_allocator)

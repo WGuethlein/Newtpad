@@ -921,8 +921,9 @@ when NEWTPAD_TESTS {
 			app_destroy(&a)
 		}
 		{
-			// (b) A's save fails (showing), then B's: B waits with ITS gen, and A's
-			// card still acts on A.
+			// (b) A's Save as fails (showing), then B's: B waits with ITS gen, and A's
+			// card still acts on A. Its one button is Save as: Save would write A's own
+			// file, which nobody chose.
 			a: App
 			rc := setup(&a, &h)
 			active_render_ctx = &rc
@@ -933,10 +934,11 @@ when NEWTPAD_TESTS {
 			showing_a := a.notice_gen == da.gen
 			waiting_b := len(a.notice_wait) == 1 && a.notice_wait[0].gen == db.gen
 			app_activate(&a, qt_slot(&a, db.path))
-			cmd, _ := qt_notice_act(&a, &h, 1)
-			on_a := cmd == .Save && app_active(&a) == da
+			one := a.notice_n_acts == 1
+			cmd, _ := qt_notice_act(&a, &h, 0)
+			on_a := one && cmd == .Save_As && app_active(&a) == da
 			next_b := a.notice_id == .Save_Failed && a.notice_gen == db.gen
-			qt_chk(&bad, showing_a && waiting_b && on_a && next_b, fmt.tprintf("R1b: two failed saves: A's card keeps A (%v), B waits with B's gen (%v), A's Try again runs on A (%v, cmd %v), then B's card is B's (%v)", showing_a, waiting_b, on_a, cmd, next_b))
+			qt_chk(&bad, showing_a && waiting_b && on_a && next_b, fmt.tprintf("R1b: two failed saves: A's card keeps A (%v), B waits with B's gen (%v), A's one button, Save as, runs on A (%v, cmd %v), then B's card is B's (%v)", showing_a, waiting_b, on_a, cmd, next_b))
 			// B saved for real: B's card clears (notice_clear_for matches its gen).
 			save_request(&a, db, db.path, nil)
 			qt_chk(&bad, a.notice == "" || a.notice_id != .Save_Failed, fmt.tprintf("R1b: B saved: its waiting error is cleared (%q)", a.notice))

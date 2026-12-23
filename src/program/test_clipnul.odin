@@ -81,7 +81,7 @@ when NEWTPAD_TESTS {
 	cn_payload_part :: proc() -> (bad: int) {
 		fmt.println("-- 1, 2: clipboard_payload, the CF_UNICODETEXT block --")
 		{
-			u, n, ok := plat.clipboard_payload("ab\x00cd")
+			u, n, ok, _ := plat.clipboard_payload("ab\x00cd")
 			want := []u16{'a', 'b', 0x2400, 'c', 'd', 0}
 			cn_chk(&bad, ok && n == 1 && cn_units_eq(u, want), fmt.tprintf("1  \"ab\\x00cd\": %v, nuls %d (want %v, 1)", u, n, want))
 		}
@@ -104,12 +104,12 @@ when NEWTPAD_TESTS {
 			{"no NUL", "plain", {'p', 'l', 'a', 'i', 'n', 0}, 0},
 		}
 		for r in rows {
-			u, n, ok := plat.clipboard_payload(r.s)
+			u, n, ok, _ := plat.clipboard_payload(r.s)
 			cn_chk(&bad, ok && n == r.nuls && cn_units_eq(u, r.want), fmt.tprintf("2  %-28s %v, nuls %d (want %v, %d)", r.name, u, n, r.want, r.nuls))
 		}
 		{
-			_, _, ok := plat.clipboard_payload("keep\xffme")
-			cn_chk(&bad, !ok, "2  invalid UTF-8 is refused")
+			u, _, ok, stray := plat.clipboard_payload("keep\xffme")
+			cn_chk(&bad, ok && stray == 1 && cn_units_eq(u, {'k', 'e', 'e', 'p', 0xFFFD, 'm', 'e', 0}), fmt.tprintf("2  a byte that is no character: %v, stray %d", u, stray))
 		}
 		return
 	}
@@ -130,7 +130,7 @@ when NEWTPAD_TESTS {
 		other, _ := plat.drive_clip_get(context.temp_allocator)
 		tb, xb, has := cn_blocks()
 		// The count SetClipboardData gets: every unit of the text, then one 0.
-		want_units, _, _ := plat.clipboard_payload(DOC_SHOWN)
+		want_units, _, _, _ := plat.clipboard_payload(DOC_SHOWN)
 		cn_chk(&bad, has && other == DOC_SHOWN, fmt.tprintf("3  other programs read %q (want %q)", other, DOC_SHOWN))
 		cn_chk(&bad, cn_units_eq(tb, want_units) && len(tb) == 19 && tb[8] == 0x2400, fmt.tprintf("3  the CF_UNICODETEXT block is %d units, last %v, unit 8 is %4x (want 19, 0, 2400)", len(tb), tb[len(tb) - 1] if len(tb) > 0 else 99, tb[8] if len(tb) > 8 else 0))
 		cn_chk(&bad, string(xb) == cn_exact_by_hand(DOC_BODY), fmt.tprintf("3  the exact block is the length then the original bytes (%d bytes, want %d)", len(xb), 8 + len(DOC_BODY)))
@@ -148,7 +148,7 @@ when NEWTPAD_TESTS {
 		defer app_destroy(&a)
 		d := cn_app(&a, "")
 		// The blocks case 3 left (a fresh copy, so this case stands alone).
-		u, _, _ := plat.clipboard_payload(DOC_BODY)
+		u, _, _, _ := plat.clipboard_payload(DOC_BODY)
 		plat.drive_clip_set_blocks(u, plat.clipboard_exact_block(DOC_BODY))
 		cn_run(&a, .Paste)
 		got := cn_doc_bytes(d)
@@ -223,7 +223,7 @@ when NEWTPAD_TESTS {
 			a: App
 			defer app_destroy(&a)
 			d := cn_app(&a, "")
-			u, _, _ := plat.clipboard_payload("other")
+			u, _, _, _ := plat.clipboard_payload("other")
 			plat.drive_clip_set_blocks(u, plat.clipboard_exact_block("a\x00b"))
 			cn_run(&a, .Paste)
 			got := cn_doc_bytes(d)
@@ -298,7 +298,7 @@ when NEWTPAD_TESTS {
 			a: App
 			defer app_destroy(&a)
 			d := cn_app(&a, "")
-			u, _, _ := plat.clipboard_payload("a\x00b")
+			u, _, _, _ := plat.clipboard_payload("a\x00b")
 			x := plat.clipboard_exact_block("a\x00b")
 			x[0] = 200 // claims 200 bytes; the block holds 3
 			plat.drive_clip_set_blocks(u, x)
@@ -311,7 +311,7 @@ when NEWTPAD_TESTS {
 			a: App
 			defer app_destroy(&a)
 			d := cn_app(&a, "")
-			u, _, _ := plat.clipboard_payload("a\x00b")
+			u, _, _, _ := plat.clipboard_payload("a\x00b")
 			plat.drive_clip_set_blocks(u, []u8{3, 0, 0})
 			cn_run(&a, .Paste)
 			got := cn_doc_bytes(d)
@@ -330,9 +330,11 @@ when NEWTPAD_TESTS {
 		body := "keep\xff\x00me"
 		d := cn_app(&a, body)
 		cn_select_all_by_hand(d)
+		plat.clip_test_max_bytes = 4 // a selection over the limit
 		cn_run(&a, .Cut)
+		plat.clip_test_max_bytes = 0
 		other, _ := plat.drive_clip_get(context.temp_allocator)
-		cn_chk(&bad, cn_doc_bytes(d) == body && other == "sentinel", fmt.tprintf("13 invalid UTF-8 with a NUL: document kept %v, clipboard kept %q", cn_doc_bytes(d) == body, other))
+		cn_chk(&bad, cn_doc_bytes(d) == body && other == "sentinel", fmt.tprintf("13 a selection that is too large: document kept %v, clipboard kept %q", cn_doc_bytes(d) == body, other))
 		return
 	}
 
@@ -370,8 +372,8 @@ when NEWTPAD_TESTS {
 			cn_chk(&bad, rok && strings.count(rows, "\x00") == 2 && other == shown && string(xb) == cn_exact_by_hand(rows) && a.notice == want_note, fmt.tprintf("14 column Copy of %q: other programs read %q, exact block %d bytes, note %q", rows, other, len(xb), a.notice))
 		}
 		{
-			// Cut whose copy is refused (invalid UTF-8 in the rectangle) deletes
-			// nothing. Before this batch the column Cut deleted whatever the copy did.
+			// A column Cut whose copy is refused deletes nothing; one with a byte that is no
+			// character works, says so, and undo gives the exact bytes back.
 			a: App
 			defer app_destroy(&a)
 			body := "a\xff\x00cd\nxy\x00zw\n"
@@ -379,9 +381,18 @@ when NEWTPAD_TESTS {
 			d := cn_app(&a, body)
 			cn_block_set(d)
 			rows, rok := block_text(d, &t)
+			plat.clip_test_max_bytes = 2
 			cn_run(&a, .Cut, &t)
+			plat.clip_test_max_bytes = 0
 			other, _ := plat.drive_clip_get(context.temp_allocator)
-			cn_chk(&bad, rok && rows != "" && cn_doc_bytes(d) == body && other == "sentinel", fmt.tprintf("14 column Cut with invalid UTF-8 (%q): document kept %v, clipboard kept %q", rows, cn_doc_bytes(d) == body, other))
+			cn_chk(&bad, rok && rows != "" && cn_doc_bytes(d) == body && other == "sentinel", fmt.tprintf("14 column Cut that is too large (%q): document kept %v, clipboard kept %q", rows, cn_doc_bytes(d) == body, other))
+			for a.notice != "" {notice_next(&a)}
+			cn_block_set(d)
+			cn_run(&a, .Cut, &t)
+			other, _ = plat.drive_clip_get(context.temp_allocator)
+			gone, note := cn_doc_bytes(d) != body, strings.clone(a.notice, context.temp_allocator)
+			doc_undo(d)
+			cn_chk(&bad, gone && cn_doc_bytes(d) == body && strings.contains(other, "\uFFFD") && strings.contains(note, "1 character could not be copied exactly"), fmt.tprintf("14 column Cut with a stray byte: other programs read %q, note %q, undone %q", other, note, cn_doc_bytes(d)))
 		}
 		return
 	}
@@ -397,8 +408,8 @@ when NEWTPAD_TESTS {
 		defer plat.clip_virtual_fail = .None
 		t: plat.Text
 		plat.text_load_faces(&t)
-		COPY_MSG :: "Could not copy: the clipboard did not take the NUL characters in the selection"
-		CUT_MSG :: "Could not cut: the clipboard did not take the NUL characters in the selection. Nothing was deleted"
+		COPY_MSG :: "Could not copy: the clipboard did not take the exact text of the selection"
+		CUT_MSG :: "Could not cut: the clipboard did not take the exact text of the selection. Nothing was deleted"
 		BLOCK_BODY :: "ab\x00cd\nxy\x00zw\n"
 		for step in ([]plat.Clip_Exact_Step{.Format, .Copy, .Set}) {
 			plat.clip_virtual_fail = step

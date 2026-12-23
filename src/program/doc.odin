@@ -7,6 +7,7 @@
 package main
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:slice"
@@ -163,9 +164,6 @@ FILTER_BANNER_H: f32 = 0
 // on it exactly. Two separate addends is how a hit-test ends up one bar out of
 // step with the draw.
 TOP_INSET: f32 = 0
-// The matching-lines band, spec: 40 tall (it was a 22 px banner line).
-FILTER_BANNER_H_96 :: f32(40)
-
 // The banner shows exactly when the filter view is engaged (see render_frame).
 doc_update_top_inset :: proc(doc: ^Document) {
 	_, FILTER_BANNER_H = filter_banner_band(doc)
@@ -182,15 +180,14 @@ doc_top_inset :: proc(doc: ^Document) -> f32 {
 	return bh + find_headroom(doc)
 }
 
-// The matching-lines band, as (y, height): directly below the chrome, above the
-// first row. ONE producer -- doc_update_top_inset reserves this height in
-// TOP_INSET, filter_band (the band's control layout) places it, and render_frame
-// paints it. Until Hearth batch 6 it sat below the find bar (CHROME_TOP +
-// doc_top_bar_h); the find card floats and takes no row, so the band is the
-// first thing under the title bar now.
+// The filter bar, as (y, height): directly below the chrome, above the first row. ONE
+// producer -- doc_update_top_inset reserves this height in TOP_INSET, find_card lays
+// the bar out in it, and render_frame paints it. The height is a matter of the window's
+// width and of Ctrl+H (ui.find_bar_height); no text or number changes it, so the lines
+// never move while the search runs.
 filter_banner_band :: proc(doc: ^Document) -> (y, h: f32) {
 	if doc == nil || !doc.filter || !doc.find.active {return CHROME_TOP, 0}
-	return CHROME_TOP, sx(FILTER_BANNER_H_96)
+	return CHROME_TOP, ui.find_bar_height(FILTER_BAR_TWO_ROWS, find_replace_row(doc), find_bar_metrics())
 }
 
 // Scale a 96-DPI offset. Sign-preserving, and never rounds a non-zero value away
@@ -683,9 +680,9 @@ line_wrap_decision :: proc(doc: ^Document, t: ^plat.Text, ls: int) -> bool {
 		i := 0
 		for i < n {
 			if buf[i] == '\n' {return long} // newline within the cap: wrap iff long
-			r, sz := utf8.decode_rune(buf[i:n])
-			if sz == 0 {sz = 1}
-			if i + sz > n && p + n < limit {break} // rune straddles the chunk; refill
+			if n - i < base.CHAR_MAX && i > 0 && p + n < limit {break} // may go on in the next piece
+			ch := base.char_at(buf[i:n])
+			r, sz := ch.r, ch.size
 			// `cells` is this line's running cell column, counted from the
 			// LOGICAL line start `ls`. wrap_row_end below counts from the
 			// VISUAL row start, and the two origins are deliberately different
@@ -847,9 +844,9 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 			// (plat.is_zero_width), so it falls straight through the ordinary path
 			// below like any other zero-width character -- no special-casing needed
 			// to keep it out of the column count.
-			r, sz := utf8.decode_rune(buf[i:n])
-			if sz == 0 {sz = 1}
-			if i + sz > n && pos + n < L {break} // rune straddles the chunk; refill
+			if n - i < base.CHAR_MAX && i > 0 && pos + n < L {break} // may go on in the next piece
+			ch := base.char_at(buf[i:n])
+			r, sz := ch.r, ch.size
 			// `col` is the column within this VISUAL row, which is the origin
 			// tab stops are measured from here. With wrap off -- the normal
 			// case, the only case for .tsv, and the only case column editing
@@ -1036,6 +1033,7 @@ STATUS_FIGURE_SPACE :: " "
 // is the whole argument the design makes for cells.
 status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	recovered := "  [RECOVERED COPY - file changed on disk, not the original]" if doc.recovered else ""
+	if doc.recovered && doc.fsrc != nil && plat.file_source_failure(doc.fsrc) != 0 {recovered = "  [PART OF THE FILE COULD NOT BE READ - it is missing in this tab]"}
 	// Only ever shown for a modified document: a clean one is reloaded silently,
 	// so a marker here always means there is a real choice to make.
 	disk := ""
@@ -1442,6 +1440,10 @@ filter_context_toggle :: proc(doc: ^Document, t: ^plat.Text, rows: int, anchor :
 filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
 	if !doc_filtering(doc) {return}
 	n := filter_row_count(doc)
+	if n == 0 {
+		doc.filter_top, doc.filter_top_off = 0, 0 // an empty list has one position
+		return
+	}
 	doc.filter_top = clamp(doc.filter_top, 0, n - 1)
 	if !doc_wraps(doc) {
 		doc.filter_top = min(doc.filter_top, doc_filter_max_top(doc, rows))
@@ -1918,6 +1920,7 @@ Filter_Sel :: struct {
 	on:               bool, // a filter caret exists
 	focus:            bool, // the LIST owns the keyboard, not the query field
 	all:              bool, // Ctrl+A: every listed row, resolved at use time (tracks growth)
+	moved:            bool, // a click, a key or a step put it there: the filter ends at that line (filter_end)
 	anchor:           int, // document byte offsets, each on a listed row
 	caret:            int,
 	gen:              u64, // doc.filter_gen when written; a mismatch discards it
@@ -1937,9 +1940,15 @@ filter_list_owns :: proc(doc: ^Document) -> bool {
 // The LIST has the keyboard, not the query field: one predicate for the key
 // route (.Filter_List), the field's focus ring and caret (render_frame draws one
 // focus at a time) and the driver's state. fsel.focus alone is not enough -- a
-// stale flag on a view the list no longer owns must route nothing anywhere.
+// stale flag on a view the list no longer owns must route nothing anywhere, and a
+// list with no line has no place for a caret, so the field has the keys then.
 find_list_has_keys :: proc(doc: ^Document) -> bool {
-	return doc != nil && doc.fsel.focus && filter_list_owns(doc)
+	return doc != nil && doc.fsel.focus && filter_list_takes_keys(doc)
+}
+
+// The list owns the view AND shows a line, so a press or a key can put a caret in it.
+filter_list_takes_keys :: proc(doc: ^Document) -> bool {
+	return filter_list_owns(doc) && len(doc.filter_lines) > 0
 }
 
 // The selection exists, is current (no search restart since it was written), and
@@ -1974,7 +1983,7 @@ filter_sel_set :: proc(doc: ^Document, off: int, extend: bool) {
 	}
 	if !extend || !live {doc.fsel.anchor = off}
 	doc.fsel.caret = off
-	doc.fsel.on, doc.fsel.all = true, false
+	doc.fsel.on, doc.fsel.all, doc.fsel.moved = true, false, true
 	doc.fsel.gen = doc.filter_gen
 	md_sel_clear(md_pdoc(doc))
 }
@@ -2228,8 +2237,13 @@ filter_sel_recheck :: proc(doc: ^Document) {
 	doc.fsel.anchor, doc.fsel.caret = 0, 0
 }
 
+// The view shows the LIST and not the document: the filter is on and there is a text
+// to filter by. True with no line to list, too: a search that found nothing, has not
+// found anything yet, or is a regex that does not compile shows an empty list with one
+// line of text (filter_empty_text), never the whole file under words that say "no
+// lines". So every reader of the rows must accept zero of them.
 doc_filtering :: proc(doc: ^Document) -> bool {
-	return doc.filter && len(doc.filter_lines) > 0
+	return doc.filter && (len(doc.filter_lines) > 0 || (doc.find.active && len(doc.find.query) > 0))
 }
 
 // The line the filter view drew at client-space y, as a byte offset, if any.
@@ -2447,9 +2461,9 @@ Line_Index :: struct {
 	//
 	// Still maintained exactly as before even when ckpt_doc is true and nothing
 	// reads it, because doc_index_start can throw the repaired array away and
-	// re-scan `content` at any time (doc_set_line_ending). The moment it does, the surviving state has to be able
-	// to say where the document and the original diverge, and this is the only
-	// field that knows.
+	// re-scan `content` at any time. The moment it does, the surviving state has to
+	// be able to say where the document and the original diverge, and this is the
+	// only field that knows.
 	edit_floor: int,
 
 	// True once this array has been taken over by the main thread and is being
@@ -2494,21 +2508,48 @@ Edit_Kind :: enum u8 {
 	Newline,
 }
 
-// Entries kept; oldest dropped. Each holds a cloned piece tree, a cloned bookmark
-// set, and a cloned checkpoint array.
+// One key, held or pressed again: what a step of the history can grow by. An edit
+// goes on with the newest step when it is of the same run, at the place the last one
+// left the caret, with no selection. So a step ends where the key or the direction
+// changes, where the caret moves (also when it comes back), at a selection, and at a
+// save, an undo or any other command. No pause ends one: Notepad, VS Code and Sublime
+// Text have no such rule either.
 //
-// That last one is the only clone whose size follows the FILE rather than the
-// edit history: len(original)/LINE_CKPT_STRIDE + 1 entries of 16 bytes, i.e.
-// 0.024% of the original per entry, so a full stack costs ~4.9% of the file. On
-// the sizes this editor is actually used at (a 10 MB CSV: 2.5 KB per entry, 500 KB
-// full) that is noise. On a 2 GB log it is ~100 MB, and that is the honest upper
-// bound of the checkpoint repair -- named here rather than discovered later. The
-// cheaper design is a per-snapshot log of the repairs applied since it was taken,
-// inverted on restore; it is proportional to edits instead of to file size, and it
-// was not built because it needs the destroyed entries carried anyway and a new
-// invariant ("every edit between two snapshots appends to the log") that
-// the project notes says is where this project's bugs come from.
-UNDO_MAX :: 200
+// A deleted line break starts a step, as in VS Code: a Backspace held over ten lines
+// is undone line by line. Breaks right after each other are one step.
+Edit_Run :: enum u8 {
+	None, // a step of its own
+	Type,
+	Newline,
+	Back, // Backspace
+	Forward, // Delete
+}
+
+// THE LIMITS OF ONE TAB'S HISTORY. The oldest step goes when there are more than
+// UNDO_MAX, or when all of them together take more than UNDO_BYTES_MAX.
+//
+// A step is a copy of the piece tree, of the bookmarks and of the line checkpoints. In
+// a text typed from the start, that is a few hundred bytes, and UNDO_MAX is the limit.
+// Every edit at a place of its own adds two nodes to the tree, and so to every later
+// copy: about 2,500 such edits fill UNDO_BYTES_MAX. The checkpoints follow the size of
+// the FILE (0.024 % of it for each step): 1,000 steps in a 1 GB log.
+//
+// After a Replace All in many places every step is large (47,000 places: 7.5 MB), and
+// the byte limit alone would keep fewer steps than a person expects to have. So the
+// newest UNDO_KEEP stay past it, unless the PC is short of memory (memory_short).
+UNDO_MAX :: 10_000
+UNDO_BYTES_MAX :: 256 * 1024 * 1024
+UNDO_KEEP :: 200
+// One tree node on the heap, as measured (undomemtest).
+UNDO_NODE_BYTES :: 80
+
+when NEWTPAD_TESTS {
+	undo_max := UNDO_MAX
+	undo_bytes_max := UNDO_BYTES_MAX
+} else {
+	undo_max :: UNDO_MAX
+	undo_bytes_max :: UNDO_BYTES_MAX
+}
 
 Snapshot :: struct {
 	root:      ^base.Node, // cloned piece tree
@@ -2544,12 +2585,16 @@ Snapshot :: struct {
 	// also means only when the worker has finished -- while it is still scanning
 	// the array is being written by another thread and is not ours to copy.
 	//
-	// Cost: 16 bytes per 64 KB of ORIGINAL content, per undo entry. See the note
-	// on UNDO_MAX.
+	// Cost: 16 bytes per 64 KB of ORIGINAL content, per undo entry (UNDO_MAX).
 	ckpts:     []Line_Ckpt,
 	ckpt_doc:  bool,
 	kind:      Edit_Kind, // the edit that PRODUCED this state (.None = as opened)
 	count:     int, // characters/edits involved, for the label
+	// The line-ending mode (Document.eol) belongs to the text: with the mode of a
+	// later state, Enter would write the other kind of break into this one. The
+	// encoding and the BOM do not: they say how the file is written.
+	eol:       base.Line_Ending,
+	bytes:     int, // what all of this takes (Document.hist_bytes)
 	state_id:  u64, // the number of this state (Document.state_id)
 	// How many of Document.absorbed this text holds. The ones after are put at its
 	// end when an undo, a redo or a jump ends on it.
@@ -2608,6 +2653,18 @@ Document :: struct {
 	path:       string, // "" for an unnamed scratch buffer
 	path_owned: bool, // doc.path is heap-owned (freed on close/re-save)
 	had_bom:    bool, // whether the file opened with a BOM (preserved on save)
+	// WHAT THE FILE HOLDS THAT IS NO TEXT (encoding.odin, base). Bytes that are not
+	// UTF-8 and unpaired surrogates are in the text as they are; how many there were at
+	// the open is only for the note (damaged_open_text). `damaged_least`: at least that
+	// many, because a large file is only sampled.
+	damaged:       int,
+	damaged_least: bool,
+	// The last byte of a UTF-16 file with an odd number of them: half a unit, which no
+	// text can hold. A save as UTF-16 writes it at the end again. A tab built from kept
+	// text does not know it, and asks its file before the first save (doc_form_settle).
+	odd:           bool,
+	odd_byte:      u8,
+	form_unknown:   bool,
 	eol:        base.Line_Ending, // as opened; what a save writes back
 	top:        int, // byte offset of the top visible (visual) row
 	cursor:     int, // caret byte offset
@@ -2933,7 +2990,7 @@ Document :: struct {
 	// file holds (STATE_NONE: none). An undo or a redo brings a state back with its
 	// number (Snapshot.state_id), so `state_id == saved_id` says that the text is
 	// the file's, whatever happened between. A place in the undo list could not say
-	// it: the list is cut at UNDO_MAX, a redo is lost to a new edit, and one entry
+	// it: the list is trimmed (history_trim), a redo is lost to a new edit, and one entry
 	// stands for a whole typing run. A number given twice would be a false "saved",
 	// which loses text; a number too many is only a false "unsaved".
 	//
@@ -3026,6 +3083,11 @@ Document :: struct {
 	// Ends with a save of the whole text: the document is then read again from what it
 	// wrote (doc_save_reread).
 	src_damaged:  bool,
+	// The last save of this tab failed with the old file gone, and its text stayed in
+	// this file beside it (Write_Error.Kept). The next save that has the text in a
+	// file takes it away, while it is still what that save wrote.
+	save_kept:       string, // heap
+	save_kept_stamp: plat.File_Stamp,
 	// A pin refused for no space or a spool error is retried (doc_pin_retry):
 	// when it was first seen to fail, the revision then, and how many retries ran.
 	pin_failed_at:  time.Tick,
@@ -3049,10 +3111,10 @@ Document :: struct {
 	pre_root:     ^base.Node,
 	pre_len:      int,
 	pre_ok:       bool,
-	// A column-run continuation press takes no undo snapshot (the run's first
-	// press did), so it clones the tree here for the journal alone: the state
-	// before THIS press. Freed at doc_batch_end_run, after pre_ok is false.
-	run_pre:      ^base.Node,
+	// A column-run continuation press adds no undo step (the run's first press did),
+	// so the state before THIS press is here: for the journal, and for a press that
+	// runs out of memory. Freed at doc_batch_end_run, after pre_ok is false.
+	run_pre:      Snapshot,
 	// That file holds a good backup of this buffer -- as of `backup_rev`. A save
 	// whose write fails or whose collect faults keeps naming it (older edits beat
 	// none); a clean buffer clears it (the sweep takes the file).
@@ -3108,14 +3170,16 @@ Document :: struct {
 	bookmarks:  [dynamic]int,
 	undo:       [dynamic]Snapshot,
 	redo:       [dynamic]Snapshot,
+	hist_bytes: int, // what the snapshots in both take together (history_trim)
 	// Coalescing state: what the last edit was and where it left the caret. A
 	// run of typing continues only while both still match.
 	last_edit:    Edit_Kind,
 	last_edit_at: int,
+	last_run:     Edit_Run, // what the newest step can grow by, while last_edit is not .None
+	last_break:   bool, // ...and whether the last edit of it deleted a line break
 	// Column-edit run identity. A held key over a rectangle issues one batch per
 	// press; without this each press was its own undo entry, so a 300-row prefix
-	// held for two seconds was dozens of Ctrl+Z -- and UNDO_MAX (200) then evicted
-	// the pre-run state entirely, making the original unreachable. `block_run` is
+	// held for two seconds was dozens of Ctrl+Z. `block_run` is
 	// bumped whenever a gesture creates or reshapes a rectangle; `last_block_run`
 	// is the run the current undo entry belongs to, and 0 means "not a run".
 	block_run:      int,
@@ -3129,6 +3193,12 @@ Document :: struct {
 	// Inside a batch every edit still applies, but only the first takes a
 	// snapshot, so a multi-edit operation is one undo entry. See doc_batch_begin.
 	batch:       bool,
+	// An edit of this batch was refused for want of memory: the later ones do nothing,
+	// and the end puts back the state before the batch.
+	batch_failed: bool,
+	batch_before: Batch_Before,
+	// An edit was refused for want of memory: notice_tick says it and clears this.
+	no_memory:   bool,
 	idx:        Line_Index,
 	lex_idx:    Lex_State_Index, // background per-line syntax-lexer state (see lex_index.odin)
 	find:       Find,
@@ -3197,6 +3267,15 @@ Find :: struct {
 	// 2, chrome_field.odin). Zero is fine: field_sync adopts whatever the buffer
 	// holds with the caret at its end.
 	fstate:       [2]Field_State,
+	// `bad`: the text in the field is a regex that does not compile. The results on
+	// screen are then `good`'s, the last search text that did (find_query_changed).
+	bad:          bool,
+	good:         Find_Good,
+	// The TEXT has the keyboard while Find is open (find_keys.odin), and the selection
+	// that was in it when Find closed.
+	text_keys:    bool,
+	own:          Find_Own,
+	history:      Find_History, // Ctrl+Z in the fields (find_undo.odin)
 	// Slices into the Search arrays, re-sliced once per frame to whatever the
 	// worker has published. Not owned here — see Search.
 	matches:      []int, // sorted match start offsets
@@ -3230,6 +3309,10 @@ Find :: struct {
 	aim:          int,
 	aim_at:       int,
 	aim_reveal:   bool, // bring it on screen though no key moved the caret (another tab's step)
+	// The aim of a replace: it does not go round to the first match, and the list keeps
+	// its place (find_search_again). `ended`: it found none (find_ended).
+	aim_stop:     bool,
+	ended:        bool,
 	// The caret and the anchor when the wait began, for the aim and for the
 	// auto-select: a caret that moved since then is the user's, and ends the wait.
 	aim_cursor:   int,
@@ -3299,22 +3382,23 @@ when NEWTPAD_TESTS {
 
 // `force_enc` overrides what detect_encoding decided -- the Reopen As commands.
 // The sniff still runs, because a BOM is also how many bytes to skip.
+//
+// `why` gets the reason of a failure. A file that cannot be read whole is one: a
+// document never shows a part of a file as if it were all of it.
 @(optimization_mode = "favor_size")
-doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil) -> (ok: bool) {
-	if dok, took := doc_open_source(doc, path, force_enc); took {return dok}
+doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil, why: ^plat.Open_Why = nil) -> (ok: bool) {
+	if dok, took := doc_open_source(doc, path, force_enc, why); took {return dok}
 	// Everything else is a private copy: under the threshold, a volume the file
 	// source refuses (network, removable, FAT, no file IDs), or an encoding that
 	// is transcoded (which reads every byte into private memory anyway).
-	fv, fok := plat.file_open_readonly(path)
+	fv, fok := plat.file_open_readonly(path, why)
 	if !fok {
 		return
 	}
-	doc.fv = fv
-	doc.path = strings.clone(path)
-	doc.path_owned = true
 	// The encoding is judged over more than the head (05-04), through src_read.
 	sniff := base.src_from_bytes(fv.bytes)
-	enc, bom, _ := base.detect_encoding_src(&sniff)
+	look := base.detect_text(&sniff)
+	enc, bom := look.enc, look.bom_len
 	if fe, has := force_enc.?; has {
 		// The BOM belonged to the encoding it announced. Under a different
 		// reading those bytes are content, so the skip goes with the detection
@@ -3323,12 +3407,28 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 		if fe != enc {bom = 0}
 		enc = fe
 	}
+	doc.fv = fv
+	doc.path = strings.clone(path)
+	doc.path_owned = true
 	doc.enc = enc
 	doc.had_bom = bom > 0
 	// UTF-8 hands back the same bytes (owned by fv, freed by file_close); every
 	// other encoding allocates its transcode.
-	doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
-	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original))
+	d, dok := base.decode_to_utf8(fv.bytes, enc, bom)
+	doc.original, doc.owned_orig = d.text, d.allocated
+	doc.odd, doc.odd_byte = d.odd, d.odd_byte
+	doc.damaged = d.surrogates + (1 if d.odd else 0)
+	if enc == .UTF8 {doc_count_bad(doc, look, &sniff, bom)}
+	pok: bool
+	doc.pt, pok = base.pt_init_src(base.src_from_bytes(doc.original))
+	if !dok || !pok || len(doc.path) != len(path) {
+		// No memory for the text: the file does not open. An empty or a short tab in its
+		// place would be saved over it.
+		doc_close(doc)
+		doc^ = {}
+		if why != nil {why^ = {err = .No_Memory}}
+		return false
+	}
 	doc_saved_mark(doc)
 	doc.idx.src = doc.pt.src
 	doc.idx.total = doc.idx.src.len
@@ -3364,8 +3464,16 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 // (by file_open_readonly), not twice: every data-access open can cost an AV scan
 // (an earlier change measured 36-44 ms for the first one after another program wrote the
 // file). file_source_open then takes the real stamp through its handle.
+//
+// It cannot promise that the whole file can be read, because it does not read it. It
+// refuses what it does see: the beginning and a place that failed before
+// (plat.file_source_ready), and the end and the samples that the verify witness is
+// made from. What only a later read finds is said then (open_fails_say).
 @(private = "file")
-doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding)) -> (ok, took: bool) {
+doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding), why: ^plat.Open_Why) -> (ok, took: bool) {
+	// The drive first, which costs nothing: a share gets no source, and on a server that
+	// does not answer the look at the file waits as long as the open after it.
+	if !plat.drive_is_fixed_live(path) {return}
 	if pre := plat.file_stamp(path); !pre.ok || pre.size < i64(doc_source_threshold) {return}
 	fs, st, fok := plat.file_source_open(path)
 	if !fok {return}
@@ -3373,11 +3481,18 @@ doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Enco
 		plat.file_source_close(fs)
 		return
 	}
+	refuse :: proc(fs: ^plat.File_Source, code: u32, why: ^plat.Open_Why) -> (ok, took: bool) {
+		if why != nil {why^ = {plat.open_error_of(code, true), code}}
+		plat.file_source_close(fs)
+		return false, true
+	}
 	head: [base.SNIFF + 3]u8
-	n := plat.file_source_read(fs, 0, head[:], false)
+	n, bad := plat.file_source_ready(fs, head[:])
+	if bad != 0 {return refuse(fs, bad, why)}
 	// The sniff reads through the source (05-04: head, middle and tail).
 	sniff := plat.file_source_as_source(fs)
-	enc, bom, _ := base.detect_encoding_src(&sniff)
+	look := base.detect_text(&sniff)
+	enc, bom := look.enc, look.bom_len
 	if fe, has := force_enc.?; has {
 		if fe != enc {bom = 0}
 		enc = fe
@@ -3386,14 +3501,37 @@ doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Enco
 		plat.file_source_close(fs)
 		return
 	}
-	took, ok = true, true
+	doc_count_bad(doc, look, &sniff, bom)
 	plat.file_source_set_skip(fs, bom)
+	src := plat.file_source_as_source(fs)
+	// The witness doc_absorb_append verifies a growth against: UTF-8 with no BOM
+	// only, since absorb refuses everything else (only then are document offsets
+	// file offsets).
+	if bom == 0 {
+		snap := verify_snap_capture(&src)
+		if c := plat.file_source_failure(fs); snap.len < 0 && c != 0 {
+			verify_snap_free(&snap)
+			return refuse(fs, c, why)
+		}
+		doc.vsnap = snap
+	}
+	took, ok = true, true
 	doc.fsrc = fs
 	doc.path = strings.clone(path)
 	doc.path_owned = true
 	doc.enc = .UTF8
 	doc.had_bom = bom > 0
-	doc.pt = base.pt_init_src(plat.file_source_as_source(fs))
+	pok: bool
+	doc.pt, pok = base.pt_init_src(plat.file_source_as_source(fs))
+	// The witness doc_absorb_append verifies a growth against: UTF-8 with no BOM
+	// only, since absorb refuses everything else (only then are document offsets
+	// file offsets).
+	if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
+	if !pok || len(doc.path) != len(path) || (bom == 0 && doc.vsnap == nil) { // no memory: see doc_open_into
+		doc_close(doc)
+		doc^ = {}
+		return false, true
+	}
 	doc_saved_mark(doc)
 	doc.idx.src = doc.pt.src
 	doc.idx.total = doc.idx.src.len
@@ -3401,28 +3539,38 @@ doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Enco
 	doc.idx.fsrc = fs
 	doc.shash = plat.file_source_hashes(fs) // the source owns them
 	doc.eol = base.detect_line_ending(head[min(bom, n):n])
-	// The witness doc_absorb_append verifies a growth against: UTF-8 with no BOM
-	// only, since absorb refuses everything else (only then are document offsets
-	// file offsets).
-	if bom == 0 {doc.vsnap = verify_snap_capture(&doc.pt.src)}
 	doc.disk_stamp = st
 	doc_type_resolve(doc, .Open)
 	return
 }
 
+// How many bytes of a file that is read as UTF-8 are none. The look that chose the
+// encoding has counted them, unless the user chose it.
+@(private = "file")
+doc_count_bad :: proc(doc: ^Document, look: base.Detected, s: ^base.Source, bom: int) {
+	bad, exact := look.bad, look.exact
+	if look.enc != .UTF8 || look.bom_len != bom {bad, exact = base.utf8_bad_bytes(s, bom)}
+	doc.damaged, doc.damaged_least = bad, !exact
+}
+
 // Build an in-memory document from `content` (internal UTF-8, ownership taken)
 // for session restore of a dirty/untitled buffer. `path` is the origin file
 // ("" for untitled); the document is marked modified since it differs from disk.
-doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: base.Encoding) {
+doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: base.Encoding) -> bool {
+	pt, ok := base.pt_init(content)
+	name := strings.clone(path) if path != "" else ""
+	if !ok || len(name) != len(path) {
+		base.pt_destroy(&pt)
+		delete(name)
+		return false
+	}
 	doc.original = content
 	doc.owned_orig = true
 	doc.enc = enc
-	doc.pt = base.pt_init(content)
-	if path != "" {
-		doc.path = strings.clone(path)
-		doc.path_owned = true
-	}
+	doc.pt = pt
+	doc.path, doc.path_owned = name, path != ""
 	doc.modified = true
+	doc.form_unknown = path != ""
 	doc.saved_id = STATE_NONE // the file holds none of its states, this one included
 	doc.idx.src = doc.pt.src
 	doc.idx.total = len(content)
@@ -3430,6 +3578,7 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 	// buffer, so line numbers over them are exact until the next edit.
 	doc.idx.edit_floor = max(int)
 	doc_type_resolve(doc, .Restored)
+	return true
 }
 
 // The HTML reader's shadow: a hidden Markdown Document over
@@ -3485,10 +3634,9 @@ doc_index_stop :: proc(doc: ^Document) {
 // currently names. The caller sets src/total first; everything else about the
 // index's state is this procedure's job.
 //
-// The reset used to be copy-pasted at each restart site, and doc_set_line_ending
-// simply didn't have it -- so a rewrite of the line endings restarted the worker
-// with `done` still true from the previous run, and doc_line_count added nl_delta
-// to a count that was mid-rebuild. Centralizing it also means the one thing that
+// One place for the reset, because a restart that forgets a part of it is quietly
+// wrong: with `done` still true from the previous run, doc_line_count adds nl_delta
+// to a count that is mid-rebuild. It also means the one thing that
 // MUST be re-done on every restart and is easy to miss -- resizing the checkpoint
 // array to the new content -- cannot be missed: a reused Document would otherwise
 // answer doc_line_no_at from the previous file's offsets.
@@ -3510,22 +3658,17 @@ doc_index_start :: proc(doc: ^Document) {
 	intrinsics.atomic_store(&doc.idx.hashing, doc.idx.fsrc != nil)
 	// edit_floor is deliberately NOT reset here. A restart re-scans the same
 	// original bytes; it does not undo the edits that made the buffer differ from
-	// them. Resetting it would have made doc_set_line_ending -- which rewrites
-	// every line terminator and then re-indexes the UNCONVERTED original -- claim
-	// exact line numbers off offsets that are wrong by one byte per preceding
-	// line. The floor is established where a document is CONSTRUCTED and only ever
-	// falls from there.
+	// them. Resetting it would claim exact line numbers off offsets that those
+	// edits have moved. The floor is established where a document is CONSTRUCTED
+	// and only ever falls from there.
 	//
 	// ckpt_doc, unlike edit_floor, MUST be cleared: the array below is a fresh one
 	// the worker is about to fill in `content` coordinates, and leaving the flag
 	// set would tell doc_line_no_at to read it as document offsets and ignore the
-	// floor. doc_set_line_ending is the case that makes this load-bearing -- it
-	// rewrites every terminator (so edit_floor goes to 0) and then re-indexes the
-	// UNCONVERTED original, and with the flag left set every row number in the file
-	// would come back exact and wrong by one byte per preceding line.
+	// floor.
 	doc.idx.ckpt_doc = false
 	// The table view's sort goes too. Every restart site here is a wholesale
-	// content change -- a reload, an encoding change, doc_set_line_ending, fault
+	// content change -- a reload, an encoding change, fault
 	// recovery -- after which the sort's line offsets describe
 	// a buffer that no longer exists. table_sort_shift can carry a permutation
 	// across an EDIT; nothing can carry it across a replacement, and a stale one
@@ -3542,7 +3685,8 @@ doc_index_start :: proc(doc: ^Document) {
 doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: enter")
 	intrinsics.atomic_store(&doc.pre_ok, false)
-	if doc.run_pre != nil {base.pt_free_node_tree(doc.run_pre);doc.run_pre = nil} // never left set, but owned
+	snapshot_free(doc.run_pre) // never left set, but owned
+	doc.run_pre = {}
 	// The HTML reader's shadow first: it owns nothing of this document's, but its
 	// images are owned BY this document (md_img_owner), and md_layout_reset below
 	// forgets them.
@@ -3585,8 +3729,7 @@ doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: snapshots freed")
 	delete(doc.bookmarks)
 	doc.bookmarks = nil // same freed-but-live header hazard as lex_idx above
-	delete(doc.find.query)
-	delete(doc.find.replace)
+	find_fields_free(&doc.find)
 	delete(doc.filter_lines)
 	delete(doc.filter_line_nos)
 	delete(doc.filter_ctx.base)
@@ -3624,6 +3767,8 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.recovered_file)
 	delete(doc.recovered_title)
 	doc.recovered_file, doc.recovered_title = "", ""
+	delete(doc.save_kept) // the name; the file is the user's to find, and the card named it
+	doc.save_kept = ""
 	plat.file_close(&doc.fv)
 	// Last: every worker that reads it is joined above (index, search), and
 	// file_source_close cancels and joins the pin itself before it lets go.
@@ -3766,12 +3911,19 @@ index_hash_pass :: proc(idx: ^Line_Index, s: ^base.Source, buf: []u8) {
 	intrinsics.atomic_store(&idx.hashed, true)
 }
 
+// The next key begins a step of its own in the history.
+doc_run_end :: proc(doc: ^Document) {
+	doc.last_edit = .None
+	doc.last_block_run = 0
+}
+
 // The tab stopped being the active one (app_activate): a file source releases
 // its block cache, up to 8 MB per document. Refills come from the OS
 // cache at ~15 us a block when the tab is shown again. NOT a hard source's: a
 // frozen document (src_damaged, or a clean one whose file is gone) can never
 // refill, and its cached blocks are the only copy of those bytes it has.
 doc_deactivate :: proc(doc: ^Document) {
+	doc_run_end(doc) // what is typed after a look at another tab is another step
 	if doc.fsrc != nil && plat.file_source_state(doc.fsrc) < .Changed {plat.file_source_trim(doc.fsrc)}
 }
 
@@ -4056,6 +4208,51 @@ when NEWTPAD_TESTS {
 	save_commit_hook: proc(path: string)
 }
 
+// The odd last byte of the file a tab was built for, read before the first save goes over
+// it. A file that is away or cannot be read has not answered: it is asked again. Only from the version the tab came from: another program's file has an
+// end of its own, and a tab that is marked changed has the stamp of that other version.
+// And only when the file itself is UTF-16, of either kind: the user may have set it for a
+// file that is not, and the last byte of a UTF-8 file is a character.
+@(private = "file")
+doc_form_settle :: proc(doc: ^Document) {
+	if !doc.form_unknown || doc.disk_changed || doc.path == "" {return}
+	r, st, ok := plat.file_reader_open(doc.path)
+	if !ok {return}
+	defer plat.file_reader_close(&r)
+	if !plat.file_stamp_same(st, doc.disk_stamp) {return}
+	head: [base.SNIFF]u8
+	b: [1]u8
+	n := plat.file_reader_read(&r, 0, head[:])
+	if n <= 0 || plat.file_reader_read(&r, st.size - 1, b[:]) != 1 {return}
+	doc.form_unknown = false
+	is, mark := base.detect_encoding(head[:n])
+	doc.saved_enc, doc.saved_bom = is, mark > 0
+	if st.size % 2 != 0 && (is == .UTF16LE || is == .UTF16BE) {doc.odd, doc.odd_byte = true, b[0]}
+}
+
+// Would a save leave the odd last byte of a UTF-16 file out? Only UTF-16 has a place for it.
+doc_odd_lost :: proc(doc: ^Document) -> bool {return doc.odd && doc.enc != .UTF16LE && doc.enc != .UTF16BE}
+
+// How many characters a save in the tab's encoding would lose: the ones that
+// Windows-1252 does not have; for UTF-16 the bytes that are no text; for any other
+// encoding the odd last byte of a UTF-16 file. Not zero: ask before the save.
+doc_save_lost :: proc(doc: ^Document) -> (lost: int) {
+	doc_form_settle(doc)
+	if doc_odd_lost(doc) {lost = 1}
+	if doc.enc == .UTF8 {return}
+	buf: [16 * 1024]u8
+	for pos := 0; pos < doc.pt.length; {
+		n := base.pt_read_ex(&doc.pt, pos, buf[:], true)
+		if n == 0 {break}
+		if pos + n < doc.pt.length { // keep a character whole
+			if a := base.utf8_complete_len(buf[:n]); a > 0 {n = a}
+		}
+		lost += base.encode_lossy_count(buf[:n], doc.enc)
+		pos += n
+	}
+	return
+}
+
 // THE FIRST STEP OF EVERY SAVE. A large file is read in blocks from the file itself
 // (Document.fsrc), and a save to that very file replaces it: from then on nothing
 // can read the old one, and every block that is not in memory is a gap. So:
@@ -4075,7 +4272,7 @@ when NEWTPAD_TESTS {
 //
 // "Another file" (Save As) by identity, not spelling (save_same_file): an alias is
 // this file.
-doc_save_before :: proc(doc: ^Document, path: string) -> (nothing, reread: bool) {
+doc_save_before :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (nothing, reread: bool) {
 	if doc.fsrc == nil {return}
 	if doc.src_damaged || doc.recovered {return false, true}
 	if save_same_file(doc, path) == .Different {
@@ -4085,7 +4282,7 @@ doc_save_before :: proc(doc: ^Document, path: string) -> (nothing, reread: bool)
 		// the same bytes. With a history that needs the old one, that is secured, as for
 		// a save over it.
 		if doc.modified || len(doc.undo) > 0 || len(doc.redo) > 0 {return false, !doc_pin_settle(doc)}
-		if plat.drive_is_fixed_live(path) {return false, true}
+		if plat.save_target_near(t) {return false, true}
 		// From any other drive the new file would be read into memory whole, now. The
 		// old one is near: copy that, on the side.
 		doc_pin_begin(doc)
@@ -4117,18 +4314,25 @@ doc_save_reread :: proc(doc: ^Document) {
 }
 
 doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
-	nothing, reread := doc_save_before(doc, path)
-	if nothing {return .None}
-	aw, ok := plat.atomic_write_begin(path)
-	if !ok {return .Create_Temp}
+	return doc_save_to(doc, path, plat.save_target(path)).err
+}
 
-	// Every byte handed to the temp file: what the file at `path` holds the
-	// instant the commit lands, and so what its stamp must say (below).
-	written: i64
-	// And their byte witness (doc.disk_hash): every slice handed to atomic_write,
-	// in order, so it is the hash of the file the commit puts at `path`.
-	wh: base.Disk_Hash
-	base.disk_hash_begin(&wh)
+// Save the document as `path`: the name the tab has from then on. The bytes go to
+// `t.real` (plat.save_target), which is another file when `path` is a link, and the
+// stamp the tab keeps is that file's -- what the watcher and the next start read
+// through the link.
+doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App = nil) -> (out: Save_Outcome) {
+	if t.err != .None {return {err = t.err, code = t.code}}
+	// What an earlier save left behind for this file, whichever way it is written now.
+	half := half_saved_of(t)
+	nothing, reread := doc_save_before(doc, path, t)
+	if nothing {return {}}
+	doc_form_settle(doc)
+	// The path first: without it the tab would lose the name of the file it has just
+	// written. (`path` may alias doc.path, so it is copied before that one is freed.)
+	newpath := strings.clone(path)
+	if len(newpath) != len(path) {return {err = .Incomplete}}
+	defer if out.err != .None {delete(newpath)}
 	// A BOM-less UTF-16 document keeps its bytes only when the next open will
 	// read them as the same encoding. When it would not (a short file, a start
 	// in Cyrillic, Greek or CJK, often one the user reopened as UTF-16 by hand),
@@ -4139,61 +4343,31 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 		if pn < doc.pt.length {if a := base.utf8_complete_len(probe[:pn]); a > 0 {pn = a}}
 		if base.utf16_needs_bom(probe[:pn], doc.enc) {doc.had_bom = true}
 	}
-	bom: [3]u8
-	if bn := base.encoding_bom(bom[:], doc.enc, doc.had_bom); bn > 0 {
-		if !plat.atomic_write(&aw, bom[:bn]) {
-			plat.atomic_write_abort(&aw)
-			return .Write
-		}
-		base.disk_hash_update(&wh, bom[:bn])
-		written += i64(bn)
-	}
 
-	raw := make([]u8, SAVE_CHUNK)
-	defer delete(raw)
-	for pos := 0; pos < doc.pt.length; {
-		n := base.pt_read(&doc.pt, pos, raw[:min(SAVE_CHUNK, doc.pt.length - pos)])
-		if n == 0 {break}
-		if pos + n < doc.pt.length { // keep a multibyte rune whole across chunks
-			if a := base.utf8_complete_len(raw[:n]); a > 0 {n = a}
-		}
-		wrote := false
-		if doc.enc == .UTF8 {
-			wrote = plat.atomic_write(&aw, raw[:n]) // no transcode: write as-is
-			base.disk_hash_update(&wh, raw[:n])
-			written += i64(n)
-		} else {
-			enc := base.encode_body_from_utf8(raw[:n], doc.enc)
-			wrote = plat.atomic_write(&aw, enc)
-			base.disk_hash_update(&wh, enc)
-			written += i64(len(enc))
-			delete(enc)
-		}
-		if !wrote {
-			plat.atomic_write_abort(&aw)
-			return .Write
-		}
-		pos += n
+	// `sum`: how many bytes the file holds the instant the save lands, and so what
+	// its stamp must say, and their hash (below).
+	sum: Save_Sum
+	into := t.in_place
+	if !into {
+		sum, out = doc_save_beside(doc, path, t)
+		into = out.err == .Create_Temp && t.exists && plat.save_beside_refused(t.real, out.code)
 	}
-
-	// A read of the original failed somewhere in the stream:
-	// read_rec zero-filled those bytes and pt_read still reported the full count,
-	// so the temp holds zeros where the text was. Abandon it BEFORE the commit --
-	// the target is untouched -- and say so. Peeked, not taken: doc_fault_pending
-	// is what recovers the document later this frame, and it needs the flag.
-	// (On today's mapping a fault is the only way the source can change under the
-	// stream that this can see; an in-place overwrite of the mapped file reads as
-	// new bytes, not as a fault, and is caught only once the block-read spec's
-	// stride hashes exist.)
-	if base.pt_faulted(&doc.pt) {
-		plat.atomic_write_abort(&aw)
-		return .Source_Changed
+	if into {sum, out = doc_save_into(doc, path, t, &half)}
+	if out.err == .Create_Temp {out.err = plat.write_begin_error(t.real, out.code)}
+	if out.err == .Write || (out.err == .Flush && plat.write_error_of(out.code, .Flush) == .Disk_Full) {out.err = plat.write_error_of(out.code, out.err)}
+	if (out.err == .None || out.err == .Kept) && doc.save_kept != "" {
+		if plat.file_stamp_same(plat.file_stamp_id(doc.save_kept), doc.save_kept_stamp) {plat.file_delete(doc.save_kept)}
+		delete(doc.save_kept)
+		doc.save_kept = ""
 	}
-
-	if err := plat.atomic_write_commit(&aw); err != .None {
-		return err
+	if out.err == .Kept {
+		doc.save_kept, doc.save_kept_stamp = strings.clone(out.kept), plat.file_stamp_id(out.kept)
+		// The tab's file is gone: no undo makes the tab clean.
+		if save_same_path(path, doc.path) {doc.saved_id, doc.modified = STATE_NONE, true}
 	}
-	newpath := strings.clone(path) // clone first: path may alias doc.path (re-save)
+	if out.err != .None {return}
+	doc.form_unknown = false // the file is the tab's own now
+	if doc.enc != .UTF16LE && doc.enc != .UTF16BE {doc.odd = false} // ...and does not have the byte any more
 	path_changed := doc.path != path
 	if doc.path_owned {
 		delete(doc.path)
@@ -4208,7 +4382,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// The backup holds an older text than the file now does: nothing may name it
 	// (session_save's failed-write path, the crash journal) as this tab's text.
 	doc.backup_good = false
-	when NEWTPAD_TESTS {if save_commit_hook != nil {save_commit_hook(path)}}
+	when NEWTPAD_TESTS {if save_commit_hook != nil {save_commit_hook(t.real)}}
 	// Record the file as we just left it, or the watcher reports our own write
 	// as an external change on its next pass. The mtime and the ID are read
 	// back (the ID once per save, through a handle: plat.file_stamp_id), but the
@@ -4218,29 +4392,30 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	// line is never shown, and the next save erases it -- the 06-03 shape, on
 	// the save side. With the written size, the next poll sees a larger file and
 	// the merge absorbs exactly [written, now).
-	st := plat.file_stamp_id(path)
-	if st.ok {st.size = written}
+	st := plat.file_stamp_id(t.real)
+	if st.ok {st.size = sum.written}
 	doc.disk_stamp = st
 	doc.disk_changed = false
 	doc.disk_gone = false
 	doc.appended = 0
-	doc.disk_hash = base.disk_hash_end(&wh)
-	doc.disk_hash_size = written
+	doc.disk_hash = sum.hash
+	doc.disk_hash_size = sum.written
 	doc.disk_hash_ok = true
 	// Whatever the user agreed to overwrite is overwritten now.
 	doc.save_over = {}
 	doc.save_over_unreadable = false
-	// The file at `path` is a new file object now (ReplaceFileW or the rename),
-	// so the buffer's original no longer aliases it and pt_read is a real
-	// witness for the next growth: the open-time snapshot describes a file that
-	// is not there any more. The stride hashes describe that file too: the
+	// The file is a new file object now (ReplaceFileW or the rename), or the original
+	// is in the spool (doc_save_into): so the buffer's original no longer aliases it
+	// and pt_read is a real witness for the next growth. The open-time snapshot
+	// describes a file that is not there any more, and so do the stride hashes: that
 	// witness goes (the memory stays until doc_close -- a worker may still be
 	// publishing into it).
 	verify_snap_free(&doc.vsnap)
 	doc.shash = nil
 	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
 	if reread {doc_save_reread(doc)}
-	return .None
+	half_saved_drop(app, half) // last: the document can have read its text from the copy
+	return {}
 }
 
 // Materialize the buffer as a string (debug/test only; leaks).
@@ -4432,34 +4607,6 @@ byte_at :: proc(doc: ^Document, i: int) -> u8 {
 }
 
 @(private = "file")
-rune_size_lead :: proc(b: u8) -> int {
-	switch {
-	case b < 0x80:
-		return 1
-	case b < 0xE0:
-		return 2
-	case b < 0xF0:
-		return 3
-	case:
-		return 4
-	}
-}
-
-@(private = "file")
-prev_rune :: proc(doc: ^Document, pos: int) -> int {
-	if pos <= 0 {return 0}
-	p := pos - 1
-	for p > 0 && (byte_at(doc, p) & 0xC0) == 0x80 {p -= 1} // skip UTF-8 continuation bytes
-	return p
-}
-
-@(private = "file")
-next_rune :: proc(doc: ^Document, pos: int) -> int {
-	if pos >= doc.pt.length {return doc.pt.length}
-	return min(pos + rune_size_lead(byte_at(doc, pos)), doc.pt.length)
-}
-
-@(private = "file")
 count_newlines :: proc(doc: ^Document, pos, count: int) -> (c: int) {
 	buf: [4096]u8
 	p, remaining := pos, count
@@ -4474,32 +4621,26 @@ count_newlines :: proc(doc: ^Document, pos, count: int) -> (c: int) {
 }
 
 // The status bar's character count over [pos, pos+count), and the newlines in the
-// same pass. One character is one Right-arrow step: the walk advances exactly as
-// next_rune does (rune_size_lead of the byte it lands on), so this cannot become a
-// second definition of a character. A step that starts on \r or \n counts none,
-// which covers LF, CRLF (doc_cursor_right's two-byte step lands on both) and a
-// lone CR. A step that starts before the end and runs past it counts, as the
-// arrow press that crosses the end would.
+// same pass. One character is one Right-arrow step (base.char_at); one that starts on \r or
+// \n counts none, which covers LF, CRLF (doc_cursor_right's two-byte step lands on both)
+// and a lone CR. One that starts before the end and runs past it counts, as the arrow
+// press that crosses the end would.
 @(private = "file")
 count_sel_chars :: proc(doc: ^Document, pos, count: int) -> (chars, newlines: int) {
 	buf: [4096]u8
-	p, remaining := pos, count
-	skip := 0 // bytes of a step that began in an earlier chunk
-	for remaining > 0 {
-		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), remaining)])
+	end := min(pos + count, doc.pt.length)
+	for p := pos; p < end; {
+		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), doc.pt.length - p)])
 		if n == 0 {break}
-		for k in 0 ..< n {
-			b := buf[k]
+		i := 0
+		for i < n && p + i < end {
+			if n - i < base.CHAR_MAX && i > 0 && p + n < doc.pt.length {break} // read on from here
+			b := buf[i]
 			if b == '\n' {newlines += 1}
-			if skip > 0 {
-				skip -= 1
-				continue
-			}
-			skip = rune_size_lead(b) - 1
 			if b != '\n' && b != '\r' {chars += 1}
+			i += 1 if b < 0x80 else base.char_at(buf[i:n]).size
 		}
-		p += n
-		remaining -= n
+		p += i
 	}
 	return
 }
@@ -4793,6 +4934,7 @@ ckpt_extend :: proc(doc: ^Document, at, n: int, text: []u8) {
 		// be set), so the slice can move. Doubling keeps a long tail-follow session
 		// from reallocating on every append.
 		grown := make([]Line_Ckpt, max(2 * len(idx.ckpts), cnt + k))
+		if len(grown) == 0 {return} // no memory: the numbers in this gap stay unknown
 		copy(grown, idx.ckpts[:cnt])
 		delete(idx.ckpts)
 		idx.ckpts = grown
@@ -4817,17 +4959,29 @@ ckpt_extend :: proc(doc: ^Document, at, n: int, text: []u8) {
 // only in pt_edit_replace would let the very first snapshot record "no usable
 // index" and undoing all the way back to the opened state would then refuse for
 // a document that had never had anything wrong with it.
+//
+// `whole`: the edit replaces the whole text. Then nothing recorded is needed, because
+// nothing of the old text stays: the entry at offset 0 is right in any text, and
+// ckpt_extend counts the others from the new bytes. A document edited while the worker
+// counted, which has no line numbers above that edit, gets them back here.
 @(private = "file")
-ckpt_adopt :: proc(doc: ^Document) {
-	if doc.idx.ckpt_doc || doc.idx.edit_floor != max(int) {return}
-	if !intrinsics.atomic_load(&doc.idx.done) {return}
+ckpt_adopt :: proc(doc: ^Document, whole := false) {
+	if doc.idx.ckpt_doc || !intrinsics.atomic_load(&doc.idx.done) {return}
+	if doc.idx.edit_floor != max(int) {
+		if !whole {return}
+		if len(doc.idx.ckpts) == 0 {doc.idx.ckpts = make([]Line_Ckpt, 1)} // an undo took the array along
+		if len(doc.idx.ckpts) == 0 {return}
+		doc.idx.ckpts[0] = {}
+		intrinsics.atomic_store(&doc.idx.ckpt_n, 1)
+	}
 	doc.idx.ckpt_doc = true
 }
 
-// `from`: `text` is these bytes of the add arena, put back rather than copied in
-// again. Returns where the inserted bytes lie.
+// `text` lies in the add arena already, at `span`: edit_begin put it there, with the
+// nodes this takes, so nothing here can fail for want of memory. What it asks for on the
+// side (more checkpoints) only costs line numbers when it is refused.
 @(private = "file")
-pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8, from: Maybe(base.Span) = nil) -> (span: base.Span) {
+pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8, span: base.Span) {
 	// The one place every edit passes through, so the one place the line index's
 	// checkpoints can be kept honest across an edit.
 	//
@@ -4841,7 +4995,7 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8, from: Maybe(base
 	// The preview's folded-callout flips are offsets too: shifted, not dropped.
 	md_fold_shift(doc, fold_valid, at, n, text)
 	if n > 0 || len(text) > 0 {
-		ckpt_adopt(doc)
+		ckpt_adopt(doc, whole = at == 0 && n == doc.pt.length)
 		ckpt_repair(doc, at, n, text) // before the mutation: it counts the removed bytes
 		ckpt_extend(doc, at, n, text) // after the repair: the entries past the edit have moved
 		// ...and the table view's sort, for exactly the same reason and with the
@@ -4872,18 +5026,12 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8, from: Maybe(base
 	when NEWTPAD_TESTS {if g_edit_pure_hook != nil && !halves {g_edit_pure_hook(doc)}}
 	if n > 0 {base.pt_delete(&doc.pt, at, n)}
 	when NEWTPAD_TESTS {if g_edit_mid_hook != nil && halves {g_edit_mid_hook(doc)}}
-	if s, again := from.?; again {
-		base.pt_insert_span(&doc.pt, at, s)
-		span = s
-	} else if len(text) > 0 {
-		span = base.pt_insert(&doc.pt, at, text)
-	}
+	if len(text) > 0 {base.pt_insert_span(&doc.pt, at, span)}
 	if halves {intrinsics.atomic_sub(&doc.editing, 1)}
 	// The command is over -- unless this edit is a step of an undo or a redo
 	// (absorbed_put_back): history_walk holds `editing` until its last step, and the
 	// journal must find the state before the walk until then.
 	if !doc.batch && intrinsics.atomic_load(&doc.editing) == 0 {intrinsics.atomic_store(&doc.pre_ok, false)}
-	return
 }
 
 when NEWTPAD_TESTS {
@@ -4898,7 +5046,7 @@ when NEWTPAD_TESTS {
 
 @(private = "file")
 pt_edit_delete :: proc(doc: ^Document, at, n: int) {
-	pt_edit_replace(doc, at, n, nil)
+	pt_edit_replace(doc, at, n, nil, {})
 }
 
 // Toggle the bookmark on the line the caret is on. Returns the resulting state
@@ -4961,10 +5109,59 @@ doc_bookmark_cycle :: proc(doc: ^Document, back: bool) -> bool {
 
 // --- undo/redo ---
 
+// AN EDIT HAPPENS COMPLETELY, OR NOT AT ALL: also when there is no memory for it.
+//
+//   - One edit asks for everything it needs before it changes anything (edit_begin): the
+//     nodes, the room for its text, its undo step. Refused, it leaves the text, the
+//     caret, the history and the saved state as they were.
+//   - A batch (Replace All, a column edit) goes back to the text before it when one of
+//     its edits is refused (batch_roll_back).
+//   - An undo, a redo and a jump move the states instead of copying them, and ask for
+//     the little they need first (history_walk).
+//
+// No memory for the undo step refuses the edit as well. An edit that cannot be undone
+// would make the next Ctrl+Z take back something else than the last thing done, or
+// nothing; a key that did nothing, with a note that says why, loses one key press.
 @(private = "file")
-snapshot :: proc(doc: ^Document) -> Snapshot {
-	// Cloned only in the repaired mode. Unrepaired, the array is the worker's --
-	// it may be mid-write, and copying entries the publishing scheme has not
+doc_refuse :: proc(doc: ^Document) {doc.no_memory = true} // said by notice_tick
+
+@(private = "file")
+room_for :: proc(a: ^[dynamic]$T, n: int) -> bool {
+	if len(a) + n <= cap(a) {return true}
+	return reserve(a, max(len(a) + n, 2 * cap(a), 8)) == nil
+}
+
+// Every edit starts here. `text` goes into the arena now, so nothing after this can
+// fail; pt_edit_replace puts it in the tree.
+@(private = "file")
+edit_begin :: proc(doc: ^Document, kind: Edit_Kind, text: []u8, run := Edit_Run.None, line_break := false) -> (span: base.Span, ok: bool) {
+	if doc.batch && doc.batch_failed {return}
+	room := base.pt_ready(&doc.pt)
+	if room && len(text) > 0 {
+		bytes: []u8
+		span, bytes, room = base.pt_reserve(&doc.pt, len(text))
+		copy(bytes, text)
+	}
+	if room {
+		if push_undo(doc, kind, run, line_break) {return span, true}
+		base.pt_unreserve(&doc.pt, span)
+	}
+	doc_refuse(doc)
+	doc.batch_failed = doc.batch
+	return {}, false
+}
+
+@(private = "file")
+snapshot_bytes :: proc(s: ^Snapshot, nodes: int) -> int {
+	return size_of(Snapshot) + nodes * UNDO_NODE_BYTES + len(s.bookmarks) * size_of(int) + len(s.ckpts) * size_of(Line_Ckpt)
+}
+
+// A copy of the state, for an edit that is about to change it. Not ok, and nothing
+// kept, when there is no memory.
+@(private = "file")
+snapshot :: proc(doc: ^Document) -> (s: Snapshot, ok: bool) {
+	// The checkpoints are cloned only in the repaired mode. Unrepaired, the array is the
+	// worker's -- it may be mid-write, and copying entries the publishing scheme has not
 	// published yet is exactly the torn read that scheme exists to prevent.
 	// Restoring one over a live worker would be worse still: doc_index_start
 	// promises the base pointer does not move for the duration of a scan.
@@ -4974,23 +5171,53 @@ snapshot :: proc(doc: ^Document) -> Snapshot {
 	// snapshot of every session records "no usable index", and undoing back to the
 	// opened state refuses on a buffer that is byte-for-byte the file.
 	ckpt_adopt(doc)
-	ckpts: []Line_Ckpt
-	if doc.idx.ckpt_doc {
-		n := intrinsics.atomic_load(&doc.idx.ckpt_n)
-		if n > 0 {ckpts = slice.clone(doc.idx.ckpts[:n])}
+	s = state_facts(doc)
+	nodes: int
+	s.root, nodes, ok = base.pt_snapshot_counted(&doc.pt)
+	if !ok {return {}, false}
+	n := intrinsics.atomic_load(&doc.idx.ckpt_n) if s.ckpt_doc else 0
+	if len(doc.bookmarks) > 0 {s.bookmarks = slice.clone(doc.bookmarks[:])}
+	if n > 0 {s.ckpts = slice.clone(doc.idx.ckpts[:n])}
+	if len(s.bookmarks) != len(doc.bookmarks) || len(s.ckpts) != n {
+		snapshot_free(s)
+		return {}, false
 	}
+	s.bytes = snapshot_bytes(&s, nodes)
+	return s, true
+}
+
+// What a state holds beside its three arrays.
+@(private = "file")
+state_facts :: proc(doc: ^Document) -> Snapshot {
 	return {
-		root = base.pt_snapshot(&doc.pt),
 		length = doc.pt.length,
 		cursor = doc.cursor,
 		anchor = doc.anchor,
 		nl_delta = doc.nl_delta,
-		bookmarks = slice.clone(doc.bookmarks[:]) if len(doc.bookmarks) > 0 else nil,
-		ckpts = ckpts,
+		eol = doc.eol,
 		ckpt_doc = doc.idx.ckpt_doc,
 		state_id = doc.state_id,
 		absorbed_n = doc.absorbed_n,
 	}
+}
+
+// The state itself, taken out of the document: for a caller that puts another one in
+// with state_put right after. Nothing is copied, so this cannot fail. The tree stays
+// readable at doc.pt.root until then (the crash journal).
+@(private = "file")
+state_take :: proc(doc: ^Document) -> (s: Snapshot) {
+	ckpt_adopt(doc)
+	s = state_facts(doc)
+	s.root = doc.pt.root
+	if len(doc.bookmarks) > 0 {s.bookmarks = doc.bookmarks[:]} else {delete(doc.bookmarks)}
+	doc.bookmarks = nil
+	if s.ckpt_doc { // the main thread's array, not the worker's
+		s.ckpts = doc.idx.ckpts[:intrinsics.atomic_load(&doc.idx.ckpt_n)]
+		intrinsics.atomic_store(&doc.idx.ckpt_n, 0)
+		doc.idx.ckpts = nil
+	}
+	s.bytes = snapshot_bytes(&s, base.pt_node_count(s.root))
+	return
 }
 
 // The text just changed, or is about to: it is a state of its own.
@@ -5032,10 +5259,7 @@ doc_modified_settle :: proc(doc: ^Document) {
 }
 
 // Free everything a Snapshot owns. Every site that drops one calls this rather
-// than pt_free_node_tree alone -- the tree used to be the only owned thing, and
-// the four drop sites (doc_close x2, push_undo's redo clear, UNDO_MAX eviction)
-// are exactly the kind of list that acquires a leak when a second owned field
-// appears.
+// than pt_free_node_tree alone, so a new owned field cannot leak at one of them.
 @(private = "file")
 snapshot_free :: proc(s: Snapshot) {
 	base.pt_free_node_tree(s.root)
@@ -5054,7 +5278,8 @@ snapshot_free :: proc(s: Snapshot) {
 // with no edit between them, a tailed log's everyday case) go back as one piece.
 //
 // Afterwards the text holds every span again (absorbed_n), which is what a snapshot
-// taken of it says, so the next undo or redo compares right.
+// taken of it says, so the next undo or redo compares right. history_walk made the
+// nodes ready.
 @(private = "file")
 absorbed_put_back :: proc(doc: ^Document) {
 	have, n := doc.absorbed_n, len(doc.absorbed)
@@ -5075,17 +5300,21 @@ absorbed_put_back :: proc(doc: ^Document) {
 		pt_edit_replace(doc, doc.pt.length, 0, text, s)
 		for b in text {if b == '\n' {doc.nl_delta += 1}}
 	}
+	was := doc.state_id
 	doc_state_new(doc)
+	find_state_moved(doc, was)
 }
 
+// Put the state `s` in the document, in place of the one state_take took. It owns what
+// `s` held from now on. `keep_block`: the text is the one a live rectangle was drawn on.
 @(private = "file")
-apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
+state_put :: proc(doc: ^Document, s: Snapshot, keep_block := false) {
 	find_invalidate(doc) // undo/redo don't go through push_undo
 	doc.revision += 1 // ...so neither does its bump; the buffer content still moved
-	doc.offset_epoch += 1 // pt_restore swaps the whole buffer: every offset may move
+	doc.offset_epoch += 1 // the whole buffer is another one: every offset may move
 	// The table view's sort, for the same reason the checkpoints are handled below
-	// and with the same "no edit path ran" cause: pt_restore replaces the whole
-	// buffer, so table_sort_shift never saw the transition and every line offset in
+	// and with the same "no edit path ran" cause: the whole buffer is replaced, so
+	// table_sort_shift never saw the transition and every line offset in
 	// the permutation now names a byte in a different document. Dropped rather than
 	// snapshotted -- unlike the checkpoints there is nothing to preserve, since the
 	// sort is a view state the user re-applies with one click, and unlike the
@@ -5102,45 +5331,36 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	if doc.html != nil {html_view_note_edit(doc, 0, 0, 0, whole = true)}
 	// journalmatrixtest: the crash filter in the middle of an undo or a redo.
 	when NEWTPAD_TESTS {if g_undo_mid_hook != nil {g_undo_mid_hook(doc, s.root, s.length)}}
-	base.pt_restore(&doc.pt, s.root, s.length) // takes ownership of s.root
+	base.pt_swap(&doc.pt, s.root, s.length)
 	doc.state_id = s.state_id
 	doc.absorbed_n = s.absorbed_n
 	doc.cursor = s.cursor
 	doc.anchor = s.anchor
 	doc.nl_delta = s.nl_delta
+	doc.eol = s.eol
 	// The bookmark set belonging to the restored state, exactly as the tree is.
-	// The snapshot's array is consumed here (the Snapshot is popped and never
-	// freed by its caller, mirroring how pt_restore takes s.root), so this is a
-	// move, not a copy.
-	clear(&doc.bookmarks)
-	append(&doc.bookmarks, ..s.bookmarks)
-	delete(s.bookmarks)
+	delete(doc.bookmarks)
+	doc.bookmarks = transmute([dynamic]int)runtime.Raw_Dynamic_Array{raw_data(s.bookmarks), len(s.bookmarks), len(s.bookmarks), context.allocator}
 	// ...and the checkpoints belonging to it, for the same reason and with more at
-	// stake. pt_restore above replaced the whole buffer without any edit path
+	// stake. The whole buffer was replaced without any edit path
 	// running, so ckpt_repair never saw this transition: leaving the live array
 	// alone would leave it describing a document that no longer exists, and
 	// doc_line_no_at would keep answering from it with `exact = true`. A blank row
 	// number is a nuisance; a confident wrong one is the project notes
 	// Shape A, which is what this restore exists to prevent.
 	//
-	// Three conditions, all required, and the fall-through is the SAME refusal the
+	// Two conditions, both required, and the fall-through is the SAME refusal the
 	// unrepaired mode already runs on rather than a new path:
 	//
-	//   s.ckpt_doc  -- the snapshot was taken in the repaired mode, so its clone
-	//                  is a complete array in that state's document coordinates.
-	//   done        -- no worker is writing the live array right now. A
-	//                  doc_index_start between the snapshot and this restore
-	//                  (doc_set_line_ending, a reload) would have one
-	//                  running, and clobbering its array mid-scan is the exact
-	//                  hazard doc_index_start's stable-base-pointer promise rules
-	//                  out.
-	//   it fits     -- that same restart also RESIZES the array; a clone from
-	//                  before it may be longer than what is allocated now.
-	//
-	// Copied into the existing allocation rather than swapping the slice header,
-	// so nothing that already holds `ckpts` can be left pointing at freed memory.
-	if s.ckpt_doc && intrinsics.atomic_load(&doc.idx.done) && len(s.ckpts) <= len(doc.idx.ckpts) {
-		copy(doc.idx.ckpts, s.ckpts)
+	//   s.ckpt_doc  -- the snapshot was taken in the repaired mode, so it has
+	//                  a complete array in that state's document coordinates.
+	//   done        -- no worker is writing the live array right now. One started
+	//                  between the snapshot and this restore would be, and
+	//                  taking its array mid-scan is the exact hazard
+	//                  doc_index_start's stable-base-pointer promise rules out.
+	if s.ckpt_doc && intrinsics.atomic_load(&doc.idx.done) {
+		delete(doc.idx.ckpts)
+		doc.idx.ckpts = s.ckpts
 		intrinsics.atomic_store(&doc.idx.ckpt_n, len(s.ckpts))
 		doc.idx.ckpt_doc = true
 	} else {
@@ -5155,33 +5375,47 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 		// so an entry at or below it was never moved and never compacted out --
 		// its array index is still offset/LINE_CKPT_STRIDE and its line_no is still
 		// `content`'s, which is still the document's down there. Above the floor
-		// the gate refuses before any of it is read.
+		// the gate refuses before any of it is read. (The array is empty when
+		// state_take gave it to the state that was left: then nothing is answered.)
+		delete(s.ckpts)
 		doc.idx.ckpt_doc = false
 	}
-	delete(s.ckpts)
 	// This bypasses set_cursor, so a live rectangle would otherwise survive
 	// undo/redo describing line/cell offsets a just-restored tree may no
 	// longer have.
-	if block_active(doc) {block_clear(doc)}
+	if block_active(doc) && !keep_block {block_clear(doc)}
 	doc.last_block_run = 0 // undo/redo/history jump always ends a run
 }
 
 @(private = "file")
-// Record the state BEFORE an edit of `kind`.
+// Record the state BEFORE an edit of `kind`. False, with nothing changed, when there is
+// no memory for it (doc_refuse says why the edit is then refused).
 //
-// Consecutive typing coalesces into one entry: if the previous edit was also
-// typing and the caret is exactly where it left off, the existing snapshot still
-// describes the state before the whole run, so no new one is needed. Without
-// this, "hello" is five undo steps and the history list is unreadable.
-// A caret jump, a different kind of edit, or a newline breaks the run.
-push_undo :: proc(doc: ^Document, kind: Edit_Kind = .Type) {
+// An edit that goes on with a run (Edit_Run) takes no snapshot: the newest one still
+// describes the state before the whole run. Without this, "hello" is five undo steps
+// and the history list is unreadable. `line_break`: this edit of a run deletes one.
+push_undo :: proc(doc: ^Document, kind: Edit_Kind, run := Edit_Run.None, line_break := false, trim := true) -> bool {
 	when NEWTPAD_TESTS {edit_check_asked(doc)}
+	continues := run != .None &&
+		run == doc.last_run &&
+		kind == doc.last_edit &&
+		doc.cursor == doc.last_edit_at &&
+		(!line_break || doc.last_break) &&
+		len(doc.undo) > 0 &&
+		!doc_has_sel(doc)
+	s: Snapshot
+	if !doc.batch && !continues {
+		if !room_for(&doc.undo, 1) {return false}
+		ok: bool
+		s, ok = snapshot(doc)
+		if !ok {return false}
+	}
 	find_invalidate(doc) // most edit paths route through here; match offsets shift
 	doc.revision += 1 // ...and so must anything caching a measure of the buffer --
-	// except apply_snapshot and doc_absorb_append, which bypass this by design and
+	// except state_put and doc_absorb_append, which bypass this by design and
 	// bump revision themselves, and doc_reload, which replaces the struct wholesale.
 	doc.modified = true
-	// On every way out, and after the snapshot below has taken the number of the
+	// On every way out, and after the snapshot above has taken the number of the
 	// state being left: a run that goes on and an edit inside a batch are new texts
 	// too, and a save or an autosave may follow any of them.
 	defer doc_state_new(doc)
@@ -5191,68 +5425,184 @@ push_undo :: proc(doc: ^Document, kind: Edit_Kind = .Type) {
 	doc.last_block_run = 0
 	// One entry for the whole batch; doc_batch_begin already took the snapshot of
 	// the state being left. Without this, Replace All pushed one snapshot per
-	// match -- and since UNDO_MAX evicts the oldest, replacing more than 200
-	// occurrences discarded the pre-replace state entirely. No amount of Ctrl+Z
-	// could get the document back.
-	if doc.batch {return}
-	for s in doc.redo {snapshot_free(s)}
-	clear(&doc.redo)
+	// match, and undoing the one command took as many steps.
+	if doc.batch {return true}
+	redo_drop(doc, &doc.redo)
 
-	continues := kind == .Type &&
-		doc.last_edit == .Type &&
-		doc.cursor == doc.last_edit_at &&
-		len(doc.undo) > 0 &&
-		!doc_has_sel(doc)
+	doc.last_run, doc.last_break = run, line_break
 	if continues {
 		doc.state_count += 1 // the run grows the state we are about to reach
 		// The top snapshot is from before the whole run, not this edit.
 		intrinsics.atomic_store(&doc.pre_ok, false)
-		return
+		return true
 	}
 
 	// The snapshot holds the state we are leaving, labeled with whatever
 	// produced it. The edit now happening labels the state we are moving to.
-	s := snapshot(doc)
 	s.kind = doc.state_kind
 	s.count = doc.state_count
 	doc.state_kind = kind
 	doc.state_count = 1
 	append(&doc.undo, s)
+	doc.hist_bytes += s.bytes
 	// The crash journal's "before this command" (Document.pre_root). The undo
-	// stack owns it; eviction below takes the OLDEST entry, never this one.
+	// stack owns it; the trim below takes the OLDEST entries, never this one.
 	doc.pre_root, doc.pre_len = s.root, s.length
 	intrinsics.atomic_store(&doc.pre_ok, true)
-	// Bounded: this is a long-lived process and every entry holds a cloned tree.
-	if len(doc.undo) > UNDO_MAX {
-		snapshot_free(doc.undo[0])
-		ordered_remove(&doc.undo, 0)
-	}
+	if trim {history_trim(doc)}
 	doc.last_edit = kind
+	return true
+}
+
+@(private = "file")
+redo_drop :: proc(doc: ^Document, redo: ^[dynamic]Snapshot) {
+	for s in redo {
+		doc.hist_bytes -= s.bytes
+		snapshot_free(s)
+	}
+	clear(redo)
+}
+
+// Drop the oldest steps while the history is over its limits (UNDO_MAX). Never the
+// newest one: it is the state before the edit now running, and the crash journal reads
+// it. Only here, after a new step: undo and redo move steps between the two lists and
+// drop none, whatever they cost.
+@(private = "file")
+history_trim :: proc(doc: ^Document) {
+	drop := 0
+	for len(doc.undo) - drop > 1 {
+		n := len(doc.undo) - drop
+		if n <= undo_max && (doc.hist_bytes <= undo_bytes_max || (n <= UNDO_KEEP && !memory_short())) {break}
+		doc.hist_bytes -= doc.undo[drop].bytes
+		snapshot_free(doc.undo[drop])
+		drop += 1
+	}
+	if drop > 0 {remove_range(&doc.undo, 0, drop)}
+}
+
+// Less than 2 GB free, and less than a quarter of the PC's memory: 15 GB free on a PC
+// with 64 is plenty, and so is 1 GB on one with 2.
+MEMORY_SHORT :: 2 * 1024 * 1024 * 1024
+@(private = "file")
+memory_short :: proc() -> bool {
+	free, total := plat.memory_free()
+	return free < min(total / 4, MEMORY_SHORT)
+}
+
+// What a batch needs to go back to the text before it (batch_roll_back): the history
+// and the marks as they were. The text itself is the snapshot the batch pushed, or
+// Document.run_pre for a press of a column run.
+Batch_Before :: struct {
+	pushed, run:    bool, // which of the two; neither when there was no memory for it
+	cursor, anchor: int,
+	redo:           [dynamic]Snapshot, // freed when the batch ends well
+	modified:       bool,
+	state_kind:     Edit_Kind,
+	state_count:    int,
+	last_edit:      Edit_Kind,
+	last_edit_at:   int,
+	last_run:       Edit_Run,
+	last_break:     bool,
+	last_block_run: int,
+}
+
+@(private = "file")
+batch_open :: proc(doc: ^Document) {
+	doc.batch_before = {
+		redo = doc.redo,
+		cursor = doc.cursor,
+		anchor = doc.anchor,
+		modified = doc.modified,
+		state_kind = doc.state_kind,
+		state_count = doc.state_count,
+		last_edit = doc.last_edit,
+		last_edit_at = doc.last_edit_at,
+		last_run = doc.last_run,
+		last_break = doc.last_break,
+		last_block_run = doc.last_block_run,
+	}
+	doc.redo = nil
+}
+
+// No memory for the state before the batch: it runs with every edit refused, so that
+// its caller needs no second way out, and its end says so.
+@(private = "file")
+batch_refuse :: proc(doc: ^Document) {
+	doc_refuse(doc)
+	doc.batch_failed = true
+	doc.pre_root, doc.pre_len = doc.pt.root, doc.pt.length // whole, and it stays as it is
+	intrinsics.atomic_store(&doc.pre_ok, true)
+}
+
+@(private = "file")
+batch_roll_back :: proc(doc: ^Document) {
+	b := doc.batch_before
+	if b.pushed || b.run {
+		s := doc.run_pre
+		if b.pushed {
+			s = pop(&doc.undo)
+			doc.hist_bytes -= s.bytes
+		}
+		doc.run_pre = {}
+		half := state_take(doc)
+		state_put(doc, s, keep_block = true)
+		snapshot_free(half)
+	}
+	delete(doc.redo)
+	doc.redo = b.redo
+	doc.cursor, doc.anchor = b.cursor, b.anchor
+	doc.state_kind, doc.state_count = b.state_kind, b.state_count
+	doc.last_edit, doc.last_edit_at, doc.last_run, doc.last_break, doc.last_block_run = b.last_edit, b.last_edit_at, b.last_run, b.last_break, b.last_block_run
+	doc.modified = b.modified
+	doc.batch_before = {}
+	intrinsics.atomic_store(&doc.pre_ok, false)
+	doc.batch, doc.batch_failed = false, false
+}
+
+@(private = "file")
+batch_done :: proc(doc: ^Document) {
+	redo_drop(doc, &doc.batch_before.redo)
+	delete(doc.batch_before.redo)
+	doc.batch_before = {}
+	history_trim(doc)
 }
 
 // Group a multi-edit operation into a single undo entry. Every editor treats
-// Replace All as one step; doing otherwise is not just noisy, it overflows the
-// undo stack and loses the state the user wants back.
-doc_batch_begin :: proc(doc: ^Document, kind: Edit_Kind) {
-	if doc.batch {return}
-	push_undo(doc, kind) // snapshots the state being left, exactly once
+// Replace All as one step.
+//
+// False when there is no memory for the undo entry. The caller can go on as usual: its
+// edits do nothing, and doc_batch_end returns false.
+doc_batch_begin :: proc(doc: ^Document, kind: Edit_Kind) -> bool {
+	if doc.batch {return !doc.batch_failed}
+	batch_open(doc)
+	pushed := push_undo(doc, kind, trim = false) // snapshots the state being left, exactly once
+	doc.batch_before.pushed = pushed
 	doc.batch = true
+	if !pushed {batch_refuse(doc)}
+	return pushed
 }
 
-// `count` labels the resulting state in the history list ("Replace x37").
-doc_batch_end :: proc(doc: ^Document, count: int) {
-	if !doc.batch {return}
+// `count` labels the resulting state in the history list ("Replace x37"). False when an
+// edit of the batch was refused: the document is as it was before the batch.
+doc_batch_end :: proc(doc: ^Document, count: int) -> bool {
+	if !doc.batch {return true}
+	if doc.batch_failed {
+		batch_roll_back(doc)
+		return false
+	}
 	doc.batch = false
 	intrinsics.atomic_store(&doc.pre_ok, false)
+	batch_done(doc)
 	doc.state_count = max(count, 1)
 	doc.last_edit = .None // a later keystroke must not coalesce into the batch
+	return true
 }
 
 // Like doc_batch_begin, but CONTINUES the previous entry when this batch belongs
 // to the same column-edit run and is the same kind of edit. `run` is doc.block_run;
 // 0 behaves exactly like doc_batch_begin.
-doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
-	if doc.batch {return}
+doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) -> bool {
+	if doc.batch {return !doc.batch_failed}
 	if run != 0 && run == doc.last_block_run && kind == doc.last_edit {
 		// No snapshot -- the entry the first press pushed already describes the
 		// state before the whole run. Everything ELSE push_undo does still must
@@ -5260,23 +5610,28 @@ doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
 		//
 		// That entry is not "before this press": a crash journal written from it
 		// would drop every press since, and any autosave or save made between
-		// presses. So this press clones its own, for the
-		// journal only (Document.run_pre).
-		intrinsics.atomic_store(&doc.pre_ok, false)
-		if doc.run_pre != nil {base.pt_free_node_tree(doc.run_pre)} // a press that never ended
-		doc.run_pre = base.pt_snapshot(&doc.pt)
-		doc.pre_root, doc.pre_len = doc.run_pre, doc.pt.length
+		// presses. So this press takes its own, for the
+		// journal and for a press that runs out of memory (Document.run_pre).
+		batch_open(doc)
+		s, ok := snapshot(doc)
+		doc.batch = true
+		if !ok {
+			batch_refuse(doc)
+			return false
+		}
+		doc.batch_before.run = true
+		doc.run_pre = s
+		doc.pre_root, doc.pre_len = s.root, s.length
 		intrinsics.atomic_store(&doc.pre_ok, true)
 		find_invalidate(doc)
 		doc.revision += 1
 		doc.modified = true
 		doc_state_new(doc)
-		doc.batch = true
-		return
+		return true
 	}
-	push_undo(doc, kind)
-	doc.batch = true
-	doc.last_block_run = run // after push_undo, which clears it
+	ok := doc_batch_begin(doc, kind)
+	if ok {doc.last_block_run = run} // after push_undo, which clears it
+	return ok
 }
 
 // `count` labels the resulting state with the rows THIS press edited. It cannot
@@ -5287,22 +5642,28 @@ doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
 // therefore labeled by its last press -- "x3" for a held key over a 3-row
 // rectangle, not an accumulated "x60" -- which is also the more truthful
 // number: the entry restores three columns, not sixty rows.
-doc_batch_end_run :: proc(doc: ^Document, count, run: int) {
-	if !doc.batch {return}
+//
+// False as for doc_batch_end.
+doc_batch_end_run :: proc(doc: ^Document, count, run: int) -> bool {
+	if !doc.batch {return true}
+	if doc.batch_failed {
+		batch_roll_back(doc)
+		return false
+	}
 	doc.batch = false
 	// The press is over: its "before" must not be read for the next one, which
 	// may follow an autosave newer than it.
 	intrinsics.atomic_store(&doc.pre_ok, false)
 	// The journal no longer reads it (pre_ok is false first): free it.
-	if doc.run_pre != nil {
-		base.pt_free_node_tree(doc.run_pre)
-		doc.run_pre = nil
-	}
+	snapshot_free(doc.run_pre)
+	doc.run_pre = {}
+	batch_done(doc)
 	doc.state_count = max(count, 1)
 	// doc_batch_end sets last_edit = .None so a later keystroke cannot coalesce
 	// into a batch. A column run is the one case where the next press must, so
 	// the kind is left alone and the run token is what gates it.
 	doc.last_block_run = run
+	return true
 }
 
 doc_undo :: proc(doc: ^Document) {history_walk(doc, true, 1)}
@@ -5311,6 +5672,8 @@ doc_redo :: proc(doc: ^Document) {history_walk(doc, false, 1)}
 // Go `n` states back (undo) or forward (redo). An undo, a redo and a jump in the
 // history list are all this one walk, and a walk is ONE command:
 //
+//   - The states move between the two lists and the document; none is copied. What the
+//     walk does need is asked for before its first step.
 //   - The lines of another program go back once, into the text the walk ends on
 //     (absorbed_put_back). At every state on the way they cost the length of the
 //     lines each time: 10 s for a jump over 198 states and 100 MB. The states on the
@@ -5318,7 +5681,7 @@ doc_redo :: proc(doc: ^Document) {history_walk(doc, false, 1)}
 //     rest when a walk ends on one of them.
 //   - The crash journal's "state before" is the text before the first step, for the
 //     whole walk: every text on the way may lack such lines. It is the first
-//     snapshot pushed below, owned by a stack that only grows until the walk ends.
+//     state pushed below, owned by a stack that only grows until the walk ends.
 //     `modified` describes that same text until the last line, where it is judged
 //     for the new one; the filter reads both.
 @(private = "file")
@@ -5327,18 +5690,22 @@ history_walk :: proc(doc: ^Document, back: bool, n: int) {
 	if !back {from, to = to, from}
 	steps := min(n, len(from))
 	if steps <= 0 {return}
-	for i in 0 ..< steps {
-		cur := snapshot(doc) // the state we leave keeps its own description
+	owed := max(0, len(doc.absorbed) - from[len(from) - steps].absorbed_n)
+	if !room_for(to, steps) || !base.pt_ready(&doc.pt, base.NODES_PER_INSERT + owed) {
+		doc_refuse(doc)
+		return
+	}
+	doc.pre_root, doc.pre_len = doc.pt.root, doc.pt.length
+	intrinsics.atomic_store(&doc.pre_ok, true)
+	intrinsics.atomic_add(&doc.editing, 1)
+	for _ in 0 ..< steps {
+		cur := state_take(doc) // the state we leave keeps its own description
 		cur.kind, cur.count = doc.state_kind, doc.state_count
 		append(to, cur)
 		s := pop(from)
+		doc.hist_bytes += cur.bytes - s.bytes
 		doc.state_kind, doc.state_count = s.kind, s.count
-		if i == 0 {
-			doc.pre_root, doc.pre_len = cur.root, cur.length
-			intrinsics.atomic_store(&doc.pre_ok, true)
-			intrinsics.atomic_add(&doc.editing, 1)
-		}
-		apply_snapshot(doc, s) // s.root becomes the live tree
+		state_put(doc, s)
 		when NEWTPAD_TESTS {if g_walk_step_hook != nil {g_walk_step_hook(doc)}}
 	}
 	absorbed_put_back(doc)
@@ -5353,47 +5720,146 @@ history_walk :: proc(doc: ^Document, back: bool, n: int) {
 doc_set_encoding :: proc(doc: ^Document, enc: base.Encoding) {
 	if doc.enc == enc {return}
 	when NEWTPAD_TESTS {edit_check_asked(doc)}
+	doc_form_settle(doc)
 	doc.enc = enc
-	if enc != .UTF8 {doc.had_bom = enc == .UTF16LE || enc == .UTF16BE}
+	// THE MARK. Back in the encoding of the file, it is the file's own: with or without.
+	// UTF-8 takes that too, so the way there does not matter; Windows-1252 has none, and
+	// UTF-16 gets one, because without it the next open can only guess.
+	#partial switch enc {
+	case .UTF8:
+		doc.had_bom = doc.saved_bom
+	case:
+		doc.had_bom = doc.saved_bom if enc == doc.saved_enc else enc != .CP1252
+	}
+	doc_run_end(doc)
 	doc_modified_settle(doc) // other bytes than the file's -- or its own again, when changed back
 }
 
-// Rewrite the buffer's line endings. A real edit, so it goes through the undo
-// path and can be reverted.
-doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
-	if eol == .Mixed || doc.eol == eol {return}
-	body := base.pt_collect(&doc.pt, context.temp_allocator)
-	converted := base.convert_line_endings(body, eol, context.temp_allocator)
-	if len(converted) == len(body) {
-		doc.eol = eol // nothing actually changed (no line breaks)
-		return
+Eol_Result :: enum u8 {
+	Converted, // some line breaks were of the other kind: one undo step
+	Mode_Only, // no line break needed a change, and the mode was another one
+	Same, // ...and neither did the mode
+	Unreadable, // a read was refused: nothing changed
+	No_Memory, // nothing changed, and Document.no_memory has it said
+}
+
+// Give every line break of the text the kind `eol`. Every one: the mode is what the
+// first 4 KB said when the file was opened, so it cannot say that nothing is to do.
+//
+// An edit like any other: one undo step, and one replace over the whole text, so that
+// everything that follows an edit sees one operation. What names a place in the text
+// keeps its place (doc_eol_places), and the line count is right as it is: a line has
+// one '\n' in both kinds.
+//
+// The new text is written once, from windows of the old one, into the arena it stays
+// in. Read twice, because its length decides whether there is room for it.
+doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) -> Eol_Result {
+	if eol == .Mixed {return .Same}
+	count, ok := doc_eol_pass(doc, {to = eol}, nil)
+	if !ok {return .Unreadable}
+	if (count.lf if eol == .CRLF else count.crlf) == 0 {
+		// No edit, so no undo step: the state only has another mode from now on.
+		if doc.eol == eol {return .Same}
+		doc.eol = eol
+		doc_eol_choice_keep(doc)
+		doc_run_end(doc)
+		return .Mode_Only
 	}
-	push_undo(doc, .Replace)
-	// One replace over the whole buffer, so the bookmark rules see it as one
-	// operation. Every bookmark inside [0, length) -- which is all of them,
-	// INCLUDING one at offset 0 -- is dropped, and that is the right answer
-	// rather than an accident: a CRLF<->LF rewrite moves every line start after
-	// the first by one byte per preceding line, so nothing here could be shifted
-	// correctly without re-walking the whole buffer. Undo restores the set (the
-	// snapshot above holds it).
-	//
-	// The one survivor is a bookmark on the trailing empty line, at offset ==
-	// length, which is not inside the replaced range: it moves to the new end,
-	// which is still the trailing empty line. That is exact, not a guess. As two
-	// calls it instead landed on 0 and stayed there, putting a mark on line 1
-	// that the user never set -- the silent-relocation outcome this feature is
-	// written to avoid, and the reason the delete and the insert are one call.
-	pt_edit_replace(doc, 0, doc.pt.length, converted)
+	places, listed := doc_eol_places(doc)
+	at := make([]int, len(places), context.temp_allocator)
+	span, text, room := base.pt_reserve(&doc.pt, count.out)
+	if !listed || len(at) != len(places) || !room || !base.pt_ready(&doc.pt) {
+		base.pt_unreserve(&doc.pt, span)
+		doc_refuse(doc)
+		return .No_Memory
+	}
+	slice.sort_by(places[:], proc(a, b: Eol_Place) -> bool {return a.off < b.off})
+	for p, i in places {at[i] = p.off}
+	if _, ok = doc_eol_pass(doc, {to = eol, at = at}, text); !ok {
+		base.pt_unreserve(&doc.pt, span)
+		return .Unreadable
+	}
+	// The line numbers come out of the replace below, and it can only make them when
+	// the index has counted the file. Waiting costs less than the reads above did.
+	for doc.idx.th != nil && !doc_index_done(doc) && !doc_index_faulted(doc) {time.sleep(time.Millisecond)}
+
+	marks := len(doc.bookmarks)
+	if !push_undo(doc, .Replace) {
+		base.pt_unreserve(&doc.pt, span)
+		doc_refuse(doc)
+		return .No_Memory
+	}
+	table_view_reset(doc) // its sort is a list of line offsets
+	pt_edit_replace(doc, 0, doc.pt.length, text, span)
 	doc.eol = eol
-	doc.cursor = clamp(doc.cursor, 0, doc.pt.length)
-	doc.anchor = doc.cursor
-	doc.nl_delta = 0
-	// No doc_index_stop here: doc_index_start does it first, and there is nothing
-	// to release that the join has to be ordered against. Its own copy of the stop is what this
-	// procedure got wrong before -- see doc_index_start's comment.
-	doc.idx.src = doc.pt.src // the UNCONVERTED original, as before; see edit_floor
-	doc.idx.total = doc.idx.src.len
-	doc_index_start(doc)
+	doc.last_edit = .None
+	// The replace dropped what lay inside it, which was right for a text it knew
+	// nothing about.
+	resize(&doc.bookmarks, marks)
+	for p, i in places {
+		if p.to != nil {p.to^ = at[i] + p.add} else {doc.bookmarks[p.mark] = at[i]}
+	}
+	return .Converted
+}
+
+// The mode was chosen with no step to undo it. So it holds for every state of the history
+// that has no line break: nothing in those says another. A state that has breaks keeps the
+// mode it had, or Enter would write the other kind among them.
+@(private = "file")
+doc_eol_choice_keep :: proc(doc: ^Document) {
+	if len(doc.undo) + len(doc.redo) == 0 {return}
+	for doc.idx.th != nil && !doc_index_done(doc) && !doc_index_faulted(doc) {time.sleep(time.Millisecond)}
+	if !doc_index_done(doc) {return}
+	lines := intrinsics.atomic_load(&doc.idx.line_count)
+	for l in ([]^[dynamic]Snapshot{&doc.undo, &doc.redo}) {
+		for &s in l {
+			// (Lines of another program that the state gets when it comes back can have any.)
+			if lines + s.nl_delta <= 1 && s.absorbed_n == doc.absorbed_n {s.eol = doc.eol}
+		}
+	}
+}
+
+// What names a place in the text, for a command that rewrites all of it and knows where
+// each byte goes: the caret and the other end of the selection, the top of the view,
+// the bookmarks, the filter view's saved place, the folded callouts of Read.
+@(private = "file")
+Eol_Place :: struct {
+	off:  int,
+	to:   ^int, // where the new place is written, plus `add`; nil for a bookmark
+	add:  int,
+	mark: int, // the bookmark's index
+}
+
+@(private = "file")
+doc_eol_places :: proc(doc: ^Document) -> (l: [dynamic]Eol_Place, ok: bool) {
+	most := 6 + len(doc.md_fold_flips) + len(doc.bookmarks)
+	l = make([dynamic]Eol_Place, 0, most, context.temp_allocator)
+	if cap(l) < most {return}
+	for p in ([]^int{&doc.cursor, &doc.anchor, &doc.top}) {append(&l, Eol_Place{off = p^, to = p})}
+	if r := &doc.filter_return; r.valid {
+		for p in ([]^int{&r.top_line, &r.anchor, &r.caret}) {append(&l, Eol_Place{off = p^, to = p})}
+	}
+	if doc.md_fold_epoch == doc.offset_epoch { // an older epoch's flips name another text
+		for &f in doc.md_fold_flips {if f > 0 {append(&l, Eol_Place{off = f - 1, to = &f, add = 1})}}
+	}
+	for b, i in doc.bookmarks {append(&l, Eol_Place{off = b, mark = i})}
+	return l, true
+}
+
+// One pass of the conversion over the whole text; into `dst`, or only counted. False
+// when a read was refused: zeros are not the text.
+@(private = "file")
+doc_eol_pass :: proc(doc: ^Document, start: base.Eol_Pass, dst: []u8) -> (p: base.Eol_Pass, ok: bool) {
+	p = start
+	buf: [16 * 1024]u8 // no memory of its own: this must not fail for want of it
+	for pos := 0; pos < doc.pt.length; {
+		n := base.pt_read_ex(&doc.pt, pos, buf[:], true)
+		if n == 0 || base.pt_faulted(&doc.pt) {return p, false}
+		base.eol_pass(&p, buf[:n], dst)
+		pos += n
+	}
+	base.eol_pass_end(&p, dst)
+	return p, true
 }
 
 // --- external changes ---
@@ -5469,16 +5935,29 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// 2. Prefix.
 	if !whole && !doc_verify_prefix(doc, &r, int(old)) {return false}
 	// 3. The new bytes, from the same handle.
-	chunk := make([]u8, int(now.size - old))
-	defer delete(chunk)
+	// Read into the arena they stay in. Without memory for them, or for the note of
+	// where they lie (undo puts them back from it), nothing is absorbed, and the caller
+	// reloads.
+	size, seen, grown := int(now.size - old), "", base.Decoded{}
 	if whole {
-		_, text, tok := doc_disk_text(doc, now)
-		if !tok || len(text) <= doc.pt.length || !doc_text_equal(doc, 0, text[:doc.pt.length]) {return false}
-		delete(chunk)
-		chunk = slice.clone(text[doc.pt.length:])
-	} else if plat.file_reader_read(&r, old, chunk) != len(chunk) {return false}
-	s1 := plat.file_reader_stamp(&r)
-	if !s1.ok || s1.size < s0.size || !plat.file_stamp_same_file(s1, s0) {return false}
+		tok: bool
+		_, grown, tok = doc_disk_text(doc, now)
+		if !tok || len(grown.text) <= doc.pt.length || !doc_text_equal(doc, 0, grown.text[:doc.pt.length]) {return false}
+		seen = string(grown.text[doc.pt.length:])
+		size = len(seen)
+	}
+	if !room_for(&doc.absorbed, 1) || !base.pt_ready(&doc.pt) {return false}
+	span, chunk, room := base.pt_reserve(&doc.pt, size)
+	if !room {return false}
+	s1: plat.File_Stamp
+	if whole {
+		copy(chunk, seen)
+		s1 = plat.file_reader_stamp(&r)
+	} else if plat.file_reader_read(&r, old, chunk) == len(chunk) {s1 = plat.file_reader_stamp(&r)}
+	if !s1.ok || s1.size < s0.size || !plat.file_stamp_same_file(s1, s0) {
+		base.pt_unreserve(&doc.pt, span)
+		return false
+	}
 
 	// Appending at the end never disturbs earlier offsets, so the caret,
 	// selection, search results and bookmarks all stay meaningful. A bookmark on
@@ -5487,13 +5966,17 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// there -- correctly: that offset is still preceded by '\n', so it is still a
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
-	append(&doc.absorbed, pt_edit_replace(doc, doc.pt.length, 0, chunk))
+	pt_edit_replace(doc, doc.pt.length, 0, chunk, span)
+	if whole {doc.odd, doc.odd_byte = grown.odd, grown.odd_byte} // an odd byte got its other half, or is new
+	append(&doc.absorbed, span)
 	doc.absorbed_n = len(doc.absorbed)
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
 	// A new text, and the file's: the buffer is the file again.
+	was := doc.state_id
 	doc_state_new(doc)
+	find_state_moved(doc, was)
 	doc_saved_mark(doc)
 	// Following the tail is the caller's decision now (doc_tail_follow): it is a
 	// property of the VIEW -- is its last row on screen -- not of the caret.
@@ -5642,7 +6125,7 @@ doc_history_label :: proc(doc: ^Document, i: int) -> string {
 	case .Type:
 		return fmt.tprintf("Typed %d character%s", count, "" if count == 1 else "s")
 	case .Newline:
-		return "New line"
+		return "New line" if count == 1 else fmt.tprintf("%d new lines", count)
 	case .Delete:
 		return fmt.tprintf("Deleted %d time%s", count, "" if count == 1 else "s")
 	case .Paste:
@@ -5679,6 +6162,7 @@ doc_has_sel :: proc(doc: ^Document) -> bool {return doc.anchor != doc.cursor}
 
 @(private = "file")
 set_cursor :: proc(doc: ^Document, pos: int, select: bool) {
+	if pos != doc.cursor {doc.last_edit = .None} // the caret moved: a run is over, also when it comes back
 	doc.cursor = pos
 	if !select {
 		doc.anchor = pos
@@ -5704,10 +6188,10 @@ set_cursor :: proc(doc: ^Document, pos: int, select: bool) {
 // way to hit that, so this is the seam it has to be fixed at rather than in
 // doc_insert_text alone.
 @(private = "file")
-replace_sel_raw :: proc(doc: ^Document, text: []u8) {
+replace_sel_raw :: proc(doc: ^Document, text: []u8, span: base.Span) {
 	lo, hi := doc_sel_range(doc)
 	doc.nl_delta -= count_newlines(doc, lo, hi - lo)
-	pt_edit_replace(doc, lo, hi - lo, text)
+	pt_edit_replace(doc, lo, hi - lo, text, span)
 	for b in text {if b == '\n' {doc.nl_delta += 1}}
 	doc.cursor = lo + len(text)
 	doc.anchor = doc.cursor
@@ -5715,85 +6199,111 @@ replace_sel_raw :: proc(doc: ^Document, text: []u8) {
 
 @(private = "file")
 del_sel_raw :: proc(doc: ^Document) {
-	replace_sel_raw(doc, nil)
+	replace_sel_raw(doc, nil, {})
 }
 
-// Selected text as a freshly-allocated UTF-8 string (empty if no selection).
+// Selected text as a freshly-allocated UTF-8 string (empty if no selection, or without
+// memory for it).
 doc_selected_text :: proc(doc: ^Document, allocator := context.allocator) -> string {
 	lo, hi := doc_sel_range(doc)
 	if lo == hi {
 		return ""
 	}
 	buf := make([]u8, hi - lo, allocator)
+	if len(buf) != hi - lo {
+		doc_refuse(doc)
+		return ""
+	}
 	base.pt_read(&doc.pt, lo, buf)
 	return string(buf)
 }
 
 // --- edits (an active selection is replaced/deleted first, as one undo step) ---
+//
+// Each returns false when it was refused for want of memory (edit_begin): then nothing
+// changed. A caller that goes on to move the caret or to say what it did must ask.
 
-// `kind` labels the entry in the history and decides coalescing: a single typed
-// character continues a run, a paste or a newline always starts a new entry.
-doc_insert_text :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Paste) {
-	if len(text) == 0 {return}
-	push_undo(doc, kind)
+// `kind` labels the entry in the history and decides coalescing: a typed character
+// or a newline continues a run of its own kind, a paste always starts a new entry.
+doc_insert_text :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Paste) -> bool {
+	if len(text) == 0 {return true}
+	run := Edit_Run.None
+	#partial switch kind {
+	case .Type:
+		run = .Type
+	case .Newline:
+		run = .Newline
+	}
+	span, ok := edit_begin(doc, kind, text, run)
+	if !ok {return false}
 	// With no selection doc_sel_range is (cursor, cursor), so this is a plain
 	// insert at the caret; with one it is a single replace rather than a delete
 	// and an insert at the same offset (bookmarks_shift_replace explains why the
 	// difference is not cosmetic).
-	replace_sel_raw(doc, text)
+	replace_sel_raw(doc, text, span)
 	doc.last_edit_at = doc.cursor
+	return true
 }
 
 // Replace the selection with `text`, which is allowed to be empty. Find and
 // replace routed this through doc_insert_text, which returns early on empty
 // input -- before it deletes the selection -- so "replace X with nothing", a
 // first-class use of the feature, silently did nothing and said nothing.
-doc_replace_sel :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Replace) {
-	replace_sel_edit(doc, text, kind)
+doc_replace_sel :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Replace) -> bool {
+	ok := replace_sel_edit(doc, text, kind)
 	// journalmatrixtest: the crash filter between two edits of a batch (Replace
 	// All, a column edit).
 	when NEWTPAD_TESTS {if g_batch_step_hook != nil && doc.batch {g_batch_step_hook(doc)}}
+	return ok
 }
 
 @(private = "file")
-replace_sel_edit :: proc(doc: ^Document, text: []u8, kind: Edit_Kind) {
-	if len(text) > 0 {
-		doc_insert_text(doc, text, kind)
-		return
-	}
-	if !doc_has_sel(doc) {return}
-	push_undo(doc, .Delete)
+replace_sel_edit :: proc(doc: ^Document, text: []u8, kind: Edit_Kind) -> bool {
+	if len(text) > 0 {return doc_insert_text(doc, text, kind)}
+	if !doc_has_sel(doc) {return true}
+	return del_sel_edit(doc)
+}
+
+// The selection goes, as a step of its own.
+@(private = "file")
+del_sel_edit :: proc(doc: ^Document) -> bool {
+	if _, ok := edit_begin(doc, .Delete, nil); !ok {return false}
 	del_sel_raw(doc)
+	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
+	return true
 }
 
 // Replace the raw byte range [at, at+count) with `text`, as one undo step,
 // leaving the cursor just past the inserted text. Used by table cell editing,
 // which addresses the source directly rather than via the selection.
-doc_replace_range :: proc(doc: ^Document, at, count: int, text: []u8, kind: Edit_Kind = .Replace) {
+doc_replace_range :: proc(doc: ^Document, at, count: int, text: []u8, kind: Edit_Kind = .Replace) -> bool {
 	// Clamp to the buffer: a caller's range may have been captured before some
 	// other edit shrank the document (a table cell edit holds byte offsets), and
 	// an out-of-range pt_delete would fault. Defense in depth -- table view also
 	// blocks the commands that could shrink it mid-edit.
 	at := clamp(at, 0, doc.pt.length)
 	count := clamp(count, 0, doc.pt.length - at)
-	if count == 0 && len(text) == 0 {return}
-	push_undo(doc, kind)
+	if count == 0 && len(text) == 0 {return true}
+	span, ok := edit_begin(doc, kind, text)
+	if !ok {return false}
 	if count > 0 {doc.nl_delta -= count_newlines(doc, at, count)}
 	// One pt_edit_replace, not a delete plus an insert at the same offset. This
 	// is the path Alt+Up/Alt+Down, Replace All and a column edit all take, and
 	// splitting it silently moved a bookmark onto the replacement text --
 	// see bookmarks_shift_replace.
-	pt_edit_replace(doc, at, count, text)
+	pt_edit_replace(doc, at, count, text, span)
 	for b in text {if b == '\n' {doc.nl_delta += 1}}
 	doc.cursor = at + len(text)
 	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
 	doc.last_edit = .None // don't coalesce a later keystroke into this
+	return true
 }
 
-// A single typed character: the one case that coalesces into a run. A newline
-// breaks the run so undo stops at line boundaries, which is what people expect.
+// A single typed character. A newline is a run of its own kind, so undo stops at line
+// boundaries, which is what people expect.
 doc_insert_rune :: proc(doc: ^Document, r: rune) {
 	bytes, n := utf8.encode_rune(r)
 	doc_insert_text(doc, bytes[:n], .Newline if r == '\n' else .Type)
@@ -5818,39 +6328,41 @@ doc_insert_newline :: proc(doc: ^Document) {
 
 doc_backspace :: proc(doc: ^Document) {
 	if doc_has_sel(doc) {
-		push_undo(doc, .Delete)
-		del_sel_raw(doc)
-		doc.last_edit_at = doc.cursor
+		del_sel_edit(doc)
 		return
 	}
 	if doc.cursor <= 0 {return}
-	push_undo(doc, .Delete)
 	// Mirror of doc_delete_fwd: Backspace at a line start must take the whole
 	// CRLF break with it, not just the LF, or a bare CR is left behind.
-	p := doc.cursor - 2 if doc.cursor >= 2 && base.pt_crlf_at(&doc.pt, doc.cursor - 2) else prev_rune(doc, doc.cursor)
-	doc.nl_delta -= count_newlines(doc, p, doc.cursor - p)
+	p := doc.cursor - 2 if doc.cursor >= 2 && base.pt_crlf_at(&doc.pt, doc.cursor - 2) else base.pt_char_prev(&doc.pt, doc.cursor)
+	breaks := count_newlines(doc, p, doc.cursor - p)
+	if _, ok := edit_begin(doc, .Delete, nil, .Back, breaks > 0); !ok {return}
+	doc.nl_delta -= breaks
 	pt_edit_delete(doc, p, doc.cursor - p)
-	set_cursor(doc, p, false)
-	doc.last_edit_at = doc.cursor
+	p = base.pt_char_floor(&doc.pt, p) // two stray bytes that fit together are one character now
+	doc.cursor, doc.anchor = p, p
+	if block_active(doc) {block_clear(doc)}
+	doc.last_edit_at = p
 }
 
 doc_delete_fwd :: proc(doc: ^Document) {
 	if doc_has_sel(doc) {
-		push_undo(doc, .Delete)
-		del_sel_raw(doc)
-		doc.last_edit_at = doc.cursor
+		del_sel_edit(doc)
 		return
 	}
 	if doc.cursor >= doc.pt.length {return}
-	push_undo(doc, .Delete)
 	// A CRLF break is one unit: deleting forward from the content end (the CR;
 	// see doc_cursor_end) must take the LF with it, or the buffer still renders
 	// two lines -- the keystroke looks dead -- and the stray LF corrupts an
 	// otherwise-CRLF file on save.
-	n := 2 if base.pt_crlf_at(&doc.pt, doc.cursor) else next_rune(doc, doc.cursor) - doc.cursor
-	doc.nl_delta -= count_newlines(doc, doc.cursor, n)
+	n := 2 if base.pt_crlf_at(&doc.pt, doc.cursor) else base.pt_char_next(&doc.pt, doc.cursor) - doc.cursor
+	breaks := count_newlines(doc, doc.cursor, n)
+	if _, ok := edit_begin(doc, .Delete, nil, .Forward, breaks > 0); !ok {return}
+	doc.nl_delta -= breaks
 	pt_edit_delete(doc, doc.cursor, n)
+	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
 	doc.anchor = doc.cursor
+	doc.last_edit_at = doc.cursor
 }
 
 // Bytes scanned/allocated/copied per line-move press. This path is not
@@ -5930,6 +6442,7 @@ read_range :: proc(pt: ^base.Piece_Table, pos, n: int) -> []u8 {
 // doc_replace_range over the whole region, so no intermediate state ever
 // exists and no offset can drift mid-edit.
 doc_move_lines :: proc(doc: ^Document, delta: int) {
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	orig_anchor, orig_cursor := doc.anchor, doc.cursor
 
 	// Both line-start scans run before any bail below, so an uncapped scan here
@@ -6022,10 +6535,11 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 	append(&out, ..sep_mid)
 	append(&out, ..second_bytes)
 	append(&out, ..sep_end)
+	if edit_mem_failed(doc) {return}
 
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, region_lo, region_hi - region_lo, out[:])
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return}
 
 	// doc_replace_range collapses to a single caret past the inserted text;
 	// restore the selection so Alt+Up/Down can be held and the move repeated.
@@ -6201,8 +6715,8 @@ sort_unresolved :: proc(doc: ^Document) -> Sort_Result {
 // that (bookmarks_shift_replace: `at <= b < at+n` is dropped; `b < at` is
 // untouched; `b >= at+n` shifts). That is deliberate and it is the pointd's one-seam collapse -- a sort reorders lines, so no shift can express
 // where a bookmark went, and leaving one pointing at whatever line landed on
-// its offset is the Alt+Down bug that shipped. `Reload from Disk` and
-// doc_set_line_ending drop for the same reason.
+// its offset is the Alt+Down bug that shipped. `Reload from Disk` drops for the
+// same reason.
 //
 // A bookmark exactly AT the region's far edge (b == hi) is DROPPED, and that is
 // correct -- but not for the reason this comment used to give. It claimed the
@@ -6221,6 +6735,7 @@ sort_unresolved :: proc(doc: ^Document) -> Sort_Result {
 // other bookmark inside the region. Undo restores the whole set.
 doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 	if doc == nil || doc.kind != .Text || doc.pt.length == 0 {return .Unchanged}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 
 	sel_lo, sel_hi := doc_sel_range(doc)
 	if !doc_has_sel(doc) {sel_lo, sel_hi = 0, doc.pt.length}
@@ -6295,6 +6810,7 @@ doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 	terms := make([dynamic]u8, 0, 64)
 	defer delete(terms)
 	sort_split_lines(buf, &lines, &terms)
+	if edit_mem_failed(doc) {return .Unchanged} // before `terms` is read: it may be short
 	if len(lines) < 2 {return .Unchanged}
 
 	out_lines := lines[:]
@@ -6338,7 +6854,7 @@ doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 	// that restores the state it is already in -- an undo step that does
 	// nothing is worse than no undo step, and it evicts a real one from
 	// UNDO_MAX. block_delete's own no-op guard exists for the same reason.
-	if slice.equal(out[:], buf) {return .Unchanged}
+	if edit_mem_failed(doc) || slice.equal(out[:], buf) {return .Unchanged}
 
 	had_sel := doc_has_sel(doc)
 	// The batch pair is CURRENTLY INERT, and kept anyway. Verified by deletion:
@@ -6357,7 +6873,7 @@ doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 	// mechanism, and the plan was wrong to treat it as one.
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, lo, hi - lo, out[:])
-	doc_batch_end(doc, 1)
+	if !doc_batch_end(doc, 1) {return .Unchanged}
 
 	// Keep the affected region selected when the user had a selection, so a
 	// second command (sort, then dedupe) can follow without re-selecting;
@@ -6396,7 +6912,7 @@ doc_cursor_left :: proc(doc: ^Document, select: bool) {
 		set_cursor(doc, p - 2, select)
 		return
 	}
-	set_cursor(doc, prev_rune(doc, p), select)
+	set_cursor(doc, base.pt_char_prev(&doc.pt, p), select)
 }
 
 doc_cursor_right :: proc(doc: ^Document, select: bool) {
@@ -6410,7 +6926,7 @@ doc_cursor_right :: proc(doc: ^Document, select: bool) {
 		set_cursor(doc, p + 2, select)
 		return
 	}
-	set_cursor(doc, next_rune(doc, p), select)
+	set_cursor(doc, base.pt_char_next(&doc.pt, p), select)
 }
 
 enc_name :: proc(e: base.Encoding) -> string {return base.encoding_name(e)}
@@ -6749,7 +7265,7 @@ doc_word_right :: proc(doc: ^Document, select: bool) {set_cursor(doc, word_right
 // which is what filterkeytest holds them to; with a sparse list, Up/Down step to
 // the next LISTED line at the same cell column, Left/Right cross from one listed
 // row's visible end to the next one's start, and End never lands on the CR.
-// In this file for prev_rune/next_rune/word_*_of, which are file-private here.
+// In this file for word_*_of, which are file-private here.
 // Lines are capped rows (RENDER_LINE_CAP), as the filter draw caps them.
 
 // [start, vis_end] of filter row `ri`: the bytes a caret may sit on.
@@ -6792,7 +7308,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		if !select && lo != hi {
 			target = lo // collapse, as doc_cursor_left does
 		} else if c > ls {
-			target = prev_rune(doc, c)
+			target = base.pt_char_prev(&doc.pt, c)
 		} else if pr, pok := filter_caret_row(doc, ri - 1, -1); pok {
 			_, target = filter_row_span(doc, pr)
 		}
@@ -6800,7 +7316,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		if !select && lo != hi {
 			target = hi
 		} else if c < ve {
-			target = next_rune(doc, c)
+			target = base.pt_char_next(&doc.pt, c)
 		} else if nr, nok := filter_caret_row(doc, ri + 1, 1); nok {
 			target, _ = filter_row_span(doc, nr)
 		}
@@ -7034,17 +7550,18 @@ filter_select_all :: proc(doc: ^Document) {
 	r0, _ := filter_caret_row(doc, 0, 1)
 	f, _ := filter_row_span(doc, r0)
 	filter_sel_set(doc, f, false)
-	doc.fsel.all = true
+	doc.fsel.all, doc.fsel.moved = true, false
 }
 
 // Give the list the keyboard. With no live caret, one appears at the start of
 // the top visible row, so the first arrow has somewhere to move from.
 filter_focus_list :: proc(doc: ^Document) -> bool {
-	if !filter_list_owns(doc) {return false}
+	if !filter_list_takes_keys(doc) {return false}
 	if !filter_sel_live(doc) {
 		tr, _ := filter_caret_row(doc, clamp(doc.filter_top, 0, filter_row_count(doc) - 1), 1)
 		ls, _ := filter_row_span(doc, tr)
 		filter_sel_set(doc, ls, false)
+		doc.fsel.moved = false // the person did not go there
 	}
 	doc.fsel.focus = true
 	doc.fsel.reveal = true
@@ -7058,7 +7575,7 @@ doc_delete_word_back :: proc(doc: ^Document) {
 	}
 	p := word_left_of(doc, doc.cursor)
 	if p == doc.cursor {return}
-	push_undo(doc, .Delete)
+	if _, ok := edit_begin(doc, .Delete, nil); !ok {return}
 	doc.nl_delta -= count_newlines(doc, p, doc.cursor - p)
 	pt_edit_delete(doc, p, doc.cursor - p)
 	set_cursor(doc, p, false)
@@ -7152,7 +7669,7 @@ doc_select_word_at :: proc(doc: ^Document, pos: int) {
 		doc.cursor = pos
 	} else {
 		doc.anchor = pos
-		doc.cursor = next_rune(doc, pos)
+		doc.cursor = base.pt_char_next(&doc.pt, pos)
 	}
 	// Bypasses set_cursor -- a double-click word-select must drop a stale
 	// rectangle the same way a plain caret move does.
@@ -8175,15 +8692,7 @@ doc_draw :: proc(
 // "-- 41 lines --" in the document face.
 filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
 	if gap == .Unread {return "Line too long to show"}
-	if hidden == 1 {return "1 line hidden"}
-	digits := fmt.tprintf("%d", hidden)
-	sb := strings.builder_make(context.temp_allocator)
-	for c, i in digits {
-		if i > 0 && (len(digits) - i) % 3 == 0 {strings.write_byte(&sb, ',')}
-		strings.write_rune(&sb, c)
-	}
-	strings.write_string(&sb, " lines hidden")
-	return strings.to_string(sb)
+	return fmt.tprintf("%s hidden", count_lines(hidden))
 }
 
 // The Gap rows' quiet band: Bg_Sunk across the row from x0 to x1,

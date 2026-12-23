@@ -3,23 +3,25 @@
 // F6 walks the window's regions in this order, Shift+F6 backwards, and a region
 // that is not shown is skipped:
 //
-//     title row (menus, tabs, +, search) -> editor -> find card -> band -> footer
+//     title row (menus, tabs, +, search) -> editor or list -> Find -> footer
 //
-// THE STATE IS SMALL ON PURPOSE. Three of the five regions already had an owner
+// Find is one region in both its shapes, the card and the filter bar (find_card).
+//
+// THE STATE IS SMALL ON PURPOSE. Three of the four regions already had an owner
 // of the keyboard before this file, and a second copy of "who has the keys" is
 // how two of them would come to disagree:
 //
 //   - the editor: nothing else has the keys (and, in the filter view, the list:
 //     doc.fsel.focus);
-//   - the find card: doc.find.active, the query or the replace field;
+//   - Find: doc.find.active, the search or the replace field;
 //   - the footer: app.footer.focus (footer.odin).
 //
 // So App.focus (a Focus_Id: region + index) holds only what had no owner: the
-// title row and the band. focus_current reads all of them into one answer, and
+// title row, and a button of Find. focus_current reads all of them into one answer, and
 // focus_region_set writes each to its own owner.
 //
 // THE RING has one producer, focus_ring: the focused control's rect, taken from
-// that control's own layout producer (title_bar, filter_band, doc_footer_layout,
+// that control's own layout producer (title_bar, find_card, doc_footer_layout,
 // and for the two modal surfaces sheet_focus_stop over ui.settings_sheet_layout
 // and question_focus_stop over ui.question_layout). focus_ring_pass draws it,
 // once, and no surface draws its own. The Settings sheet and the question trap
@@ -37,8 +39,7 @@ Focus_Region :: enum u8 {
 	None, // nothing in the chrome: the keys are where they always were
 	Title,
 	Editor,
-	Find,
-	Band,
+	Find, // the card or the filter bar
 	Footer,
 	// The two MODAL surfaces. They trap the keyboard, so F6 does not reach them
 	// and they are not in FOCUS_ORDER; they are regions so that "where is the
@@ -48,10 +49,10 @@ Focus_Region :: enum u8 {
 }
 
 // F6's order.
-FOCUS_ORDER := [5]Focus_Region{.Title, .Editor, .Find, .Band, .Footer}
+FOCUS_ORDER := [4]Focus_Region{.Title, .Editor, .Find, .Footer}
 
 Focus_Id :: struct {
-	region: Focus_Region, // .Title, .Band, or .Find on a BUTTON or chip of the card; else .None (see the file comment)
+	region: Focus_Region, // .Title, or .Find on a BUTTON or chip; else .None (see the file comment)
 	index:  int, // the stop in that region, left to right
 }
 
@@ -62,10 +63,7 @@ Focus_Stop_Kind :: enum u8 {
 	Overflow,
 	Plus,
 	Search,
-	Band_Switch,
-	Band_Link,
-	Band_Close,
-	Find, // a control of the find card: index = its place in ui.find_card_stops
+	Find, // a control of Find: index = its place in ui.find_card_stops
 	Sheet, // a control of the Settings sheet: index = int(Sheet_Ctl)
 	Question, // a button of the question dialog: index = the button
 }
@@ -93,16 +91,6 @@ title_focus_stops :: proc(B: Title_Bar) -> []Focus_Stop {
 	if B.search_on {append(&out, Focus_Stop{.Search, 0, B.search, R_TITLE})}
 	// In own-row mode the menu titles sit on the row BELOW the tabs; they stay
 	// first (the reading order of the spec's list: menus, tabs, +, search).
-	return out[:]
-}
-
-// The band's stops, from filter_band.
-band_focus_stops :: proc(B: Filter_Band_View) -> []Focus_Stop {
-	out := make([dynamic]Focus_Stop, 0, 3, context.temp_allocator)
-	if !B.shown {return out[:]}
-	if B.sw.w > 0 {append(&out, Focus_Stop{.Band_Switch, 0, B.sw, sx(6)})}
-	if B.link.w > 0 {append(&out, Focus_Stop{.Band_Link, 0, B.link, sx(4)})}
-	if B.close.w > 0 {append(&out, Focus_Stop{.Band_Close, 0, B.close, sx(6)})}
 	return out[:]
 }
 
@@ -134,8 +122,6 @@ focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 	#partial switch app.focus.region {
 	case .Title:
 		return title_focus_stops(title_bar(app, win, t, W))
-	case .Band:
-		return band_focus_stops(filter_band(doc, t, W))
 	case .Find:
 		if doc == nil || doc.kind != .Text {return nil}
 		return find_focus_stops(find_card(doc, t, W, find_env(app, doc)))
@@ -153,14 +139,10 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 	case .Title:
 		return true
 	case .Editor:
-		// With the find card up the text takes no keys (the card's field has
-		// them); the filter view's list does, and it stands in for the editor.
-		return !find || filter_list_owns(doc)
+		// The filter's list stands in for the text, unless it has no line.
+		return !find || !doc_filtering(doc) || filter_list_takes_keys(doc)
 	case .Find:
 		return find
-	case .Band:
-		_, bh := filter_banner_band(doc)
-		return doc.kind == .Text && bh > 0
 	case .Footer:
 		return doc.kind == .Text
 	case .Sheet:
@@ -173,7 +155,7 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 
 // THE KEYBOARD'S PLACE, AS ONE Focus_Id, for every surface that shows a ring:
 // the question (over everything), the Settings sheet, the footer, the title
-// row, the band, a button of the find card. Each surface still OWNS its state
+// row, a button of Find. Each surface still OWNS its state
 // (Question_State.focus, Sheet_State.focus, app.footer, App.focus: see the file
 // comment); this reads them into the one vocabulary focus_ring works in.
 // region .None: the keys are in a text (the editor, or a field of the card).
@@ -185,18 +167,32 @@ focus_id :: proc(app: ^App, doc: ^Document) -> Focus_Id {
 	return {}
 }
 
+// The footer or the title row has the keyboard (F6). The text, the list and Find then show
+// no caret and no ring of theirs: typed letters do not go there.
+focus_in_chrome :: proc(app: ^App) -> bool {
+	return app != nil && (app.footer.focus || app.focus.region == .Title)
+}
+
+// A FIELD of Find has the keyboard, not one of its buttons and not the chrome.
+focus_in_field :: proc(app: ^App, doc: ^Document) -> bool {
+	return find_field_has_keys(doc) && (app == nil || (!app.footer.focus && app.focus.region == .None))
+}
+
+// A command gives the keyboard to the text, the list or a field: the chrome lets go.
+focus_chrome_leave :: proc(app: ^App) {if app != nil {app.focus, app.footer.focus = {}, false}}
+
 // Where the keyboard is now.
 focus_current :: proc(app: ^App, doc: ^Document) -> Focus_Region {
 	if question_active(app) {return .Question}
 	if sheet_is_open(app) {return .Sheet}
 	if app.footer.focus {return .Footer}
 	if app.focus.region != .None && focus_region_shown(app, doc, app.focus.region) {return app.focus.region}
-	if doc != nil && doc.kind == .Text && doc.find.active && !find_list_has_keys(doc) {return .Find}
+	if doc != nil && doc.kind == .Text && find_field_has_keys(doc) {return .Find}
 	return .Editor
 }
 
-// The chrome has the keys (the title row or the band): the key route's .Region.
-// A region that has gone (the band, when the filter ends) drops the focus here.
+// The chrome has the keys (the title row, or a button of Find): the key route's
+// .Region. A region that has gone (Find, when it closes) drops the focus here.
 focus_chrome :: proc(app: ^App, doc: ^Document) -> bool {
 	if app.focus.region == .None {return false}
 	if !focus_region_shown(app, doc, app.focus.region) {
@@ -221,11 +217,9 @@ focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Te
 			}
 		}
 	case .Editor:
-		if doc != nil && doc.kind == .Text && doc.find.active {_ = filter_focus_list(doc)}
+		if doc != nil && doc.kind == .Text && doc.find.active && !filter_focus_list(doc) {find_give_text_keys(doc)}
 	case .Find:
-		if doc != nil {doc.fsel.focus = false}
-	case .Band:
-		app.focus.region = .Band
+		if doc != nil {find_give_field_keys(doc, doc.find.field)}
 	case .Footer:
 		footer_focus_enter(app)
 	case .Sheet, .Question: // modal: they take the keyboard when they open, not from here
@@ -248,52 +242,79 @@ focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 	}
 }
 
-// Tab / Shift+Tab and the arrows inside the title row and the band. Stops at the
-// ends: F6 is the way out.
+// Tab / Shift+Tab and the arrows inside the title row, which stops at its ends (F6 is
+// the way out, spec), and on the buttons of Find, which goes round.
 focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return}
 	if app.focus.region == .Find {
-		find_focus_go(app, doc, t, win, clamp(app.focus.index, 0, len(stops) - 1) + dir)
+		find_focus_walk(app, doc, t, win, clamp(app.focus.index, 0, len(stops) - 1), dir)
 		return
 	}
 	app.focus.index = clamp(clamp(app.focus.index, 0, len(stops) - 1) + dir, 0, len(stops) - 1)
 }
 
-// The find card's Tab walk goes ROUND (Tab between its two fields always did),
-// and a field is a stop the focus passes to its owner: App.focus is cleared and
-// doc.find.field has the keys again.
-find_focus_go :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, to: int) {
+// TAB INSIDE FIND goes round: the stops of ui.find_card_stops in their order and, in
+// the filter, THE LIST after the fields. The list is no control of the bar and has no
+// rect, so it is a place in the round and not a stop: FIND_LIST. A field or the list is
+// passed to its owner (App.focus is cleared, doc.find.field or doc.fsel.focus has the
+// keys); a button is App.focus's own.
+FIND_LIST :: -1
+
+@(private = "file")
+find_focus_round :: proc(doc: ^Document, V: Find_Card_View, out: ^[ui.FIND_STOP_MAX + 1]int) -> (n: int) {
+	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
+	ns := ui.find_card_stops(V.L, &buf)
+	list := filter_list_takes_keys(doc)
+	for k in 0 ..< ns {
+		if list && buf[k].hit.kind != .Field && buf[k].hit.kind != .Replace_Field {
+			out[n] = FIND_LIST
+			n += 1
+			list = false
+		}
+		out[n] = k
+		n += 1
+	}
+	return
+}
+
+// One step (dir 1 or -1) from `from`: a stop's index, or FIND_LIST.
+find_focus_walk :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, from, dir: int) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
 	V := find_card(doc, t, f32(win.width), find_env(app, doc))
-	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
-	n := ui.find_card_stops(V.L, &buf)
+	round: [ui.FIND_STOP_MAX + 1]int
+	n := find_focus_round(doc, V, &round)
 	if n == 0 {return}
-	k := to %% n
+	at := 0
+	for r, i in round[:n] {if r == from {at = i}}
 	app.footer.focus = false
-	#partial switch buf[k].hit.kind {
-	case .Field, .Replace_Field:
-		app.focus = {}
-		doc.find.field = 0 if buf[k].hit.kind == .Field else 1
-		doc.fsel.focus = false
+	app.focus = {}
+	k := round[(at + dir) %% n]
+	if k == FIND_LIST {
+		_ = filter_focus_list(doc)
+		return
+	}
+	#partial switch find_focus_hit(V, k).kind {
+	case .Field:
+		find_give_field_keys(doc, 0)
+	case .Replace_Field:
+		find_give_field_keys(doc, 1)
 	case:
 		app.focus = {.Find, k}
+		find_give_field_keys(doc, doc.find.field) // off the list; the button has the keys
 		win.kbd_nav = true
 	}
 }
 
-// Tab (dir 1) or Shift+Tab (dir -1) from a find FIELD: the next stop after it.
-find_focus_from_field :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
-	V := find_card(doc, t, f32(win.width), find_env(app, doc))
-	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
-	n := ui.find_card_stops(V.L, &buf)
-	want := ui.Find_Hit_Kind.Replace_Field if doc.find.field == 1 && doc.find.replace_mode else .Field
-	for k in 0 ..< n {
-		if buf[k].hit.kind == want {
-			find_focus_go(app, doc, t, win, k + dir)
-			return
-		}
+// Tab (dir 1) or Shift+Tab (dir -1) with the keyboard in a field of Find or in the
+// list: the next place after it.
+find_focus_tab :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
+	if find_list_has_keys(doc) {
+		find_focus_walk(app, doc, t, win, FIND_LIST, dir)
+		return
 	}
+	// The fields are the first stops: the search field 0, the replace field 1.
+	find_focus_walk(app, doc, t, win, 1 if doc.find.field == 1 && find_replace_row(doc) else 0, dir)
 }
 
 // Enter or Space on the focused control: what a click on it does. Returns a
@@ -316,23 +337,17 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	case .Plus:
 		app.focus = {} // the new tab's text has the keys
 		return .Tab_New
-	case .Band_Switch:
-		return .Filter_Context_Toggle
-	case .Band_Link:
-		app.focus = {} // the band goes with the filter
-		return .Find_Toggle_Filter
-	case .Band_Close:
-		app.focus = {}
-		return .Find_Close
 	case .Find:
 		// What a click on the control does (frame_find_press): the same hit, the
-		// same command. The focus stays on the button, so Enter on Next steps again.
+		// same command. The focus stays on the button, so Enter on Next steps again --
+		// but for the two that end the shape the button is in.
 		V := find_card(doc, t, f32(win.width), find_env(app, doc))
 		h := find_focus_hit(V, s.index)
 		if find_card_opens_menu(h) {
 			find_options_open(app, V, true)
 			return .None
 		}
+		if h.kind == .Link || h.kind == .Close {app.focus = {}}
 		return find_hit_cmd(V, h)
 	case .Sheet, .Question: // their own keys activate them (sheet_key, question_key)
 	}
@@ -378,10 +393,6 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 		stops := focus_stops(app, doc, t, win, W)
 		if len(stops) == 0 {return}
 		s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
-		if app.focus.region == .Band {
-			by, bh := filter_banner_band(doc)
-			return s.rect, s.radius, by, by + bh, true, .None
-		}
 		if app.focus.region == .Find {
 			c := find_card(doc, t, W, find_env(app, doc)).card
 			return s.rect, s.radius, c.y, c.y + c.h, true, .None

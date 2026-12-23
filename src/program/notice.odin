@@ -29,6 +29,7 @@ Notice_Id :: enum u8 {
 	None,
 	Save_Failed,
 	Replace_Incomplete,
+	Replaced, // "Replaced 176 matches.", with Undo (find_undo.odin)
 	Link_Failed,
 	Reload_Failed,
 	Asked_Again,
@@ -51,6 +52,9 @@ Notice_Id :: enum u8 {
 	Other_Session, // main.odin: Newtpad is open in another Windows session of this account (D8)
 	No_Store, // main.odin: no store could be locked for this window; its tabs are not backed up
 	Gfx_Software, // startup_gfx.odin: drawing in software, said once ever
+	Save_Read_Only, // report_save: its Save takes the read-only mark off the file first
+	Open_Failed, // open.odin: files that did not open, or that stopped being readable
+	File_Damaged, // half_saved.odin: a save left a file as a mix; where its whole text is
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the
@@ -77,7 +81,7 @@ Notice_Waiting :: struct {
 NOTICE_WAIT_MAX :: 8
 
 // The start-up notes that are said once and never again: the crash, the other
-// session, software drawing. An ordinary notice must not replace one (review: "Not opened: 1 file could not be read." used to take the crash
+// session, software drawing. An ordinary notice must not replace one (review: a note about a file that was not opened used to take the crash
 // note's place); it waits behind it, and an Error goes first while the note
 // waits. Nor does one replace a notice that is showing: it waits for it. Its own
 // time starts again when it shows.
@@ -229,6 +233,7 @@ notice_age :: proc(a: ^App) -> f64 {return time.duration_seconds(app_since(a.not
 // Once per frame, before the draw: pause the timer under the pointer, and let an
 // Info or Success notice go when its time is up.
 notice_tick :: proc(a: ^App, hovered: bool) {
+	open_fails_say(a)
 	now := app_now()
 	if a.notice != "" && hovered && a.notice_kind != .Error {
 		// Push the start forward by the time spent under the pointer.
@@ -236,6 +241,32 @@ notice_tick :: proc(a: ^App, hovered: bool) {
 		if a.notice_started._nsec > now._nsec {a.notice_started = now}
 	}
 	a.notice_tick = now
+	// An edit was refused for want of memory (Document.no_memory). A key that is held gets
+	// one note, not one for each press. The note needs a little memory too: without it, the
+	// next frame tries again.
+	said :: proc(a: ^App) -> bool {
+		if a.notice == NO_MEMORY_NOTE {return true}
+		for w in a.notice_wait {if w.text == NO_MEMORY_NOTE {return true}}
+		return false
+	}
+	for d in a.docs {
+		if d == nil || !d.no_memory {continue}
+		if a.notice == NO_MEMORY_NOTE {a.notice_started = now} else if !said(a) {app_note(a, NO_MEMORY_NOTE)}
+		d.no_memory = !said(a)
+	}
+	// Its Undo takes back one replace. When another change is the newest one, the button
+	// would lie: the notice goes. The one of a replace that was not complete stays, because
+	// what it says is still true, and only its button goes.
+	if a.notice != "" && !replace_undo_live(a) {
+		#partial switch a.notice_id {
+		case .Replaced:
+			notice_next(a)
+		case .Replace_Incomplete:
+			for k in 0 ..< a.notice_n_acts {
+				if a.notice_acts[k].cmd == .Replace_Undo {a.notice_n_acts = k} // it is the last one
+			}
+		}
+	}
 	if a.notice != "" && a.notice_kind != .Error && notice_age(a) >= NOTICE_SECONDS {notice_next(a)}
 }
 
@@ -310,10 +341,14 @@ notice_press :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: C
 		notice_next(a)
 	case .Action:
 		act := a.notice_acts[k]
-		gen := a.notice_gen
+		gen, id := a.notice_gen, a.notice_id
 		notice_next(a)
 		if act.url != "" {
 			if !plat.shell_open_url(act.url) {app_error(a, "Could not open the releases page.")}
+			return .None, true
+		}
+		if id == .File_Damaged {
+			half_saved_press(a, gen, act.label) // `gen` is the record's number here
 			return .None, true
 		}
 		cmd = act.cmd
@@ -328,6 +363,7 @@ notice_press :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: C
 			}
 			if slot < 0 {return .None, true}
 			app_activate(a, slot)
+			if id == .Save_Read_Only && cmd == .Save && !save_read_only_remove(a, a.docs[slot]) {return .None, true}
 		}
 	}
 	return

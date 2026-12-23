@@ -1,5 +1,7 @@
 package base
 
+import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -91,7 +93,8 @@ test_decode_utf16le :: proc(t: ^testing.T) {
 	// U+1F600 = D83D DE00
 	data := []u8{0xFF, 0xFE, 0x41, 0x00, 0xDF, 0x00, 0x3D, 0xD8, 0x00, 0xDE}
 	enc, bom := detect_encoding(data)
-	out, alloc := decode_to_utf8(data, enc, bom)
+	out_d := decode_to_utf8(data, enc, bom)
+	out, alloc := out_d.text, out_d.allocated
 	defer if alloc {delete(out)}
 	testing.expect(t, alloc)
 	testing.expect_value(t, string(out), "Aß😀")
@@ -101,7 +104,8 @@ test_decode_utf16le :: proc(t: ^testing.T) {
 test_decode_utf8_nocopy :: proc(t: ^testing.T) {
 	data := []u8{0xEF, 0xBB, 0xBF, 'h', 'i'}
 	enc, bom := detect_encoding(data)
-	out, alloc := decode_to_utf8(data, enc, bom)
+	out_d := decode_to_utf8(data, enc, bom)
+	out, alloc := out_d.text, out_d.allocated
 	testing.expect(t, !alloc)
 	testing.expect_value(t, string(out), "hi")
 }
@@ -117,7 +121,8 @@ test_encode_roundtrip :: proc(t: ^testing.T) {
 	testing.expect(t, le[0] == 0xFF && le[1] == 0xFE) // BOM
 	enc, bom := detect_encoding(le)
 	testing.expect_value(t, enc, Encoding.UTF16LE)
-	back, alloc := decode_to_utf8(le, enc, bom)
+	back_d := decode_to_utf8(le, enc, bom)
+	back, alloc := back_d.text, back_d.allocated
 	defer if alloc {delete(back)}
 	testing.expect_value(t, string(back), orig)
 
@@ -126,7 +131,8 @@ test_encode_roundtrip :: proc(t: ^testing.T) {
 	defer delete(be)
 	testing.expect(t, be[0] == 0xFE && be[1] == 0xFF)
 	e2, b2 := detect_encoding(be)
-	back2, a2 := decode_to_utf8(be, e2, b2)
+	back2_d := decode_to_utf8(be, e2, b2)
+	back2, a2 := back2_d.text, back2_d.allocated
 	defer if a2 {delete(back2)}
 	testing.expect_value(t, string(back2), orig)
 
@@ -255,4 +261,69 @@ test_encode_lossy_count :: proc(t: ^testing.T) {
 	lossy := transmute([]u8)string("a\U0001F600b")
 	out := encode_from_utf8(lossy, .CP1252, false, context.temp_allocator)
 	testing.expect_value(t, string(out), "a?b")
+}
+
+// Every UTF-16 file comes back byte for byte, also with half a pair or an odd last byte,
+// at every place a unit can have in the file.
+@(test)
+test_utf16_damaged_round_trip :: proc(t: ^testing.T) {
+	units := [][]u16 {
+		{'a', 0xD800, 'b'}, // a high half alone
+		{'a', 0xDC00, 'b'}, // a low half alone
+		{0xDC00, 0xD800}, // the two in the wrong order
+		{0xD83D, 0xD83D, 0xDE00}, // half a pair before a whole one
+		{0xD83D, 0xDE00, 0xDE00},
+		{0xDBFF}, // the last unit of the file
+		{0xDFFF, 0x4E2D, 0xD7FF, 0xE000, 0xFFFD, 0xFFFF},
+	}
+	for enc in ([]Encoding{.UTF16LE, .UTF16BE}) do for us in units do for odd in ([]bool{false, true}) do for bom in ([]bool{false, true}) {
+		file := make([dynamic]u8, context.temp_allocator)
+		if bom {append(&file, ..([]u8{0xFF, 0xFE} if enc == .UTF16LE else []u8{0xFE, 0xFF}))}
+		pairs := 0
+		for u, i in us {
+			append(&file, u8(u), u8(u >> 8))
+			if enc == .UTF16BE {slice.swap(file[:], len(file) - 2, len(file) - 1)}
+			if i > 0 && us[i - 1] >= 0xD800 && us[i - 1] < 0xDC00 && u >= 0xDC00 && u < 0xE000 {pairs += 1}
+		}
+		if odd {append(&file, 0x41)}
+		d, ok := decode_to_utf8(file[:], enc, 2 if bom else 0, context.temp_allocator)
+		back := make([dynamic]u8, context.temp_allocator)
+		append(&back, ..encode_from_utf8(d.text, enc, bom, context.temp_allocator))
+		if d.odd {append(&back, d.odd_byte)}
+		testing.expectf(t, ok && d.odd == odd && slice.equal(back[:], file[:]), "%v, %x, odd %v: the file came back as %x", enc, file[:], odd, back[:])
+		halves := 0
+		for u in us {if u >= 0xD800 && u < 0xE000 {halves += 1}}
+		testing.expect_value(t, d.surrogates, halves - 2 * pairs)
+		testing.expect_value(t, encode_lossy_count(d.text, enc), 0)
+		testing.expect_value(t, encode_lossy_count(d.text, .UTF8), 0)
+		if halves > 2 * pairs {testing.expect(t, encode_lossy_count(d.text, .CP1252) >= halves - 2 * pairs)}
+	}
+}
+
+// A stray byte in the internal text has no UTF-16 form, and that counts as a loss.
+@(test)
+test_encode_stray_bytes :: proc(t: ^testing.T) {
+	text := transmute([]u8)string("a\xE9b\xC3\xA9\uFFFD\xE3\x81")
+	testing.expect_value(t, encode_lossy_count(text, .UTF8), 0)
+	testing.expect_value(t, encode_lossy_count(text, .UTF16LE), 3) // E9, E3, 81; U+FFFD itself is a character
+	testing.expect_value(t, encode_lossy_count(text, .CP1252), 4) // and Windows-1252 has no U+FFFD
+	got := encode_from_utf8(text, .UTF16LE, false, context.temp_allocator)
+	want := []u8{'a', 0, 0xFD, 0xFF, 'b', 0, 0xE9, 0, 0xFD, 0xFF, 0xFD, 0xFF, 0xFD, 0xFF}
+	testing.expectf(t, slice.equal(got, want), "%x, want %x", got, want)
+}
+
+// Without memory there is no text and no file: never a part of one.
+@(test)
+test_encoding_no_memory :: proc(t: ^testing.T) {
+	refuse :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+		return nil, .Out_Of_Memory
+	}
+	none := mem.Allocator{refuse, nil}
+	for enc in Encoding {
+		d, ok := decode_to_utf8([]u8{'a', 0, 'b', 0}, enc, 0, none)
+		testing.expectf(t, ok == (enc == .UTF8) && (ok || d.text == nil), "decode %v: %v, %d bytes", enc, ok, len(d.text))
+		b, bok := encode_body_from_utf8([]u8{'a', 'b'}, enc, none)
+		testing.expectf(t, !bok && b == nil, "encode %v: %v, %d bytes", enc, bok, len(b))
+	}
+	testing.expect(t, convert_line_endings([]u8{'a', '\n'}, .CRLF, none) == nil)
 }

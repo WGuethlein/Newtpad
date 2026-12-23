@@ -12,6 +12,7 @@ package main
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
+import plat "src:platform"
 
 App :: struct {
 	docs:       [dynamic]^Document, // slot array; nil = empty slot (never shifts)
@@ -97,6 +98,9 @@ App :: struct {
 	// edits either (commands.odin edit_may_begin). Off at the frame's end.
 	edits_dropped:   bool,
 	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error
+	// Files that did not open since the last frame said so (open_fails_say).
+	open_failed:    [dynamic]Open_Failed,
+	replaced:       [dynamic]Replaced_Tab, // what the Undo of the last "Replaced" notice takes back (find_undo.odin)
 	// The footer's "Saved" (spec: a plain save shows no card).
 	saved_started:  time.Tick,
 	saved_on:       bool,
@@ -413,6 +417,10 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 
 // Open `path` into a new tab and activate it. Returns false if the file couldn't
 // be opened (no tab is added in that case).
+//
+// THE ONE WAY a file is opened for a person: Ctrl+O, the command line, a drop, a
+// second launch, a link, Recent Files, Reopen Closed Tab. A failure is said from here
+// (open_fails_say), with its reason, so no caller says it again.
 @(optimization_mode = "favor_size")
 app_open_path :: proc(a: ^App, path: string) -> bool {
 	// already open? just activate it.
@@ -424,14 +432,18 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 		}
 	}
 	d := new(Document)
-	if !doc_open_into(d, path) {
+	why: plat.Open_Why
+	if !doc_open_into(d, path, nil, &why) {
 		free(d)
+		append(&a.open_failed, Open_Failed{strings.clone(path), why})
 		return false
 	}
 	app_apply_view_defaults(a, d) // fresh open -- see the proc's own comment
 	app_activate(a, app_add(a, d))
 	// Recent Files (recent.odin). A failed write costs only the list entry.
 	recent_add(d.path)
+	half_saved_open_say(a, d)
+	if note := damaged_open_text(d); note != "" {app_note(a, note)}
 	return true
 }
 
@@ -542,6 +554,9 @@ app_destroy :: proc(a: ^App) {
 	delete(a.notice)
 	for w in a.notice_wait {delete(w.text)}
 	delete(a.notice_wait)
+	for f in a.open_failed {delete(f.path)}
+	delete(a.open_failed)
+	delete(a.replaced)
 	for &q in a.question.queue {question_free(&q)}
 	delete(a.question.queue)
 	delete(a.close_marks)

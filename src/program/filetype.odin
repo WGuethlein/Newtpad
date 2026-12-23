@@ -749,6 +749,7 @@ type_memory_key :: proc(path: string, allocator := context.temp_allocator) -> st
 @(private = "file")
 type_memory_fold :: proc(path: string, allocator := context.temp_allocator) -> string {
 	b := make([]u8, len(path), allocator)
+	if len(b) != len(path) {return ""} // no memory: a key that no file has
 	for i in 0 ..< len(path) {
 		c := path[i]
 		if c == '/' {c = '\\'}

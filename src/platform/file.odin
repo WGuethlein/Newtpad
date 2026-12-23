@@ -233,16 +233,21 @@ when NEWTPAD_TESTS {
 	file_read_hook: proc()
 }
 
-// How often a small-file read is retried when the file changes underneath it.
+// How often a small-file read is retried when the file changes underneath it, or
+// when another program has a part of it locked, and how long that part gets.
 @(private = "file")
 SNAPSHOT_TRIES :: 3
+@(private = "file")
+SNAPSHOT_LOCK_MS :: 20
 
 // The whole file as a private copy, with the stamp that describes exactly those
 // bytes (06-03). Every file the document layer does not read through a
 // File_Source comes here: anything under FILE_SOURCE_THRESHOLD, and a large file
 // on a volume a file source refuses (network, removable, FAT, no file IDs) or in
 // an encoding that must be transcoded anyway. Nothing is ever mapped.
-file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
+//
+// `why`: the reason of a failure. A file that cannot be read whole is a failure.
+file_open_readonly :: proc(path: string, why: ^Open_Why = nil) -> (fv: File_View, ok: bool) {
 	// One share-everything handle for the stamp AND the read (audit: the
 	// copy path used core:os's open, whose share mode has no FILE_SHARE_DELETE,
 	// so a logger's rename or delete failed for the length of every read).
@@ -250,14 +255,20 @@ file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
 	// ok implies s0.ok, and on !ok there is no handle to close (file_reader_open
 	// closes one whose stamp failed).
 	r, s0, rok := file_reader_open(path)
-	if !rok {return}
+	if !rok {
+		open_why(why, path, u32(win.GetLastError()))
+		return
+	}
 	defer file_reader_close(&r)
 	if s0.size == 0 {
 		fv.stamp = s0
 		return fv, true // empty file: bytes = nil
 	}
 	data, st, sok := reader_snapshot(&r, context.allocator)
-	if !sok {return}
+	if !sok {
+		open_why(why, path, r.err, true)
+		return
+	}
 	fv.bytes = data
 	fv.stamp = st
 	return fv, true
@@ -557,7 +568,16 @@ when NEWTPAD_TESTS {
 // through the same handle, so they describe the same file object even if
 // another program renames a different file over the path meanwhile.
 File_Reader :: struct {
-	h: win.HANDLE,
+	h:   win.HANDLE,
+	// Why the last read came back short: a Windows error, or 0 when the file ended.
+	err: u32,
+}
+
+when NEWTPAD_TESTS {
+	// A read that reaches this offset fails with this error (0 = off): a disk or a
+	// network that gives up in the middle of a file.
+	file_reader_fail_at:   i64
+	file_reader_fail_code: u32
 }
 
 file_reader_open :: proc(path: string) -> (r: File_Reader, s0: File_Stamp, ok: bool) {
@@ -590,16 +610,30 @@ file_reader_stamp :: proc(r: ^File_Reader) -> File_Stamp {
 }
 
 // Read up to len(dst) bytes at `off`. Returns how many arrived; fewer than asked
-// means the file ended there (or the read failed).
+// means the file ended there, or the read failed (then r.err says why).
 file_reader_read :: proc(r: ^File_Reader, off: i64, dst: []u8) -> int {
+	r.err = 0
 	if r.h == nil || len(dst) == 0 {return 0}
+	when NEWTPAD_TESTS {
+		if file_reader_fail_code != 0 && off + i64(len(dst)) > file_reader_fail_at {
+			r.err = file_reader_fail_code
+			return 0
+		}
+	}
 	// SetFilePointerEx, not SetFilePointer: see file_read_range on 4 GB - 1.
-	if !win.SetFilePointerEx(r.h, win.LARGE_INTEGER(off), nil, win.FILE_BEGIN) {return 0}
+	if !win.SetFilePointerEx(r.h, win.LARGE_INTEGER(off), nil, win.FILE_BEGIN) {
+		r.err = u32(win.GetLastError())
+		return 0
+	}
 	total := 0
 	for total < len(dst) {
 		want := min(len(dst) - total, 1 << 30)
 		got: win.DWORD
-		if !win.ReadFile(r.h, raw_data(dst[total:]), win.DWORD(want), &got, nil) || got == 0 {break}
+		if !win.ReadFile(r.h, raw_data(dst[total:]), win.DWORD(want), &got, nil) {
+			if e := win.GetLastError(); e != win.ERROR_HANDLE_EOF {r.err = u32(e)}
+			break
+		}
+		if got == 0 {break}
 		total += int(got)
 	}
 	return total
@@ -622,7 +656,9 @@ file_reader_close :: proc(r: ^File_Reader) {
 // A file that shrank, or was swapped for another, while we read is retried;
 // after SNAPSHOT_TRIES the bytes that did arrive are kept with `size` set to
 // their count, so the stamp cannot equal the file's and the next poll must look
-// again rather than trust them.
+// again rather than trust them. That is for a file that ENDED early. A read that
+// FAILED says nothing about the rest of the file: a locked part gets a moment to
+// come free, and then the whole read is refused, with the reason in r.err.
 file_read_snapshot :: proc(path: string, allocator := context.allocator) -> (bytes: []u8, stamp: File_Stamp, ok: bool) {
 	r, _, rok := file_reader_open(path)
 	if !rok {return}
@@ -636,8 +672,18 @@ reader_snapshot :: proc(r: ^File_Reader, allocator := context.allocator) -> (byt
 		s0 := file_reader_stamp(r)
 		if !s0.ok {return}
 		when NEWTPAD_TESTS {if file_read_hook != nil {file_read_hook()}}
-		buf := make([]u8, int(s0.size), allocator)
+		buf, merr := make([]u8, int(s0.size), allocator)
+		if merr != nil {
+			r.err = ERROR_NOT_ENOUGH_MEMORY
+			return
+		}
 		n := file_reader_read(r, 0, buf)
+		if r.err != 0 {
+			delete(buf, allocator)
+			if r.err != u32(win.ERROR_LOCK_VIOLATION) || attempt == SNAPSHOT_TRIES - 1 {return}
+			win.Sleep(SNAPSHOT_LOCK_MS)
+			continue
+		}
 		s1 := file_reader_stamp(r)
 		if n == len(buf) && s1.ok && s1.size >= s0.size && file_stamp_same_file(s0, s1) {
 			return buf, s0, true
@@ -733,6 +779,9 @@ Atomic_Write :: struct {
 	h:   win.HANDLE,
 	tmp: string, // heap; the ".newtpad~" temp path (atomic_tmp_create)
 	dst: string, // heap; the final path
+	// An earlier commit of the caller took the old file (.Kept): this text is again the
+	// only one that a file has.
+	old_gone: bool,
 }
 
 atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
@@ -753,15 +802,7 @@ atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
 // "access denied", not "file exists". The tests of a failed save stand on that.
 @(private = "file")
 atomic_tmp_create :: proc(path: string) -> (h: win.HANDLE, tmp: string) {
-	name := path[strings.last_index_any(path, "\\/") + 1:]
-	cut := clamp(strings.rune_count(name) / 8, 1, 8)
-	head := path
-	for _ in 0 ..< min(cut, len(name)) {
-		// Whole characters: each of them is one or more units of the name's length.
-		n := len(head) - 1
-		for n > 0 && head[n] & 0xC0 == 0x80 {n -= 1}
-		head = head[:n]
-	}
+	head, cut := atomic_tmp_head(path)
 	seed := u64(time.tick_now()._nsec) ~ u64(win.GetCurrentProcessId()) << 32
 	for i in 0 ..< 32 {
 		if i == 0 {
@@ -782,6 +823,33 @@ atomic_tmp_create :: proc(path: string) -> (h: win.HANDLE, tmp: string) {
 		if e != win.ERROR_FILE_EXISTS && e != win.ERROR_ALREADY_EXISTS {break}
 	}
 	return win.INVALID_HANDLE_VALUE, ""
+}
+
+// What the second name keeps of `path`, and how many letters and digits follow it.
+@(private = "file")
+atomic_tmp_head :: proc(path: string) -> (head: string, cut: int) {
+	name := path[strings.last_index_any(path, "\\/") + 1:]
+	cut = clamp(strings.rune_count(name) / 8, 1, 8)
+	head = path
+	for _ in 0 ..< min(cut, len(name)) {
+		// Whole characters: each of them is one or more units of the name's length.
+		n := len(head) - 1
+		for n > 0 && head[n] & 0xC0 == 0x80 {n -= 1}
+		head = head[:n]
+	}
+	return
+}
+
+// Is `name` one of the names atomic_tmp_create gives the new file for one called `of`?
+// For a sweep: what it says yes to is deleted.
+atomic_tmp_is_of :: proc(name, of: string) -> bool {
+	stem := strings.trim_suffix(name, ".newtpad~")
+	if stem == name {return false}
+	if stem == of {return true}
+	head, cut := atomic_tmp_head(of)
+	if len(stem) != len(head) + cut || !strings.has_prefix(stem, head) {return false}
+	for c in stem[len(head):] {if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z') {return false}}
+	return true
 }
 
 @(private = "file")
@@ -876,7 +944,7 @@ when NEWTPAD_TESTS {
 
 // The flush errors that mean "this driver has no flush", not "the data did not
 // land": ERROR_INVALID_FUNCTION (1) and ERROR_NOT_SUPPORTED (50).
-@(private = "file")
+@(private)
 flush_unsupported :: proc(e: win.DWORD) -> bool {
 	return e == win.ERROR_INVALID_FUNCTION || e == win.ERROR_NOT_SUPPORTED
 }
@@ -886,7 +954,12 @@ commit_retryable :: proc(e: u32) -> bool {
 	return e == u32(win.ERROR_SHARING_VIOLATION) || e == u32(win.ERROR_ACCESS_DENIED) || e == 1175 || e == 1176
 }
 
-atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
+// `kept`: with .Kept, the name of the file that has the new text (temp-allocated).
+// After any other failure plat.last_error() is Windows' reason.
+//
+// A file is kept only when an old one was there and is gone now: once, and not one more
+// for every try of a caller that tries again by itself.
+atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Error {
 	when NEWTPAD_TESTS {
 		if atomic_flush_readonly {
 			win.CloseHandle(aw.h)
@@ -916,6 +989,7 @@ atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 		base.log_info("flush not supported (error %d) for %s; committing without it", flush_err, aw.dst)
 		flushed = true
 	}
+	new_is := handle_stamp(aw.h) // which file the new text is in, for a failure below
 	closed := bool(win.CloseHandle(aw.h))
 	when NEWTPAD_TESTS {if atomic_close_fault {closed = false}}
 	wtmp := wide_path(aw.tmp)
@@ -923,11 +997,12 @@ atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 	defer atomic_write_free(aw)
 	if !flushed || !closed {
 		win.DeleteFileW(wtmp) // best effort: may fail when the close did not take
+		win.SetLastError(flush_err)
 		return .Flush
 	}
 	when NEWTPAD_TESTS {atomic_commit_attempts = {}}
 	// One step, retried: true on success, else the last error.
-	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string) -> (ok: bool) {
+	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string) -> (ok: bool, err: u32) {
 		for i := 0;; i += 1 {
 			e: u32
 			injected := false
@@ -942,27 +1017,47 @@ atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 			}
 			if !injected {
 				if step == "replace" {
-					if file_replace(dst, tmp) {return true}
+					if file_replace(dst, tmp) {return true, 0}
 				} else if win.MoveFileExW(wtmp, wdst, win.MOVEFILE_REPLACE_EXISTING | win.MOVEFILE_WRITE_THROUGH) {
-					return true
+					return true, 0
 				}
 				e = u32(win.GetLastError())
 			}
-			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) || commit_wait_left_ms == 0 {return false}
+			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) || commit_wait_left_ms == 0 {return false, e}
 			win.Sleep(COMMIT_RETRY_MS[i])
 			if commit_wait_left_ms > 0 {commit_wait_left_ms = max(commit_wait_left_ms - int(COMMIT_RETRY_MS[i]), 0)}
 		}
 	}
-	if win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES {
-		if attempt("replace", wdst, wtmp, aw.dst, aw.tmp) {
-			return .None
-		}
+	first: u32
+	had_old := win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES
+	if had_old {
+		ok, e := attempt("replace", wdst, wtmp, aw.dst, aw.tmp)
+		if ok {return .None}
+		first = e
 	}
-	if !attempt("move", wdst, wtmp, aw.dst, aw.tmp) {
-		win.DeleteFileW(wtmp)
-		return .Replace
+	ok, e := attempt("move", wdst, wtmp, aw.dst, aw.tmp)
+	if ok {return .None}
+
+	// WHAT IS ON THE DISK DECIDES, not the error. ReplaceFileW can fail with the old
+	// file already gone (1176) or under a name that Windows chose (1177), and a call
+	// that failed can have done its work.
+	at := file_stamp_id(aw.dst)
+	there, _ := path_exists(aw.tmp)
+	switch {
+	case !there && at.ok && file_stamp_has_id(at) && at.vol == new_is.vol && at.id == new_is.id:
+		return .None // the new file is in place
+	case there && !at.ok && (had_old || aw.old_gone) && !file_there(aw.dst):
+		// The old file is gone and nothing took its place: the temp file is the only file
+		// that holds the text. (With no old file nothing is lost: an ordinary failure.)
+		if kept != nil {kept^ = strings.clone(aw.tmp, context.temp_allocator)}
+		base.log_error("commit failed (%d, %d) with no file left at %s; the text stays in %s", first, e, aw.dst, aw.tmp)
+		win.SetLastError(e)
+		return .Kept
 	}
-	return .None
+	if there {win.DeleteFileW(wtmp)}
+	why, code := commit_refused(aw.dst, first, e)
+	win.SetLastError(code)
+	return why
 }
 
 atomic_write_abort :: proc(aw: ^Atomic_Write) {
@@ -975,8 +1070,13 @@ atomic_write_abort :: proc(aw: ^Atomic_Write) {
 // streaming API (one chunk). The replace step fails with ERROR_ACCESS_DENIED
 // whenever another process holds the target open — the normal state of a log a
 // service is writing, i.e. exactly the file a user is most likely to be editing.
+//
+// Through a symbolic link it writes the file behind it, as a save of a tab does:
+// a settings file is often a link into a folder that somebody keeps elsewhere.
 file_write_atomic_err :: proc(path: string, data: []u8) -> Write_Error {
-	aw, ok := atomic_write_begin(path)
+	t := save_target(path)
+	if t.err != .None {return t.err}
+	aw, ok := atomic_write_begin(t.real)
 	if !ok {
 		return .Create_Temp
 	}
@@ -1171,6 +1271,31 @@ Write_Error :: enum {
 	// an I/O error), so what would have been written holds zeros.
 	// The temp is abandoned BEFORE the commit and the target is untouched.
 	Source_Changed,
+	// The path is a symbolic link, and where it ends could not be found (its folder
+	// is gone, a circle, a kind of link that Windows has turned off). Nothing was
+	// written (save_target).
+	Link,
+	Read_Only, // the file has the read-only mark (save_target saw it; nothing was tried)
+	Denied, // the user's permissions do not allow it
+	Folder_Denied, // they do not allow a new file in the folder, and there is no file yet
+	In_Use, // another program has the file open and does not let others write it
+	Disk_Full,
+	Write_Protected, // the whole disk
+	Is_Folder, // the path is a folder, or a link to one
+	Name_Too_Long,
+	Bad_Name, // a character or a name that Windows does not allow
+	No_Folder, // the folder is not there, or its disk or server is not
+	// The write into the file itself (save_inplace.odin). No_Copy: the copy of the text
+	// that must be there first could not be written; the file was not touched.
+	// Half_Written: it stopped in the middle, and the file is a mix of two texts.
+	No_Copy,
+	Half_Written,
+	// The text could not be read, encoded or handed over to its end (no memory for a
+	// piece of it, most likely). What was written was thrown away.
+	Incomplete,
+	// The commit failed after the old file was already gone. The new text is whole in
+	// the temp file, which stays: atomic_write_commit says its name.
+	Kept,
 }
 
 write_error_text :: proc(e: Write_Error, path: string) -> string {
@@ -1185,6 +1310,36 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 		return strings.concatenate({"Could not write\n", path, "\n\nThe disk or network share did not confirm the data. The file was not changed."}, context.temp_allocator)
 	case .Source_Changed:
 		return strings.concatenate({"The original file changed on disk while saving\n", path, "\n\nNothing was written; use Save As."}, context.temp_allocator)
+	case .Link:
+		return strings.concatenate({"Could not write\n", path, "\n\nIt is a link, and the file it points to could not be found."}, context.temp_allocator)
+	case .Read_Only:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe file is read-only."}, context.temp_allocator)
+	case .Folder_Denied:
+		return strings.concatenate({"Could not write\n", path, "\n\nYou do not have permission to make a file in this folder."}, context.temp_allocator)
+	case .Write_Protected:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe disk is write-protected."}, context.temp_allocator)
+	case .Is_Folder:
+		return strings.concatenate({"Could not write\n", path, "\n\nIt is a folder."}, context.temp_allocator)
+	case .Name_Too_Long:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe name is too long."}, context.temp_allocator)
+	case .Bad_Name:
+		return strings.concatenate({"Could not write\n", path, "\n\nWindows does not allow this name."}, context.temp_allocator)
+	case .No_Folder:
+		return strings.concatenate({"Could not write\n", path, "\n\nIts folder is not there, or cannot be reached."}, context.temp_allocator)
+	case .Kept:
+		return strings.concatenate({"Could not finish writing\n", path, "\n\nThe old file is gone. The new text is in the temporary file beside it."}, context.temp_allocator)
+	case .Denied:
+		return strings.concatenate({"Could not write\n", path, "\n\nYou do not have permission to change it."}, context.temp_allocator)
+	case .In_Use:
+		return strings.concatenate({"Could not write\n", path, "\n\nAnother program has the file open."}, context.temp_allocator)
+	case .Disk_Full:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe disk is full."}, context.temp_allocator)
+	case .No_Copy:
+		return strings.concatenate({"Could not write\n", path, "\n\nThe copy of the text that must be written first could not be written. The file was not changed."}, context.temp_allocator)
+	case .Half_Written:
+		return strings.concatenate({"Could not finish writing\n", path, "\n\nThe file on disk is damaged. A copy of the text is in the Recovered folder."}, context.temp_allocator)
+	case .Incomplete:
+		return strings.concatenate({"Could not write all of the text to\n", path, "\n\nThe file was not changed."}, context.temp_allocator)
 	case .None:
 		return ""
 	}

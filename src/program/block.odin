@@ -348,38 +348,14 @@ block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo,
 		if n == 0 {break}
 		i := 0
 		for i < n {
-			if !utf8.full_rune(buf[i:n]) {
-				// decode_rune can't tell "chunk boundary split a valid
-				// multi-byte lead byte's tail off" apart from "this lead byte
-				// is simply invalid" -- both return (RUNE_ERROR, 1). full_rune
-				// can: it returns false only when the bytes seen so far are
-				// still a plausible PREFIX of a longer encoding, which is
-				// exactly the boundary-split case.
-				if p + n < row_end {
-					// More of the row exists past this chunk: refill starting
-					// at this rune's own lead byte so the next read begins
-					// with the complete encoding, then decode before counting
-					// anything. Nothing has been counted for this rune yet.
-					// Safe against the `if i == 0 {break}` guard below: this
-					// always advances p (i is the position of the incomplete
-					// rune's lead byte within the current, non-empty buffer),
-					// and pt_read never short-reads below pt.length, so the
-					// next iteration is guaranteed to make progress.
-					p += i
-					continue outer
-				}
-				// The row's own real end cut the rune off, not a chunk
-				// boundary -- there is nothing left to refill with. Fall
-				// through to decode_rune, which can't tell "truncated by
-				// chunk" apart from "truncated for real" and returns
-				// (RUNE_ERROR, 1) either way. That is the right answer here:
-				// every other row walk in this tree (line_wrap_decision,
-				// wrap_row_end) counts these bytes as RUNE_ERROR and the
-				// renderer draws them, so this walk must agree rather than
-				// refuse the whole row over its last one or two bytes.
+			if n - i < base.CHAR_MAX && i > 0 && p + n < row_end {
+				// The character may go on in the next piece: read again from its start,
+				// before anything is counted for it.
+				p += i
+				continue outer
 			}
-			r, sz := utf8.decode_rune(buf[i:n])
-			if sz == 0 {sz = 1}
+			ch := base.char_at(buf[i:n])
+			r, sz := ch.r, ch.size
 			// `cell` is the running cell column from `line_start`, this row's
 			// own origin -- the same origin the draw measures from.
 			w := plat.text_cell_width_at(t, r, cell, .Doc)
@@ -1063,6 +1039,7 @@ block_cut_delete :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 	// cell range that a wrapped view is drawing somewhere other than where
 	// this would delete it.
 	if block_stale_view(doc) {return false}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	off_lo, off_hi, cell_lo, cell_hi := block_bounds(doc)
 
 	starts := make([dynamic]int, 0, 64, context.temp_allocator)
@@ -1078,6 +1055,7 @@ block_cut_delete :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 
 	los := make([]int, len(starts), context.temp_allocator)
 	his := make([]int, len(starts), context.temp_allocator)
+	if edit_mem_failed(doc) {return false} // a short list of rows is not the rectangle
 	any_bytes := false
 	for ls, i in starts {
 		lo, hi, _, ok := block_row_range(doc, t, ls, cell_lo, cell_hi)
@@ -1111,7 +1089,7 @@ block_cut_delete :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 	// bottom-up loop happened to touch last.
 	doc.anchor = los[0]
 	doc.cursor = los[0]
-	doc_batch_end(doc, edited) // rows actually edited, not rows spanned
+	if !doc_batch_end(doc, edited) {return false} // rows actually edited, not rows spanned
 	block_clear(doc)
 	return true
 }
@@ -1171,6 +1149,7 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	// single choke point block_replace and block_delete both funnel through,
 	// so one guard here covers both.
 	if block_stale_view(doc) {return false}
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	off_lo, off_hi, _, _ := block_bounds(doc)
 
 	// Row starts first, by the cheap vertical walk alone (no cell walk yet), so
@@ -1198,12 +1177,15 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	los := make([]int, n, context.temp_allocator)
 	his := make([]int, n, context.temp_allocator)
 	pads := make([]int, n, context.temp_allocator)
+	most_pad := 0
+	if edit_mem_failed(doc) {return false} // a short list of rows is not the rectangle
 	any_change := false
 	for ls, i in starts {
 		lo, hi, pad, ok := block_row_range(doc, t, ls, edit_lo, edit_hi)
 		if !ok {return false}
 		los[i], his[i] = lo, hi
 		pads[i] = pad if len(text) > 0 else 0
+		most_pad = max(most_pad, pads[i])
 		if hi > lo || len(text) > 0 {any_change = true}
 	}
 	if !any_change {
@@ -1228,9 +1210,11 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 		}
 	}
 
+	// Room for the longest row, before the first one is written.
+	ins := make([dynamic]u8, 0, most_pad + len(text), context.temp_allocator)
+	if edit_mem_failed(doc) {return false}
 	doc_batch_begin_run(doc, kind, doc.block_run)
 	edited := 0
-	ins := make([dynamic]u8, 0, len(text) + 8, context.temp_allocator)
 	for i := n - 1; i >= 0; i -= 1 {
 		if len(text) == 0 {
 			if his[i] <= los[i] {continue} // nothing of this row is in the rectangle
@@ -1256,7 +1240,7 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	top_caret := los[0] + pads[0] + len(text) if len(text) > 0 else los[0]
 	doc.cursor = top_caret
 	doc.anchor = top_caret
-	doc_batch_end_run(doc, edited, doc.block_run) // rows actually edited, not rows spanned
+	if !doc_batch_end_run(doc, edited, doc.block_run) {return false} // rows actually edited, not rows spanned
 
 	// The rectangle SURVIVES the edit, collapsed to zero width at new_cell on
 	// the same rows. Typing "// " down a column is three keystrokes, and

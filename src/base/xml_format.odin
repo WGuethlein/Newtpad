@@ -435,7 +435,8 @@ xml_events :: proc(src: []u8, evs: ^[dynamic]Xml_Ev) -> bool {
 			pop(&stack)
 			par = stack[len(stack) - 1] if len(stack) > 0 else -1
 		}
-		append(evs, Xml_Ev{kind, string(src[i:end]), par})
+		// `parent` indexes this list, so a list that ran out of memory is no answer.
+		if n, _ := append(evs, Xml_Ev{kind, string(src[i:end]), par}); n != 1 {return false}
 		if kind == 'S' {append(&stack, len(evs) - 1)}
 		i = end
 	}

@@ -32,6 +32,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import d3d "vendor:directx/d3d11"
 import win "core:sys/windows"
+import chars "src:base"
 
 // Starting atlas size. It grows on demand up to ATLAS_MAX and, once there,
 // recycles — see atlas_relieve. A fixed 1024 was not enough: glyph area grows
@@ -1058,7 +1059,8 @@ fig_offset :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
 text_measure :: proc(t: ^Text, s: string, px: f32, set := Font_Set.UI) -> f32 {
 	if t == nil {return 0}
 	w := f32(0)
-	for r in s {w += prop_advance(t, r, px, set)}
+	it := chars.char_iter(s)
+	for r in chars.char_next(&it) {w += prop_advance(t, r, px, set)}
 	return w
 }
 
@@ -1072,7 +1074,8 @@ text_x_stops :: proc(t: ^Text, s: string, px: f32, set: Font_Set, out: []f32) ->
 	out[0] = 0
 	n := 1
 	x := f32(0)
-	for r in s {
+	it := chars.char_iter(s)
+	for r in chars.char_next(&it) {
 		if n >= len(out) {break}
 		x += prop_advance(t, r, px, set)
 		out[n] = x
@@ -1411,7 +1414,8 @@ text_cell_width_at :: proc(t: ^Text, r: rune, col: int, set := Font_Set.Doc) -> 
 // meaning of the return value.
 text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.Doc) -> int {
 	col := col0
-	for r in string(s) {col += text_cell_width_at(t, r, col, set)}
+	it := chars.char_iter(string(s))
+	for r in chars.char_next(&it) {col += text_cell_width_at(t, r, col, set)}
 	return col - col0
 }
 
@@ -1421,16 +1425,14 @@ text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.Doc) -> int {
 // be the same value the matching text_cells call was given or the two stop being
 // inverses on any line containing a tab.
 text_bytes_for_cells :: proc(t: ^Text, s: []u8, target: int, col0: int, set := Font_Set.Doc) -> int {
-	str := string(s)
-	col, i := col0, 0
-	for i < len(str) {
-		r, w := utf8.decode_rune(str[i:])
+	col := col0
+	it := chars.char_iter(string(s))
+	for r, off in chars.char_next(&it) {
 		cw := text_cell_width_at(t, r, col, set)
-		if col + cw > col0 + target {break} // target lands within this rune's cell span
+		if col + cw > col0 + target {return off} // target lands within this character's cells
 		col += cw
-		i += w
 	}
-	return i
+	return len(s)
 }
 
 // The set whose chain is actually read for `set`: itself when it has faces, its
@@ -1528,7 +1530,8 @@ text_walk_glyphs :: proc(
 	if text_set_proportional(set) {
 		pen := x
 		si := 0
-		for r, off in str {
+		it := chars.char_iter(str)
+		for r, off in chars.char_next(&it) {
 			for si < len(spans) && off >= spans[si].start + spans[si].len {si += 1}
 			color := base
 			if si < len(spans) && off >= spans[si].start {color = spans[si].color}
@@ -1575,7 +1578,8 @@ text_walk_glyphs :: proc(
 	// in the file is worse than none.
 	col := 0
 	si := 0 // spans are sorted, so this only ever moves forward
-	for r, off in str {
+	it := chars.char_iter(str)
+	for r, off in chars.char_next(&it) {
 		// Advance past spans this rune is already beyond, then take the color of
 		// the span containing it. One pass over both sequences, no search per rune.
 		for si < len(spans) && off >= spans[si].start + spans[si].len {si += 1}
@@ -1912,7 +1916,8 @@ text_atlas_use :: proc(t: ^Text, set: Font_Set) -> (entries: int, shelf_y: i32) 
 // caller draws the decoration from `str`'s own x, so an absolute column would be
 // the wrong space to hand back.
 text_span_cells :: proc(t: ^Text, str: string, start, length: int, col0: int, set := Font_Set.UI) -> (col, cells: int) {
-	for r, off in str {
+	it := chars.char_iter(str)
+	for r, off in chars.char_next(&it) {
 		// `col0 + col + cells`, not any one alone: this walk splits one running
 		// column across two accumulators -- `col` holds the cells before
 		// `start`, and `cells` holds the cells since -- on top of the origin

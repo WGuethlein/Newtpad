@@ -81,7 +81,9 @@ when NEWTPAD_TESTS {
 		bom: [3]u8
 		n := base.encoding_bom(bom[:], d.enc, d.had_bom)
 		body := text if d.enc == .UTF8 else base.encode_body_from_utf8(text, d.enc, context.temp_allocator)
-		return strings.concatenate({string(bom[:n]), string(body)}, context.temp_allocator)
+		odd := [1]u8{d.odd_byte}
+		tail := string(odd[:]) if d.odd && (d.enc == .UTF16LE || d.enc == .UTF16BE) else ""
+		return strings.concatenate({string(bom[:n]), string(body), tail}, context.temp_allocator)
 	}
 
 	// The line index, and a file source's hash pass, finished: a growth waits for
@@ -292,6 +294,7 @@ when NEWTPAD_TESTS {
 		ss_counts_part(&bad)
 		ss_first_edit_part(&bad)
 		ss_first_edit_more_part(&bad)
+		ss_run_crash_part(&bad)
 		return bad
 	}
 
@@ -437,16 +440,16 @@ when NEWTPAD_TESTS {
 			ss_close(d)
 		}
 		{
-			// Through UTF-16 the BOM stays on: a save would write three more bytes.
+			// Through UTF-16 and back it is the file again, with the mark that it has or has not.
 			d, p := ss_open("r4b.txt", "one\ntwo\n")
 			doc_set_encoding(d, .UTF16LE)
 			doc_set_encoding(d, .UTF8)
 			ss_type(d, "x")
 			doc_undo(d)
-			ss_state(bad, d, "one\ntwo\n", true, "4 UTF-16 and back: a BOM would be written")
+			ss_state(bad, d, "one\ntwo\n", false, "4 UTF-16 and back: the file as it was")
 			doc_save(d, d.path)
 			ss_state(bad, d, "one\ntwo\n", false, "4 ...saved")
-			ss_chk(bad, strings.has_prefix(ss_disk(p), "\xEF\xBB\xBF"), "4 ...with the BOM on disk")
+			ss_chk(bad, ss_disk(p) == "one\ntwo\n", "4 ...with no mark on disk")
 			ss_type(d, "x")
 			doc_undo(d)
 			ss_state(bad, d, "one\ntwo\n", false, "4 ...type and undo")
@@ -479,10 +482,11 @@ when NEWTPAD_TESTS {
 		doc_insert_rune(d, '\u4E2D')
 		doc_save(d, p) // as "Save as Windows-1252" does it: the file holds a "?"
 		clean := !d.modified && d.enc == .CP1252
-		os.remove(p)
-		os.remove(sub) // nowhere to write
+		// Refused at the last step: a folder that is gone is refused before the question.
+		plat.atomic_commit_fault = proc(step: string, attempt: int) -> u32 {return 5}
 		r := save_request(a, d, p, &w)
 		ss_answer(a, .Primary, &w)
+		plat.atomic_commit_fault = nil
 		ss_chk(bad, clean && r == .Asked && d.enc == .UTF8 && d.modified, fmt.tprintf("4 a clean tab (%v), Save as UTF-8, the save fails: %v, unsaved %v", clean, d.enc, d.modified))
 		question_drop_all(a)
 		ss_quit(a)
@@ -712,15 +716,17 @@ when NEWTPAD_TESTS {
 	// --- 5: more edits than the undo list holds -----------------------------------
 	@(private = "file")
 	ss_long_part :: proc(bad: ^int) {
-		fmt.println("-- 5: more than 200 edits after a save --")
+		fmt.println("-- 5: more edits after a save than the history has steps --")
+		undo_max = 200
+		defer undo_max = UNDO_MAX
 		d, _ := ss_open("r5.txt", "L\n")
 		ss_paste_at(d, 0, "S")
 		doc_save(d, d.path)
-		for i in 0 ..< UNDO_MAX + 50 {ss_paste_at(d, 0, fmt.tprintf("%d", i % 10))}
+		for i in 0 ..< undo_max + 50 {ss_paste_at(d, 0, fmt.tprintf("%d", i % 10))}
 		steps := 0
 		for len(d.undo) > 0 {doc_undo(d);steps += 1}
 		equal := ss_encoded(d) == ss_disk(d.path)
-		ss_chk(bad, steps == UNDO_MAX && d.modified && !equal, fmt.tprintf("5 undone %d steps, as far as it goes: unsaved %v, the file holds it %v", steps, d.modified, equal))
+		ss_chk(bad, steps == undo_max && d.modified && !equal, fmt.tprintf("5 undone %d steps, as far as it goes: unsaved %v, the file holds it %v", steps, d.modified, equal))
 		doc_save(d, d.path)
 		for len(d.redo) > 0 {doc_redo(d)}
 		ss_chk(bad, d.modified, "5 saved there, redone to the end: unsaved")
@@ -869,6 +875,9 @@ when NEWTPAD_TESTS {
 		// every line the other program appended must stay in the text.
 		Append,
 		Source, // Free, over a file source (block reads, the pin, the spool)
+		// Free, over a file with bytes that are no text: stray ones in UTF-8, half a
+		// surrogate pair and an odd last byte in UTF-16.
+		Damaged,
 	}
 
 	@(private = "file")
@@ -882,8 +891,9 @@ when NEWTPAD_TESTS {
 		moved:   bool, // the file is at `away`
 		enc:     base.Encoding, // the file's: what another program appends in
 		uniq:    int,
-		eol:     bool, // the line endings were rewritten: the line count is not checked (see the report)
 		ids:     map[u64]u64, // state number -> hash of the text it named
+		flat:    map[u64]bool, // ...and the ones whose text has no line break
+		modes:   map[u64]base.Line_Ending, // state number -> its line-ending mode, when it was left
 		reloads: int,
 		store:   string, // heap: this run's session store, made at its first rebuild
 		builds:  int, // times the tab was written down and built again
@@ -894,6 +904,7 @@ when NEWTPAD_TESTS {
 		cold:    bool, // Source: the file changed on disk, so wait for the idle handle to close
 		hidden:  bool, // Source: other bytes under the old size and time: the watcher cannot see them
 		unread:  bool, // Source: the file just changed, and the next step comes with no read between
+		seen_at: int, // the reload (doc_reload_count) that `seen` is of
 		drops:   int, // Source: first edits that met another text and were dropped
 		lines:   [dynamic]string, // the other program's absorbed lines, in order (Append)
 		owed:    [dynamic]string, // appended, not reported yet
@@ -916,6 +927,7 @@ when NEWTPAD_TESTS {
 	ss_seen_file :: proc(x: ^Ss_Run) {
 		delete(x.seen)
 		x.seen = strings.clone(ss_disk(x.p))
+		x.seen_at = doc_reload_count
 	}
 
 	@(private = "file")
@@ -937,6 +949,20 @@ when NEWTPAD_TESTS {
 			at -= 1
 		}
 		return at
+	}
+
+	// A key held for `n` presses. The text of each press gets its number checked, not
+	// only the last one's: a save or an autosave can follow any of them.
+	@(private = "file")
+	ss_hold :: proc(x: ^Ss_Run, n: int, press: proc(d: ^Document)) {
+		for _ in 0 ..< n {
+			before := x.d.state_last
+			rev := x.d.revision
+			press(x.d)
+			if x.d.revision == rev {return} // nothing left to delete
+			if x.d.state_id != before + 1 {x.why = fmt.tprintf("a press gave state %d, and the last number was %d", x.d.state_id, before)}
+			x.ids[x.d.state_id] = hash.fnv64a(transmute([]u8)ss_text(x.d))
+		}
 	}
 
 	// One step. Returns its name, and whether it was an undo, a redo or a jump.
@@ -976,17 +1002,29 @@ when NEWTPAD_TESTS {
 			return fmt.tprintf("type %d at %d", n, d.cursor), false
 		case roll < 27:
 			if x.kind == .Strict {return "nothing", false} // a bare line break repeats a text
-			at := ss_spot(x)
-			d.cursor, d.anchor = at, at
-			doc_insert_newline(d)
-			return fmt.tprintf("newline at %d", at), false
+			if ss_n(r, 3) > 0 || x.kind == .Append {
+				at := ss_spot(x)
+				d.cursor, d.anchor = at, at
+			} else {d.anchor = d.cursor}
+			n := 1 + ss_n(r, 3)
+			ss_hold(x, n, doc_insert_newline)
+			return fmt.tprintf("%d newlines to %d", n, d.cursor), false
 		case roll < 34:
 			at := ss_spot(x)
 			ss_paste_at(d, at, fmt.tprintf("%spaste\n", ss_uniq(x)))
 			return fmt.tprintf("paste at %d", at), false
 		case roll < 40:
-			// Delete, or replace, a range.
-			if x.kind == .Append {return "nothing", false}
+			// Backspace or Delete held; or a range deleted or replaced.
+			if x.kind == .Append || (x.kind != .Strict && ss_n(r, 2) == 0) {
+				if x.kind == .Append || ss_n(r, 3) > 0 {
+					at := ss_spot(x)
+					d.cursor, d.anchor = at, at
+				} else {d.anchor = d.cursor} // where the last step left it: the run may go on
+				n := 1 + ss_n(r, 5)
+				back := x.kind == .Append || ss_n(r, 2) == 0 // Delete would reach the other program's lines
+				ss_hold(x, n, doc_backspace if back else doc_delete_fwd)
+				return fmt.tprintf("%s held, to %d", "Backspace" if back else "Delete", d.cursor), false
+			}
 			a, b := ss_spot(x), ss_spot(x)
 			if abs(a - b) > 40 {b = a}
 			d.anchor, d.cursor = a, b
@@ -1088,9 +1126,7 @@ when NEWTPAD_TESTS {
 		case roll < 92:
 			if !disk || x.kind == .Append {return "nothing", false}
 			e := base.Line_Ending.CRLF if d.eol != .CRLF else base.Line_Ending.LF
-			doc_set_line_ending(d, e)
-			x.eol = true
-			return fmt.tprintf("line ending %v", e), false
+			return fmt.tprintf("line ending %v (%v)", e, doc_set_line_ending(d, e)), false
 		case:
 			if !disk {return "nothing", false}
 			return ss_other_program(x), false
@@ -1203,7 +1239,12 @@ when NEWTPAD_TESTS {
 		ex, _ := plat.path_exists(x.p)
 		if d.pt.fault || d.src_damaged || d.recovered || (!unsaved && !ex) {return "nothing"}
 		if x.store == "" {x.store = ss_store(fmt.tprintf("tr-%s", x.p[strings.last_index_byte(x.p, '-') + 1:]))} else {os.set_env("NEWTPAD_SESSION_DIR", x.store)}
+		doc_save_lost(d) // a tab built again earlier may not have asked its file yet
 		text, enc := ss_text(d), ss_encoded(d)
+		// The odd last byte of a UTF-16 file is not in the store: the tab reads it again
+		// from its file, while that is the version it knew.
+		same_file := plat.file_stamp_same(plat.file_stamp(x.p), d.disk_stamp) && !d.disk_changed
+		if d.odd && (d.enc == .UTF16LE || d.enc == .UTF16BE) && !same_file {enc = enc[:len(enc) - 1]}
 		ways := []string{"exit", "crash", "tear-off"}
 		how := ways[ss_n(&x.r, 3)]
 		n: ^Document
@@ -1246,7 +1287,8 @@ when NEWTPAD_TESTS {
 		x.d = n
 		ss_index(n)
 		clear(&x.ids)
-		x.eol = false
+		clear(&x.flat)
+		clear(&x.modes)
 		x.theirs = false
 		x.reloads = doc_reload_count
 		// The file holds exactly the text that was kept: there is nothing unsaved in it.
@@ -1262,6 +1304,7 @@ when NEWTPAD_TESTS {
 			if n.modified {x.why = fmt.tprintf("a clean tab came back unsaved (%s)", how)}
 			return fmt.tprintf("%s, built again from the file", how)
 		}
+		doc_save_lost(n) // as a save would: it asks the file
 		if ss_text(n) != text || ss_encoded(n) != enc || !n.modified {x.why = fmt.tprintf("the tab came back as %d bytes, unsaved %v, and it held %d (%s)", n.pt.length, n.modified, len(text), how)}
 		// Before the watcher's first poll, one time in four.
 		x.pending = true
@@ -1278,7 +1321,12 @@ when NEWTPAD_TESTS {
 			// text again, before the next edit has to.
 			if x.unread {
 				x.unread = false
-				if !d.modified && !doc_text_here(d) {return ""}
+				if !d.modified && !doc_text_here(d) {
+					// A save that read the file again: what it read is noted now. The next step may
+					// take the file away.
+					if doc_reload_count != x.reloads && doc_reload_count != x.seen_at {ss_seen_file(x)}
+					return ""
+				}
 			}
 			ss_frame(d)
 			if x.cold && d.fsrc != nil {
@@ -1303,11 +1351,12 @@ when NEWTPAD_TESTS {
 			x.theirs = x.pending && x.theirs
 			x.hidden = false
 			clear(&x.ids)
+			clear(&x.flat)
+			clear(&x.modes)
 			for l in x.lines {delete(l)}
 			clear(&x.lines)
-			ss_seen_file(x)
+			if doc_reload_count != x.seen_at {ss_seen_file(x)}
 			ss_index(d)
-			x.eol = false
 		}
 		text := ss_text(d)
 		enc := ss_encoded(d)
@@ -1330,6 +1379,15 @@ when NEWTPAD_TESTS {
 		h := hash.fnv64a(transmute([]u8)text)
 		if old, has := x.ids[d.state_id]; has && old != h {return fmt.tprintf("state number %d named another text before", d.state_id)}
 		x.ids[d.state_id] = h
+		// ...and one line-ending mode: a state an undo, a redo or a jump comes back to
+		// has the mode it was left with.
+		if m, has := x.modes[d.state_id]; has && !walk && m != d.eol {
+			// A choice that changed no byte: it is no step, and holds for every such text.
+			for id in x.flat {x.modes[id] = d.eol}
+		}
+		if m, has := x.modes[d.state_id]; has && walk && m != d.eol {return fmt.tprintf("state %d comes back with the mode %v, and it had %v", d.state_id, d.eol, m)}
+		x.modes[d.state_id] = d.eol
+		if strings.index_byte(text, '\n') < 0 {x.flat[d.state_id] = true}
 		// The other program's lines, all of them, in order.
 		at := 0
 		for l in x.lines {
@@ -1338,7 +1396,7 @@ when NEWTPAD_TESTS {
 			at += i + len(l)
 		}
 		// Places in the text.
-		if doc_index_done(d) && !x.eol {
+		if doc_index_done(d) {
 			if n := doc_line_count(d); n != strings.count(text, "\n") + 1 {return fmt.tprintf("%d lines, and the text has %d", n, strings.count(text, "\n") + 1)}
 			for _ in 0 ..< 3 {
 				off := ss_n(&x.r, len(text) + 1)
@@ -1363,7 +1421,7 @@ when NEWTPAD_TESTS {
 	ss_truth_one :: proc(bad: ^int, seed: u64, loud := false) -> (alarms, exact, asked, grown, backs, builds: int, kind: Ss_Kind) {
 		x := new(Ss_Run)
 		x.r.s = seed
-		KINDS := [8]Ss_Kind{.Free, .Append, .Strict, .Free, .Source, .Free, .Append, .Strict}
+		KINDS := [8]Ss_Kind{.Free, .Append, .Strict, .Free, .Source, .Damaged, .Append, .Strict}
 		x.kind = KINDS[seed % 8]
 		kind = x.kind
 		if x.kind == .Source {
@@ -1387,12 +1445,26 @@ when NEWTPAD_TESTS {
 		x.p = fmt.aprintf("%s\\truth-%d.txt", ss_scratch, seed)
 		x.away = fmt.aprintf("%s\\truth-%d.away", ss_scratch, seed)
 		x.reloads = doc_reload_count
-		ss_write(x.p, "one line here\nand the second\n\nthe fourth line\n")
+		bodies := [3]string {
+			"café naïve éééé \xE9\xFF\nand the second\n\nthe fourth\xE3\x81",
+			"\xFF\xFEa\x00\x3D\xD8\n\x00\x00\xDCb\x00\n\x00c",
+			"\xFE\xFF\x00a\xD8\x3D\x00\r\x00\n\xDC\x00\x00b\x00\n\x00",
+		}
+		ss_write(x.p, bodies[seed / 8 % 3] if x.kind == .Damaged else "one line here\nand the second\n\nthe fourth line\n")
 		x.d = new(Document)
 		doc_open_into(x.d, x.p)
+		x.enc = x.d.enc
 		ss_index(x.d)
 		ss_seen_file(x)
-		n := 500 if seed % 40 == 1 || seed % 40 == 3 else 200 // some past UNDO_MAX
+		n := 500 if seed % 40 == 1 || seed % 40 == 3 else 200
+		// Most runs with a history that is trimmed, by steps or by bytes.
+		switch seed / 8 % 3 {
+		case 0:
+			undo_max = 25
+		case 1:
+			undo_bytes_max, plat.memory_free_test = 30_000, 0
+		}
+		defer undo_max, undo_bytes_max, plat.memory_free_test = UNDO_MAX, UNDO_BYTES_MAX, -1
 		for i in 0 ..< n {
 			last := x.d.state_last
 			name, walk := ss_step(x)
@@ -1418,6 +1490,8 @@ when NEWTPAD_TESTS {
 		delete(x.away)
 		delete(x.seen)
 		delete(x.ids)
+		delete(x.modes)
+		delete(x.flat)
 		for s in x.steps {delete(s)}
 		delete(x.steps)
 		for s in x.lines {delete(s)}
@@ -2759,7 +2833,7 @@ when NEWTPAD_TESTS {
 			.Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Undo, .Redo, .Cut, .Paste, .Move_Line_Up, .Move_Line_Down,
 			.Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph, .Eol_LF, .Eol_CRLF, .History_Jump,
 			.Find_Replace_One, .Find_Replace_All, .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case,
-			.Trim_Trailing_Whitespace, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm,
+			.Trim_Trailing_Whitespace, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm, .Replace_Undo,
 		}) {
 			if !command_edits_text(c) {
 				unknown += 1
@@ -2798,7 +2872,7 @@ when NEWTPAD_TESTS {
 			os.remove(p)
 			free_all(context.temp_allocator)
 		}
-		ss_chk(bad, shown == 0 && edits == 35 && unknown == 0, fmt.tprintf("20 every way to edit (%d commands and the rest; a new one goes into the list above), the file replaced before it: %d of them left gaps, landed in the other text or said nothing", edits, shown))
+		ss_chk(bad, shown == 0 && edits == 36 && unknown == 0, fmt.tprintf("20 every way to edit (%d commands and the rest; a new one goes into the list above), the file replaced before it: %d of them left gaps, landed in the other text or said nothing", edits, shown))
 		ss_chk(bad, g_edit_unchecked == 0, fmt.tprintf("20 ...and no edit of an unsecured text began unchecked (%d)", g_edit_unchecked))
 	}
 
@@ -3532,6 +3606,68 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// --- 16: a crash inside a run or a line-ending change ---------------------------
+	@(private = "file")
+	ss_run_crash_part :: proc(bad: ^int) {
+		fmt.println("-- 16: a crash inside a key of a run, inside a line-ending change --")
+		// The text before the key comes back, never the one before the whole run and never
+		// an older autosave. `Torn`: another thread crashed while a typed character was
+		// joining its piece, so the live tree does not add up: the autosave.
+		Op :: enum {Type, Backspace, Delete, Enter, Line_Ending, Torn}
+		for op in Op do for autosave in ([]bool{false, true}) {
+			if op == .Torn && !autosave {continue} // with neither there is no whole text to write
+			store := ss_store(fmt.tprintf("r16-%v-%v", op, autosave))
+			p := fmt.tprintf("%s\\f.txt", store)
+			a, d := ss_app_open(p, "one\ntwo\nthree\n")
+			d.cursor = 4 if op == .Delete else 5 // three characters before the next line break
+			d.anchor = d.cursor
+			press :: proc(d: ^Document, op: Op) {
+				switch op {
+				case .Type, .Torn:
+					doc_insert_rune(d, 'x')
+				case .Backspace:
+					doc_backspace(d)
+				case .Delete:
+					doc_delete_fwd(d)
+				case .Enter:
+					doc_insert_newline(d)
+				case .Line_Ending:
+					doc_set_line_ending(d, .LF if d.eol == .CRLF else .CRLF)
+				}
+			}
+			press(d, op)
+			if autosave {session_save(a)}
+			saved := strings.clone(ss_text(d), context.temp_allocator)
+			press(d, op) // a run goes on, and the autosave is older than this text
+			before, mode, steps := strings.clone(ss_text(d), context.temp_allocator), d.eol, len(d.undo)
+			ss_mid_app, ss_mid_ok, ss_mid_n, ss_mid_at = a, false, 0, 1
+			emergency_prepare(a)
+			hook :: proc(_: ^Document) {
+				ss_mid_n += 1
+				if ss_mid_n == ss_mid_at {ss_mid_ok = emergency_write(ss_mid_app)}
+			}
+			if op == .Torn {
+				d.pt.length -= 1
+				ss_mid_ok = emergency_write(a)
+				d.pt.length += 1
+			} else {
+				g_edit_pure_hook, g_edit_mid_hook = hook, hook
+				press(d, op)
+				g_edit_pure_hook, g_edit_mid_hook = nil, nil
+			}
+			one_step := op == .Line_Ending || len(d.undo) == steps
+			emergency_close()
+			ss_quit(a)
+			b := ss_start()
+			t := ss_tab(b, p)
+			got := ss_text(t) if t != nil else "<no tab>"
+			want := saved if op == .Torn else before
+			unsaved := want != ss_disk(p) // two line-ending changes give the file's text again
+			ss_chk(bad, ss_mid_ok && one_step && got == want && t != nil && t.modified == unsaved && t.eol == mode, fmt.tprintf("16 %v, autosaved before %v: the tab comes back as %q (want %q), unsaved %v, mode %v (%v)", op, autosave, got, want, t != nil && t.modified, t.eol if t != nil else mode, mode))
+			ss_quit(b)
+		}
+	}
+
 	// --- the random test one level up: autosave, kill, crash, exit, restart ---------
 	//
 	// What is on disk when a process ends decides what the next start must show.
@@ -3542,6 +3678,8 @@ when NEWTPAD_TESTS {
 	Ss_Kept :: struct {
 		unsaved: bool,
 		text:    string,
+		bytes:   string, // the same as a save would write it, "" when that would lose a letter
+		eol:     base.Line_Ending,
 		seen:    string, // the file's bytes as Newtpad had last read or written them then
 	}
 
@@ -3549,7 +3687,10 @@ when NEWTPAD_TESTS {
 	ss_kept_set :: proc(k: ^Ss_Kept, d: ^Document, seen: string) {
 		delete(k.text)
 		delete(k.seen)
+		delete(k.bytes)
+		k.bytes = strings.clone(ss_encoded(d) if doc_save_lost(d) == 0 else "")
 		k.unsaved, k.text, k.seen = doc_unsaved(d), strings.clone(ss_text(d)), strings.clone(seen)
+		k.eol = d.eol
 	}
 
 	// The watcher's poll, and what the tab has read since: the file, when it took
@@ -3569,7 +3710,7 @@ when NEWTPAD_TESTS {
 		a, d := ss_app_open(p, "first\nsecond\n")
 		session_save(a)
 		kept: Ss_Kept
-		defer {delete(kept.text);delete(kept.seen)}
+		defer {delete(kept.text);delete(kept.bytes);delete(kept.seen)}
 		seen := strings.clone(ss_disk(p)) // the file's bytes as Newtpad last read or wrote them
 		defer delete(seen)
 		polled := true // the watcher has seen the file as it is
@@ -3588,11 +3729,40 @@ when NEWTPAD_TESTS {
 			crashed := false
 			roll := ss_n(&r, 100)
 			switch {
-			case roll < 26:
+			case roll < 14:
 				uniq += 1
 				at := ss_n(&r, 3)
 				ss_paste_at(d, min(at, d.pt.length), fmt.tprintf("<%d>", uniq))
 				name = fmt.tprintf("edit %d", uniq)
+			case roll < 26:
+				// The keys that make a run, half of the time where the last one left off.
+				if ss_n(&r, 2) == 0 {
+					at := ss_n(&r, d.pt.length + 1)
+					d.cursor, d.anchor = at, at
+				}
+				n := 1 + ss_n(&r, 3)
+				keys := []string{"type", "Backspace", "Delete", "Enter", "line endings"}
+				k := ss_n(&r, len(keys))
+				switch k {
+				case 4:
+					res := doc_set_line_ending(d, .LF if d.eol == .CRLF else .CRLF)
+					name = fmt.tprintf("%v (%v)", d.eol, res)
+				case:
+					for _ in 0 ..< n {
+						switch k {
+						case 0:
+							uniq += 1
+							doc_insert_rune(d, rune(0x4E00 + uniq))
+						case 1:
+							doc_backspace(d)
+						case 2:
+							doc_delete_fwd(d)
+						case 3:
+							doc_insert_newline(d)
+						}
+					}
+					name = fmt.tprintf("%d x %s", n, keys[k])
+				}
 			case roll < 40:
 				doc_undo(d)
 				name = "undo"
@@ -3696,12 +3866,13 @@ when NEWTPAD_TESTS {
 						ss_quit(a)
 						return restarts, true
 					}
-				case kept.unsaved && file == kept.text:
+				case kept.unsaved && file == kept.bytes && (file != "" || kept.text == ""):
 					// The file holds it: nothing is unsaved, and the tab follows its file. At
 					// the start, or at the watcher's first poll.
 					if d.modified {ss_poll(d)}
 					if ss_text(d) != kept.text || doc_unsaved(d) {why = fmt.tprintf("the file holds exactly the tab's text, and it came back as %q, unsaved %v", ss_text(d), doc_unsaved(d))}
 				case kept.unsaved:
+					if ss_text(d) == kept.text && d.eol != kept.eol {why = fmt.tprintf("the tab came back with the line-ending mode %v, and it had %v", d.eol, kept.eol)}
 					if ss_text(d) != kept.text || !d.modified {why = fmt.tprintf("the tab came back as %q (unsaved %v), and it held %q", ss_text(d), d.modified, kept.text)}
 				case:
 					if ss_encoded(d) != file || d.modified {why = fmt.tprintf("a clean tab came back as %q (unsaved %v), and the file holds %q", ss_text(d), d.modified, file)}
@@ -3717,7 +3888,7 @@ when NEWTPAD_TESTS {
 					// tab has just read it. The watcher's first poll comes now, or only after
 					// the next steps: Ctrl+S in the first second must ask too.
 					delete(seen)
-					seen = strings.clone(kept.seen if kept.unsaved && file != kept.text else file)
+					seen = strings.clone(kept.seen if kept.unsaved && file != kept.bytes else file)
 					polled = ss_n(&r, 2) == 0
 					if polled {ss_app_poll(d, p, &seen, &why)}
 				}

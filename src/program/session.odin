@@ -32,6 +32,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -157,6 +158,9 @@ handover_path :: proc() -> string {
 // the tab exactly where it is.
 handover_write :: proc(d: ^Document, path: string) -> bool {
 	if d == nil {return false}
+	// Watched (editmem.odin): a head line or a text that ran out of memory is short, and the
+	// other window would take it for the document.
+	context.allocator, context.temp_allocator = edit_mem_begin()
 	// The same ceiling session_save applies to a backup, for the same measured
 	// reason: this is a full in-memory copy plus a full write on the main thread,
 	// and at multi-GB that is a multi-second freeze and a real OOM risk. A tab
@@ -166,7 +170,9 @@ handover_write :: proc(d: ^Document, path: string) -> bool {
 	if carries && d.pt.length > BACKUP_MAX {return false}
 	content: []u8
 	if carries {
-		content = base.pt_collect(&d.pt, context.temp_allocator)
+		have: bool
+		content, have = base.pt_collect(&d.pt, context.temp_allocator)
+		if !have {return false} // no memory: the tab stays where it is
 		// A read of the original faulted mid-collect: those bytes are zeros, and
 		// the receiving window would adopt them as the document (06-06). Refuse;
 		// the tab stays where it is. Peeked, not taken -- the frame's recovery
@@ -197,6 +203,7 @@ handover_write :: proc(d: ^Document, path: string) -> bool {
 	)
 	head = strings.concatenate({head, disk}, context.temp_allocator)
 	body := make([]u8, len(head) + len(content), context.temp_allocator)
+	if edit_mem_refused() {return false}
 	copy(body, transmute([]u8)head)
 	copy(body[len(head):], content)
 	return plat.file_write_atomic(path, body)
@@ -278,7 +285,15 @@ doc_from_handover :: proc(d: ^Document, h: ^Handover) {
 	if !h.modified && h.path != "" {
 		if doc_open_into(d, h.path) {return}
 	}
-	doc_from_content_into(d, h.content, h.path, h.enc) // marks it modified
+	if !doc_from_content_into(d, h.content, h.path, h.enc) { // marks it modified
+		// No memory for the tab. Its text goes where the next start opens it from: the file
+		// it came in is gone already. This tab is a new, empty one.
+		handover_to_recovered(h)
+		delete(h.content)
+		h.content = nil
+		doc_new_into(d)
+		return
+	}
 	d.had_bom, d.eol = h.had_bom, h.eol
 	if h.path == "" || !h.modified {return}
 	if h.stamp_ok {d.disk_stamp = plat.File_Stamp{mtime = h.stamp_mtime, size = h.stamp_size, ok = true}}
@@ -289,7 +304,15 @@ doc_from_handover :: proc(d: ^Document, h: ^Handover) {
 	}
 }
 
-@(private = "file")
+// The text of a tab that could not be built, as a file in the Recovered folder.
+handover_to_recovered :: proc(h: ^Handover) -> bool {
+	if len(h.content) == 0 {return true}
+	dst, ok := recovered_free_path(0, filepath.base(h.path) if h.path != "" else "Untitled", plat.process_id())
+	ok = ok && plat.file_write_atomic(dst, h.content)
+	if !ok {base.log_warn("handover: a tab's text could not be kept in the Recovered folder")}
+	return ok
+}
+
 pjoin :: proc(elems: []string) -> string {
 	s, _ := filepath.join(elems, context.temp_allocator)
 	return s
@@ -842,7 +865,6 @@ recovered_move :: proc(src: string, index: int, name: string) -> bool {
 // A free path in the Recovered folder of recovered_move's shape. `pid` other than 0
 // goes into the number field: every window's process can write there when a session
 // ends, in the same second and with the same backup number, and "free" is only a look.
-@(private = "file")
 recovered_free_path :: proc(index: int, name: string, pid := u32(0)) -> (string, bool) {
 	dir, ok := recovered_dir()
 	if !ok {return "", false}
@@ -856,6 +878,8 @@ recovered_free_path :: proc(index: int, name: string, pid := u32(0)) -> (string,
 		if pid != 0 {num = fmt.tprintf("%d-%d%03d", index, pid, k)}
 		file := fmt.tprintf("%s %s %s.txt", when_, num, safe)
 		dst := pjoin({dir, file})
+		// Short for want of memory: no start would open it, or it is another place.
+		if _, shaped := recovered_shape(file); !shaped || len(dst) != len(dir) + 1 + len(file) {return "", false}
 		if ex, _ := plat.path_exists(dst); ex {continue}
 		return dst, true
 	}
@@ -979,7 +1003,11 @@ session_retry_pinned :: proc() {
 // shape, and only while the tabs stay under MAX_SESSION_TABS: the rest stay in the folder and count as `more`. A file stays on disk
 // until its text is somewhere the next start opens (session_save). One that
 // cannot be read (or is larger than a backup can be) stays and counts as stuck.
-recovered_open :: proc(a: ^App) -> (opened, stuck, more: int) {
+//
+// The copy of a damaged file (`halves`) is opened too, unless a tab had it before, and
+// its entry says what became of it; it is in none of the three numbers. `busy`: files of
+// windows that are still running.
+recovered_open :: proc(a: ^App, halves: []Half_Start = nil, busy: []string = nil) -> (opened, stuck, more: int) {
 	dir, ok := recovered_dir(false)
 	if !ok {return}
 	names, nok := plat.dir_entries(dir, context.temp_allocator)
@@ -988,7 +1016,10 @@ recovered_open :: proc(a: ^App) -> (opened, stuck, more: int) {
 	first := -1
 	for n in names {
 		name, shaped := recovered_shape(n)
-		if !shaped {continue}
+		if !shaped || slice.contains(busy, n) {continue}
+		half: ^Half_Start
+		for &e in halves {if e.h.name == n {half = &e}}
+		if half != nil && half.h.tab != .None {continue}
 		p := pjoin({dir, n})
 		if _, is_dir := plat.path_exists(p); is_dir {continue}
 		// Taken BEFORE the read: a change in between makes the stamps differ, and
@@ -998,25 +1029,47 @@ recovered_open :: proc(a: ^App) -> (opened, stuck, more: int) {
 		// Explorer, under any spelling: the ID is compared too) is theirs now:
 		// not a second, Recovered copy.
 		if recovered_in_use(a, p, st) {continue}
-		if app_live_count(a) >= MAX_SESSION_TABS {more += 1;continue}
-		if st.ok && st.size > i64(backup_max) {stuck += 1;continue}
-		content, rok := session_read_backup(p)
-		if !rok {stuck += 1;continue}
-		d := new(Document)
-		doc_from_content_into(d, content, "", .UTF8)
-		d.recovered_file = strings.clone(p)
-		d.recovered_stamp = st
-		d.recovered_rev = d.revision
-		d.recovered_title = strings.concatenate({RECOVERED_TITLE, name})
-		slot := app_add(a, d)
-		in_mru := false
-		for m in a.mru {if m == slot {in_mru = true;break}}
-		if !in_mru {append(&a.mru, slot)}
+		if app_live_count(a) >= MAX_SESSION_TABS {
+			if half == nil {more += 1}
+			continue
+		}
+		slot, rok := -1, false
+		if !st.ok || st.size <= i64(backup_max) {slot, rok = recovered_tab_add(a, p, name, st, half.h.form if half != nil else {})}
+		if !rok {
+			if half == nil {stuck += 1}
+			continue
+		}
 		if first < 0 {first = slot}
-		opened += 1
+		if half != nil {half.opened = true} else {opened += 1}
 	}
 	if had == 0 && first >= 0 {app_activate(a, first)}
 	return
+}
+
+// The file `p` of the Recovered folder, of the stamp `st`, as an unsaved tab. `form`: what
+// its text is in the file it was made for, so that saved over that file it is the same
+// file again.
+recovered_tab_add :: proc(a: ^App, p, name: string, st: plat.File_Stamp, form: Save_Form) -> (slot: int, ok: bool) {
+	content := session_read_backup(p) or_return
+	d := new(Document)
+	if !doc_from_content_into(d, content, "", .UTF8) {
+		// No memory: the file stays where it is, for another start.
+		delete(content)
+		free(d)
+		return -1, false
+	}
+	d.enc, d.had_bom = form.enc, form.bom
+	d.odd, d.odd_byte = form.odd, form.odd_byte
+	d.saved_enc, d.saved_bom = d.enc, d.had_bom
+	d.recovered_file = strings.clone(p)
+	d.recovered_stamp = st
+	d.recovered_rev = d.revision
+	d.recovered_title = strings.concatenate({RECOVERED_TITLE, name})
+	slot = app_add(a, d)
+	in_mru := false
+	for m in a.mru {if m == slot {in_mru = true;break}}
+	if !in_mru {append(&a.mru, slot)}
+	return slot, true
 }
 
 // Whether an open document's file is `p`: by path (save_same_path), or by
@@ -1037,10 +1090,13 @@ recovered_in_use :: proc(a: ^App, p: string, st: plat.File_Stamp) -> bool {
 // open document has it as its file. A Save As onto it, an edit from another
 // program, or the same file open in a tab: it stays. Either way the tab forgets
 // it and is an ordinary unsaved tab from then on.
-recovered_release :: proc(a: ^App, d: ^Document) {
+//
+// The copy of a file that is still damaged stays, whoever lets go of it
+// (half_saved.odin); `tab` is what is left of the text then.
+recovered_release :: proc(a: ^App, d: ^Document, tab := Half_Tab.Let_Go) {
 	if d.recovered_file == "" {return}
 	now := plat.file_stamp_id(d.recovered_file)
-	if now.ok && d.recovered_stamp.ok && plat.file_stamp_same(d.recovered_stamp, now) && !recovered_in_use(a, d.recovered_file, now) {
+	if !half_saved_holds(d.recovered_file, tab) && now.ok && d.recovered_stamp.ok && plat.file_stamp_same(d.recovered_stamp, now) && !recovered_in_use(a, d.recovered_file, now) {
 		plat.file_delete(d.recovered_file)
 	}
 	delete(d.recovered_file)
@@ -1055,6 +1111,7 @@ Start_Restore :: struct {
 	adopted:     int, // torn-off windows' stores adopted
 	crash:       Emerg_Adopt, // what the crash journals of this start held (emergency.odin)
 	opened:      int, // tabs reopened from the Recovered folder
+	damaged:     int, // files that a stopped save left damaged (half_saved.odin)
 	stuck:       int, // files there that could not be opened
 	more:        int, // files there left for want of room in the tab strip
 }
@@ -1112,7 +1169,10 @@ session_start_restore :: proc(a: ^App, restore: bool) -> (r: Start_Restore) {
 	// Tabs the last primary was tearing off when it or the new window died (A6):
 	// before recovered_open, which then reopens them.
 	handover_rescue(dir, g_handover_rescue_age_s)
-	r.opened, r.stuck, r.more = recovered_open(a)
+	halves, busy := half_saved_starts(a)
+	r.opened, r.stuck, r.more = recovered_open(a, halves[:], busy[:])
+	r.damaged = len(halves)
+	half_saved_say(a, halves[:])
 	// The Error first: a later notice waits behind an Error, and would replace an Info.
 	if r.stuck > 0 {
 		rdir, _ := recovered_dir(false)
@@ -1212,9 +1272,13 @@ store_folder :: proc(env, sub: string) -> (dir: string, ok: bool) {
 	return dir, true
 }
 
+// "" without memory for it, or with no folder: a part of this path would name a file
+// somewhere else.
 @(private = "file")
 backup_path :: proc(backups: string, i: int) -> string {
-	return fmt.tprintf("%s%cbackup-%d", backups, filepath.SEPARATOR, i)
+	if backups == "" {return ""}
+	name: [32]u8
+	return strings.concatenate({backups, fmt.bprintf(name[:], "%cbackup-%d", filepath.SEPARATOR, i)}, context.temp_allocator)
 }
 
 // Remove orphan atomic-write temp files (file_write_atomic uses "<path>.newtpad~")
@@ -1224,7 +1288,38 @@ backup_path :: proc(backups: string, i: int) -> string {
 // written now.
 session_sweep_own_tmp :: proc(main_store: bool) {
 	if main_store || session_owns_window_store() {session_sweep_tmp()}
+	if main_store {recovered_sweep_tmp()}
 }
+
+// Half-written files in the Recovered folder: a crash in the middle of the copy that a
+// save into a file makes first (doc_save_into), or of a text put there at a close. No
+// start opens one. Only a file with a name that Newtpad makes there, and only an old
+// one: every window writes into this folder, and one that is being written is new.
+recovered_sweep_tmp :: proc() {
+	dir, ok := recovered_dir(false)
+	if !ok {return}
+	sweep_half_written(dir)
+	root, _ := session_root()
+	sweep_half_written(pjoin({root, HALF_SAVED_DIR})) // the records have the same names
+}
+
+@(private = "file")
+sweep_half_written :: proc(dir: string) {
+	names, _ := plat.dir_entries(dir, context.temp_allocator)
+	now := plat.file_time_now()
+	for n in names {
+		// The time in front of the name; the end of it can be another (atomic_tmp_create).
+		if !strings.has_suffix(n, ".newtpad~") || len(n) < 30 {continue}
+		if _, ours := recovered_shape(strings.concatenate({n[:18], "0 x.txt"}, context.temp_allocator)); !ours {continue}
+		p := pjoin({dir, n})
+		st := plat.file_stamp(p)
+		if st.ok && f64(i64(now) - i64(st.mtime)) / 1e7 > g_recovered_tmp_age_s {plat.file_delete(p)}
+	}
+}
+
+// How old a half-written file in the Recovered folder must be before a start takes it
+// away, in seconds. A variable for tempnametest.
+g_recovered_tmp_age_s: f64 = 600
 
 session_sweep_tmp :: proc() {
 	dir, ok := session_dir()
@@ -1232,9 +1327,12 @@ session_sweep_tmp :: proc() {
 		return
 	}
 	backups := pjoin({dir, "backups"})
-	plat.file_delete(fmt.tprintf("%s%csession.txt.newtpad~", dir, filepath.SEPARATOR))
+	names, _ := plat.dir_entries(dir, context.temp_allocator)
+	for n in names {
+		if plat.atomic_tmp_is_of(n, "session.txt") {plat.file_delete(pjoin({dir, n}))}
+	}
 	// Every backup number, not a fixed range: numbers follow documents.
-	names, _ := plat.dir_entries(backups, context.temp_allocator)
+	names, _ = plat.dir_entries(backups, context.temp_allocator)
 	for n in names {
 		if strings.has_prefix(n, "backup-") && strings.has_suffix(n, ".newtpad~") {plat.file_delete(pjoin({backups, n}))}
 	}
@@ -1457,22 +1555,28 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 	if !ok {
 		return false
 	}
+	// For the lists and the text of session.txt (editmem.odin): one that ran out of memory
+	// is short, and the sweep below deletes every backup that is not on the list. Not for
+	// the copies of the tabs' texts: a tab without one has its own answer below, and the
+	// others are still saved.
+	_, lists := edit_mem_begin()
 	backups := pjoin({dir, "backups"})
+	if backups == "" {return false}
 	plat.dir_create(backups)
 	st := session_store()
 
-	tb := strings.builder_make(context.temp_allocator)
+	tb := strings.builder_make(lists)
 	active_idx := 0
 	ti := 0
 	// The numbers this session.txt names: after it commits, the only files the
 	// sweep may not take (besides pins and reservations).
-	named := make([dynamic]int, 0, 16, context.temp_allocator)
+	named := make([dynamic]int, 0, 16, lists)
 	// Every document whose backup this pass wrote or tried to write: if session.txt
 	// then fails, nothing on disk names those backups, so each is flagged (A2).
-	tried := make([dynamic]^Document, 0, 8, context.temp_allocator)
+	tried := make([dynamic]^Document, 0, 8, lists)
 	// Recovered tabs whose text has reached a place the NEXT start opens: their
 	// file in the Recovered folder goes once session.txt is on disk.
-	settled := make([dynamic]^Document, 0, 4, context.temp_allocator)
+	settled := make([dynamic]^Document, 0, 4, lists)
 	for d, slot in a.docs {
 		if d == nil || about_tab(d) {continue}
 		// skip the empty untitled scratch — nothing to restore
@@ -1525,14 +1629,14 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 				// good file. The other tabs are written as usual.
 				if d.backup_good {backup_idx = n}
 			} else {
-				content := base.pt_collect(&d.pt, context.temp_allocator) // internal UTF-8
+				content, have := base.pt_collect(&d.pt, context.temp_allocator) // internal UTF-8
 				if base.pt_faulted(&d.pt) {
 					// A read of the original faulted mid-collect (06-06): `content`
 					// holds zeros where text was, and on restore a backup BECOMES the
 					// document. Keep naming the last good one instead. Peeked, not
 					// taken -- the frame's recovery needs the flag.
 					if d.backup_good {backup_idx = n}
-				} else if len(content) == d.pt.length && backup_write(backup_path(backups, n), content) {
+				} else if bp := backup_path(backups, n); have && bp != "" && backup_write(bp, content) {
 					backup_idx = n
 					d.backup_good = true
 					d.backup_rev = d.revision
@@ -1612,7 +1716,7 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 		// ONE encoder for the line (session_line_encode), shared with the crash
 		// journal's adoption, so the two routes to session.txt cannot drift.
 		ln := session_line_of(d, backup_idx)
-		lb := make([]u8, session_line_cap(&ln), context.temp_allocator)
+		lb := make([]u8, session_line_cap(&ln), lists)
 		strings.write_bytes(&tb, lb[:session_line_encode(&ln, lb)])
 		ti += 1
 	}
@@ -1620,8 +1724,12 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 	// The sequence: newer than any session.txt this process has seen here, and
 	// the crash journal's base (emergency.odin).
 	seq := max(plat.file_time_now(), st.seq + 1)
-	body := fmt.tprintf("newtpad-session 6\nactive %d\n%sseq %d\n", active_idx, strings.to_string(tb), seq)
+	body := fmt.aprintf("newtpad-session 6\nactive %d\n%sseq %d\n", active_idx, strings.to_string(tb), seq, allocator = lists)
 	sp := pjoin({dir, "session.txt"})
+	if edit_mem_refused() {
+		for d in a.docs {if d != nil && doc_unsaved(d) {d.backup_failed = true}}
+		return false
+	}
 	if !plat.file_write_atomic(sp, transmute([]u8)body) {
 		// The backups just written are named by nothing on disk: the old
 		// session.txt names the old ones, or none. Say so on every such tab, and
@@ -1639,7 +1747,7 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 	// A recovered text is now held by what the next start opens: its copy in the
 	// Recovered folder can go. Only now, after session.txt, so a crash in between
 	// leaves two copies, never none.
-	for d in settled {recovered_release(a, d)}
+	for d in settled {recovered_release(a, d, .Backup if doc_unsaved(d) else .Let_Go)}
 	// session.txt now names only the backups above; delete the rest, never a
 	// pinned or reserved one. Every number in the folder, not a fixed range.
 	if sweep_backups {
@@ -1909,7 +2017,8 @@ recovered_keep :: proc(a: ^App, d: ^Document) -> bool {
 	dst, ok := recovered_free_path(max(d.backup_slot - 1, 0), name, plat.process_id())
 	if !ok || !plat.file_write_atomic(dst, content) {return false}
 	st := plat.file_stamp_id(dst)
-	recovered_release(a, d) // an older text of this tab, now that the newer one is on disk
+	// An older text of this tab goes, now that the newer one is on disk.
+	if !half_saved_move(d, dst) || filepath.base(d.recovered_file) != filepath.base(dst) {recovered_release(a, d)}
 	d.recovered_file = strings.clone(dst)
 	d.recovered_stamp = st
 	d.recovered_rev = d.revision
@@ -2183,8 +2292,12 @@ session_restore :: proc(a: ^App, from := "", rep: ^Restore_Report = nil) -> bool
 		// key off this and not off bidx.
 		from_backup := false
 		if bidx >= 0 { // dirty/untitled: restore content from the backup
-			if content, cerr := session_read_backup(backup_path(backups, bidx)); cerr {
-				doc_from_content_into(d, content, path, enc)
+			content, cerr := session_read_backup(backup_path(backups, bidx))
+			if cerr && !doc_from_content_into(d, content, path, enc) {
+				delete(content) // no memory: as a backup that could not be read
+				cerr = false
+			}
+			if cerr {
 				created = true
 				from_backup = true
 				d.backup_size = i64(len(content))
@@ -2210,7 +2323,10 @@ session_restore :: proc(a: ^App, from := "", rep: ^Restore_Report = nil) -> bool
 			}
 		}
 		if !created && path != "" { // clean tab: reopen from disk
-			created = doc_open_into(d, path)
+			why: plat.Open_Why
+			created = doc_open_into(d, path, nil, &why)
+			// The tab is gone from the strip, so it is said (open_fails_say).
+			if !created {append(&a.open_failed, Open_Failed{strings.clone(path), why})}
 		}
 		if created {
 			L := d.pt.length

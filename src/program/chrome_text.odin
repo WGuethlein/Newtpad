@@ -20,6 +20,7 @@ package main
 import "core:hash"
 import "core:strings"
 import "core:unicode/utf8"
+import base "src:base"
 import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
@@ -242,12 +243,13 @@ chrome_text_fit :: proc(t: ^plat.Text, s: string, max_w, px: f32, set := plat.Fo
 	budget := max_w - ew
 	// Rune advances, so the cut is a walk over numbers rather than a re-measure of
 	// every prefix (each prefix measurement would be a distinct cache key).
-	n := utf8.rune_count_in_string(s)
+	n := base.char_count(s)
 	adv := make([]f32, n, context.temp_allocator)
 	offs := make([]int, n + 1, context.temp_allocator)
 	{
 		i := 0
-		for r, off in s {
+		it := base.char_iter(s)
+		for r, off in base.char_next(&it) {
 			offs[i] = off
 			buf, bn := utf8.encode_rune(r)
 			adv[i] = plat.text_measure(t, string(buf[:bn]), px, set)

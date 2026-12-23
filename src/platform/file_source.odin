@@ -82,6 +82,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:thread"
 import "core:time"
+import "core:strings"
 import win "core:sys/windows"
 import base "src:base"
 
@@ -197,6 +198,8 @@ File_Source :: struct {
 	skip:       int, // leading bytes not part of the source (a BOM)
 	len:        int, // ident.size - skip
 	state:      u8, // Src_State, atomic
+	fail_code:  u32, // the Windows error of the read that made it Io_Error, atomic
+	fail_said:  bool, // file_source_failure_take gave it out (owner thread)
 
 	// --- the handle: guarded by `lock`, which is never held across I/O ---
 	lock:       win.SRWLOCK,
@@ -296,6 +299,54 @@ open_overlapped :: proc(w: win.wstring) -> (h: win.HANDLE, err: win.DWORD) {
 	return h, 0
 }
 
+@(private = "file")
+id_descriptor :: proc(id: [16]u8) -> (d: File_Id_Descriptor) {
+	d.size = size_of(File_Id_Descriptor)
+	id := id
+	hi_zero := true
+	for b in id[8:] {if b != 0 {hi_zero = false}}
+	if hi_zero {
+		// The 64-bit index (NTFS's FILE_ID_INFO is the file reference, zero-
+		// extended, so this is also what a 128-bit ID with an empty top half is).
+		d.kind = 0
+		v: i64
+		for i in 0 ..< 8 {v |= i64(id[i]) << (8 * uint(i))}
+		d.id.short = v
+	} else {
+		d.kind = 2
+		d.id.long = id
+	}
+	return
+}
+
+// Where is the file of the stamp `st` now? A rename moves the path and not the ID. `was`:
+// where it used to be, which says the volume. `known` false: the volume could not be
+// asked. A file in the Recycle Bin is not found: somebody deleted it. Temp-allocated.
+file_by_id :: proc(was: string, st: File_Stamp) -> (path: string, found, known: bool) {
+	if !file_stamp_has_id(st) {return}
+	// The folder first: it can be on another volume than its path says (a junction).
+	root := was[:strings.last_index_any(was, "\\/") + 1]
+	hint := win.INVALID_HANDLE_VALUE
+	for {
+		if root == "" {return}
+		hint = win.CreateFileW(wide_path(root), win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
+		if hint != win.INVALID_HANDLE_VALUE {break}
+		up := strings.last_index_any(root[:len(root) - 1], "\\/")
+		root = root[:up + 1]
+	}
+	defer win.CloseHandle(hint)
+	if handle_stamp(hint).vol != st.vol {return}
+	d := id_descriptor(st.id)
+	h := OpenFileById(hint, &d, win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.FILE_FLAG_BACKUP_SEMANTICS)
+	if h == win.INVALID_HANDLE_VALUE {return "", false, gone_error(win.GetLastError())}
+	defer win.CloseHandle(h)
+	si: win.FILE_STANDARD_INFO
+	if !win.GetFileInformationByHandleEx(h, .FileStandardInfo, &si, size_of(si)) || bool(si.DeletePending) || si.NumberOfLinks == 0 {return "", false, true}
+	path = handle_final_path(h) or_return
+	low := strings.to_lower(path, context.temp_allocator)
+	return path, !strings.contains(low, "\\$recycle.bin\\"), true
+}
+
 // Reopen the file this source was opened on, BY ITS ID, not by its path: a
 // rename moves the path and not the ID. The volume root is the hint handle,
 // opened (attributes only, share-all) for this call and closed before it
@@ -305,22 +356,7 @@ open_by_id :: proc(fs: ^File_Source) -> (h: win.HANDLE, err: win.DWORD) {
 	hint := win.CreateFileW(win.wstring(raw_data(fs.vol_root)), win.FILE_READ_ATTRIBUTES, SHARE_ALL_FS, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
 	if hint == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError()}
 	defer win.CloseHandle(hint)
-	d := File_Id_Descriptor {
-		size = size_of(File_Id_Descriptor),
-	}
-	hi_zero := true
-	for b in fs.ident.id[8:] {if b != 0 {hi_zero = false}}
-	if hi_zero {
-		// The 64-bit index (NTFS's FILE_ID_INFO is the file reference, zero-
-		// extended, so this is also what a 128-bit ID with an empty top half is).
-		d.kind = 0
-		v: i64
-		for i in 0 ..< 8 {v |= i64(fs.ident.id[i]) << (8 * uint(i))}
-		d.id.short = v
-	} else {
-		d.kind = 2
-		d.id.long = fs.ident.id
-	}
+	d := id_descriptor(fs.ident.id)
 	h = OpenFileById(hint, &d, win.GENERIC_READ, SHARE_ALL_FS, nil, win.FILE_FLAG_OVERLAPPED)
 	if h == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError()}
 	return h, 0
@@ -726,6 +762,14 @@ backend_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
 	}
 	when NEWTPAD_TESTS {if file_source_io_hook != nil {file_source_io_hook(fs)}}
 	n, rok := overlapped_read(h, ev, i64(fs.skip + off), dst)
+	code: win.DWORD
+	for i := 0; !rok; i += 1 {
+		// Another program has a part of it locked, often only for a moment.
+		code = win.GetLastError()
+		if code != win.ERROR_LOCK_VIOLATION || i >= len(OPEN_RETRY_MS) {break}
+		win.Sleep(OPEN_RETRY_MS[i])
+		n, rok = overlapped_read(h, ev, i64(fs.skip + off), dst)
+	}
 	intrinsics.atomic_add(&fs.stats.backend_reads, 1)
 	// The post-read stamp, through the same handle: what the file is NOW, after
 	// the bytes arrived. Two calls, no ID (the handle's identity was checked at
@@ -749,11 +793,90 @@ backend_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
 	if bad != .Ok {
 		// Pinned meanwhile: the original no longer matters, the spool is the truth.
 		if intrinsics.atomic_load(&fs.pinned) {return spool_read(fs, off, dst)}
+		if !rok {
+			intrinsics.atomic_store(&fs.fail_code, u32(code))
+			unreadable_note(fs, fs.skip + off, len(dst), u32(code))
+		}
 		set_hard(fs, bad)
 		return false
 	}
 	if size != fs.ident.size || mtime != fs.ident.mtime {set_soft(fs, .Grown)}
 	return true
+}
+
+// --- a place in a file that could not be read -----------------------------------
+//
+// A document over a file source reads the file as it is needed, so a part that
+// another program has locked, or that the disk cannot give, is met long after the
+// open. The document then opens the file again -- right for a file that changed, and
+// an endless loop for this. So the place is remembered, per file, and every open asks
+// it first: still not readable, and the open is refused with the reason.
+@(private = "file")
+Unreadable :: struct {
+	vol:  u64,
+	id:   [16]u8,
+	off:  int, // in the file, a BOM included
+	len:  int,
+	code: u32, // 0 = an empty slot
+}
+
+@(private = "file")
+g_unreadable: [8]Unreadable
+@(private = "file")
+g_unreadable_next: int
+@(private = "file")
+g_unreadable_lock: win.SRWLOCK // written on worker threads
+
+@(private = "file")
+unreadable_note :: proc(fs: ^File_Source, off, n: int, code: u32) {
+	win.AcquireSRWLockExclusive(&g_unreadable_lock)
+	defer win.ReleaseSRWLockExclusive(&g_unreadable_lock)
+	slot := &g_unreadable[g_unreadable_next]
+	for &u in g_unreadable {if u.vol == fs.ident.vol && u.id == fs.ident.id {slot = &u}}
+	if slot == &g_unreadable[g_unreadable_next] {g_unreadable_next = (g_unreadable_next + 1) % len(g_unreadable)}
+	slot^ = {fs.ident.vol, fs.ident.id, off, n, code}
+}
+
+// Is a place of this file that failed before still not readable? A read of it that
+// works, or one past the end of a file that is shorter now, forgets it. 0 = nothing
+// is in the way. For a source just opened (no BOM skipped yet).
+@(private = "file")
+unreadable_still :: proc(fs: ^File_Source) -> u32 {
+	win.AcquireSRWLockExclusive(&g_unreadable_lock)
+	u: ^Unreadable
+	for &o in g_unreadable {if o.code != 0 && o.vol == fs.ident.vol && o.id == fs.ident.id {u = &o}}
+	at: Unreadable
+	if u != nil {
+		at = u^
+		u^ = {}
+	}
+	win.ReleaseSRWLockExclusive(&g_unreadable_lock)
+	if at.code == 0 || at.off >= fs.len {return 0}
+	buf, merr := make([]u8, min(at.len, fs.len - at.off))
+	if merr != nil {return ERROR_NOT_ENOUGH_MEMORY}
+	defer delete(buf)
+	if backend_read(fs, at.off, buf) {return 0}
+	return file_source_failure(fs) // the failed read noted the place again
+}
+
+// Can this source, just opened, serve the file? The beginning is read (into `head`,
+// `n` bytes of it), and any place that failed before, which the beginning is when that
+// read failed. `code`: the reason why not, or 0. A file that CHANGED meanwhile is no
+// failure of this kind.
+file_source_ready :: proc(fs: ^File_Source, head: []u8) -> (n: int, code: u32) {
+	return file_source_read(fs, 0, head, false), unreadable_still(fs)
+}
+
+// The Windows error that made this source stop reading, 0 when it is something else
+// (the file changed) or nothing.
+file_source_failure :: proc(fs: ^File_Source) -> u32 {return intrinsics.atomic_load(&fs.fail_code)}
+
+// The same, once: for the one card that says it. Owner thread.
+file_source_failure_take :: proc(fs: ^File_Source) -> u32 {
+	code := file_source_failure(fs)
+	if code == 0 || fs.fail_said || file_source_state(fs) < .Changed {return 0}
+	fs.fail_said = true
+	return code
 }
 
 // Every whole stride of [off, off+len(b)) that has a published hash must still

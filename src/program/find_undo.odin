@@ -1,0 +1,304 @@
+// Layer: program -- Ctrl+Z while Find has the keyboard (filter bar design, 2026-12-23,
+// the design), and the Undo button of "Replaced 176 matches.".
+//
+// FIND TAKES BACK ONLY WHAT WAS DONE IN FIND: the letters in its fields, and the
+// replaces it made. What was typed in the text is the text's own history, and Find
+// never goes into it, however often the key is pressed.
+//
+// A REPLACE IS NAMED BY THE STATE IT MADE (Document.state_id). No state's number is
+// used twice, and an undo or new typing makes another state the current one, so "the
+// text is still in the state that this replace made" is the whole condition for taking
+// it back. The number of the state BEFORE it says nothing of the kind: an undo gives the
+// text that number again, and the letters typed then start from it too.
+//
+// THE LAST ACTION GOES FIRST. A field step remembers the text's state when it was made,
+// and a replace has the number of its own: the step is the newer one exactly when its
+// number is not lower.
+package main
+
+import "core:strings"
+
+FIND_HISTORY_MAX :: 100
+FIND_REPLACED_MAX :: 200 // replaces remembered per tab (Find_History.replaced)
+
+// A replace that Find made, one match or all of them.
+Find_Replaced :: struct {
+	id:   u64, // the state it made: its name, and its place among the field's steps
+	at:   u64, // the same state's number now (find_state_moved)
+	m:    int, // the match that was the current one: an undo shows it again. -1: none
+	top:  [2]int, // the text's first row before and after it, for the end of the filter
+	list: Filter_Return, // the list's place before it, when it was made in the filter
+}
+
+Find_Step_Kind :: enum u8 {
+	None,
+	Type,
+	Delete,
+	Paste,
+	Seed, // a selection of the text took the place of what was typed
+}
+
+// One field as it was before an edit of it (in the redo list: after).
+Find_Text_Step :: struct {
+	field:         int, // 0 the search text, 1 the replacement
+	text:          string, // heap
+	caret, anchor: int,
+	at:            u64, // Document.state_id when the edit was made
+}
+
+Find_History :: struct {
+	undo, redo: [dynamic]Find_Text_Step,
+	// The run that the next letter (or Backspace) goes on with: its kind, its field and
+	// where it left the caret. A run is one step, as it is in the text.
+	run:        Find_Step_Kind,
+	run_field:  int,
+	run_caret:  int,
+	replaced:   [dynamic]Find_Replaced, // oldest first
+}
+
+@(private = "file")
+fh_free :: proc(l: ^[dynamic]Find_Text_Step) {
+	for s in l {delete(s.text)}
+	clear(l)
+}
+
+find_history_free :: proc(h: ^Find_History) {
+	fh_free(&h.undo)
+	fh_free(&h.redo)
+	delete(h.undo)
+	delete(h.redo)
+	delete(h.replaced)
+	h^ = {}
+}
+
+@(private = "file")
+fh_field :: proc(doc: ^Document, field: int) -> (buf: ^[dynamic]u8, st: ^Field_State) {
+	return &doc.find.query if field == 0 else &doc.find.replace, &doc.find.fstate[field]
+}
+
+@(private = "file")
+fh_now :: proc(doc: ^Document, field: int, at: u64) -> Find_Text_Step {
+	buf, st := fh_field(doc, field)
+	field_sync(st, buf[:])
+	return {field, strings.clone(string(buf[:])), st.caret, st.anchor, at}
+}
+
+@(private = "file")
+fh_push :: proc(l: ^[dynamic]Find_Text_Step, s: Find_Text_Step) {
+	append(l, s)
+	if len(l) > FIND_HISTORY_MAX {
+		delete(l[0].text)
+		ordered_remove(l, 0)
+	}
+}
+
+// BEFORE an edit of the field that has the keyboard.
+find_edit_begin :: proc(doc: ^Document, kind: Find_Step_Kind) {
+	h := &doc.find.history
+	field := 0 if doc.find.field == 0 else 1
+	buf, st := fh_field(doc, field)
+	field_sync(st, buf[:])
+	n := len(h.undo)
+	goes_on := (kind == .Type || kind == .Delete) && kind == h.run && field == h.run_field && st.caret == h.run_caret && st.anchor == st.caret && n > 0 && h.undo[n - 1].at == doc.state_id
+	fh_free(&h.redo)
+	if !goes_on {fh_push(&h.undo, fh_now(doc, field, doc.state_id))}
+	h.run, h.run_field = kind, field
+}
+
+// AFTER it. An edit that changed nothing (Backspace at the start) leaves no step.
+find_edit_end :: proc(doc: ^Document) {
+	h := &doc.find.history
+	n := len(h.undo)
+	if n == 0 {return}
+	buf, st := fh_field(doc, h.run_field)
+	h.run_caret = st.caret
+	if h.undo[n - 1].field == h.run_field && h.undo[n - 1].text == string(buf[:]) {
+		delete(h.undo[n - 1].text)
+		pop(&h.undo)
+		h.run = .None
+	}
+}
+
+// The replace that an undo (a redo) of the text would take back (make again) now, or nil:
+// the text's next step is something else, or the view shows no text to change.
+@(private = "file")
+fh_replace :: proc(doc: ^Document, redo: bool) -> ^Find_Replaced {
+	if doc_read_only_view(doc) {return nil}
+	return fh_next(doc, redo)
+}
+
+@(private = "file")
+fh_next :: proc(doc: ^Document, redo: bool) -> ^Find_Replaced {
+	steps := doc.redo if redo else doc.undo
+	if len(steps) == 0 {return nil}
+	id := steps[len(steps) - 1].state_id if redo else doc.state_id
+	#reverse for &r in doc.find.history.replaced {if r.at == id {return &r}}
+	return nil
+}
+
+// A field's step goes before that replace.
+@(private = "file")
+fh_first :: proc(doc: ^Document, rep: ^Find_Replaced, redo: bool) -> bool {
+	l := doc.find.history.redo if redo else doc.find.history.undo
+	n := len(l)
+	return n > 0 && (rep == nil || (l[n - 1].at >= rep.id) != redo)
+}
+
+@(private = "file")
+fh_step :: proc(doc: ^Document, redo: bool) {
+	h := &doc.find.history
+	from, to := &h.undo, &h.redo
+	if redo {from, to = to, from}
+	s := pop(from)
+	fh_push(to, fh_now(doc, s.field, s.at))
+	buf, st := fh_field(doc, s.field)
+	clear(buf)
+	append(buf, s.text)
+	st^ = {s.caret, s.anchor, len(buf)}
+	delete(s.text)
+	h.run = .None
+	if s.field == 1 {doc.find.replace_mode = true} // the field that changed is on the screen
+	find_give_field_keys(doc, s.field)
+	if s.field == 0 {find_query_changed(doc)}
+}
+
+// AROUND a replace (find_replace_current, find_replace_all_ex): what an undo of it has to
+// know. `m` is the current match, or -1.
+//
+// In the filter the text is not on the screen and its caret stays where the person left
+// it: that is the place they come back to (filter_end). The edits go through the
+// text's own caret, so it is put back after them, moved with the text it was on.
+Find_Replacing :: struct {
+	r:                   Find_Replaced,
+	before:              u64,
+	filter:              bool,
+	cursor, anchor, top: int,
+}
+
+find_replace_begin :: proc(doc: ^Document, m: int) -> (p: Find_Replacing) {
+	p = {before = doc.state_id, filter = doc.filter, cursor = doc.cursor, anchor = doc.anchor, top = doc.top}
+	p.r.m, p.r.top = m, {doc.top, doc.top}
+	if doc.filter && filter_list_takes_keys(doc) {
+		filter_return_save(doc)
+		p.r.list = doc.filter_return
+	}
+	return
+}
+
+// One edit of it: [at, at+n) became `len` bytes.
+find_replace_moved :: proc(p: ^Find_Replacing, at, n, len: int) {
+	for o in ([]^int{&p.cursor, &p.anchor, &p.top}) {offset_shift(o, at, n, len - n)}
+}
+
+find_replace_end :: proc(doc: ^Document, p: ^Find_Replacing) {
+	if p.filter {doc.cursor, doc.anchor, doc.top = p.cursor, p.anchor, p.top}
+	if doc.state_id == p.before {return} // it changed nothing
+	p.r.id, p.r.at = doc.state_id, doc.state_id
+	p.r.top[1] = doc.top
+	h := &doc.find.history
+	append(&h.replaced, p.r)
+	if len(h.replaced) > FIND_REPLACED_MAX {ordered_remove(&h.replaced, 0)}
+}
+
+// The text got the lines that another program added to its file, and with them a new
+// state number. That is no change of the person's: a replace is still the newest one.
+find_state_moved :: proc(doc: ^Document, was: u64) {
+	for &r in doc.find.history.replaced {if r.at == was {r.at = doc.state_id}}
+}
+
+// Take a replace back, or make it again. In the filter the list keeps its place and the
+// match that comes back is the current one.
+@(private = "file")
+fh_replace_run :: proc(app: ^App, doc: ^Document, r: Find_Replaced, redo: bool) {
+	if !edit_may_begin(app, doc) {return}
+	if n := fh_next(doc, redo); n == nil || n.id != r.id {return} // the text was read again from its file
+	list := doc.filter && filter_list_owns(doc)
+	if list && redo {filter_return_save(doc)}
+	length := doc.pt.length
+	if doc.table {_ = table_undo(doc, redo)} else if redo {doc_redo(doc)} else {doc_undo(doc)}
+	if !list {return} // the card's next search goes to the match under the text's caret
+	doc.top = clamp(r.top[1 if redo else 0], 0, doc.pt.length)
+	if !redo {
+		if r.list.valid {doc.filter_return = r.list}
+	} else if doc.filter_return.valid && doc.filter_return.top_line > r.m {
+		doc.filter_return.top_line += doc.pt.length - length
+	}
+	find_search_again(doc, r.m)
+}
+
+// Is there anything for Ctrl+Z (or Ctrl+Y) with the keyboard in Find?
+find_can_undo :: proc(doc: ^Document, redo: bool) -> bool {
+	if doc == nil || !find_field_has_keys(doc) {return false}
+	return len(doc.find.history.redo if redo else doc.find.history.undo) > 0 || fh_replace(doc, redo) != nil
+}
+
+FIND_UNDO_HIDDEN_NOTE :: "The last change was made in the text. Show all lines to undo it."
+FIND_UNDO_TEXT_NOTE :: "The last change was made in the text. Click the text to undo it."
+
+// Ctrl+Z and Ctrl+Y, from the key, the menu or the palette, while Find is open and the
+// text does not have the keyboard. False: not Find's, the ordinary arm runs.
+//
+// From the list only a replace goes back: the fields have steps of their own, and the
+// person is not looking at them.
+find_undo_run :: proc(app: ^App, doc: ^Document, redo: bool) -> bool {
+	if doc == nil || !doc.find.active || find_text_has_keys(doc) {return false}
+	in_list := find_list_has_keys(doc)
+	rep := fh_replace(doc, redo)
+	switch {
+	case !in_list && fh_first(doc, rep, redo):
+		fh_step(doc, redo)
+	case rep != nil:
+		fh_replace_run(app, doc, rep^, redo)
+	case in_list:
+		app_note(app, FILTER_READ_ONLY_NOTE)
+	case !redo && len(doc.undo) > 0:
+		app_note(app, FIND_UNDO_HIDDEN_NOTE if doc.filter else FIND_UNDO_TEXT_NOTE)
+	}
+	return true
+}
+
+// --- the notice's button ---------------------------------------------------------
+
+// What the last "Replaced ..." notice speaks of: each tab, and the replace made in it.
+// The button takes back THOSE and nothing else, so it works only while the text is still
+// in the state that the replace made; the notice, or its button, goes when none is
+// (notice_tick).
+Replaced_Tab :: struct {
+	gen: u64,
+	id:  u64, // Find_Replaced.id. A reload forgets the replaces, so an old number finds nothing
+}
+
+replace_undo_reset :: proc(app: ^App) {if app != nil {clear(&app.replaced)}}
+
+// `before`: the text's state before the replace that was just run. The same now: it
+// changed nothing, and there is nothing to take back.
+replace_undo_add :: proc(app: ^App, doc: ^Document, before: u64) {
+	if app != nil && doc.state_id != before {append(&app.replaced, Replaced_Tab{doc.gen, doc.state_id})}
+}
+
+@(private = "file")
+replaced_find :: proc(app: ^App, t: Replaced_Tab) -> (^Document, ^Find_Replaced) {
+	for d in app.docs {
+		if d == nil || d.gen != t.gen || len(d.undo) == 0 {continue}
+		for &r in d.find.history.replaced {if r.id == t.id && r.at == d.state_id {return d, &r}}
+	}
+	return nil, nil
+}
+
+replace_undo_live :: proc(app: ^App) -> bool {
+	for t in app.replaced {if d, _ := replaced_find(app, t); d != nil {return true}}
+	return false
+}
+
+// The button. In each tab where the replace is still the newest change.
+replace_undo_run :: proc(app: ^App) {
+	n := 0
+	for t in app.replaced {
+		d, r := replaced_find(app, t)
+		if d == nil {continue}
+		n += 1
+		fh_replace_run(app, d, r^, false)
+	}
+	if n == 0 {app_note(app, "The text changed after the replace. Use Undo in the Edit menu.")}
+	clear(&app.replaced)
+}

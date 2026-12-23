@@ -52,7 +52,7 @@ about_tab :: proc "contextless" (d: ^Document) -> bool {
 about_tab_refuses :: proc(cmd: Command_Id, d: ^Document) -> bool {
 	if !about_tab(d) {return false}
 	#partial switch cmd {
-	case .Toggle_Preview, .Md_View_Set, .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Set_File_Type, .File_Type_Set, .Format_Document, .Md_Toggle_Task, .Reload, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252:
+	case .Toggle_Preview, .Md_View_Set, .Show_As_Text, .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Set_File_Type, .File_Type_Set, .Format_Document, .Md_Toggle_Task, .Reload, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252:
 		return true
 	}
 	return command_mutates_doc(cmd)
@@ -70,7 +70,13 @@ about_doc_open :: proc(app: ^App, which: About_Doc) {
 		}
 	}
 	d := new(Document)
-	doc_from_content_into(d, transmute([]u8)strings.clone(text), "", .UTF8)
+	own := strings.clone(text)
+	if len(own) != len(text) || !doc_from_content_into(d, transmute([]u8)own, "", .UTF8) {
+		delete(own)
+		free(d)
+		app_note(app, "There is not enough memory to open this text.")
+		return
+	}
 	d.about = which
 	d.modified = false
 	d.eol = base.detect_line_ending(d.original)

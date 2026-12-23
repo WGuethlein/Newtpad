@@ -1088,9 +1088,7 @@ link_activate :: proc(app: ^App, txt: ^plat.Text, t: Link_Target) -> bool {
 	if is_dir || !link_is_text_ext(t.path) {
 		return plat.shell_reveal(t.path)
 	}
-	if !app_open_path(app, t.path) {
-		return false
-	}
+	if !app_open_path(app, t.path) {return true} // it says why; link_follow must not say it again
 	if t.line > 0 {
 		d := app_active(app)
 		// A line that cannot be found (a refused read) leaves the caret, and no

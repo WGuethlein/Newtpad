@@ -633,7 +633,8 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 				w := f32(0)
 				for run in md_inline(cell, doc.html_out != nil) {
 					px, set := md_table_face(t, m, run, row == 0)
-					for r in run.text {w += plat.text_advance(gfx, t, r, px, set)}
+					it := base.char_iter(run.text)
+					for r in base.char_next(&it) {w += plat.text_advance(gfx, t, r, px, set)}
 					if len(run.text) > 0 {
 						pl, pr := md_inline_pads(md_run_styles(run), px, m)
 						w += pl + pr
@@ -3390,6 +3391,12 @@ md_block_admit :: proc(lay: ^Md_Layout, y, ybot: f32, forced: bool) -> (a: Md_Ad
 		if !md_block_fits(y, md_line_ink_bottom(lay, l), ybot) {break}
 		a.lines = l + 1
 	}
+	// A picture has no lines to refuse: it is cut where the pane ends. Admitted only
+	// when all of it fits, a tall one left a hole while its top was scrolled in, and
+	// then came up whole at one notch of the wheel.
+	if a.lines == 0 && lay != nil && lay.img_h > 0 && ybot - y >= 1 {
+		return {lines = 1, h = ybot - y, whole = false}
+	}
 	if a.lines == 0 && forced {a.lines = 1}
 	if a.lines == 0 {return}
 	a.whole = a.lines >= n
@@ -4112,6 +4119,7 @@ Md_Layout :: struct {
 	// as `cx + level * m.list_indent`, a second expression that had to agree with
 	// the one this file computes two lines above.
 	marker:      f32,
+	marker_w:    f32, // an ordered item's number, its period and a space; 0 for a bullet or a box
 	out_fence:   Md_Fence,
 	out_lex:     Lexer_Proc,
 	out_state:   base.Lex_State,
@@ -4285,6 +4293,12 @@ md_marker_line :: proc(lay: ^Md_Layout, asc: f32) -> (top, baseline, h: f32) {
 // The checkbox's top, block-relative: centered on the first line box, which is
 // where Chromium's middle-aligned checkbox lands. The draw and the dump both ask.
 md_task_box_dy :: #force_inline proc(ltop, lh, bs: f32) -> f32 {return ltop + max(0, (lh - bs) * 0.5)}
+
+// Where an ordered item's number starts, for BOTH places that set `marker`: this file, and
+// the containers' geometry, which moves `indent` after it. It ends where the text begins,
+// so a long one ("1000.") starts in the page's margin and never runs into the text.
+md_number_x :: proc(e: ^Md_Layout) -> f32 {return max(-sx(MD_NUMBER_OUT), e.indent - e.marker_w)}
+MD_NUMBER_OUT :: 18
 
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
@@ -4878,7 +4892,8 @@ md_layout_build :: proc(
 			if b := e.cls.bullet; len(b) > 0 && b[0] >= '0' && b[0] <= '9' {
 				w := plat.text_advance(gfx, t, ' ', md_bullet_px(m), .Body)
 				for r in b {w += plat.text_advance(gfx, t, r, md_bullet_px(m), .Body)}
-				e.marker = max(0, e.indent - w)
+				e.marker_w = w
+				e.marker = md_number_x(&e)
 			}
 		}
 		if e.cls.task_done {base_col, mute = md_task_prose_style(true)}
@@ -6864,8 +6879,7 @@ md_block_pos_at :: proc(blk: Md_Walk_Block, cx, ytop: f32, ad: Md_Admit, mx, my:
 		// -- a boundary inside a rune would slice the string at copy time.
 		if int(g.span) < len(lay.shape) {
 			s := lay.shape[g.span].text
-			_, sz := utf8.decode_rune_in_string(s[min(off, len(s)):])
-			off = min(off + max(1, sz), len(s))
+			if off < len(s) {off += base.char_at(transmute([]u8)s[off:]).size} else {off = len(s)}
 		}
 	}
 	return Md_Pos{block = blk.start, span = int(g.span), off = off}, true

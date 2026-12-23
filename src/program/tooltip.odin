@@ -1,6 +1,7 @@
 // Layer: program -- tooltips.
 //
-// A tooltip names a control that has no words of its own (an icon button), or
+// A tooltip names a control that has no words of its own (an icon button), gives a
+// control's key, or
 // says the part of a label that did not fit (a tab's full path, a pattern error
 // cut by the count's box). It shows after the pointer has rested on the control
 // for TOOLTIP_DELAY_MS, and goes on a press, a key, the wheel, or when the
@@ -39,7 +40,9 @@ Tip_Kind :: enum u8 {
 	Overflow,
 	Footer_Cell, // index = the Footer_Kind
 	Find_Count, // the count's text when its box cut it
-	Find_Step, // index 0 = previous, 1 = next: WHY the button is disabled
+	Find_Step, // index 0 = previous, 1 = next: what it does, or WHY it is disabled
+	Find_Ctl, // another control of Find: index = its ui.Find_Hit_Kind and chip (find_tip_index)
+	Find_Lines, // the filter bar's line text, when it is not whole
 	Link, // index = Link_Tip.key: the address that a Ctrl+click opens (link_click.odin)
 }
 
@@ -93,8 +96,6 @@ footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 		return tip_with_chord("Markdown view", .Toggle_Preview)
 	case .Table_View:
 		return tip_with_chord("Table view", .Toggle_Table)
-	case .Filter:
-		return "Go to the list of lines"
 	case .Following:
 		return "Stop following the file"
 	case .Field_Wrap:
@@ -102,6 +103,43 @@ footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 	case .Saved, .Selection, .Info:
 	}
 	return ""
+}
+
+// Previous and Next: what they do and their key; dimmed, why.
+// find_can_step is the draw's own "is it dimmed" predicate.
+@(private = "file")
+find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
+	if !find_can_step(doc, V.env) {
+		if len(doc.find.query) == 0 {return "Type the text to find"}
+		return V.env.count if search_bad_pattern(doc) else "No matches"
+	}
+	label := "Next match" if next else "Previous match"
+	ch := command_chord(.Find_Step_Next)
+	if ch == "" {return label}
+	return fmt.tprintf("%s (%s%s)", label, "" if next else "Shift+", ch)
+}
+
+// The other controls of Find that have no words, or whose words do not say all: "" for
+// one that needs none (a field, the link).
+@(private = "file")
+find_tip :: proc(V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
+	#partial switch h.kind {
+	case .Options:
+		return "Search options", V.options
+	case .Close:
+		return tip_with_chord(V.end_label if V.bar else "Close", .Find_Close), V.close
+	case .Switch:
+		return tip_with_chord(fmt.tprintf("Show %d lines above and below each match", FILTER_CONTEXT_LINES), .Filter_Context_Toggle), V.sw
+	case .Chip:
+		return "Search options", V.chips[h.index].box
+	case .Chip_X:
+		return tip_with_chord(fmt.tprintf("Turn off %s", V.chip_label[h.index]), V.chip_cmd[h.index]), V.chips[h.index].x
+	case .Replace:
+		return tip_with_chord("Replace this match", .Find_Replace_One), V.acts[0]
+	case .Replace_All:
+		return tip_with_chord("Replace every match", .Find_Replace_All), V.acts[1]
+	}
+	return "", {}
 }
 
 // THE TARGET at a point. ok = false when the pointer is on nothing that has a
@@ -152,11 +190,15 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 				return {{.Find_Count, 0}, V.count, V.env.count}, true
 			}
 		}
-		// A disabled control says why: the step buttons with nothing
-		// to step to. find_can_step is the draw's own "is it dimmed" predicate.
-		if hit := ui.find_card_hit(V.L, x, y); (hit.kind == .Prev || hit.kind == .Next) && !find_can_step(doc, V.env) {
-			why := "No results" if len(doc.find.query) > 0 else "Type the text to find"
-			return {{.Find_Step, 0 if hit.kind == .Prev else 1}, V.prev if hit.kind == .Prev else V.next, why}, true
+		if V.lines.w > 0 && ui.rect_hit(V.lines, x, y) && (V.lines_text != V.lines_full || find_lines_w(t, V.lines_text) > V.lines.w) {
+			return {{.Find_Lines, 0}, V.lines, V.lines_full}, true
+		}
+		hit := ui.find_card_hit(V.L, x, y)
+		if hit.kind == .Prev || hit.kind == .Next {
+			return {{.Find_Step, 0 if hit.kind == .Prev else 1}, V.prev if hit.kind == .Prev else V.next, find_step_tip(doc, V, hit.kind == .Next)}, true
+		}
+		if s, r := find_tip(V, hit); s != "" {
+			return {{.Find_Ctl, int(hit.kind) * 8 + hit.index}, r, s}, true
 		}
 		if ui.find_card_eats(V.L, x, y) {return}
 	}

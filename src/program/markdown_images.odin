@@ -714,8 +714,12 @@ md_img_draw :: proc(gfx: ^plat.Gfx, e: ^Md_Img, x, y, w, h: f32, v1: f32 = 1) {
 	e.used = g_md_img_tick
 	if e.dtick != g_md_img_tick {e.dtick, e.dw, e.dh = g_md_img_tick, 0, 0}
 	e.dw, e.dh = max(e.dw, w), max(e.dh, h)
+	when NEWTPAD_TESTS {g_md_img_drawn_test = {x, y, w, h * v1}}
 	plat.image_draw(gfx, &g_md_img_pipe, &e.tex, x, y, w, h * v1, 0, v1)
 }
+
+// The last picture's rectangle as drawn (mdreadtest).
+when NEWTPAD_TESTS {g_md_img_drawn_test: [4]f32}
 
 // --- the embed syntax ------------------------------------------------------------------
 

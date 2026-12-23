@@ -29,6 +29,9 @@ when NEWTPAD_TESTS {
 	sf_skips: int
 
 	@(private = "file")
+	sf_written: string // the last path a save wrote
+
+	@(private = "file")
 	sf_skip :: proc(label: string) {
 		sf_skips += 1
 		fmt.printfln("  skip %s", label)
@@ -267,9 +270,8 @@ when NEWTPAD_TESTS {
 		}
 		{
 			// 7. Save over it writes the path the user picked, not doc.path. Through a
-			// hard link the two are different directory entries of one file, and an
-			// atomic save replaces only the entry it is given: so the bytes show WHICH
-			// path was written.
+			// hard link the two are different names of one file, which stays one file: so
+			// the save's own hook says WHICH of them was written.
 			a: App
 			w: plat.Window
 			d, p := sf_open_dirty(&a, "c7.txt", BODY_SF)
@@ -281,10 +283,13 @@ when NEWTPAD_TESTS {
 			if d != nil && linked {
 				r := save_request(&a, d, link, &w)
 				tgt := sf_head_target(&a)
+				sf_written = ""
+				save_commit_hook = proc(path: string) {sf_written = strings.clone(path, context.temp_allocator)}
 				sf_answer(&a, .Other, &w)
+				save_commit_hook = nil
 				disk, ldisk := sf_disk(p), sf_disk(link)
 				want := BODY_SF + "EDIT"
-				sf_chk(&bad, moved && r == .Asked && tgt == link && ldisk == want && disk == THEIRS_SF && !d.modified && d.path == link && !question_active(&a), fmt.tprintf("7  Save over it: the question's target %q, the picked path %q, the tab's old path %q, the tab now shows %q", tgt, ldisk, disk, d.path))
+				sf_chk(&bad, moved && r == .Asked && tgt == link && sf_written == link && ldisk == want && disk == want && !d.modified && d.path == link && !question_active(&a), fmt.tprintf("7  Save over it: the question's target %q, written %q, its text %q, the other name's %q, the tab now shows %q", tgt, sf_written, ldisk, disk, d.path))
 			} else {
 				sf_chk(&bad, false, fmt.tprintf("7  fixture: open %v, hard link made %v", d != nil, linked))
 			}

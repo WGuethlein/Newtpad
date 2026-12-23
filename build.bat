@@ -76,7 +76,8 @@ REM This one flag (applies to both debug and release, since both go through
 REM this same invocation via %OPT%) raises the ceiling so the next added test
 REM case doesn't crash with a cause that's invisible from the error alone.
 odin build src\program -out:build\newtpad.exe %OPT% -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
-if errorlevel 1 exit /b 1
+REM A compiler that crashes ends with a negative code, and "if errorlevel 1" lets that pass.
+if not "%errorlevel%"=="0" exit /b 1
 
 if "%1"=="run" build\newtpad.exe
 if "%2"=="run" build\newtpad.exe
