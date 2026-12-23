@@ -16,8 +16,7 @@ mtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
 		// desynchronizes the whole argument list -- so the want triple was
-		// mis-bound too. That garbles the one output sabotage discipline
-		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
+		// mis-bound too. That garbles the one output sabotage discipline depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
 		// written. See lex_c_test.odin for where it was found.
 		"%s: got start=%d len=%d kind=%v, want start=%d len=%d kind=%v",
@@ -31,7 +30,7 @@ mtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 	)
 }
 
-// A heading line: the '#' run is Punct (UI spec §9.2's "marks dimmed") and the
+// A heading line: the '#' run is Punct (the UI design "marks dimmed") and the
 // text after it is the Keyword. It used to be ONE token over the whole line,
 // which drew the hashes in the heading's own color and made them the loudest
 // thing on it.
@@ -92,7 +91,7 @@ test_lex_markdown_blockquote_with_inline_bold :: proc(t: ^testing.T) {
 //
 // The defect (live pass 0.27, source view): only the first marker was
 // tokenized, so `>> nested` drew one green '>' and one default-colored one --
-// Wyatt: "the first `>` is green, where the rest are white". Written as "find
+// the owner: "the first `>` is green, where the rest are white". Written as "find
 // the token covering each '>' in the prefix and assert its kind", not "expect
 // exactly 2 Comment tokens": the assertion has to be about coverage of the
 // markers, or a future change that merged the prefix into one span would fail

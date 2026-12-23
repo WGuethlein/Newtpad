@@ -2,7 +2,7 @@
 // the whole file is inside `when NEWTPAD_TESTS`, so a release exe has none of it
 // (main.odin's release arm refuses `drive` with exit code 3 instead).
 //
-// the design notes (2026-12-09-live-driver-design.md) is the design. In one
+// the design notes is the design. In one
 // paragraph: an agent connects to a named pipe, writes one JSON request line and
 // reads one JSON reply line. A request becomes "steps", each step is input
 // INJECTED before one frame of the real loop (platform/drive.odin), and the reply
@@ -31,7 +31,8 @@ when NEWTPAD_TESTS {
 
 	DRIVE_USAGE :: `usage: newtpad drive --pipe <ns> [--hidden] [--pos X,Y] [--size W,H]
                      [--idle-exit SECONDS] [--parent-pid PID]
-                    [--system-theme light|dark] [--high-contrast] [--dpi N] [FILE...]
+                    [--system-theme light|dark] [--high-contrast] [--dpi N]
+                    [--cmdline PATH] [FILE...]
 
   A DEBUG-build instance driven over \\.\pipe\newtpad-drive-<ns>. <ns> is
   [a-z0-9-]{1,32}. NEWTPAD_SESSION_DIR must be set, and must not be (or be
@@ -43,7 +44,10 @@ when NEWTPAD_TESTS {
   --high-contrast and {"cmd":"high_contrast","on":B} do the same for Windows'
   high contrast, with the Night sky colors.
   --dpi pins the window's DPI (96..960) whatever monitor it is on, for pictures
-  at a scale this machine's monitors do not have; --size stays physical pixels.`
+  at a scale this machine's monitors do not have; --size stays physical pixels.
+  --cmdline is one path exactly as a person's command line gives it (a relative
+  one stays relative to the current folder), opened by main's own code; each FILE
+  is made absolute here and handed over as a second instance hands one over.`
 
 	Drive_Args :: struct {
 		ns:          string,
@@ -51,14 +55,15 @@ when NEWTPAD_TESTS {
 		x, y, w, h:  i32,
 		idle_exit_s: int,
 		parent_pid:  u32,
-		// Follow Windows' answer for this instance (UI spec 1.6). Never read from
+		// Follow Windows' answer for this instance. Never read from
 		// the registry in a driven instance, so a run does not depend on the machine.
 		system_light: bool,
-		// Windows' high contrast on, with Night sky's colors (UI spec 17.2). Never
+		// Windows' high contrast on, with Night sky's colors. Never
 		// read from the system in a driven instance either.
 		high_contrast: bool,
 		// A pinned DPI (Hearth batch 2's 150% picture), 0 = the monitor's.
 		dpi:         u32,
+		cmdline:     string, // `newtpad <path>`'s path, as typed (main.odin opens it)
 		files:       [dynamic]string,
 	}
 
@@ -113,6 +118,10 @@ when NEWTPAD_TESTS {
 			case "--high-contrast":
 				a.high_contrast = true
 				i += 1
+			case "--cmdline":
+				if val == "" {return a, true, fmt.tprintf("drive: --cmdline needs a path\n%s", DRIVE_USAGE)}
+				a.cmdline = val
+				i += 2
 			case "--dpi":
 				n, ok := parse_i64(val)
 				if !ok || n < 96 || n > 960 {return a, true, fmt.tprintf("drive: bad --dpi %q\n%s", val, DRIVE_USAGE)}
@@ -160,7 +169,7 @@ when NEWTPAD_TESTS {
 	// install directory, from the known-folder API and from the environment), or
 	// inside one? Both sides in plat.drive_canonical_path's one spelling -- full
 	// path, 8.3 names expanded, lower case -- so `%APPDATA%\newtpad\.\x` and
-	// `C:\Users\WYATT~1\...` are caught as well. Returns the root it hit.
+	// `C:\Users\name~1\...` are caught as well. Returns the root it hit.
 	drive_session_dir_refused :: proc(dir: string, roots: []string) -> (hit: string, refused: bool) {
 		full := plat.drive_canonical_path(dir)
 		for r in roots {
@@ -216,7 +225,7 @@ when NEWTPAD_TESTS {
 		Settings,
 		Jobs,
 		Filter,
-		Question, // the question dialog shown (Hearth batch 7)
+		Question, // the question dialog shown
 	}
 
 	Drive_Cmd :: struct {
@@ -234,7 +243,7 @@ when NEWTPAD_TESTS {
 		shot:      bool,
 		extra:     string, // owned: command-specific reply fields, ",\"k\":v..."
 		layout_name: string, // owned: `layout`'s optional single-widget filter
-		// `answer` (Hearth batch 7): answer the question shown, by role or by button.
+		// `answer`: answer the question shown, by role or by button.
 		answer_role:   Question_Answer,
 		answer_button: int,
 		answer_close:  bool, // `answer`'s then_close
@@ -293,13 +302,14 @@ when NEWTPAD_TESTS {
 		cur:         ^Drive_Cmd,
 		last_cmd:    time.Tick, // real time, for --idle-exit
 		closing:     bool,
+		unattended:  bool, // closing because nobody drives it any more
 		window:      ^plat.Window,
 		gfx:         ^plat.Gfx, // for the screenshot capture; set at the first frame_end
 		shot_path:   string, // the last screenshot's raw file (owned)
 		shot_w:      i32,
 		shot_h:      i32,
 		// The virtual clock (app_now): the real tick at drive start plus vclock_ms,
-		// which moves only when a command advances it (spec §5).
+		// which moves only when a command advances it.
 		epoch:       time.Tick,
 		vclock_ms:   i64,
 		// The last presented frame's context, for resolving `on:` names at accept
@@ -327,7 +337,7 @@ when NEWTPAD_TESTS {
 
 	// main()'s hook, before anything else reads the command line or the session
 	// store. Exits the process on a bad line rather than returning: a drive line
-	// that cannot run must never fall through to the GUI (spec §6, the fall-through
+	// that cannot run must never fall through to the GUI (spec, the fall-through
 	// trap), and must never reach instance_send_open.
 	drive_main_args :: proc() {
 		a, is_drive, err := drive_parse_args(os.args)
@@ -342,7 +352,13 @@ when NEWTPAD_TESTS {
 		}
 		// Nothing after this sees the drive arguments: parse_args reads a bare
 		// launch, and the files are opened by the hook at app_consume_open_requests.
+		// `--cmdline` is the one path it reads, where a person's would be.
 		os.args = os.args[:1]
+		if a.cmdline != "" {
+			argv := make([]string, 2)
+			argv[0], argv[1] = os.args[0], a.cmdline
+			os.args = argv
+		}
 	}
 
 	// Validate and switch drive mode on. Returns "" or why it refused.
@@ -362,7 +378,7 @@ when NEWTPAD_TESTS {
 		// shipped (T9) a driven .html opens in it like any other, so this is not
 		// behind the NEWTPAD_DRIVE_HTML_READER variable the dark build used.
 		plat.g_http_hop = drive_fake_html_hop
-		// Nor for a network path (§6ey): the zone of a server is drive_fake_zone's
+		// Nor for a network path: the zone of a server is drive_fake_zone's
 		// answer, never the security manager's, and a picture on an allowed server is
 		// drive_fake_share's bytes, never a read of the share.
 		plat.g_zone_fake = test_zone_fake
@@ -439,12 +455,23 @@ when NEWTPAD_TESTS {
 	// pipe, and inject this frame's step of the one in flight.
 	drive_frame_begin :: proc(d: ^Driver, w: ^plat.Window, app: ^App, text: ^plat.Text) {
 		d.window = w
+		if d.closing && app.closing {
+			// The close asked about a tab (window_close_request) and the window stays.
+			// With nobody to answer, a hidden process would stay for good.
+			if d.unattended {
+				fmt.println("drive: unsaved text and nobody to ask -- ending")
+				plat.process_exit_hard(5)
+			}
+			d.closing = false // the two checks below go on
+		}
 		if !d.closing {
 			if plat.drive_parent_gone() {
 				fmt.println("drive: parent process exited -- closing")
+				d.unattended = true
 				drive_close_window(d, w)
 			} else if d.cur == nil && d.args.idle_exit_s > 0 && time.duration_seconds(time.tick_since(d.last_cmd)) > f64(d.args.idle_exit_s) {
 				fmt.printfln("drive: no command for %d s -- closing (--idle-exit)", d.args.idle_exit_s)
+				d.unattended = true
 				drive_close_window(d, w)
 			}
 		}
@@ -455,12 +482,12 @@ when NEWTPAD_TESTS {
 				d.last_cmd = time.tick_now()
 				d.cur = drive_accept(d, lines[0], w)
 				for l in lines {delete(l)}
-				// `ask` (Hearth batch 8): ask the active tab's close question now, as
+				// `ask`: ask the active tab's close question now, as
 				// its close button would -- the one way to put a question over the
 				// Settings sheet, which takes every key and press that could.
 				if c := d.cur; c != nil && c.err_code == "" && c.name == "ask" {
 					// Never on a clean tab: there the close button just closes it.
-					if ad := app_active(app); ad == nil || !ad.modified {
+					if ad := app_active(app); ad == nil || !doc_unsaved(ad) {
 						drive_fail(c, "no_question", "the active tab has nothing to ask about (no unsaved text)")
 					} else {
 						request_close_tab(app, app.active, w)
@@ -658,7 +685,7 @@ when NEWTPAD_TESTS {
 		if !ok {
 			// Name every valid key: a script that sent "escape" (the name is "esc")
 			// once went on as if the key had been pressed, and a flyout it meant to
-			// close stayed open under the next click (§6en).
+			// close stayed open under the next click.
 			sb := strings.builder_make(context.temp_allocator)
 			for name, kk in key_names {
 				if kk == .None || name == "" {continue}
@@ -843,7 +870,7 @@ when NEWTPAD_TESTS {
 		case "open":
 			// A file handed over by a second instance (or dropped): queued exactly
 			// where WM_COPYDATA queues it, so the frame loop takes it the same way --
-			// and, while a question shows, waits (Hearth batch 7). The client checks
+			// and, while a question shows, waits. The client checks
 			// the path is inside the instance's scratch (newtpad_drive.dialog_path).
 			p, has := jstring(obj, "path")
 			if !has || p == "" || len(p) > plat.OPEN_PATH_MAX {
@@ -856,7 +883,7 @@ when NEWTPAD_TESTS {
 				w.open_count += 1
 			}
 		case "answer":
-			// Answer the in-app question shown (Hearth batch 7) -- the driver's
+			// Answer the in-app question shown -- the driver's
 			// stand-in for a click on one of its buttons: {"role": "primary" |
 			// "other" | "cancel"} or {"button": k}. Applied in drive_frame_begin, run
 			// by this frame's question_pump.
@@ -934,7 +961,7 @@ when NEWTPAD_TESTS {
 		case "mouse":
 			drive_mouse_accept(d, c, obj, w)
 		case "system_theme":
-			// Windows' light/dark app mode changed (UI spec 1.6): what
+			// Windows' light/dark app mode changed: what
 			// WM_SETTINGCHANGE "ImmersiveColorSet" does in a real instance, with the
 			// answer given instead of read from the registry.
 			_, has := jget(obj, "light")
@@ -943,7 +970,7 @@ when NEWTPAD_TESTS {
 			g_system_light = light
 			w.theme_changed = true
 		case "high_contrast":
-			// Windows' high contrast switched (UI spec 17.2), with Night sky's
+			// Windows' high contrast switched, with Night sky's
 			// colors: what WM_SETTINGCHANGE does in a real instance.
 			_, has := jget(obj, "on")
 			on, ok := jbool(obj, "on", false)
@@ -951,7 +978,7 @@ when NEWTPAD_TESTS {
 			g_high_contrast, g_hc_colors = on, HC_NIGHT_SKY
 			w.contrast_changed = true
 		case "gfx_lost":
-			// The graphics device lost (crash and start-up spec C1.4 point 4): the
+			// The graphics device lost: the
 			// next `n` presents report DXGI_ERROR_DEVICE_REMOVED, as a driver update
 			// or a TDR makes Present answer. "recover": false turns recovery off, so
 			// the loss takes the save-and-close path (the torn-off window's case).
@@ -1066,7 +1093,7 @@ when NEWTPAD_TESTS {
 		// A click's button stays down for the press frame plus `hold` more frames
 		// before the release, as a real mouse's does (a human click is ~100 ms, six
 		// frames). 0 is the old shape -- the release before the very next frame --
-		// which every chrome test used until §6en and which hid a footer that no
+		// which every chrome test used until an earlier change and which hid a footer that no
 		// held press could reach.
 		hold, hok := jint(obj, "hold", 1)
 		steps, sok := jint(obj, "steps", 8)
@@ -1249,7 +1276,7 @@ when NEWTPAD_TESTS {
 	// row's ends are probed, and inside the row that brackets the target a binary
 	// search over x finds the first pixel doc_pos_at answers with it -- so the
 	// point returned is one the click itself was shown to reach, never a pixel
-	// derived from a formula that could drift from it (spec R8, Shape B). The
+	// derived from a formula that could drift from it (spec, Shape B). The
 	// offset->pixel direction stays where it was: doc_draw, inline, for the caret.
 	//
 	// Line and column are compared the way the state dump computes them
@@ -1391,7 +1418,7 @@ when NEWTPAD_TESTS {
 		pick_slot:  int,
 		// A context-menu row (`ctxmenu.item[k]`): reported with its enabled, hover
 		// (the pointer's row) and kbd (the keyboard cursor's) states always, and
-		// `sep` for a rule -- spec §6's row shape.
+		// `sep` for a rule -- spec's row shape.
 		menu_row:   bool,
 		sep:        bool,
 		hover, kbd: bool,
@@ -1445,7 +1472,7 @@ when NEWTPAD_TESTS {
 			append(out, Drive_Rect{name = name, x = x, y = y, w = ww, h = hh, effect = effect, cmd = cmd, slot = slot, label = label, enabled = enabled, pick_cmd = pick_cmd, pick_slot = pick_slot})
 		}
 
-		// THE QUESTION DIALOG (Hearth batch 7) owns the window while it shows: its
+		// THE QUESTION DIALOG owns the window while it shows: its
 		// card and buttons are the only things a click can reach (question_mouse
 		// eats every other press), so they are the whole layout. From the dialog's
 		// one producer, question_layout_for.
@@ -1458,7 +1485,7 @@ when NEWTPAD_TESTS {
 			}
 			return out
 		}
-		// The notice card (Hearth batch 7): eaten, its close, its actions.
+		// The notice card: eaten, its close, its actions.
 		if NL := notice_layout_for(app, text, W, H); NL.shown {
 			add(&out, "notice.card", NL.card.x, NL.card.y, NL.card.w, NL.card.h, "eaten")
 			add(&out, "notice.close", NL.close.x, NL.close.y, NL.close.w, NL.close.h, "eaten")
@@ -1583,7 +1610,7 @@ when NEWTPAD_TESTS {
 				add(&out, panel, L.x0, L.y0, L.w, L.h, "menu_stays_open")
 			}
 		}
-		// THE SETTINGS SHEET (Hearth batch 8) is modal: what is clickable is the
+		// THE SETTINGS SHEET is modal: what is clickable is the
 		// sheet's own controls (and a select's panel, above), from its one producer,
 		// sheet_layout_for. Only controls the producer marks `inside` the body's
 		// viewport are listed -- the same predicate the draw and the hit-test read.
@@ -1661,7 +1688,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 
-		// The title row (Hearth batch 3): title_bar, the one layout tabs_draw,
+		// The title row: title_bar, the one layout tabs_draw,
 		// tabs_hit_test, menu_hit_test and the platform's WM_NCHITTEST all read.
 		// A tab is reported as two rects -- its card left of the close hit area,
 		// and the close hit area -- at the CARD's height: the 5 px above and below
@@ -1691,7 +1718,7 @@ when NEWTPAD_TESTS {
 
 		if doc.kind != .Text {return out}
 
-		// The find card (Hearth batch 6): find_card, the producer the draw, the
+		// The find card: find_card, the producer the draw, the
 		// press, the pointer and the obstruction read. The card's own box first (a
 		// press anywhere in it is the card's), then each control.
 		if doc.find.active {
@@ -1834,7 +1861,7 @@ when NEWTPAD_TESTS {
 		}
 
 		if doc.md_mode != .Off && !doc.filter && !doc.table {
-			// The HTML reader's placeholder actions (spec §6.5): md_preview_links' own
+			// The HTML reader's placeholder actions: md_preview_links' own
 			// rectangles, each listed only if md_preview_allow_at -- the producer the
 			// hand cursor, the press and the release ask -- resolves its center to it.
 			pd := md_pdoc(doc)
@@ -1899,7 +1926,7 @@ when NEWTPAD_TESTS {
 			}
 			strings.write_byte(b, ']')
 		}
-		// `ctxmenu.target`: what an open context menu acts on (spec §6) -- not a
+		// `ctxmenu.target`: what an open context menu acts on -- not a
 		// rect, so a key of the reply rather than a widget.
 		if rc.app.menu.ctx && (only == "" || only == "ctxmenu.target") {
 			tg := rc.app.menu.target
@@ -1944,7 +1971,7 @@ when NEWTPAD_TESTS {
 
 		if c.err_code == "" && c.name == "preview" {
 			// The preview's box tree from the REAL pass (md_preview_dump rides md_pass);
-			// nothing here computes a coordinate. HANDOFF 6dr.
+			// nothing here computes a coordinate. The project notes.
 			pb := strings.builder_make(context.temp_allocator)
 			doc := app_active(rc.app)
 			if doc == nil {
@@ -2185,7 +2212,7 @@ when NEWTPAD_TESTS {
 		jkv_s(b, "ns", d.args.ns)
 		jkv_s(b, "pipe", d.pipe_name)
 		jkv_s(b, "session_dir", d.session_dir)
-		// Which store this process writes (spec C5): the main one, a window's own
+		// Which store this process writes: the main one, a window's own
 		// (torn off, or Newtpad open in another Windows session), or none.
 		jkv_s(b, "store", "main" if plat.main_lock_held() else ("window" if session_owns_window_store() else "none"))
 		sd, _ := session_dir()
@@ -2196,7 +2223,7 @@ when NEWTPAD_TESTS {
 		fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"visible\":%v,\"hidden\":%v}}", x, y, w.width, w.height, w.dpi, plat.window_is_visible(w), plat.drive_is_hidden())
 	}
 
-	// The state dump: read from the producers the frame itself uses (spec §4).
+	// The state dump: read from the producers the frame itself uses.
 	drive_state_json :: proc(b: ^strings.Builder, rc: ^Render_Ctx, f: Drive_Frame, secs: bit_set[Drive_Section]) {
 		app, w, text := rc.app, rc.window, rc.text
 		doc := app_active(app)
@@ -2229,6 +2256,7 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"click_count\":%d", w.mouse_count)
 			fmt.sbprintf(b, ",\"recover_redraws\":%d", g_test_recover_redraws)
 			jkv_s(b, "title", plat.window_get_title(w))
+			jkv_s(b, "tooltip", tooltip_view(app, doc, text, w).tip.text if doc != nil else "") // the whole text, not as cut
 			strings.write_byte(b, '}')
 		}
 
@@ -2245,7 +2273,7 @@ when NEWTPAD_TESTS {
 				fmt.sbprintf(b, "{{\"slot\":%d", slot)
 				jkv_s(b, "label", tab_label(app, d))
 				jkv_s(b, "path", d.path)
-				fmt.sbprintf(b, ",\"dirty\":%v,\"active\":%v", d.modified, slot == app.active)
+				fmt.sbprintf(b, ",\"dirty\":%v,\"active\":%v", doc_unsaved(d), slot == app.active)
 				jkv_s(b, "kind", lower_v(d.kind))
 				fmt.sbprintf(b, ",\"drawn\":%v}}", drawn)
 			}
@@ -2282,13 +2310,13 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "text", string(sel))
 			fmt.sbprintf(b, ",\"truncated\":%v}}", hi - lo > SEL_TEXT_CAP)
 			fmt.sbprintf(b, ",\"top_offset\":%d,\"h_scroll\":%d,\"wrap\":%v", doc.top, doc.h_scroll, doc.wrap)
-			// Field wrap (HANDOFF §6dy): on/off, and where the splits come from --
+			// Field wrap: on/off, and where the splits come from --
 			// a definition's id, "auto-tab"/"auto-pipe"/"auto-bracketed", or "".
 			fmt.sbprintf(b, ",\"field_wrap\":%v,\"fields\":", doc.field_wrap)
 			jstr(b, field_source_name(doc))
 			// ...and the status bar's own words for it, from the producer the status
 			// bar draws (field_wrap_label), so a driven test can read what the user
-			// reads -- including "no fields found" (§6dy owed).
+			// reads -- including "no fields found" (an earlier change owed).
 			jkv_s(b, "field_wrap_label", strings.trim_space(field_wrap_label(doc)))
 			view := "text"
 			if doc.kind != .Text {
@@ -2385,7 +2413,7 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"info_active\":%v,\"saved_active\":%v,\"error_active\":%v}}", app_notice_active(app), app_saved_active(app), app_error_active(app))
 		}
 
-		// The question shown (Hearth batch 7): its id (the kind), the oracle name it
+		// The question shown: its id (the kind), the oracle name it
 		// answers to, its words, its buttons, the default and the focused one, and
 		// how many wait behind it. null when none shows.
 		if .Question in secs {
@@ -2418,7 +2446,7 @@ when NEWTPAD_TESTS {
 				jkv_s(b, "theme_name", app.settings.theme_name, false)
 				strings.write_string(b, "}")
 			}
-			// The sheet itself (Hearth batch 8): open, which page, the keyboard's
+			// The sheet itself: open, which page, the keyboard's
 			// control and the body's scroll.
 			st := &app.sheet
 			fmt.sbprintf(b, ",\"sheet\":{{\"open\":%v,\"section\":\"%v\",\"font\":%v,\"focus\":\"%v\",\"kbd\":%v,\"scroll\":%.0f,\"select_open\":%v}}", st.open, st.section, st.font, st.focus, st.kbd, st.scroll, sheet_menu_open(app))
@@ -2432,7 +2460,7 @@ when NEWTPAD_TESTS {
 			strings.write_byte(b, '}')
 		}
 
-		// The filter view's own state (HANDOFF §6dl): the list, its caret and
+		// The filter view's own state: the list, its caret and
 		// selection, and the Ctrl+L return. Every value is the product's -- the
 		// row model, filter_sel_range, filter_sel_text, filter_status_pos -- so a
 		// driven run asserts the selection directly instead of through the
@@ -2452,7 +2480,7 @@ when NEWTPAD_TESTS {
 					strings.write_string(b, "null")
 				}
 			}
-			// Context lines (HANDOFF §6dx): the switch, and the kinds of the rows
+			// Context lines: the switch, and the kinds of the rows
 			// from the top down, one screenful -- what a driven run needs to see
 			// dim rows and gaps without reading pixels.
 			fmt.sbprintf(b, ",\"context\":%v,\"top_rows\":[", doc.find.show_context)

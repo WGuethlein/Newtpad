@@ -18,26 +18,25 @@ import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
 
-// --- §10's column-width rule, reconciled with what this file already did ----
+// --- the design's column-width rule, reconciled with what this file already did ----
 //
-// §10: "measure the first 200 rows, clamp each column to 8-40 characters,
+// "measure the first 200 rows, clamp each column to 8-40 characters,
 // distribute leftover width proportionally." Three numbers, and the code
 // disagreed with the spec on all three. Settled deliberately, and recorded here
 // so the next audit does not "fix" the surviving divergence back:
 //
-//   sample    §10 says 200, this says 500 -- KEPT AT 500. §10's 200 is a budget,
+//   sample    the design says 200, this says 500 -- KEPT AT 500. The design's 200 is a budget,
 //             not a result: it is there to bound the work, and 500 bounded rows
 //             is the same bounded cost for strictly better information about a
 //             file whose first 200 rows happen to be short. Nothing about the
 //             rule changes at 500; only the sample's confidence does.
-//   min       §10 says 8, this said 3 -- MOVED TO 8, and this is the one that
+//   min       the design says 8, this said 3 -- MOVED TO 8, and this is the one that
 //             actually showed. A 3-cell column cannot hold its own header, so
 //             every short column drew a truncated heading over data that fit.
-//   leftover  §10 says distribute proportionally -- IMPLEMENTED, then DELIBERATELY
-//             REVERSED on 2026-07-31 by Wyatt's decision on live evidence. See
+//   leftover  the design says distribute proportionally -- IMPLEMENTED, then DELIBERATELY
+//             REVERSED on 2026-07-31 by the owner's decision on live evidence. See
 //             table_cols_layout: a column is now laid out at its CONTENT width and
-//             the spare width is left empty on the right. This is a deviation from
-//             §10's literal rule and is recorded as one -- the project rules gives the spec
+//             the spare width is left empty on the right. This is a deviation0's literal rule and is recorded as one -- the project rules gives the spec
 //             the last word about what SHOULD exist, and the product owner
 //             overruled it here after seeing the result. Do not "fix" it back.
 //
@@ -51,20 +50,20 @@ import plat "src:platform"
 // table_scroll_x, the h-scrollbar), so a column too wide for the window is
 // reached by scrolling, never by compression: shrinking a 40-cell column to 4
 // because a CSV has thirty of them would make the data unreadable and the
-// h-scrollbar pointless, and dropping one outright is the same instinct §10
+// h-scrollbar pointless, and dropping one outright is the same instinct the design
 // forbids for malformed rows. What the grid needs from that sentence is the
 // EXPANSION case -- the one md_table_fit_cells returns early on ("if the clamped
 // widths plus the gutters already fit, use them"). They are also mechanically
 // incompatible: md_table_fit_cells is bounded to MD_TABLE_MAX_COLS (32) fixed
 // arrays where a CSV routinely has more, its MD_TABLE_PAD is two cells of gap
 // BETWEEN columns where the grid's padding is inside each cell in pixels, and
-// its soft floor is 4 rather than §10's 8. Recorded in the HANDOFF entry too,
+// its soft floor is 4 rather than the design's 8. Recorded in the project notes entry too,
 // not only here.
 TABLE_COL_MAX :: 40 // widest a column grows to (cells); longer fields truncate
-TABLE_COL_MIN :: 8 // §10's floor: narrower than this and a column loses its header
-TABLE_SAMPLE :: 500 // rows scanned once to fix the column widths (§10 budgets 200)
+TABLE_COL_MIN :: 8 // The design's floor: narrower than this and a column loses its header
+TABLE_SAMPLE :: 500 // rows scanned once to fix the column widths (the design budgets 200)
 
-// Which edge a column's cells are drawn against. §10: "Numeric and date columns
+// Which edge a column's cells are drawn against. The design: "Numeric and date columns
 // right-align. Right-aligned numbers with tnum is the difference between a table
 // and a text dump." Set once by table_compute_widths from the same bounded
 // sample the widths come from, and carried on Table_Col so the draw and the link
@@ -74,29 +73,29 @@ Table_Align :: enum u8 {
 	Right,
 }
 
-// An empty cell reads as broken parsing (UI spec §10: "in the screenshot the
+// An empty cell reads as broken parsing (the UI design: "in the screenshot the
 // blank first column reads as broken parsing; a dash says 'empty, and we know
-// it'"). Drawn in Text_Muted, not the Text_Dim §10 names: Text_Dim is
+// it'"). Drawn in Text_Muted, not the Text_Dim the design names: Text_Dim is
 // theme.odin's disabled-only tier (2.9:1 Dark / 2.8:1 Light, below the AA
 // floor), justified by WCAG's disabled-control exemption because a disabled
-// control's dimness is "redundant with the control not responding" (§18). The
+// control's dimness is "redundant with the control not responding". The
 // dash is not that. Its entire job is to distinguish "empty, and we parsed
 // it" from "missing / short row" -- the distinction group C's warning bar
 // exists to give the OTHER case -- so a reader who cannot resolve the dash at
 // 2.8:1 loses exactly the information it was added to convey. That is live
-// content, not a disabled control, and it is a deviation from §10's literal
-// text-dim call-out, recorded in HANDOFF.md §5. Text_Muted (4.9:1 / 5.4:1,
-// §1.1's "accelerators, help lines, hints" tier) clears AA and is still
+// content, not a disabled control, and it is a deviation0's literal
+// text-dim call-out, recorded in the project notes. Text_Muted (4.9:1 / 5.4:1,
+// the design's "accelerators, help lines, hints" tier) clears AA and is still
 // quieter than every cell that holds real data, which is the property the
 // dash actually needs.
 //
 // An EMPTY cell only. A row with FEWER fields than the table has columns is a
-// different thing -- malformed, not empty -- and §10 gives that a warning bar on
+// different thing -- malformed, not empty -- and the design gives that a warning bar on
 // the row's left edge instead. The draw's `c >= len(row.fields)` skip is what
 // keeps the two apart, so it stays.
 TABLE_EMPTY_CELL :: "—"
 
-// --- the grid's metrics (UI spec §10: "header 30px, rows 26px, cell padding
+// --- the grid's metrics (the UI design: "header 30px, rows 26px, cell padding
 // 0 10") ------------------------------------------------------------------
 //
 // 96-DPI design values plus a live DPI-scaled global, the same shape every other
@@ -107,9 +106,9 @@ TABLE_EMPTY_CELL :: "—"
 TABLE_HEADER_H_96 :: f32(30)
 TABLE_ROW_H_96 :: f32(26)
 TABLE_CELL_PAD_X_96 :: f32(10)
-TABLE_GUTTER_W_96 :: f32(56) // §10's row-number gutter, right-aligned, from x = 0
+TABLE_GUTTER_W_96 :: f32(56) // The design's row-number gutter, right-aligned, from x = 0
 
-// §10's "a row with the wrong field count gets a 2px warning bar on its left
+// The design's "a row with the wrong field count gets a 2px warning bar on its left
 // edge". Through sx() at its one use site rather than as a scaled global beside
 // TABLE_GUTTER_W, and the distinction is TABLE_RESIZE_HIT_96's: the gutter is
 // LAYOUT -- five consumers of the x axis have to agree on it to the pixel -- while
@@ -143,7 +142,7 @@ table_gutter_w :: #force_inline proc() -> f32 {return TABLE_GUTTER_W}
 //
 // table_cell_at maps a pixel to a field's BYTE RANGE and table_edit_commit
 // writes that range, so this surface's pixel->row mapping is a data-loss seam,
-// not a cosmetic one (the project rules, "one layout per widget"). Every consumer -- the
+// not a cosmetic one. Every consumer -- the
 // draw, the hit-test, the link hit-test, the cell edit, the row budget and the
 // wheel -- goes through the procedures below and none of them recomputes a row
 // position or a row count of its own.
@@ -200,10 +199,10 @@ table_row_at_y :: #force_inline proc(px, my: f32) -> (r: int, ok: bool) {
 	return int((my - ty) / table_row_h(px)), true
 }
 
-// Height of §10's summary row -- "row count, column count, active sort" -- which
+// Height0's summary row -- "row count, column count, active sort" -- which
 // owns the bottom of the grid the way the header owns the top.
 //
-// The data row's height, not a number of its own. §10 gives the summary no metric,
+// The data row's height, not a number of its own. The design gives the summary no metric,
 // and reusing table_row_h keeps the band on the grid's own rhythm at every zoom and
 // DPI without a second constant to keep in step with it. It is chrome rather than
 // data, which the fill and the rule below it say (table_draw); the height is only
@@ -217,16 +216,16 @@ table_summary_h :: #force_inline proc(px: f32) -> f32 {return table_row_h(px)}
 // The two used to be laid out independently and they collided: hscrollbar_geo
 // pins the bar to `winh - doc_bottom_bar_h - h` and table_summary_y pinned the
 // summary to `doc_content_box's bot - summary_h`, which is the same bottom edge,
-// so the bar was painted across the bottom 8px of the summary text (Wyatt, live
+// so the bar was painted across the bottom 8px of the summary text (the owner, live
 // use, v0.34.0, with a screenshot). Neither band is optional -- a grid wider than
-// its window has to be pannable, and §10's summary answers the questions a reader
+// its window has to be pannable, and the design's summary answers the questions a reader
 // has about a CSV -- so the newer arrival yields and the summary sits ABOVE the
 // bar.
 //
 // FIXED IN THE ONE PRODUCER, not by nudging the summary's y in the draw. The
 // h-scrollbar's drag hit-test reads hscrollbar_geo, so a draw-side nudge would
 // leave the painted summary and the clickable bar disagreeing about which strip
-// is which -- the project rules's "one layout per widget" in its most expensive form,
+// is which -- the project rules "one layout per widget" in its most expensive form,
 // since the disagreement is invisible until somebody drags.
 //
 // The bar's strip is reserved UNCONDITIONALLY, even on a table narrow enough that
@@ -268,14 +267,14 @@ table_visible_rows :: proc(doc: ^Document, height, px: f32) -> int {
 	return max(0, int((bot - table_bottom_band_h(px) - table_rows_top(px)) / table_row_h(px)))
 }
 
-// --- §10's summary row: "row count, column count, active sort" ------------
+// --- the design's summary row: "row count, column count, active sort" ------------
 
 // Data rows in the FILE, and whether that number is settled.
 //
-// exact = false means Line_Index is still counting, and §10's summary must then
+// exact = false means Line_Index is still counting, and the design's summary must then
 // read as approximate ("~4.2M rows") rather than as a number that silently changes
 // while the reader is looking at it. That is the same two-result contract
-// doc_line_no_at has and for the same reason (development-loop.md §4, Shape A): a
+// doc_line_no_at has and for the same reason (the project notes, Shape A): a
 // partial count is not a small error, it is a confident wrong answer.
 //
 // Two subtractions from the line count, and both are about what a "line" is:
@@ -310,7 +309,7 @@ group_int :: proc(v: int, allocator := context.temp_allocator) -> string {
 	return strings.to_string(sb)
 }
 
-// §10's summary line.
+// The design's summary line.
 //
 // THE APPROXIMATE COUNT IS THE POINT OF THIS PROCEDURE. While Line_Index is still
 // scanning, the row count is whatever the worker has reached so far -- a number
@@ -331,9 +330,9 @@ group_int :: proc(v: int, allocator := context.temp_allocator) -> string {
 // clicked is indistinguishable from a broken build; a summary that says
 // "12,438,201 rows - too large to sort" is a product decision the reader can see.
 // THE SORT CLAUSE SAYS THE UNDO IN WORDS, and that is the second half of the
-// answer to "there is no discoverable way to reset the sort" (Wyatt, live use,
+// answer to "there is no discoverable way to reset the sort" (the owner, live use,
 // v0.34.0). table_sort_cycle has cycled ascending -> descending -> the file's own
-// order since the sort shipped; nothing anywhere said so, and Wyatt rejected three
+// order since the sort shipped; nothing anywhere said so, and the owner rejected three
 // proposals that added another unlabeled target with *"how will the person know
 // what to click and where to reset."* He is right, and the principle generalizes:
 // **a bare three-click cycle cannot be made discoverable, only labeled.** So the
@@ -378,7 +377,7 @@ group_int :: proc(v: int, allocator := context.temp_allocator) -> string {
 // column facts to keep the control, putting the sort clause first, or giving the
 // band a scroll of its own -- and every one of them changes what a ONE-key line
 // looks like, on a condition that predates this batch. That is a product call,
-// not one to take inside a task about wording, so it is Wyatt's: raised in batch
+// not one to take inside a task about wording, so it is the owner's: raised in batch
 // 19 Task 7's report. Until it is decided the line overflows, and the counts
 // above are pinned by a test so the next change to this wording cannot be quiet.
 table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator) -> (text: string, clear_s, clear_e: int) {
@@ -853,7 +852,7 @@ table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 }
 
 // Absolute data-row index of each visible row -- the row's position in the FILE
-// rather than in the viewport. THE producer for the grid's row numbering: §10's
+// rather than in the viewport. THE producer for the grid's row numbering: the design's
 // row-number gutter draws it and the zebra's parity rides on it, and neither
 // derives it a second way.
 //
@@ -864,7 +863,7 @@ table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 // away, and after a refused read of a file-backed original; all of them arrive here as
 // the same refusal. An ordinary edit is NOT one of them any more -- the
 // checkpoints are repaired across it (Line_Index.ckpt_doc). A caller draws
-// NOTHING for a refused row (development-loop.md §4, Shape A) -- not a zero, not
+// NOTHING for a refused row (the project notes, Shape A) -- not a zero, not
 // a guess. The zebra is the single exception and only because a band carries no
 // information; see table_draw.
 //
@@ -875,7 +874,7 @@ table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 // claim was false: table_row_next steps with pt_line_end_cap, so a data row
 // longer than RENDER_LINE_CAP (a description, JSON or log column: 8 KiB is not
 // exotic) becomes several visible rows, and the run then numbered every row below
-// it one too high per split, with exact = true. Shape A (development-loop.md §4)
+// it one too high per split, with exact = true. Shape A
 // in the procedure whose second result exists to prevent it.
 //
 // So the line number advances only where table_row_next reports a real line end,
@@ -985,14 +984,14 @@ table_row_band :: #force_inline proc(absn: []int, r: int) -> int {
 	return absn[r] % 2 if absn[r] != TABLE_ABS_NONE else r % 2
 }
 
-// --- §10's view-only sort: ONE producer for the row order -----------------
+// --- the design's view-only sort: ONE producer for the row order -----------------
 //
 // "Header is a real header: ... click to sort with an accent arrow. Sorting is
 // view-only and never rewrites the file."
 //
 // A PERMUTATION OVER ROW OFFSETS. The bytes never move, no line is rewritten, the
 // document is not marked modified, and cell editing keeps working through it --
-// Wyatt's decision, taken before this was planned. What the sort produces is a new
+// the owner's decision, taken before this was planned. What the sort produces is a new
 // answer to "which line is visible row r", and table_row_start is the single place
 // that answers it, so the sort lands there and nowhere else.
 //
@@ -1050,7 +1049,7 @@ table_row_band :: #force_inline proc(absn: []int, r: int) -> int {
 //                       reload, an encoding or line-ending change, fault recovery,
 //                       undo/redo), after which no offset here describes anything.
 //
-// NOT a generation counter. HANDOFF §6aw rejected one for the edit anchor because
+// NOT a generation counter. The project notes rejected one for the edit anchor because
 // it depends on the author of the sort remembering to bump it; the same argument
 // applies to the sort's own validity, and the answer is the same -- hook the one
 // procedure nothing can avoid.
@@ -1061,7 +1060,7 @@ TABLE_SORT_NONE :: -1
 //
 // Refusing is the point, and the alternative it rules out is the one this codebase
 // keeps producing: sorting whatever happens to be sampled or visible and presenting
-// it as "sorted" is development-loop.md §4's Shape A -- a bounded scan reporting a
+// it as "sorted" is the project notes Shape A -- a bounded scan reporting a
 // confident wrong answer -- and there are seven instances of that shape on record.
 // A partial sort is worse than no sort here because the reader cannot see that it
 // is partial: the rows are in order, so it looks right.
@@ -1133,7 +1132,7 @@ TABLE_SORT_MAX :: 100_000
 // key on the same fixture. A measured ratio on one machine and a converted absolute
 // -- do not quote the 460 as though it were a release measurement.
 //
-// Wyatt's decision, 2026-07-31: two. And the honest shape of that decision, because
+// the owner's decision, 2026-07-31: two. And the honest shape of that decision, because
 // the number does not make it obvious --
 //
 //   THE COST IS A CONSTANT FACTOR, NOT A NEW SHAPE. The line is read once and every
@@ -1148,7 +1147,7 @@ TABLE_SORT_MAX :: 100_000
 //
 // What the measurement does NOT settle is whether even ~370 ms is an acceptable
 // freeze. Product principle 1 is "speed everywhere -- clicking, tabs, find, open:
-// instant". If that answer is ever no, THIS constant is the variable (spec §4) --
+// instant". If that answer is ever no, THIS constant is the variable --
 // TABLE_SORT_MAX does not rise and a longer freeze is not accepted -- and past that,
 // the real answer is the background sort index TABLE_SORT_MAX's comment names, which
 // removes the trade rather than repricing it.
@@ -1391,7 +1390,7 @@ Sort_Field :: struct {
 	// arrow, like a value -- which is why this is a field rather than falling out
 	// of an empty key or a zero value.
 	//
-	// AMENDED 2026-08-01, Wyatt's decision from the v0.36.0 live pass: "it should be
+	// AMENDED 2026-08-01, the owner's decision from the v0.36.0 live pass: "it should be
 	// at the top if sorting ascending". This comment used to argue for last in BOTH
 	// directions, on the grounds that "no value" is not the smallest value and a
 	// blank should never claim a position among real data. That argument answers a
@@ -1471,7 +1470,7 @@ sort_less_keys :: proc(a, b: Sort_Item, user_data: rawptr) -> bool {
 // --- the column filter -----------------------------------------------------
 //
 // *"would also be nice to filter columns, and have a dropdown list of all items
-// in the column to filter like powerbi/excel has."* (Wyatt, 2026-07-31). The
+// in the column to filter like powerbi/excel has."*. The
 // multi-column sort half of that request shipped as v0.36.0; this is the rest.
 //
 // `view` IS THE WHOLE TRICK. It is the sort's `perm` with the hidden rows removed
@@ -1500,7 +1499,7 @@ Table_Filter :: struct {
 	// only thing that ever orders them. Owned.
 	//
 	// This used to be FIRST-SEEN order, on the argument that "the list is a picture
-	// of the column, and sorting it hides whether the data is grouped". Wyatt
+	// of the column, and sorting it hides whether the data is grouped". The owner
 	// overruled it from live use (2026-08-02): a picture of the column is not what
 	// anyone is doing with a 536-row checkbox list, they are looking for one name in
 	// it. The argument was not wrong about what first-seen order shows; it was wrong
@@ -1713,7 +1712,7 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone
 }
 
 // THERE IS NO CAP ON THE DISTINCT SET, and `TABLE_FILTER_VALUES_MAX` (512) is gone
-// rather than raised. Wyatt, live use on a 1,000-row CSV, 2026-08-02: *"when you
+// rather than raised. The owner, live use on a 1,000-row CSV, 2026-08-02: *"when you
 // filter, and deselect all it shows rows still"*. Its First Name column holds 536
 // distinct values; collection stopped at 512, and keep() below deliberately KEPT
 // every value the list never saw -- so the 27 rows carrying the 513th value onward
@@ -1729,7 +1728,7 @@ table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone
 // deliberate choice against PowerBI's "load more" paging, which would have
 // reintroduced this exact defect (a value with no checkbox) as a design feature
 // and made (Select All) ambiguous about which values it meant. See
-// the design notes (2026-08-02-filter-dropdown-fixes-design.md) §2.
+// the design notes the design.
 //
 // Both linear scans this removal exposed are now map probes; `Table_Filter.index`
 // carries that argument in full.
@@ -1839,7 +1838,7 @@ table_filter_to_value :: proc(doc: ^Document, col, line: int) -> bool {
 
 // Put the distinct values in ASCENDING order, and rebuild `index` and `on` over
 // the new positions. *"i think the names/numbers in the modal should be
-// alphabetical/numerical ascending"* (Wyatt, live use, 2026-08-02).
+// alphabetical/numerical ascending"* (the owner, live use, 2026-08-02).
 //
 // TYPE-AWARE, FROM THE SORT'S OWN EVIDENCE. A column is numeric iff every
 // non-empty distinct value satisfies table_is_number -- the same predicate
@@ -1976,7 +1975,7 @@ sort_number :: proc(s: string, scratch: ^[64]u8) -> f64 {
 // numeric while another in the same sort is text.
 //
 // Dates deliberately sort as BYTES, not as a third key type. An ISO date sorts
-// correctly as text, which is most of what §10's date detection matches; the
+// correctly as text, which is most of what the design's date detection matches; the
 // d/m/Y masks do not sort correctly under any byte order, and parsing them would
 // need a calendar this file explicitly refuses to grow (see table_is_date). Text
 // is the honest answer for a shape whose ordering is not knowable from the shape.
@@ -2048,7 +2047,7 @@ table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
 	// Two line-sized buffers rather than one, and the second is not a convenience:
 	// the key has to be extracted somewhere, and every alternative was worse. A
 	// SMALLER key buffer would truncate a long field and hand back a confident wrong
-	// ORDER -- development-loop.md §4 Shape A with the key rather than the scan
+	// ORDER -- the project notes Shape A with the key rather than the scan
 	// truncated -- and a field cannot exceed the line, which RENDER_LINE_CAP already
 	// bounds. 16 KB on the stack of a procedure the input phase calls once per click.
 	//
@@ -2201,7 +2200,7 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 // "Sort Descending" rows, which name a single column and a single direction and
 // have no reason to inherit a tie-breaker the menu never mentioned.
 //
-// THE OPEN CELL EDIT IS COMMITTED FIRST, and this is HANDOFF §6aw's "keystrokes are
+// THE OPEN CELL EDIT IS COMMITTED FIRST, and this is the project notes' "keystrokes are
 // dropped on a reorder" turned from an inherited constraint into a decision.
 // Committing here happens while the anchor is still intact -- nothing has moved
 // yet, so table_edit_line_intact passes and the value lands on the row the user
@@ -2226,7 +2225,7 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 // table_sort_drop below apply the same rule to every reorder they make, including
 // a drop that merely shortens the vector.
 //
-// AND SO DOES CLEARING, as of 2026-08-01 (live pass §6, table_sort_first_row
+// AND SO DOES CLEARING, as of 2026-08-01 (live pass the design, table_sort_first_row
 // below). This comment used to argue the opposite -- that the two paths which
 // clear the sort entirely, table_sort_cycle's descending -> clear branch and
 // table_sort_drop's last key, should leave doc.top alone because it "is already a
@@ -2234,7 +2233,7 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 // of whichever row happened to be sitting at the TOP OF THE SORTED ORDER at the
 // moment of the clear, and in the file's own order that row is nowhere in
 // particular: "on cycling through sorts, it will take you to the bottom of the
-// table on reset sometimes, others it'll be the middle" (Wyatt, live use,
+// table on reset sometimes, others it'll be the middle" (the owner, live use,
 // v0.36.0). Being a valid offset was never the property that mattered; being a
 // PREDICTABLE one is. Every transition in this section now lands on the first data
 // row of the order it just produced, and for a clear that order is the file's.
@@ -2263,7 +2262,7 @@ table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
 	table_sort_scroll_top(doc)
 }
 
-// A click on the sorted column's header. §10's cycle: ascending, then descending,
+// A click on the sorted column's header. The design's cycle: ascending, then descending,
 // then back to the file's own order -- so the gesture that turned the sort on is
 // the gesture that turns it off, and there is no second control to find. Always a
 // SINGLE key, replacing whatever was live -- table_sort_toggle below is the
@@ -2411,12 +2410,12 @@ table_sort_toggle :: proc(doc: ^Document, col: int) {
 // 2026-08-01: a commit changes a cell's value, and a row's position in the sort is
 // a function of that value, so editing a sorted column left the row sitting where
 // its OLD value had put it -- "I'm sorting alphabetically, I swap G to F, it
-// doesn't update the sort so that the row is moved up" (Wyatt, live pass v0.36.0
-// §1).
+// doesn't update the sort so that the row is moved up" (the owner, live pass v0.36.0
+// the design).
 //
 // ONE ROW MOVES; THE FILE IS NOT RE-SCANNED. table_sort_build costs a full pass
 // over every sorted row -- ~250 ms at the 100,000-row ceiling, ~360 ms with two
-// keys (live pass §5) -- and paying that on every Enter would make editing a large
+// keys (live pass the design) -- and paying that on every Enter would make editing a large
 // sorted CSV unusable. Repositioning one row is a binary search over the
 // permutation, about seventeen line reads at that ceiling, plus two array moves.
 //
@@ -2617,7 +2616,7 @@ table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	// and a filter with no sort then kept its offsets through every cell edit: one
 	// length-changing commit left each row below it starting mid-line, the grid
 	// drew a fragment row and lost its last one, and the next edit landed in the
-	// middle of a real line (2026-08-04 audit 04 CRITICAL; 2026-12-09 T-03).
+	// middle of a real line.
 	if (s.nkeys == 0 && !doc.table_filter.active) || len(s.offs) == 0 {return}
 	// A moved newline drops both through table_view_reset, which does not re-apply
 	// the filter first: this runs BEFORE the mutation, so a re-apply here would be a
@@ -2743,7 +2742,7 @@ table_header_fields :: proc(doc: ^Document, allocator := context.temp_allocator)
 
 // Does this row disagree with the header about how many fields a row has?
 //
-// §10: "Malformed rows are marked, not hidden. A row with the wrong field count
+// "Malformed rows are marked, not hidden. A row with the wrong field count
 // gets a 2px warning bar on its left edge and stays in place. Silently dropping
 // data in a data viewer is the worst possible failure."
 //
@@ -2813,7 +2812,7 @@ table_view_w :: #force_inline proc(width: f32) -> f32 {
 	return max(0, table_right(width) - table_gutter_w())
 }
 
-// One column's laid-out width in pixels: its cells plus §10's padding on both
+// One column's laid-out width in pixels: its cells plus the design's padding on both
 // sides. THE definition, so table_cols_layout (which places the columns) and
 // table_content_w (which measures all of them for the scroll range) cannot come
 // to disagree about how wide a column is -- the scroll range would then either
@@ -2878,7 +2877,7 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 //
 // Cells tile from table_gutter_w() MINUS the scroll, not from x = 0 and not
 // from TEXT_MARGIN_X.
-// §10's "cell padding 0 10" is the grid's own left inset, and §10's row-number
+// The design's "cell padding 0 10" is the grid's own left inset, and the design's row-number
 // gutter takes its 56px from the origin ahead of the first cell. The gutter is
 // added HERE, inside the one producer, precisely so that the draw, the cell
 // hit-test, the link layout, the in-cell edit box and the horizontal scrollbar
@@ -2894,7 +2893,7 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 // **That argument is about the LEFT edge only, and the opposite holds on the
 // right.** A band drawn to table_right on a table narrower than its window is
 // hundreds of pixels of banded emptiness, and the table reads as broken rather
-// than as narrow (Wyatt, live use, v0.34.1: *"table doesn't end on the right"*).
+// than as narrow (the owner, live use, v0.34.1: *"table doesn't end on the right"*).
 // So the bands stop at table_content_right and plain canvas follows. The two
 // rules are not in tension: on the left the band ends where the WINDOW does, and
 // on the right it ends where the DATA does, because that is the edge the reader
@@ -2908,17 +2907,16 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 // usually partly hidden, and dropping it would blank a column the reader can
 // see most of. The gutter re-covers it: see the gutter pass in table_draw.
 //
-// --- §10's "distribute leftover width proportionally" IS DELIBERATELY NOT DONE
+// --- the design's "distribute leftover width proportionally" IS DELIBERATELY NOT DONE
 //
 // A column is laid out at its CONTENT width -- doc.table_widths[c], the widest
 // sampled cell clamped to 8-40, or the user's own width if they dragged one --
 // and any spare window width is left EMPTY on the right.
 //
-// **This is a deviation from §10's literal rule, decided by Wyatt on 2026-07-31
+// **This is a deviation0's literal rule, decided by the owner on 2026-07-31
 // from live evidence, and it must not be "fixed" back.** the project rules says the spec
 // wins about what should exist; this is the product owner overruling it after
-// seeing the result, the same way TABLE_EMPTY_CELL's dash color deviates from
-// §10's `text_dim` call-out and records why above. §10's sentence reads perfectly
+// seeing the result, the same way TABLE_EMPTY_CELL's dash color deviates0's `text_dim` call-out and records why above. The design's sentence reads perfectly
 // sensibly and only looks wrong once it runs: three narrow columns on a wide
 // display gave a 10-character date column ~400px, because proportional
 // distribution has nothing to divide BY except the columns that exist, so a table
@@ -2933,10 +2931,10 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 // reader has to work out that it is dead before they can trust anything it says.
 // The rule it implemented is recorded here, where the decision lives, and in git.
 //
-// WHAT DID NOT CHANGE, and Wyatt asked for this explicitly: drag-a-header-edge to
+// WHAT DID NOT CHANGE, and the owner asked for this explicitly: drag-a-header-edge to
 // resize and double-click-to-fit both still work exactly as they did.
 // table_col_resize measures against the LAID-OUT rectangle, which is still the
-// rectangle on screen; it is simply no longer wider than the sample. §10's other
+// rectangle on screen; it is simply no longer wider than the sample. The design's other
 // two column rules -- the 8-40 clamp and the bounded sample -- are untouched.
 table_cols_layout :: proc(doc: ^Document, char_w, width: f32, allocator := context.temp_allocator) -> []Table_Col {
 	out := make([dynamic]Table_Col, 0, 16, allocator)
@@ -2981,7 +2979,7 @@ table_content_right :: proc(cols: []Table_Col, width: f32) -> f32 {
 	return min(last.x + last.w, table_right(width))
 }
 
-// --- §10's "drag a header edge to resize; double-click to fit content" ------
+// --- the design's "drag a header edge to resize; double-click to fit content" ------
 //
 // Half-width of the grab zone straddling a header edge, at 96 DPI. Through sx()
 // at each use rather than as a scaled global beside TABLE_GUTTER_W, and the
@@ -2995,13 +2993,13 @@ TABLE_RESIZE_HIT_96 :: f32(4)
 // Upper bound on a column width the user dragged to, in cells.
 //
 // NOT TABLE_COL_MAX, and the difference is a real defect rather than a
-// preference. §10's 40 bounds the AUTOMATIC sizing: it stops one 300-character
+// preference. The design's 40 bounds the AUTOMATIC sizing: it stops one 300-character
 // cell claiming the whole window before anybody has asked for it. A drag is the
 // gesture whose entire purpose is to override that bound, so clamping it at 40
 // would mean a user with a wide window and a long field simply cannot see the
 // field -- the automatic guard reaching back through the manual escape from it.
 //
-// This used to be argued from the leftover distribution as well ("§10's own
+// This used to be argued from the leftover distribution as well ("the design's own
 // distribution routinely lays a column out past 40, so a drag clamped at 40 would
 // snap the column twenty cells narrower the moment it was grabbed"). That half of
 // the argument retired with the distribution on 2026-07-31 -- automatic widths are
@@ -3016,10 +3014,10 @@ TABLE_COL_DRAG_MAX :: 500
 // THE producer for that zone. The press, the double-click and the resize cursor
 // all ask this one procedure, so the pixel that shows a resize cursor is exactly
 // the pixel that starts a drag -- a hover zone and a press zone derived
-// separately is the project rules's "one layout per widget" broken in its most annoying
+// separately is the project rules "one layout per widget" broken in its most annoying
 // form, where the affordance appears somewhere the gesture does not work.
 //
-// Gated to the header band, because that is where §10 puts the affordance and
+// Gated to the header band, because that is where the design puts the affordance and
 // because the same x inside the ROWS must keep starting a cell edit. Edges are
 // taken from table_cols_layout, so they move with the gutter, with a user's
 // dragged width, and with any future change to how a column's width is chosen,
@@ -3045,7 +3043,7 @@ table_edge_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (c: int
 	return 0, false
 }
 
-// The column whose HEADER CELL is under a point -- §10's "click to sort".
+// The column whose HEADER CELL is under a point -- the design's "click to sort".
 //
 // Through table_cols_layout, so the cell a click sorts is the cell the header text
 // was drawn in, and through the same header-band gate table_edge_at uses, so the
@@ -3074,8 +3072,8 @@ table_header_col_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (
 
 // The header cell the pointer is hovering FOR THE SORT GESTURE, or ok = false.
 //
-// §10 gives the header a click-to-sort and gives no discoverable sign of it.
-// Wyatt, rejecting three proposals that added a second control: *"how will the
+// the design gives the header a click-to-sort and gives no discoverable sign of it.
+// The owner, rejecting three proposals that added a second control: *"how will the
 // person know what to click and where to reset."* The answer is not another hidden
 // target, it is to LABEL the one that exists -- so the header lifts under the
 // pointer and shows the arrow it would gain, and the summary row says the undo in
@@ -3133,9 +3131,9 @@ table_chevron_at_cursor :: #force_inline proc(doc: ^Document, char_w, width, mx,
 }
 
 // Set column `c`'s width from a dragged edge position, in the same cells the
-// layout speaks. The floor is §10's 8, the same one the sample obeys, so a
+// layout speaks. The floor is the design's 8, the same one the sample obeys, so a
 // dragged column can never end up narrower than one table_compute_widths would
-// produce; the ceiling is TABLE_COL_DRAG_MAX rather than §10's 40, for the
+// produce; the ceiling is TABLE_COL_DRAG_MAX rather than the design's 40, for the
 // reason recorded there.
 //
 // The edge is measured against the column's LAID-OUT rectangle -- whatever that
@@ -3171,7 +3169,7 @@ table_col_set_width :: proc(doc: ^Document, c, cells: int) {
 	doc.table_widths[c] = cells
 }
 
-// §10's "double-click to fit content": drop the user's width and go back to the
+// The design's "double-click to fit content": drop the user's width and go back to the
 // measured one.
 //
 // Clearing the override IS the fit, rather than a second measurement pass that
@@ -3200,7 +3198,7 @@ table_user_widths_clear :: proc(doc: ^Document) {
 table_cell_text_x :: #force_inline proc(col: Table_Col) -> f32 {return col.x + TABLE_CELL_PAD_X}
 
 // How far right a string of `cells` columns is nudged inside its cell by the
-// column's alignment (§10: "Numeric and date columns right-align").
+// column's alignment (the design: "Numeric and date columns right-align").
 //
 // A NUDGE added to table_cell_text_x rather than a second x producer, and it is
 // zero for a left-aligned column -- so every consumer adds it unconditionally,
@@ -3220,11 +3218,11 @@ table_cell_align_dx :: #force_inline proc(col: Table_Col, cells: int, char_w: f3
 
 // --- the header's sort arrow: ONE producer for its rect AND its slot --------
 //
-// §10: "click to sort with an accent arrow." The arrow is drawn twice from two
+// "click to sort with an accent arrow." The arrow is drawn twice from two
 // different states -- solid on the sorted column, dimmed on a HOVERED one, which
 // is the affordance that says the header is clickable at all -- and it was
 // positioned by an expression inlined in the draw. Two call sites deriving one
-// rectangle is the divergence the project rules's "one layout per widget" names, and the
+// rectangle is the divergence the project rules "one layout per widget" names, and the
 // dimmed preview has to land in EXACTLY the slot the solid one will occupy or it
 // is a lie about what the click does.
 //
@@ -3260,7 +3258,7 @@ table_mark_gap :: #force_inline proc() -> f32 {return f32(int(TABLE_CELL_PAD_X *
 // DPI-SCALED (sx), where the arrow beside it is FONT-scaled (px * 0.6), and the
 // difference is not an oversight. The arrow labels the DATA -- it says which way
 // this column is ordered -- so it tracks the text it labels. The chevron is a
-// CONTROL, in the same family as §10's 30px header band and 10px cell padding,
+// CONTROL, in the same family as the design's 30px header band and 10px cell padding,
 // and those are metrics of the chrome. A chevron that grew with the document font
 // would be a thumbnail at 200% zoom inside a band that barely moved.
 TABLE_CHEV_STEPS :: 3
@@ -3309,11 +3307,11 @@ table_sort_arrow_rect :: proc(col: Table_Col, px, right: f32) -> Table_Arrow {
 // Does this document's header show PRECEDENCE DIGITS beside its arrows?
 //
 // Only above one key: a lone "1" next to a single sort is noise, and the arrow
-// alone already says everything a one-key sort has to say (spec §6). ONE
+// alone already says everything a one-key sort has to say. ONE
 // definition, because three things branch on it -- the mark producer below, the
 // slot the label reserves, and the width at which table_header_layout suppresses
 // the chevron -- and a digit drawn in a slot the label did not reserve is the
-// "smear below Date" bug (Wyatt, live use, v0.34.0) with a different glyph in it.
+// "smear below Date" bug (the owner, live use, v0.34.0) with a different glyph in it.
 table_sort_digits_shown :: #force_inline proc(doc: ^Document) -> bool {
 	return table_sorted(doc) && doc.table_sort.nkeys > 1
 }
@@ -3328,7 +3326,7 @@ table_sort_digits_shown :: #force_inline proc(doc: ^Document) -> bool {
 // of them. So adding a second key took a cell off EVERY header name that filled
 // its column, for a digit those columns would never draw -- "the column headers
 // truncate and don't show the rest of the text until you expand the columns, but
-// the column doesn't change horizontal size" (Wyatt, live use, v0.36.0). The
+// the column doesn't change horizontal size" (the owner, live use, v0.36.0). The
 // column really does not change width; the label's box inside it does.
 //
 // The chevron's half of the reserve stays uniform and this does not touch it.
@@ -3436,7 +3434,7 @@ Table_Sort_Mark :: struct {
 // clamps its reserve at `col.cells - 1`, so on a column where the marks' whole
 // run needs more cells than that, the reserve under-delivers and an
 // unconditional digit paints into the label -- the "smear below Date" bug
-// (Wyatt, live use, v0.34.0) in its digit-shaped form. The arrow keeps
+// (the owner, live use, v0.34.0) in its digit-shaped form. The arrow keeps
 // drawing either way; it is what the clamped reserve does still cover, and
 // only the digit is narrow enough a hazard to need its own gate. Exactly how
 // narrow a column has to be to trip this is not stated here because it has
@@ -3485,10 +3483,10 @@ table_sort_mark :: proc(doc: ^Document, col: Table_Col, char_w, px, right: f32, 
 //
 // The arrow used to be drawn after the header text and on top of it, with the
 // label truncated to the FULL cell width, so any name that filled its column had
-// the triangle painted through it ("a smear below Date", Wyatt, live use,
+// the triangle painted through it ("a smear below Date", the owner, live use,
 // v0.34.0). Reserving the slot before the truncation is the fix, and the
 // alignment nudge has to read the same narrowed box or a right-aligned header --
-// which §10 pushes hard against the cell's right inner edge, precisely where the
+// which the design pushes hard against the cell's right inner edge, precisely where the
 // arrow lives -- would sit under the arrow however short it was.
 //
 // RESERVED ON EVERY COLUMN, sorted or not, hovered or not, and that now covers
@@ -3525,9 +3523,9 @@ table_header_label_col :: proc(col: Table_Col, char_w, px: f32, digit: bool) -> 
 //
 // The header cell used to have exactly one hit region and one gesture. It now has
 // two -- the cell body sorts, and a chevron opens the column's menu -- and
-// development-loop.md §4 names that transition: Shape B, *a correct, tested
+// the project notes names that transition: Shape B, *a correct, tested
 // function fed the wrong input, or its result read in the wrong space*, which
-// accounted for sixteen bugs in one session. the project rules's countermeasure is one
+// accounted for sixteen bugs in one session. The project rules countermeasure is one
 // layout per widget, and this procedure is it: the draw, the press, the hover lift
 // and the pointer shape all read these rectangles and NONE of them re-derives
 // "where is the chevron" from col.x + col.w.
@@ -3568,7 +3566,7 @@ Table_Header_Hit :: enum {
 // Every visible header cell's geometry, left to right.
 //
 // `hover_col` is the column the pointer is on (table_header_hover_col) or
-// TABLE_SORT_NONE. THE CHEVRON EXISTS ONLY THERE: §10 deleted the per-column rules
+// TABLE_SORT_NONE. THE CHEVRON EXISTS ONLY THERE: the design deleted the per-column rules
 // because they made "the grid louder than the data", and a chevron painted on
 // every column is that same chrome coming back through a different door.
 //
@@ -3580,7 +3578,7 @@ Table_Header_Hit :: enum {
 //     the gutter covers cannot sort the column hiding behind them.
 //   - a column too NARROW to hold the marks' run plus one cell of its own name
 //     suppresses the chevron, because a mark drawn over the label is the "smear
-//     below Date" bug (Wyatt, live use, v0.34.0) in its other half. Say plainly
+//     below Date" bug (the owner, live use, v0.34.0) in its other half. Say plainly
 //     what this one is worth: with TABLE_COL_MIN at 8 cells, no width the sampler
 //     produces or a drag can reach falls below it at the shipped font sizes, so it
 //     is a guard against a width some later caller lays out by hand, not a state a
@@ -3698,7 +3696,7 @@ table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, 
 	// Per-column evidence for the type decision, grown alongside the widths.
 	// `nonempty` is what stops a vacuous all-true: a column whose sampled cells
 	// are ALL empty satisfies "every non-empty cell is a number" trivially, and
-	// calling it numeric on that basis is development-loop.md §4 Shape A wearing
+	// calling it numeric on that basis is the project notes Shape A wearing
 	// a different hat -- a bounded scan that saw no evidence reporting a
 	// confident answer. Empty cells alone do not disqualify a column, though: a
 	// sparse numeric column is still a numeric column.
@@ -3767,7 +3765,7 @@ table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, 
 	}
 }
 
-// Give the grid a column for every field a VISIBLE row has (audit T-05).
+// Give the grid a column for every field a VISIBLE row has.
 //
 // table_compute_widths fixes the columns from the first TABLE_SAMPLE rows, so a
 // CSV whose rows grow fields past row 500 -- a log that gained columns, an export
@@ -3810,7 +3808,7 @@ table_widths_cover_visible :: proc(doc: ^Document, text: ^plat.Text, rows: int) 
 // digits with optional ',' group separators in the integer part only, an
 // optional fraction, and an optional exponent. No currency symbols, no trailing
 // '%', no unit suffixes -- each of those is a column that is only sometimes a
-// number, and §10 asks for the columns that always are.
+// number, and the design asks for the columns that always are.
 table_is_number :: proc(s: string) -> bool {
 	if len(s) == 0 {return false}
 	i := 0
@@ -3896,7 +3894,7 @@ table_is_date :: proc(s: string) -> bool {
 // else, for an untitled buffer, the last content sniff's; else whichever of the
 // four delimiters the first non-empty line has most of (tab, comma, semicolon,
 // pipe win ties in that order). No path is read: the case-sensitive `.tsv` suffix
-// test this used to start with gave a `.TSV` commas (audit 09-11, T-04).
+// test this used to start with gave a `.TSV` commas.
 table_choose_delim :: proc(doc: ^Document) -> u8 {
 	if d := doc_type_info(doc).delim; d != 0 {return d}
 	if doc.type_sniff.delim != 0 {return doc.type_sniff.delim}
@@ -3982,7 +3980,7 @@ csv_field_into_ok :: proc(line: string, delim: u8, n: int, out: []u8) -> (string
 //                      replacement is table_max_scroll_x, in pixels -- the
 //                      scroll's bound is now a distance, not an index.
 //   table_cols_fitting the h-scrollbar's thumb span, "how many columns fit".
-//                      **This is the second of the two things Wyatt's report
+//                      **This is the second of the two things the owner's report
 //                      said the scroll was snapping to.** It was a column COUNT
 //                      derived from a pixel measurement, paired with a pos that
 //                      was a column INDEX; the two only agree when every column
@@ -4007,7 +4005,7 @@ Table_Link :: struct {
 table_links :: proc(doc: ^Document, text: ^plat.Text, px, char_w: f32, rows: int, width: f32, allocator := context.temp_allocator) -> []Table_Link {
 	out := make([dynamic]Table_Link, 0, 8, allocator)
 	if len(doc.table_widths) == 0 {return out[:]}
-	// Data rows only. The sticky header's cells are not scanned: §10 gives the
+	// Data rows only. The sticky header's cells are not scanned: the design gives the
 	// header click to sort, so a link there could never be reached anyway, and
 	// producing one would put an underline in a band this proc's consumers
 	// position by data-row index.
@@ -4164,11 +4162,11 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	}
 
 	// Zebra banding, in place of the per-column vertical rules this draw used to
-	// emit (§10: a rule per column is "8 extra quads per screen and it makes the
+	// emit (the design: a rule per column is "8 extra quads per screen and it makes the
 	// grid louder than the data"). One quad per banded row, from the window's left
 	// edge to the TABLE's right edge -- so the band reads as a row rather than as a
 	// box around the text, and stops where the data does rather than trailing a few
-	// hundred pixels of empty color to the scrollbar (Wyatt, live use, v0.34.1).
+	// hundred pixels of empty color to the scrollbar (the owner, live use, v0.34.1).
 	// table_cols_layout's comment has the full argument for why those two edges
 	// answer differently.
 	//
@@ -4178,7 +4176,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// multi-GB CSV, and exactly what the viewport-first rule forbids. Line_Index's
 	// sparse checkpoints removed that constraint, and the visible symptom they
 	// removed with it is the bands inverting whenever the view scrolled by an odd
-	// number of rows (HANDOFF §6aw, "Owed").
+	// number of rows.
 	//
 	// The FALLBACK to `r % 2` is the one place in this draw allowed to guess at a
 	// refused row, and only because a band carries no information: a wrong band is
@@ -4188,7 +4186,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// question, for two things with very different costs of being wrong.
 	//
 	// Either way the unbanded rows are the EVEN ones, so data row 0 -- directly
-	// under the header rule -- sits on the page, which is the parity §10's
+	// under the header rule -- sits on the page, which is the parity the design's
 	// screenshot shows and the one tg_appearance pins.
 	zebra := g_theme[.Table_Zebra]
 	for _, r in vis {
@@ -4202,7 +4200,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	for col in cols {
 		for row, r in vis {
 			// A field this row does not have is MISSING, not empty -- a malformed
-			// row, which §10 marks with a warning bar on the row's left edge
+			// row, which the design marks with a warning bar on the row's left edge
 			// (group C). Skipping it here is what keeps the em dash meaning
 			// "empty, and we know it" instead of meaning "short row".
 			if col.c >= len(row.fields) {continue}
@@ -4261,7 +4259,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		}
 	}
 
-	// The row-number gutter (§10: "56px right-aligned gutter"), LAST of the row
+	// The row-number gutter (the design: "56px right-aligned gutter"), LAST of the row
 	// passes rather than first, and now a COVER STRIP.
 	//
 	// The reordering is what pixel scrolling costs. The gutter is sticky -- it
@@ -4278,7 +4276,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// the canvas the frame was cleared to (doc_canvas_clear), not a second opinion
 	// about what the page color is.
 	//
-	// §10's MALFORMED-ROW MARK rides along here for a mechanical reason: it is a
+	// the design's MALFORMED-ROW MARK rides along here for a mechanical reason: it is a
 	// 2px bar at x = 0, inside the strip, so a cover painted after it would erase
 	// it. It is still over the band and under nothing, which is all its placement
 	// ever required.
@@ -4295,9 +4293,9 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	//   - x = 0 IS the row's left edge. The zebra band and the header band both span
 	//     from 0 for the same reason (a band that starts 56px in reads as a box
 	//     around the data, not as a row), so the row the mark belongs to begins
-	//     there. §10 says "on its left edge", and the gutter is part of the row.
+	//     there. The design says "on its left edge", and the gutter is part of the row.
 	//   - a 2px vertical bar at the gutter/cell boundary, repeated down the screen,
-	//     is a COLUMN RULE. §10 deleted those in this very view ("8 extra quads per
+	//     is a COLUMN RULE. The design deleted those in this very view ("8 extra quads per
 	//     screen and it makes the grid louder than the data"), and re-introducing one
 	//     as the malformed mark would read as grid furniture -- exactly the thing a
 	//     warning must not look like.
@@ -4315,7 +4313,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// reached the row, the buffer was edited at or below it, or a file source's read
 	// faulted -- and a plausible-looking wrong row number is worse than a blank,
 	// because the reader has no way to tell it apart from a right one. This is
-	// development-loop.md §4 Shape A, and blank is the honest answer.
+	// the project notes Shape A, and blank is the honest answer.
 	//
 	// That refusal used to be MUCH wider than it is now, and the difference is
 	// worth stating here because this gutter is what made it visible: nothing
@@ -4331,12 +4329,12 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// Guessing in any of those would be exactly the Shape A the flag exists to
 	// prevent.
 	//
-	// Text_Muted, not the Text_Dim §10 literally names, and the reasoning is
+	// Text_Muted, not the Text_Dim the design literally names, and the reasoning is
 	// TABLE_EMPTY_CELL's applied to a second case. Text_Dim is theme.odin's
 	// disabled-only tier (2.9:1 Dark / 2.8:1 Light, below the AA floor); the
 	// exemption it rests on is that a disabled control's dimness is redundant with
 	// the control not responding. A row number is not redundant with anything --
-	// §10's own justification for the gutter is that "counting rows by hand is the
+	// the design's own justification for the gutter is that "counting rows by hand is the
 	// gap", so the number IS the information, and a reader who cannot resolve it
 	// has lost the whole feature. themetest's Text_Dim allowlist already holds
 	// table.odin at zero for precisely this argument (it was raised as a review
@@ -4345,7 +4343,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// precedents, one answer. Recorded here because the batch-18 plan recommended
 	// Text_Dim and this deviates from it deliberately.
 	//
-	// Text_Secondary on the current row is §10's, kept as written: that role
+	// Text_Secondary on the current row is the design's, kept as written: that role
 	// clears AA in both themes, so it is a legitimate brightening rather than a
 	// second dim tier. "Current" is the row with an open cell edit -- the grid
 	// takes no caret, so that is the only row this surface ever calls current.
@@ -4408,7 +4406,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// makes the drawn mark and the clickable one the same rectangle.
 		hcells := table_header_layout(doc, char_w, width, px, hover_col)
 		// The HOVER LIFT, over the band and under the rule, the text and the arrow.
-		// Bg_Hover is §1.1's role for exactly this ("hover fill for any tab, menu
+		// Bg_Hover is the design's role for exactly this ("hover fill for any tab, menu
 		// row, settings row or palette row"), so a hovered header reads as the same
 		// kind of thing as every other hoverable row in the app -- which is the
 		// whole point: the reader has met this signal elsewhere. The cell rect is
@@ -4449,8 +4447,8 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// The header takes its column's alignment, so a right-aligned numeric
 			// column reads as ONE column rather than as a left-aligned label with
 			// right-aligned numbers wandering away underneath it.
-			// Text_Bright, the role §1.1 gives to "active tab label, titles" --
-			// the header is now a real header (§10) and the previous draw made no
+			// Text_Bright, the role the design gives to "active tab label, titles" --
+			// the header is now a real header and the previous draw made no
 			// distinction at all: both branches of its `hl` resolved to
 			// Text_Primary, so the "highlighted" header row was a no-op.
 			hx := table_cell_text_x(lab) + table_cell_align_dx(lab, fcells, char_w)
@@ -4458,7 +4456,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// label, the arrow and the chevron on it are COLOR_HIGHLIGHTTEXT.)
 			plat.text_draw(gfx, text, field, hx, hy, px, on_hover(col.c == hover_col, g_theme[.Text_Bright]), .Doc)
 		}
-		// §10's "click to sort with an accent arrow", the precedence digit beside it,
+		// The design's "click to sort with an accent arrow", the precedence digit beside it,
 		// and the DIMMED preview of the arrow on a hovered column. EVERY sorted
 		// column draws its own arrow, at ITS OWN key's direction.
 		//
@@ -4531,16 +4529,16 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// make the sticky 56px look sticky on the data and porous on the heading.
 		// Bg_Raised because that is what the band under it is.
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top()}, size = {min(table_gutter_w(), cright), table_header_h(px)}, color = g_theme[.Bg_Raised]}})
-		// A 1px Border_Strong rule beneath it (§10), LAST so it survives both cover
+		// A 1px Border_Strong rule beneath it, LAST so it survives both cover
 		// strips and any descender from a tall header name. Border_Strong and not
 		// Border_Subtle: this is the one boundary in the grid now that the column
-		// rules are gone, and §1.1 names "table header rule" as what Border_Strong is
+		// rules are gone, and the design names "table header rule" as what Border_Strong is
 		// for. hairline() so it stays one device pixel at 125%/150% instead of
 		// straddling two and rasterizing blurry. To cright, with the band it underlines.
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top() + table_header_h(px) - hairline()}, size = {cright, hairline()}, color = g_theme[.Border_Strong]}})
 	}
 
-	// §10's summary row, LAST of all: "row count, column count, active sort -- the
+	// The design's summary row, LAST of all: "row count, column count, active sort -- the
 	// questions you actually have about a CSV, in the place you already look for
 	// file facts."
 	//
@@ -4553,7 +4551,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	//
 	// It sits above the HORIZONTAL SCROLLBAR's strip now, not across it. Both bands
 	// are pinned to the same bottom edge and both were laid out from it
-	// independently, so the bar was painted through the summary's text (Wyatt, live
+	// independently, so the bar was painted through the summary's text (the owner, live
 	// use, v0.34.0); table_bottom_band_h reserves the pair and table_summary_y is
 	// measured off it.
 	//
@@ -4605,7 +4603,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 // for ascending, drawn into the rectangle table_sort_arrow_rect produced.
 //
 // ARROW_STEPS bars rather than a real triangle because the renderer draws quads and
-// only quads (the project rules's layer boundary: "renderer -- quads only"). Four is enough
+// only quads (the project rules layer boundary: "renderer -- quads only"). Four is enough
 // that the staircase is invisible at 10-16px and few enough that a sorted header
 // costs four quads, not a mesh.
 //
@@ -4706,7 +4704,7 @@ Table_Cell_Refusal :: enum u8 {
 	// multi-line record into two malformed ones for every real CSV parser.
 	Open_Field,
 	// The line is longer than RENDER_LINE_CAP, so every read of it here is a
-	// prefix. Shape A (development-loop §4): the field straddling the cap would be
+	// prefix. Shape A (the project notes): the field straddling the cap would be
 	// edited as though the line ended there, and the commit would leave the old
 	// tail glued on after the new value (T-13).
 	Line_Too_Long,
@@ -4770,7 +4768,7 @@ table_cell_refusal_note :: proc(why: Table_Cell_Refusal) -> string {
 // between the write's line start and the write is as good as the line start. A
 // restored snapshot and a wholesale reload drop it all.
 //
-// BOUNDED TWICE, and neither bound guesses (development-loop §4, Shape A):
+// BOUNDED TWICE, and neither bound guesses (the project notes, Shape A):
 //   table_quote_step  how far ONE question may extend `front`. Past it the answer
 //                     is Pending -- the scan keeps what it did, so asking again
 //                     gets further. This is the click-latency bound.
@@ -4802,7 +4800,7 @@ TABLE_QSCAN_STRIDE :: 256 * 1024
 TABLE_QSCAN_CHUNK :: 64 * 1024
 #assert(TABLE_QSCAN_STRIDE % TABLE_QSCAN_CHUNK == 0)
 
-// MEASURED (csvedittest's cost line, a 32 MiB file, cold carry; HANDOFF §6di):
+// MEASURED (csvedittest's cost line, a 32 MiB file, cold carry; the project notes):
 // 755 MiB/s in an -o:speed build (`build.bat release tests`), 156 MiB/s in the
 // debug build. So one 16 MiB step is ~21 ms of a click in what ships -- under the
 // ~50 ms a click can spend with room for a cold page cache -- and ~103 ms in debug,
@@ -4978,7 +4976,7 @@ table_field_at :: proc(doc: ^Document, r, col: int) -> (ok: bool, fs, fe: int, v
 //
 // A press on the sticky header returns ok=false (table_row_at_y refuses it), so
 // the header is inert for now rather than editing the first data row's cell.
-// §10 gives that click to sort, which is group C.
+// The design gives that click to sort, which is group C.
 //
 // `why`, when given, receives the reason a cell that IS under the point would not
 // open -- see Table_Cell_Refusal. An out-parameter rather than a seventh result so
@@ -5279,7 +5277,7 @@ table_edit_end :: proc(doc: ^Document) {doc.table_edit_caret = len(doc.table_edi
 table_edit_commit :: proc(doc: ^Document, resort := true) {
 	if !doc.table_editing {return}
 	doc.table_editing = false
-	// NOTHING TYPED, NOTHING WRITTEN (2026-12-09 audit T-02). A plain click opens an
+	// NOTHING TYPED, NOTHING WRITTEN. A plain click opens an
 	// edit and the next click anywhere commits it, so READING a grid by clicking
 	// cells came through here once per cell -- and every one of those commits
 	// re-serialized the field, pushed an undo step, bumped the revision and marked
@@ -5287,6 +5285,17 @@ table_edit_commit :: proc(doc: ^Document, resort := true) {
 	// looking at a file changed it on save. Before everything below, so an untouched
 	// cell costs no undo entry, no modified flag, no revision and not one byte.
 	if string(doc.table_edit_buf[:]) == string(doc.table_edit_orig[:]) {return}
+	// THE FIRST EDIT OF A CLEAN LARGE FILE asks whether its text can still be read
+	// (doc_source_fresh). Here and not at the keys: a cell is also committed by a
+	// click, the wheel, a tab switch, a save and a change on disk. The cell goes along
+	// over a reload, and the check below decides whether its line is still there. With
+	// nothing to read the cell stays open: what was typed into it is nowhere else.
+	{
+		doc.table_editing = true
+		fresh := doc_source_fresh(doc)
+		if fresh == .Gone || !doc.table_editing {return}
+		doc.table_editing = false
+	}
 	// GUARD THE WRITE, NOT THE ROUTES TO IT. If the bytes under [s,e) are no
 	// longer the bytes the edit was started on, this splice would land the user's
 	// typed value on somebody else's field, and there is no offset to redirect it
@@ -5413,11 +5422,36 @@ table_edit_cancel :: proc(doc: ^Document) {
 // A commit like a click-away, reorder included: Ctrl+S leaves the user on the grid,
 // and a sorted row left where its OLD value sorted would stay there until some
 // other commit happened to move it.
+// An open cell, taken out of a document that is about to be read again, and put back.
+Table_Cell :: struct {
+	open:                       bool,
+	s, e, row, col, caret, line: int,
+	buf, orig, snap:            [dynamic]u8,
+}
+table_cell_take :: proc(d: ^Document) -> (c: Table_Cell) {
+	if !d.table_editing {return}
+	c = {true, d.table_edit_s, d.table_edit_e, d.table_edit_row, d.table_edit_col, d.table_edit_caret, d.table_edit_line, d.table_edit_buf, d.table_edit_orig, d.table_edit_snap}
+	d.table_editing = false
+	d.table_edit_buf, d.table_edit_orig, d.table_edit_snap = nil, nil, nil
+	return
+}
+table_cell_put :: proc(d: ^Document, c: ^Table_Cell) {
+	if !c.open {return}
+	delete(d.table_edit_buf)
+	delete(d.table_edit_orig)
+	delete(d.table_edit_snap)
+	d.table_edit_s, d.table_edit_e, d.table_edit_row, d.table_edit_col = c.s, c.e, c.row, c.col
+	d.table_edit_caret, d.table_edit_line = c.caret, c.line
+	d.table_edit_buf, d.table_edit_orig, d.table_edit_snap = c.buf, c.orig, c.snap
+	d.table_editing = d.table // the grid may not fit the new text
+	c^ = {}
+}
+
 table_edit_settle :: proc(doc: ^Document) {
 	if doc != nil && doc.table_editing {table_edit_commit(doc)}
 }
 
-// Is this Undo or Redo allowed IN THE GRID? (2026-12-09 audit T-08.)
+// Is this Undo or Redo allowed IN THE GRID?
 //
 // The grid is a read-only view and command_dispatch refuses every mutating
 // command there, Undo and Redo included -- so a cell edit, the grid's one write,
@@ -5628,7 +5662,7 @@ table_selftest :: proc() -> (bad: int) {
 		fmt.printfln("  serial %-14q force -> %-16q %s", `a"b`, got2, "OK" if ok2 else "FAIL")
 		if !ok2 {bad += 1}
 	}
-	// 5. ONE GRAMMAR (2026-12-09 audit T-01), against the FIXTURE. Each of the
+	// 5. ONE GRAMMAR, against the FIXTURE. Each of the
 	//    three views -- csv_fields (the draw, widths, header), csv_field_into (sort,
 	//    filter) and the editor's csv_field_spans -- is compared with the values
 	//    written down here, malformed lines above all: those are where two

@@ -1,4 +1,4 @@
-// Layer: ui -- the inside of one raised-card tab (UI spec §4.4): the label box,
+// Layer: ui -- the inside of one raised-card tab: the label box,
 // the 22 px close slot, the close hit area and the dirty dot.
 //
 // `title_bar_layout` places the cards; this places what is inside one. The draw,
@@ -6,7 +6,7 @@
 // it, so "where the × is" has one answer.
 package ui
 
-// In device pixels (the caller scales spec §2.1's values).
+// In device pixels (the caller scales spec's values).
 Tab_Metrics :: struct {
 	pad_l:    f32, // 12: before the label
 	pad_r:    f32, // 4: after the close slot
@@ -23,7 +23,7 @@ Tab_Parts :: struct {
 	dot:       Rect, // the dirty dot, centered in the slot
 }
 
-// A tab's natural width (spec §2.1: label + 12 + 4 + 22 + 6), clamped to [lo, hi]
+// A tab's natural width (spec: label + 12 + 4 + 22 + 6), clamped to [lo, hi]
 // and on a whole pixel. The slot is reserved on every tab, so a tab becoming dirty
 // -- or showing its × on hover -- never moves its label.
 tab_natural_w :: proc(label_w: f32, m: Tab_Metrics, lo, hi: f32) -> f32 {
@@ -37,8 +37,7 @@ tab_layout :: proc(card: Rect, m: Tab_Metrics) -> (p: Tab_Parts) {
 	sx := card.x + card.w - m.pad_r - m.slot
 	sy := card.y + f32(int((card.h - m.slot) * 0.5 + 0.5))
 	p.slot = {sx, sy, m.slot, m.slot}
-	// The hit area is wider than the slot and the full height of the card (spec
-	// §18.4: targets of at least 24 x 24), centered on the slot and kept inside the
+	// The hit area is wider than the slot and the full height of the card (spec: targets of at least 24 x 24), centered on the slot and kept inside the
 	// card so it can never reach a neighbor or the gap beside it.
 	hx := sx - f32(int((m.close_w - m.slot) * 0.5))
 	hx0 := max(card.x, hx)

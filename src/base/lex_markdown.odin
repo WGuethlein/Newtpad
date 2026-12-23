@@ -30,7 +30,7 @@
 //   - HTML embedded directly in markdown (CommonMark permits raw HTML) is
 //     not recognized — falls through to ordinary inline scanning.
 //   - Nested emphasis, nested blockquotes, and nested lists are not
-//     tracked — this is lexical coloring, not a parser (the project rules's
+//     tracked — this is lexical coloring, not a parser (the project rules
 //     out-of-scope note: "no symbol tables... lexers, not parsers").
 //
 // Reuses Lex_State (lex.odin) exactly like lex_xml/lex_c: `.In_Comment` here
@@ -254,11 +254,11 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 	}
 
 	// TWO tokens, not one: the `#` run is punctuation and the text is the
-	// heading. UI spec §9.2 row 1 asks the editor pane for "md_heading, bold,
+	// heading. The UI design row 1 asks the editor pane for "md_heading, bold,
 	// marks DIMMED" -- and this emitted one token over the whole line, so the
 	// hashes drew in the heading's own color and were the loudest thing on it.
 	// (`marks hidden` in that table is the PREVIEW column, and is a different
-	// feature -- see HANDOFF §6bz.)
+	// feature.)
 	//
 	// The run only; the space after it is left with the text, where it costs
 	// nothing because a space has no glyph to color.
@@ -281,7 +281,7 @@ lex_markdown :: proc(line: []u8, state_in: Lex_State, out: []Token) -> (n: int, 
 		// EVERY marker in the prefix, not just the first. This used to emit one
 		// token and step past one marker, so on `>> nested` the second '>' fell
 		// through to the inline scan below, matched no construct, and drew in
-		// the default text color -- Wyatt, on the source view: "the first `>`
+		// the default text color -- the owner, on the source view: "the first `>`
 		// is green, where the rest are white". One construct, one kind.
 		//
 		// A marker takes at most one following space, exactly as before; that

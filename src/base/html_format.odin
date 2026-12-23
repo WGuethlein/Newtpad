@@ -14,8 +14,7 @@
 // `<span>` on its own line. In XML that is a pure formatting change. In HTML the
 // newline between `</span>` and `<span>` collapses to a rendered SPACE, so "ab"
 // becomes "a b" -- the document now says something different, silently, which is
-// the failure mode that got a JavaScript formatter refused outright
-// (requested-features.md §1). A formatter that edits the buffer must never do it.
+// the failure mode that got a JavaScript formatter refused outright. A formatter that edits the buffer must never do it.
 //
 // So: an element is laid out only when every element directly inside it is
 // block-level. One inline child and the whole subtree is copied verbatim, the
@@ -116,6 +115,6 @@ html_is_inline :: proc(name: string) -> bool {
 
 // Reformat minified HTML. Same contract as xml_format -- same errors, same
 // `at` offset, caller owns `out` -- differing only by the inline rule above.
-html_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Xml_Error, at: int) {
-	return xml_format_impl(src, indent, true, allocator)
+html_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Xml_Error, at: int) {
+	return xml_format_impl(src, indent, true, allocator, max_out)
 }

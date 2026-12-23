@@ -1,5 +1,5 @@
 // Layer: platform -- image decoding (WIC) and per-image textures for the
-// markdown preview (HANDOFF 6dv, batch 4 item 1).
+// markdown preview.
 //
 // Two halves with two threading rules, and the split is the point:
 //
@@ -7,7 +7,7 @@
 //     bytes (already read, share-everything, by the caller), decodes the first
 //     frame through WIC from MEMORY -- an IWICStream over the buffer, so no file
 //     handle is ever held -- and converts to straight RGBA8. It refuses before
-//     allocating pixels when width*height*4 is over the caller's cap, and it
+//     allocating pixels when the size is over its limits (image_bytes), and it
 //     refuses outright on the main thread (image_set_main_thread), because a
 //     decode of a large JPEG is tens of milliseconds and a frame never waits.
 //   * image_tex_* and image_draw run on the MAIN thread, which owns the device:
@@ -15,12 +15,17 @@
 //     linear light, which is what the sRGB render target expects) drawn as one
 //     instanced quad through its own small pipeline.
 //
+// A large picture that is drawn small is decoded small: the caller names how often
+// to halve its sides once they are known (Image_Pick), and WIC's own scaler does it
+// while it reads, so the full picture is never in memory.
+//
 // WIC is declared here by hand, only the methods used, as DirectWrite's slice is
 // in text.odin: Odin's vendor tree has no WIC bindings.
 package platform
 
 import "core:fmt"
 import "core:mem"
+import "core:sync"
 import d3d "vendor:directx/d3d11"
 import win "core:sys/windows"
 
@@ -43,7 +48,7 @@ WIC_Factory_VT :: struct {
 	CreateEncoder:               rawptr,
 	CreatePalette:               rawptr,
 	CreateFormatConverter:       rawptr,
-	CreateBitmapScaler:          rawptr,
+	CreateBitmapScaler:          proc "system" (this: ^WIC_Factory, out: ^^WIC_Scaler) -> win.HRESULT,
 	CreateBitmapClipper:         rawptr,
 	CreateBitmapFlipRotator:     rawptr,
 	CreateStream:                proc "system" (this: ^WIC_Factory, out: ^^WIC_Stream) -> win.HRESULT,
@@ -110,6 +115,19 @@ WIC_Source_VT :: struct {
 	CopyPixels:     proc "system" (this: ^WIC_Source, rect: rawptr, stride: u32, size: u32, buf: [^]u8) -> win.HRESULT,
 }
 
+// IWICBitmapScaler: a source (the methods above, in the same order), and its setup.
+@(private = "file")
+WIC_Scaler :: struct {
+	using vtbl: ^WIC_Scaler_VT,
+}
+@(private = "file")
+WIC_Scaler_VT :: struct {
+	using source: WIC_Source_VT,
+	Initialize:   proc "system" (this: ^WIC_Scaler, src: ^WIC_Source, w, h: u32, mode: u32) -> win.HRESULT,
+}
+@(private = "file")
+WIC_INTERPOLATE_FANT :: 3 // an average over the source pixels: what a halving is
+
 foreign import wcodecs "system:windowscodecs.lib"
 @(default_calling_convention = "system")
 foreign wcodecs {
@@ -122,22 +140,36 @@ CLSID_WICImagingFactory := win.GUID{0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9
 IID_IWICImagingFactory := win.GUID{0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}}
 @(private = "file")
 GUID_WICPixelFormat32bppRGBA := win.GUID{0xf5c7ad2d, 0x6a8d, 0x43dd, {0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9}}
+@(private = "file")
+GUID_WICPixelFormat32bppPRGBA := win.GUID{0x3cc4a650, 0xa527, 0x4d37, {0xa9, 0x16, 0x31, 0x42, 0xc7, 0xeb, 0xed, 0xba}}
 
 // --- decoding (worker thread) ---------------------------------------------------------
 
 Image_Error :: enum u8 {
 	None,
 	Main_Thread, // asked on the UI thread: refused, never decoded (a frame never waits)
-	Too_Large, // width*height*4 over the caller's cap: refused before any pixels
-	Decode, // not an image WIC can read (corrupt, truncated, unknown format)
+	Too_Large, // over image_bytes' limits: refused before any pixels
+	Format, // none of the containers the caller allows
+	Decode, // one of them by its first bytes, but not readable (corrupt, truncated)
 	Com, // WIC itself unavailable
 }
 
 // A decoded image: straight (non-premultiplied) RGBA8, rows tightly packed.
 Image :: struct {
-	w, h:   int,
+	w, h:   int, // the picture's own size, whatever it was decoded at
+	tw, th: int, // the size of `pixels`: w and h, halved `level` times
+	level:  int,
 	pixels: []u8,
 }
+
+// How often to halve a w x h picture before its pixels are made: 0 for full size.
+Image_Pick :: struct {
+	level: proc(user: rawptr, w, h: int) -> int,
+	user:  rawptr,
+}
+
+// One side, halved `level` times. Never 0.
+image_side :: proc(n, level: int) -> int {return max(1, (n + (1 << uint(level)) - 1) >> uint(level))}
 
 @(private = "file")
 g_image_main_thread: u32
@@ -150,17 +182,54 @@ image_on_main_thread :: proc() -> bool {
 	return g_image_main_thread != 0 && win.GetCurrentThreadId() == g_image_main_thread
 }
 
-// The containers a caller may restrict a decode to (HTML reader spec §4.2). The
-// zero set is "any codec WIC has registered" -- the Markdown preview's decode,
-// unchanged.
+// The containers a decode is held to. Every caller names its set: the file's
+// first bytes choose the decoder, so without a set a document's text would pick
+// any codec that some program has registered on this PC. The zero set decodes
+// nothing.
 Image_Format :: enum u8 {
 	Png,
 	Jpeg,
 	Gif,
 	Webp,
+	Bmp,
 }
 Image_Formats :: bit_set[Image_Format;u8]
-IMAGE_FORMATS_READER :: Image_Formats{.Png, .Jpeg, .Gif, .Webp}
+IMAGE_FORMATS_READER :: Image_Formats{.Png, .Jpeg, .Gif, .Webp} // the HTML view
+IMAGE_FORMATS_MARKDOWN :: IMAGE_FORMATS_READER + Image_Formats{.Bmp}
+
+// The longest side of a picture, in pixels: the largest texture Direct3D 11 can
+// make, so a longer one could not be shown whatever it cost to decode.
+IMAGE_SIDE_MAX :: 16384
+// ...which keeps every size below in 32 bits, the width WIC's calls take.
+#assert(IMAGE_SIDE_MAX * IMAGE_SIDE_MAX * 4 <= int(max(u32)))
+// The most pixels a picture may have to be decoded smaller: a 64-megapixel photo.
+// The scaler reads every one of them, and some files make WIC hold them all.
+IMAGE_PIXELS_MAX :: 64 * 1024 * 1024
+
+when NEWTPAD_TESTS {
+	// Conversions and scalings WIC was asked for (imagelimittest): a picture that is
+	// refused for its size must not reach one, because the converter reserves memory
+	// for the whole picture. Atomic: the workers count it.
+	image_test_converts: int
+}
+@(private = "file")
+image_convert :: proc(format: ^win.GUID, src: ^WIC_Source) -> ^WIC_Source {
+	when NEWTPAD_TESTS {sync.atomic_add(&image_test_converts, 1)}
+	out: ^WIC_Source
+	if !win.SUCCEEDED(WICConvertBitmapSource(format, src, &out)) {return nil}
+	return out
+}
+
+// The bytes a w x h picture takes decoded (RGBA8), or .Too_Large. The sides are
+// checked BEFORE they are multiplied: both come from the file, and the product
+// of two unchecked ones can wrap to a small or a negative number.
+image_bytes :: proc(w, h, max_bytes: int) -> (need: int, err: Image_Error) {
+	if w <= 0 || h <= 0 {return 0, .Decode}
+	if w > IMAGE_SIDE_MAX || h > IMAGE_SIDE_MAX {return 0, .Too_Large}
+	need = w * h * 4
+	if need > max_bytes {return 0, .Too_Large}
+	return need, .None
+}
 
 // The GUIDs are wincodec.h's (SDK 10.0.28000), checked against the header.
 @(private = "file")
@@ -171,6 +240,7 @@ GUID_Container := [Image_Format]win.GUID {
 	.Jpeg = {0x19e4a5aa, 0x5662, 0x4fc5, {0xa0, 0xc0, 0x17, 0x58, 0x02, 0x8e, 0x10, 0x57}},
 	.Gif  = {0x1f8a5601, 0x7d4d, 0x4cbd, {0x9c, 0x82, 0x1b, 0xc8, 0xd4, 0xee, 0xb9, 0xa5}},
 	.Webp = {0xe094b0e2, 0x67f2, 0x45b3, {0xb0, 0xea, 0x11, 0x53, 0x37, 0xca, 0x7c, 0xf3}},
+	.Bmp  = {0x0af1d87e, 0xfcfe, 0x4188, {0xbd, 0xeb, 0xa7, 0x90, 0x64, 0x71, 0xcb, 0xe3}},
 }
 
 // The container `data` says it is, by its magic bytes alone.
@@ -186,22 +256,31 @@ image_magic :: proc(data: []u8) -> (f: Image_Format, ok: bool) {
 		return .Gif, true
 	case len(s) >= 12 && s[:4] == "RIFF" && s[8:12] == "WEBP":
 		return .Webp, true
+	case len(s) >= 26 && s[:2] == "BM" && s[15:18] == "\x00\x00\x00" && s[14] >= 12 && s[14] <= 124:
+		// "BM" alone is also how a text can start: the header's own size, 12 to
+		// 124 bytes in every version of the format, settles it.
+		return .Bmp, true
 	}
 	return
 }
 
 // Decode the first frame of `data`. `max_bytes` caps the DECODED size
-// (width * height * 4), checked from the header before a pixel is allocated, so a
+// (image_bytes), checked from the header before a pixel is allocated, so a
 // 100 MB image is refused at the cost of reading its size.
 //
-// `formats` non-empty (the HTML reader): the bytes must be one of those containers
-// by their magic, and only that container's decoder is asked for, preferring the
-// built-in Microsoft one -- never a codec picked by sniffing the stream. WIC treats
-// the vendor as a PREFERENCE: with the built-in decoder present (always, for these
-// four) it is the one used.
-image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats = {}, allocator := context.allocator) -> (img: Image, err: Image_Error) {
+// The bytes must be one of `formats` by their magic, and only that container's
+// decoder is asked for, preferring the built-in Microsoft one -- never a codec
+// picked by sniffing the stream. WIC treats the vendor as a PREFERENCE: with the
+// built-in decoder present (always, for these five) it is the one used.
+//
+// `pick` is asked once the size is known, and its answer is the size the limits are
+// checked for: a 48-megapixel photo that is drawn 700 pixels wide is no larger than
+// what is made of it. Without one it is full size.
+image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats, pick: Image_Pick = {}, allocator := context.allocator) -> (img: Image, err: Image_Error) {
 	if image_on_main_thread() {return {}, .Main_Thread}
 	if len(data) == 0 || len(data) > int(max(u32)) {return {}, .Decode}
+	f, fok := image_magic(data)
+	if !fok || f not_in formats {return {}, .Format}
 	// Not `if ok {defer ...}`: a defer runs at the end of ITS block, which would
 	// uninitialize COM before the first call.
 	com := win.SUCCEEDED(win.CoInitializeEx(nil, .MULTITHREADED))
@@ -217,35 +296,65 @@ image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats = {}, al
 	defer stream->Release()
 	if !win.SUCCEEDED(stream->InitializeFromMemory(raw_data(data), u32(len(data)))) {return {}, .Decode}
 	dec: ^WIC_Decoder
-	if formats == {} {
-		if !win.SUCCEEDED(factory->CreateDecoderFromStream(stream, nil, 0, &dec)) || dec == nil {return {}, .Decode}
-	} else {
-		f, fok := image_magic(data)
-		if !fok || f not_in formats {return {}, .Decode}
-		if !win.SUCCEEDED(factory->CreateDecoder(&GUID_Container[f], &GUID_VendorMicrosoftBuiltIn, &dec)) || dec == nil {return {}, .Decode}
-		if !win.SUCCEEDED(dec->Initialize(stream, 0)) {
-			dec->Release()
-			return {}, .Decode
-		}
-	}
+	if !win.SUCCEEDED(factory->CreateDecoder(&GUID_Container[f], &GUID_VendorMicrosoftBuiltIn, &dec)) || dec == nil {return {}, .Decode}
 	defer dec->Release()
+	if !win.SUCCEEDED(dec->Initialize(stream, 0)) {return {}, .Decode}
 	frame: ^WIC_Source
 	if !win.SUCCEEDED(dec->GetFrame(0, &frame)) || frame == nil {return {}, .Decode}
 	defer frame->Release()
 	w, h: u32
 	if !win.SUCCEEDED(frame->GetSize(&w, &h)) || w == 0 || h == 0 {return {}, .Decode}
-	need := int(w) * int(h) * 4
-	if need > max_bytes {return {int(w), int(h), nil}, .Too_Large}
-	conv: ^WIC_Source
-	if !win.SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppRGBA, frame, &conv)) || conv == nil {return {}, .Decode}
-	defer conv->Release()
+	// Before the conversion as well as before our own pixels: the converter
+	// reserves memory for the whole picture.
+	img = {w = int(w), h = int(h)}
+	if img.w > IMAGE_SIDE_MAX || img.h > IMAGE_SIDE_MAX {return img, .Too_Large}
+	if pick.level != nil {img.level = clamp(pick.level(pick.user, img.w, img.h), 0, 14)}
+	if img.level > 0 && img.w * img.h > IMAGE_PIXELS_MAX {return img, .Too_Large}
+	img.tw, img.th = image_side(img.w, img.level), image_side(img.h, img.level)
+	need, serr := image_bytes(img.tw, img.th, max_bytes)
+	if serr != .None {return img, serr}
+
+	src: ^WIC_Source
+	scaler: ^WIC_Scaler
+	defer if scaler != nil {scaler->Release()}
+	premul := false
+	if img.level == 0 {
+		src = image_convert(&GUID_WICPixelFormat32bppRGBA, frame)
+	} else {
+		if !win.SUCCEEDED(factory->CreateBitmapScaler(&scaler)) || scaler == nil {return {}, .Com}
+		// A JPEG has no alpha, and its decoder can halve by itself when the scaler
+		// asks it directly. Everything else is converted first: a palette cannot be
+		// averaged, and transparent pixels must weigh nothing, so with their alpha
+		// multiplied in.
+		if f == .Jpeg && win.SUCCEEDED(scaler->Initialize(frame, u32(img.tw), u32(img.th), WIC_INTERPOLATE_FANT)) {
+			src = image_convert(&GUID_WICPixelFormat32bppRGBA, (^WIC_Source)(scaler))
+		} else {
+			full := image_convert(&GUID_WICPixelFormat32bppPRGBA, frame)
+			if full == nil {return {}, .Decode}
+			defer full->Release() // the scaler holds its own reference
+			if !win.SUCCEEDED(scaler->Initialize(full, u32(img.tw), u32(img.th), WIC_INTERPOLATE_FANT)) {return {}, .Decode}
+			// Again: the scaler is free to give its pixels in another order (BGRA).
+			src = image_convert(&GUID_WICPixelFormat32bppPRGBA, (^WIC_Source)(scaler))
+			premul = true
+		}
+	}
+	if src == nil {return {}, .Decode}
+	defer src->Release()
 	px, aerr := make([]u8, need, allocator)
-	if aerr != nil {return {}, .Too_Large}
-	if !win.SUCCEEDED(conv->CopyPixels(nil, w * 4, u32(need), raw_data(px))) {
+	if aerr != nil {return img, .Too_Large}
+	if !win.SUCCEEDED(src->CopyPixels(nil, u32(img.tw * 4), u32(need), raw_data(px))) {
 		delete(px, allocator)
 		return {}, .Decode
 	}
-	return {int(w), int(h), px}, .None
+	if premul {
+		for i := 0; i < need; i += 4 {
+			a := u32(px[i + 3])
+			if a == 0 || a == 255 {continue}
+			for c in 0 ..< 3 {px[i + c] = u8(min(255, (u32(px[i + c]) * 255 + a / 2) / a))}
+		}
+	}
+	img.pixels = px
+	return img, .None
 }
 
 // --- textures and drawing (main thread) ------------------------------------------------
@@ -253,14 +362,15 @@ image_decode :: proc(data: []u8, max_bytes: int, formats: Image_Formats = {}, al
 Image_Tex :: struct {
 	tex: ^d3d.ITexture2D,
 	srv: ^d3d.IShaderResourceView,
-	w, h: int,
+	w, h: int, // the texture's own size
 }
 
 image_tex_create :: proc(gfx: ^Gfx, img: Image) -> (it: Image_Tex, ok: bool) {
-	if gfx == nil || gfx.device == nil || img.w <= 0 || img.h <= 0 || len(img.pixels) < img.w * img.h * 4 {return}
+	if gfx == nil || gfx.device == nil {return}
+	if need, err := image_bytes(img.tw, img.th, len(img.pixels)); err != .None || need == 0 {return}
 	desc := d3d.TEXTURE2D_DESC {
-		Width      = u32(img.w),
-		Height     = u32(img.h),
+		Width      = u32(img.tw),
+		Height     = u32(img.th),
 		MipLevels  = 1,
 		ArraySize  = 1,
 		Format     = .R8G8B8A8_UNORM_SRGB,
@@ -270,17 +380,17 @@ image_tex_create :: proc(gfx: ^Gfx, img: Image) -> (it: Image_Tex, ok: bool) {
 	}
 	init := d3d.SUBRESOURCE_DATA {
 		pSysMem     = raw_data(img.pixels),
-		SysMemPitch = u32(img.w * 4),
+		SysMemPitch = u32(img.tw * 4),
 	}
 	if hr := gfx.device->CreateTexture2D(&desc, &init, &it.tex); !win.SUCCEEDED(hr) {
-		fmt.eprintfln("CreateTexture2D(image %dx%d) failed: 0x%X", img.w, img.h, u32(hr))
+		fmt.eprintfln("CreateTexture2D(image %dx%d) failed: 0x%X", img.tw, img.th, u32(hr))
 		return {}, false
 	}
 	if hr := gfx.device->CreateShaderResourceView((^d3d.IResource)(it.tex), nil, &it.srv); !win.SUCCEEDED(hr) {
 		it.tex->Release()
 		return {}, false
 	}
-	it.w, it.h = img.w, img.h
+	it.w, it.h = img.tw, img.th
 	return it, true
 }
 

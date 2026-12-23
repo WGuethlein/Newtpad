@@ -1,4 +1,4 @@
-# Tests for the release-key tooling (HANDOFF 6ez, red-team REVISE 2 and 3):
+# Tests for the release-key tooling:
 # newtpad-sign keygen never replaces a trusted public key by accident, and
 # sign-release.ps1 (the step release.ps1 runs before `git tag`) never lets a
 # release out unsigned once a key is trusted.
@@ -80,7 +80,7 @@ Chk ($c -eq 1 -and -not (Test-Path $sig)) "another key: STOP, exit 1, no .sig le
 
 Remove-Item Env:\NEWTPAD_RELEASE_KEY
 
-# License keys (license spec 7): a separate pair, never the release key. The real
+# License keys: a separate pair, never the release key. The real
 # license key file and src\program\license_pubkey.txt are never read or written.
 Write-Host '-- license-keygen, license, license-verify --'
 function New-LicFixture([string]$name) {
@@ -129,7 +129,7 @@ $o = Sign-Lic $L @('license-verify', $bf)
 Chk ($lc -ne 0 -and $o -match 'Revoked') 'a revoked order: Revoked'
 $o = Sign-Lic $L @('license', '--name', ("Bad" + [char]1 + "Name"), '--order', 'txn_03')
 Chk ($lc -ne 0) 'a control character in the name: refused'
-# A business key (HANDOFF 6ff): --org and --seats, in their one place, read back
+# A business key: --org and --seats, in their one place, read back
 # by license-verify; bad seat counts refused.
 Set-Content -Encoding ascii (Join-Path $L 'src\program\license_revoked.txt') '# none'
 $o = Sign-Lic $L @('license', '--name', 'Dana Smith', '--org', 'Acme  Corp', '--seats', '25', '--order', 'txn_05biz', '--date', '2026-12-19')

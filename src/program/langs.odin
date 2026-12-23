@@ -3,7 +3,7 @@
 // give each one a File_Type row, hot reload, and the role map.
 //
 // docs/languages.md is the user's reference; the design is
-// the design notes (2026-12-09-user-coloring-design.md) (HANDOFF §6dq).
+// the design notes.
 //
 // SLOTS. Lexer_Proc has no context pointer, and a lexer's IDENTITY is
 // load-bearing (lex_index_valid compares it, doc_type_set restarts the index on
@@ -13,7 +13,7 @@
 // pointer, and g_lang_gen tells the caches that it did. Slots 0..LANG_BUILTIN_N-1
 // belong to the built-in definitions (each a named File_Type); the rest are the
 // User_00..User_31 rows. A user file whose `id` is a built-in's REPLACES that
-// built-in in its slot (owner decision D3) and drops back to it when the file
+// built-in in its slot and drops back to it when the file
 // goes away or stops parsing. Hand lexers cannot be replaced.
 //
 // WORKER SAFETY. A lex-index worker reads g_langs[k].def from its own thread.
@@ -66,7 +66,7 @@ LANG_SLOTS :: LANG_BUILTIN_N + LANG_USER_MAX
 #assert(len(LANG_BUILTINS) == LANG_BUILTIN_N)
 #assert(int(File_Type.User_31) - int(File_Type.User_00) + 1 == LANG_USER_MAX)
 
-// The roles a definition may name: every FOREGROUND role (ui-spec §17.1). The
+// The roles a definition may name: every FOREGROUND role. The
 // order is this table's, and a token's `role` indexes it -- base never sees a
 // Color_Role. Every other role is a fill and is refused by name.
 LANG_FG_ROLES := [?]Color_Role {

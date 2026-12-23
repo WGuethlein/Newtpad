@@ -1,5 +1,4 @@
-// Layer: base -- the ONE string the zone worker gives MapUrlToZone (HANDOFF §6ey,
-// design §2). Pure, so `odin test src\base` pins its shape.
+// Layer: base -- the ONE string the zone worker gives MapUrlToZone. Pure, so `odin test src\base` pins its shape.
 //
 // ONLY `\\<host>\newtpad\zone`: a host and two components. Measured on this
 // machine, `file://host/` and `file://host/x` made urlmon try to resolve the name

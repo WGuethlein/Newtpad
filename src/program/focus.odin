@@ -1,5 +1,4 @@
-// Layer: program -- keyboard focus regions and the one focus ring (UI spec §18.2,
-// Hearth batch 9b).
+// Layer: program -- keyboard focus regions and the one focus ring.
 //
 // F6 walks the window's regions in this order, Shift+F6 backwards, and a region
 // that is not shown is skipped:
@@ -250,7 +249,7 @@ focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 }
 
 // Tab / Shift+Tab and the arrows inside the title row and the band. Stops at the
-// ends: F6 is the way out (spec §18.2).
+// ends: F6 is the way out.
 focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return}
@@ -306,7 +305,7 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	switch s.kind {
 	case .Menu:
 		// The menu traps the keys while it is open; App.focus is left alone, so
-		// when it closes the focus is back on this title (spec §18.2).
+		// when it closes the focus is back on this title.
 		menu_open_at(app, s.index)
 	case .Menu_Button:
 		menu_open_root(app, true)
@@ -413,7 +412,7 @@ focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.T
 }
 
 // The ring focus_ring_draw paints for a control rect: 2 px wide, 2 px outside the
-// control, clamped to [lo, hi] (spec §18.2). The draw and focustest both ask it.
+// control, clamped to [lo, hi]. The draw and focustest both ask it.
 focus_ring_rect :: proc(x, y, w, h, radius, lo, hi: f32) -> (r: ui.Rect, stroke, rad: f32, ok: bool) {
 	t := max(1, sx(2)) // 2px, and never scaled away
 	o := max(1, sx(2)) // the 2px offset

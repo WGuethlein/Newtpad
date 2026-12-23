@@ -1,4 +1,4 @@
-// Layer: base -- THE LICENSE CHECK (license spec the design notes, 2026-12-13-license.md; HANDOFF §6fc, §6ff). Pure: text in, a verdict out. No disk, no
+// Layer: base -- THE LICENSE CHECK (license spec the design notes; the project notes). Pure: text in, a verdict out. No disk, no
 // clock, no network. Every rule a security review needs is in this file:
 //
 //   license_parse          the pasted block -> fields (strict, mail-tolerant)
@@ -45,7 +45,7 @@
 // else (a release .sig, "newtpad-release 1") cannot pass as a license, and the
 // license key pair is a different pair from the release key pair anyway.
 //
-// No feature is ever locked (owner decision P01). A refused, revoked or absent
+// No feature is ever locked. A refused, revoked or absent
 // key is evaluation: Newtpad works the same and shows a reminder.
 package base
 
@@ -399,7 +399,7 @@ license_format_later :: proc(line: string) -> bool {
 	return true
 }
 
-// Parse a pasted block (spec §2.1 and its amendment). ok=false on anything
+// Parse a pasted block (spec and its amendment). ok=false on anything
 // else. A critical field this version does not know still parses (l.critical):
 // license_check refuses it only after the signature verified. Nothing in `l`
 // aliases `text`.
@@ -591,7 +591,7 @@ license_revoked_lint :: proc(list: string) -> (bad_line: int) {
 	return 0
 }
 
-// THE CHECK (spec §2.2). First failure wins: does not parse, no trusted key,
+// THE CHECK. First failure wins: does not parse, no trusted key,
 // bad signature, revoked, a critical field this version does not know. The revoked list is read only for a
 // block whose signature verified, so a forgery learns nothing from it.
 license_check :: proc(keys: ^License_Keys, revoked: string, text: string) -> (v: License_Verdict, l: License) {
@@ -619,7 +619,7 @@ license_check :: proc(keys: ^License_Keys, revoked: string, text: string) -> (v:
 
 // --- the rules ------------------------------------------------------------------
 
-// Before the first version sold (HANDOFF §6ff): the version's major number is 0.
+// Before the first version sold: the version's major number is 0.
 // "0.142.2" yes; "1.0.0", "1.0.0-rc1", "10.0.0" no. A string with no digits
 // before its first "." is not a version and counts as before sales (sells
 // nothing rather than something by accident).
@@ -635,7 +635,7 @@ license_version_before_sales :: proc(v: string) -> bool {
 	return major == 0
 }
 
-// WHAT A KEY COVERS (spec §6, amended 2026-12-19). A key covers a build whose
+// WHAT A KEY COVERS. A key covers a build whose
 // release date is on or before the key's updates-until. Nothing is refused or
 // locked: a copy that runs a build its key does not cover acts as a copy with
 // no key (the reminder, worded for a renewal). `build_date` is the build's own
@@ -651,7 +651,7 @@ license_renew_due :: proc(last_shown, today: int) -> bool {
 	return today > 0 && last_shown != today
 }
 
-// THE REMINDER (spec §4.2). Day numbers (license_day_number) of the local
+// THE REMINDER. Day numbers (license_day_number) of the local
 // calendar; 0 = never. Shown at a save that succeeded, when this is true.
 license_reminder_due :: proc(licensed: bool, first_run, last_shown, today: int) -> bool {
 	if licensed || first_run <= 0 {return false}
@@ -670,7 +670,7 @@ license_first_run_fix :: proc(first_run, today: int) -> int {
 
 // --- signing (tools/sign and the tests) -----------------------------------------
 
-// A rune the SIGNER refuses in a name or an org (HANDOFF §6ff). The parser
+// A rune the SIGNER refuses in a name or an org. The parser
 // still accepts them (it stays lenient; released keys must keep checking), but
 // only the vendor signs, so refusing them here protects every copy. Hard-coded
 // from Unicode 15.1, as core has no category tables: general category Cf

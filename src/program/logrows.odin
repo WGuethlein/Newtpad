@@ -1,4 +1,4 @@
-// Layer: program -- log error rows (UI spec §8; Hearth batch 9c).
+// Layer: program -- log error rows.
 //
 // In the Log file type, a line whose level token is ERROR, FATAL or CRITICAL
 // gets a full-width Log_Error_Row tint under the text and the selection, and

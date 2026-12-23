@@ -1,4 +1,4 @@
-// Local images in the markdown preview (HANDOFF 6dv, batch 4 item 1): the cache,
+// Local images in the markdown preview: the cache,
 // the decode worker, and the once-per-frame merge.
 //
 // THE DESIGN, in the order a frame meets it:
@@ -12,18 +12,24 @@
 //      the main thread never touches the file or WIC (viewport-first; a frame
 //      never waits). plat.image_decode refuses to run on the main thread at all.
 //   3. A worker thread reads the file (share-everything, through
-//      plat.file_read_all -- never a held handle), decodes it with a decoded-size
+//      plat.file_read_range -- never a held handle), decodes it with a decoded-size
 //      cap (MD_IMG_DECODE_CAP, checked from the header before any pixels), and
-//      posts the pixels.
+//      posts the pixels. Only the formats of plat.IMAGE_FORMATS_MARKDOWN are
+//      decoded, whatever the file is named. A LARGE PICTURE IS DECODED AT THE SIZE
+//      IT IS DRAWN AT, in half steps (md_img_level): a phone photo in a 700 px
+//      column takes 6 MB and not 48. Drawn larger later, it is decoded once more
+//      and keeps its old texture until that lands.
 //   4. md_images_merge, called once per frame by main before the draw, takes the
 //      posted results, creates one immutable texture each, frees the pixels, bumps
-//      g_md_img_gen, and evicts least-recently-drawn textures while the cache is
-//      over MD_IMG_CACHE_CAP. A closed document's images go with it
-//      (md_images_forget, from md_layout_reset).
+//      g_md_img_gen, and evicts textures while the cache is over MD_IMG_CACHE_CAP,
+//      the least recently drawn first and NEVER ONE THAT IS IN VIEW (md_img_in_view):
+//      it would be asked for again in the same frame, and so for ever. One in view
+//      that holds more detail than is drawn is decoded smaller instead. A closed
+//      document's images go with it (md_images_forget, from md_layout_reset).
 //
 // Remote images (`http(s)://`) are never fetched: a placeholder says so.
 //
-// TWO WORKERS (HANDOFF §6ey). A local file is read on the local worker. A path on
+// TWO WORKERS. A local file is read on the local worker. A path on
 // an ALLOWED server (plat.path_auto_read == .Network: a UNC path or a mapped
 // network drive whose server is in Local intranet / Trusted sites or on the safe
 // list) is read only on the NETWORK worker, so a dropped share -- which holds the
@@ -40,40 +46,65 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
-MD_IMG_DECODE_CAP :: 64 * 1024 * 1024 // one image, decoded: 4096 x 4096 RGBA
+MD_IMG_DECODE_CAP :: 64 * 1024 * 1024 // one image, as decoded: 4096 x 4096 RGBA
+MD_IMG_FULL_MAX :: 4 * 1024 * 1024 // an image of a megapixel or less is never decoded smaller
 MD_IMG_FILE_CAP :: 64 * 1024 * 1024 // one image file, read
 MD_IMG_CACHE_CAP_DEFAULT :: 256 * 1024 * 1024 // all textures together
+// ...and the total that is never passed, whatever is in view. A picture that would
+// pass it is Too_Large until there is room (Md_Img.full).
+MD_IMG_TOTAL_CAP_DEFAULT :: 2 * 1024 * 1024 * 1024
 MD_IMG_MAX_ENTRIES :: 128
 MD_NET_DOWN :: 60 * time.Second // a server whose read failed is not asked again for this long
 MD_NET_JOB_TIMEOUT :: 10 * time.Second // a network job running longer marks its server down
 MD_NET_DOWN_MAX :: 32 // servers the down cache holds; the one that ends first is evicted
 
+// Said after "could not be loaded." when the format is the reason
+// (plat.IMAGE_FORMATS_MARKDOWN).
+MD_IMG_FORMATS_NOTE :: " Newtpad shows PNG, JPEG, GIF, WebP and BMP pictures."
+
 // The cache's byte budget. A variable so mdimagetest can drive eviction with two
 // small images instead of hundreds of megabytes.
 g_md_img_cache_cap := MD_IMG_CACHE_CAP_DEFAULT
+g_md_img_total_cap := MD_IMG_TOTAL_CAP_DEFAULT // the same, for imagelimittest
 
 Md_Img_State :: enum u8 {
 	Pending,
 	Ready,
 	Missing, // no such file (or it vanished before the worker read it)
-	Failed, // not an image WIC can decode
-	Too_Large, // refused by MD_IMG_DECODE_CAP / MD_IMG_FILE_CAP
+	Failed, // not a picture that is decoded here; Md_Img.format says when it is the format
+	Too_Large, // refused by plat.image_decode, MD_IMG_FILE_CAP or the total cap
+}
+
+// How large a picture is drawn, as md_image_size takes it: a `|300` or `|300x200`
+// size, and the column. The zero value is full size.
+Md_Img_Fit :: struct {
+	sw, sh: int,
+	col:    f32,
 }
 
 Md_Img :: struct {
 	key:   string, // OWNED: the absolute path
 	owner: rawptr, // the document that asked first (identity only): md_images_forget
 	state: Md_Img_State,
-	w, h:  int,
+	w, h:  int, // its own size, whatever it was decoded at
 	tex:   plat.Image_Tex,
 	bytes: int, // texture bytes, for the cap
 	used:  u64, // g_md_img_tick when last drawn or laid out
+	level: int, // how often the texture's sides were halved
+	asked: int, // the level of the last decode asked for
+	dw, dh: f32, // the largest it was drawn at tick `dtick`
+	dtick: u64,
+	shrink: bool, // over the cap with more detail than is drawn: its blocks ask again
+	tried: bool, // ...once for each texture
+	full:  bool, // Too_Large only because the total was reached
+	need:  int, // ...and the bytes it needs
 	net:   bool, // the key names a network path (allowed or not): md_images_trust_changed
+	format: bool, // Failed, and the reason is the file's format
 }
 
 // A job reads a FILE (path, as the Markdown preview always has) or decodes BYTES
 // it carries (the HTML reader's `data:` payload, still encoded: the worker decodes
-// it). `formats` is the decode's container allowlist; zero for Markdown.
+// it). `formats` is the decode's container allowlist.
 @(private = "file")
 Md_Img_Job :: struct {
 	key:     string, // OWNED by the job until posted back
@@ -81,6 +112,7 @@ Md_Img_Job :: struct {
 	data:    string, // OWNED: a `data:` url; "" for a file job
 	raw:     []u8, // OWNED: downloaded bytes (the HTML reader's remote image), still encoded
 	formats: plat.Image_Formats,
+	fit:     Md_Img_Fit,
 	host:    [plat.SERVER_BUF]u8, // a network job: its server (the down cache's key)
 	hlen:    int,
 }
@@ -90,6 +122,7 @@ Md_Img_Result :: struct {
 	key:   string, // OWNED; handed back to the main thread
 	img:   plat.Image,
 	state: Md_Img_State,
+	format: bool, // Md_Img.format
 }
 
 g_md_imgs: [dynamic]Md_Img
@@ -107,6 +140,7 @@ Md_Img_Queue :: struct {
 	results:     [dynamic]Md_Img_Result,
 	th:          ^thread.Thread,
 	inflight:    int,
+	posted:      int, // the bytes of the decoded pictures in `results`
 	net:         bool, // the network worker
 	// The job running now (network worker): its server and when it started, for
 	// the watchdog (md_img_net_watch). Under mu.
@@ -295,18 +329,34 @@ md_img_worker :: proc(t: ^thread.Thread) {
 				res.state = .Too_Large
 			case:
 				when NEWTPAD_TESTS {sync.atomic_add(&md_img_test_reads, 1)}
-				data, got = plat.file_read_all(job.path)
-				if !got {res.state = .Missing}
+				// The size that was checked, not the file's size now: it can have grown.
+				data, got = plat.file_read_range(job.path, 0, int(st.size))
+				if !got {
+					delete(data)
+					res.state = .Missing
+				}
 			}
 			// The SERVER failed (not one file): it is down for MD_NET_DOWN. A missing
 			// file on a live server is only that picture's "could not be found"; a
-			// typo must not take the server's other pictures with it (§6ey review).
+			// typo must not take the server's other pictures with it.
 			if q.net && res.state == .Missing && plat.file_error_is_network(err) {md_net_mark_down(host)}
 			delete(job.path)
 		}
 		if got {
+			// Decoded pictures wait in `results` for the next frame. When no frame
+			// comes (a dialog of Windows' own is up), they stop at what the cache may
+			// hold: this decode waits until they are taken.
+			for {
+				sync.mutex_lock(&q.mu)
+				full := q.posted > 0 && q.posted >= g_md_img_cache_cap
+				// This wait is ours, not the server's: the watchdog starts again.
+				if full {q.busy_at = time.tick_now()}
+				sync.mutex_unlock(&q.mu)
+				if !full {break}
+				time.sleep(5 * time.Millisecond)
+			}
 			when NEWTPAD_TESTS {sync.atomic_add(&md_img_test_decodes, 1)}
-			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP, job.formats)
+			img, err := plat.image_decode(data, MD_IMG_DECODE_CAP, job.formats, {md_img_pick, &job.fit})
 			delete(data)
 			#partial switch err {
 			case .None:
@@ -315,10 +365,12 @@ md_img_worker :: proc(t: ^thread.Thread) {
 				res.state = .Too_Large
 			case:
 				res.state = .Failed
+				res.format = err == .Format
 			}
 		}
 		sync.mutex_lock(&q.mu)
 		append(&q.results, res)
+		q.posted += len(res.img.pixels)
 		q.busy = false
 		sync.mutex_unlock(&q.mu)
 		free_all(context.temp_allocator) // wide paths from the stat and the read
@@ -339,17 +391,61 @@ md_img_owner :: proc(doc: ^Document) -> rawptr {
 	return rawptr(doc)
 }
 
+// How often to halve a w x h picture that is drawn as `fit` says: the smallest
+// that still has a pixel for each one drawn, and in any case one that is within
+// MD_IMG_DECODE_CAP. The one producer: the worker asks it before it decodes, and a
+// layout asks it whether what was decoded still does.
+md_img_level :: proc(w, h: int, fit: Md_Img_Fit) -> (level: int) {
+	if w <= 0 || h <= 0 || w > plat.IMAGE_SIDE_MAX || h > plat.IMAGE_SIDE_MAX {return 0}
+	if fit.col > 0 && w * h * 4 > MD_IMG_FULL_MAX {
+		dw, dh := md_image_size(w, h, fit.sw, fit.sh, fit.col)
+		for level < 14 && f32(plat.image_side(w, level + 1)) >= dw && f32(plat.image_side(h, level + 1)) >= dh {level += 1}
+	}
+	for level < 14 && plat.image_side(w, level) * plat.image_side(h, level) * 4 > MD_IMG_DECODE_CAP {level += 1}
+	return
+}
+
+@(private = "file")
+md_img_pick :: proc(user: rawptr, w, h: int) -> int {return md_img_level(w, h, (^Md_Img_Fit)(user)^)}
+
+// Must this cached picture be decoded again for a block that draws it as `fit`?
+// With more detail, or, over the cap, with less. Notes what is asked for, so the
+// next block and the next frame do not ask the same again.
+@(private = "file")
+md_img_refit :: proc(e: ^Md_Img, fit: Md_Img_Fit) -> bool {
+	if e.state != .Ready {return false}
+	level := md_img_level(e.w, e.h, fit)
+	less := e.shrink && level > e.level
+	e.shrink = false
+	if level >= e.asked && !less {return false}
+	e.asked = level
+	return true
+}
+
+// Was the entry drawn or laid out in the last frame? md_images_merge runs first in
+// a frame and has already counted it, so the last frame's tick is one less.
+@(private = "file")
+md_img_in_view :: proc(e: ^Md_Img) -> bool {return e.used + 1 >= g_md_img_tick}
+
+// Must a block that shows this key be laid out again? Its texture is gone, or it is
+// to be decoded smaller, which only the layout can ask for (it has the source).
+md_img_lay_again :: proc(key: string) -> bool {
+	e := md_img_peek(key)
+	return e == nil || e.shrink
+}
+
 // The cache entry for `abs`, queueing a decode on a miss. Never blocks, never
 // reads the file.
 //
-// `formats` non-empty is the HTML reader's request (spec §4.2): the decode is held
-// to those containers, and the entry is keyed apart from the Markdown preview's
-// entry for the same file (md_img_reader_key), so an image decoded with any codec
-// for a note is never shown to the reader, nor the reverse.
-md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats = {}) -> ^Md_Img {
-	key := abs if formats == {} else md_img_reader_key(abs)
-	if e := md_img_hit(key); e != nil {return e}
-	// THE DOOR (HANDOFF §6eu, §6ey): a path from the document's text that may not
+// The decode is held to `formats`. The HTML reader's request names its
+// own, shorter list, and its entry is keyed apart from the Markdown preview's
+// entry for the same file (md_img_reader_key), so an image decoded for a note is
+// never shown to the reader, nor the reverse.
+md_img_request :: proc(doc: ^Document, abs: string, formats := plat.IMAGE_FORMATS_MARKDOWN, fit := Md_Img_Fit{}) -> ^Md_Img {
+	key := abs if formats == plat.IMAGE_FORMATS_MARKDOWN else md_img_reader_key(abs)
+	have := md_img_hit(key)
+	if have != nil && !md_img_refit(have, fit) {return have}
+	// THE DOOR: a path from the document's text that may not
 	// be read without a user action -- device, a UNC path or a mapped network drive
 	// whose server is not allowed -- is never queued. Opening `\\host\share\x.png`
 	// starts an SMB session that sends the user's NTLM credentials to `host`, on a
@@ -360,17 +456,18 @@ md_img_request :: proc(doc: ^Document, abs: string, formats: plat.Image_Formats 
 	host, is_net := plat.path_net_server(abs, hb[:])
 	switch plat.path_auto_read(abs) {
 	case .Local:
-		return md_img_queue(doc, key, Md_Img_Job{path = strings.clone(abs), formats = formats})
+		return md_img_queue(doc, key, Md_Img_Job{path = strings.clone(abs), formats = formats, fit = fit}, have)
 	case .Network:
 		if !md_net_is_down(host) {
-			job := Md_Img_Job{path = strings.clone(abs), formats = formats}
+			job := Md_Img_Job{path = strings.clone(abs), formats = formats, fit = fit}
 			job.hlen = copy(job.host[:], host)
-			e := md_img_queue(doc, key, job, &g_md_img_netq)
+			e := md_img_queue(doc, key, job, have, &g_md_img_netq)
 			e.net = true
 			return e
 		}
 	case .Refused:
 	}
+	if have != nil {return have} // it cannot be read again now: what is shown stays
 	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Missing, used = g_md_img_tick, net = is_net})
 	return &g_md_imgs[len(g_md_imgs) - 1]
 }
@@ -396,25 +493,27 @@ md_images_trust_changed :: proc() {
 	if dropped {g_md_img_gen += 1}
 }
 
-// The HTML reader's `data:` image (spec §4.2): a BYTES job, keyed by the
+// The HTML reader's `data:` image: a BYTES job, keyed by the
 // converter's hash of the url and its length -- never the payload, so a lookup
 // never compares megabytes. `url` is copied into the job: the shadow that holds it
 // may be freed before the worker runs. Nothing is read from any file.
 @(optimization_mode = "favor_size")
-md_img_request_data :: proc(doc: ^Document, key, url: string) -> ^Md_Img {
-	if e := md_img_hit(key); e != nil {return e}
-	return md_img_queue(doc, key, Md_Img_Job{data = strings.clone(url), formats = plat.IMAGE_FORMATS_READER})
+md_img_request_data :: proc(doc: ^Document, key, url: string, fit := Md_Img_Fit{}) -> ^Md_Img {
+	have := md_img_hit(key)
+	if have != nil && !md_img_refit(have, fit) {return have}
+	return md_img_queue(doc, key, Md_Img_Job{data = strings.clone(url), formats = plat.IMAGE_FORMATS_READER, fit = fit}, have)
 }
 
 // The HTML reader's remote image, downloaded (html_net.odin): a bytes job over a
 // COPY of `bytes` (the download cache may evict its own before the worker runs),
 // held to the reader's formats. Nothing is read, nothing is fetched here.
 @(optimization_mode = "favor_size")
-md_img_request_bytes :: proc(doc: ^Document, key: string, bytes: []u8) -> ^Md_Img {
-	if e := md_img_hit(key); e != nil {return e}
+md_img_request_bytes :: proc(doc: ^Document, key: string, bytes: []u8, fit := Md_Img_Fit{}) -> ^Md_Img {
+	have := md_img_hit(key)
+	if have != nil && !md_img_refit(have, fit) {return have}
 	raw := make([]u8, len(bytes))
 	copy(raw, bytes)
-	return md_img_queue(doc, key, Md_Img_Job{raw = raw, formats = plat.IMAGE_FORMATS_READER})
+	return md_img_queue(doc, key, Md_Img_Job{raw = raw, formats = plat.IMAGE_FORMATS_READER, fit = fit}, have)
 }
 
 // The reader's cache key for a local file: `|` is not a path character, so no
@@ -431,16 +530,18 @@ md_img_hit :: proc(key: string) -> ^Md_Img {
 		g_md_imgs[i].used = g_md_img_tick
 		return &g_md_imgs[i]
 	}
-	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one(-1)}
+	// With that many in view, the list grows: see md_img_evict_one.
+	if len(g_md_imgs) >= MD_IMG_MAX_ENTRIES {md_img_evict_one()}
 	return nil
 }
 
-// Add a Pending entry for `key` and hand `job` (its strings owned) to the worker.
+// Hand `job` (its strings owned) to the worker, for a new Pending entry, or for
+// `have`: a picture that is shown and is decoded once more at another size.
 @(private = "file")
-md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job, queue: ^Md_Img_Queue = nil) -> ^Md_Img {
+md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job, have: ^Md_Img = nil, queue: ^Md_Img_Queue = nil) -> ^Md_Img {
 	job := job
 	q := queue if queue != nil else &g_md_img_q
-	append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick})
+	if have == nil {append(&g_md_imgs, Md_Img{key = strings.clone(key), owner = md_img_owner(doc), state = .Pending, used = g_md_img_tick})}
 	if q.th == nil {
 		q.th = thread.create(md_img_worker)
 		q.th.data = q
@@ -452,7 +553,7 @@ md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job, queue: ^Md_Im
 	q.inflight += 1
 	sync.mutex_unlock(&q.mu)
 	sync.sema_post(&q.sema)
-	return &g_md_imgs[len(g_md_imgs) - 1]
+	return have if have != nil else &g_md_imgs[len(g_md_imgs) - 1]
 }
 
 // Look up without queueing (the draw: a block laid out Ready whose texture was
@@ -482,6 +583,7 @@ md_images_merge :: proc(gfx: ^plat.Gfx) {
 		sync.mutex_lock(&q.mu)
 		append(&results, ..q.results[:])
 		q.inflight -= len(q.results)
+		q.posted = 0
 		clear(&q.results)
 		sync.mutex_unlock(&q.mu)
 	}
@@ -491,38 +593,72 @@ md_images_merge :: proc(gfx: ^plat.Gfx) {
 		i := md_img_find(r.key)
 		if i < 0 {continue} // forgotten (its document closed) while decoding
 		e := &g_md_imgs[i]
-		// Dropped and asked again while decoding: two jobs, one entry. The first
-		// result wins; the second must not overwrite (and leak) its texture.
+		others := md_images_bytes() - (e.bytes if e.state == .Ready else 0)
+		if e.state == .Ready {
+			// Decoded again at another size: the new texture takes the old one's place,
+			// if it is the one asked for last, or has more detail. (Dropped and asked
+			// again while decoding, one entry can also get the same result twice.) A file
+			// that was replaced by a picture of another size is another picture: its size
+			// goes with its texture, and its block is laid out again.
+			other := r.state == .Ready && (r.img.w != e.w || r.img.h != e.h)
+			if r.state != .Ready || !other && (r.img.level != e.asked && r.img.level >= e.level || r.img.level == e.level) {continue}
+			if others + len(r.img.pixels) > g_md_img_total_cap {continue}
+			if tex, ok := plat.image_tex_create(gfx, r.img); ok {
+				plat.image_tex_free(&e.tex)
+				e.tex, e.bytes, e.level, e.tried = tex, len(r.img.pixels), r.img.level, false
+				if other {
+					e.w, e.h, e.format, e.asked = r.img.w, r.img.h, r.format, r.img.level
+					g_md_img_gen += 1
+				}
+			}
+			continue
+		}
 		if e.state != .Pending {continue}
-		e.state, e.w, e.h = r.state, r.img.w, r.img.h
-		e.used = g_md_img_tick // just landed: not the first thing this frame's cap evicts
-		if r.state == .Ready {
+		e.state, e.w, e.h, e.format = r.state, r.img.w, r.img.h, r.format
+		e.level, e.asked = r.img.level, r.img.level
+		e.used = g_md_img_tick // just landed: in view until a frame passes without it
+		if r.state == .Ready && others + len(r.img.pixels) > g_md_img_total_cap {
+			e.state, e.full, e.need = .Too_Large, true, len(r.img.pixels)
+		} else if r.state == .Ready {
 			tex, ok := plat.image_tex_create(gfx, r.img)
 			if ok {
-				e.tex, e.bytes = tex, r.img.w * r.img.h * 4
+				e.tex, e.bytes = tex, len(r.img.pixels)
 			} else {
 				e.state = .Failed
 			}
 		}
 		g_md_img_gen += 1
 	}
-	total := 0
-	for e in g_md_imgs {total += e.bytes}
+	total := md_images_bytes()
 	for total > g_md_img_cache_cap {
-		freed := md_img_evict_one(i64(g_md_img_tick))
+		freed := md_img_evict_one(textures = true)
 		if freed <= 0 {break}
 		total -= freed
 	}
+	for i := len(g_md_imgs) - 1; i >= 0; i -= 1 {
+		e := &g_md_imgs[i]
+		if e.full && total + e.need <= g_md_img_total_cap {
+			// There is room for one that was refused: its block asks for it again.
+			md_img_drop(i)
+			g_md_img_gen += 1
+			continue
+		}
+		// Still over the cap: everything left is in view. One that was drawn smaller
+		// than it was decoded for (the window became narrower) is decoded again.
+		if total > g_md_img_cache_cap && e.state == .Ready && !e.tried && e.dw > 0 && e.dtick + 1 >= g_md_img_tick {
+			if md_img_level(e.w, e.h, {sw = int(e.dw + 0.99), sh = int(e.dh + 0.99), col = e.dw + 1}) > e.level {e.shrink, e.tried = true, true}
+		}
+	}
 }
 
-// Drop the least recently used READY entry not used at tick `keep` (an image drawn
-// this frame is never evicted under it). Returns the bytes freed, or 0.
+// Drop the least recently used entry that is not in view; `textures`: one that holds
+// a texture. Returns the bytes freed, 0 when there was none to drop.
 @(private = "file")
-md_img_evict_one :: proc(keep: i64) -> int {
+md_img_evict_one :: proc(textures := false) -> int {
 	best := -1
-	for e, i in g_md_imgs {
+	for &e, i in g_md_imgs {
 		if e.state == .Pending {continue} // a job holds its key: it must find its entry
-		if keep >= 0 && e.used == u64(keep) {continue}
+		if md_img_in_view(&e) || textures && e.bytes == 0 {continue}
 		if best < 0 || e.used < g_md_imgs[best].used {best = i}
 	}
 	if best < 0 {return 0}
@@ -576,6 +712,8 @@ md_img_draw :: proc(gfx: ^plat.Gfx, e: ^Md_Img, x, y, w, h: f32, v1: f32 = 1) {
 		g_md_img_pipe, _ = plat.image_pipeline_init(gfx)
 	}
 	e.used = g_md_img_tick
+	if e.dtick != g_md_img_tick {e.dtick, e.dw, e.dh = g_md_img_tick, 0, 0}
+	e.dw, e.dh = max(e.dw, w), max(e.dh, h)
 	plat.image_draw(gfx, &g_md_img_pipe, &e.tex, x, y, w, h * v1, 0, v1)
 }
 
@@ -626,7 +764,8 @@ md_embed_size :: proc(s: string) -> (w, h: int, ok: bool) {
 	return a, b, aok && bok
 }
 
-// A paragraph that is exactly one embed: `![[x]]`, `![[x|300]]`, `![alt](path)`.
+// A paragraph that is exactly one embed: `![[x]]`, `![[x|300]]`, `![alt](path)`,
+// the last one read as every link is (base.md_link_read): a title, `<a b.png>`.
 // Anything else -- text around it, two of them -- is not a block embed.
 md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
 	t := strings.trim_space(content)
@@ -644,6 +783,15 @@ md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
 		return e, len(e.target) > 0
 	}
 	if strings.has_prefix(t, "![") && strings.has_suffix(t, ")") {
+		if l, lok := base.md_link_read(t, 1); lok && l.strict && l.next == len(t) && l.addr[1] > l.addr[0] {
+			alt := t[l.label[0]:l.label[1]]
+			if bar := strings.last_index_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
+			e.target = base.md_link_address(t, l)
+			e.kind = .Image
+			e.remote = md_url_external(e.target)
+			return e, true
+		}
+		// An alt text with a loose bracket in it (`![a]b](x.png)`).
 		rb := strings.index(t, "](")
 		if rb < 0 {return}
 		alt := t[2:rb]
@@ -690,7 +838,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	if !emb.remote {
 		if emb.wiki {
 			abs, exists, aok = md_wiki_abs(doc, emb.target)
-			// `![[x.png]]` in a note on a share (§6ey): a network sibling is never
+			// `![[x.png]]` in a note on a share: a network sibling is never
 			// stat'd, so its existence is unknown here; the image door decides and
 			// the worker's read reports a missing file, as for a Markdown image.
 			hb: [plat.SERVER_BUF]u8
@@ -707,9 +855,9 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	msg, act, act_url := "", "", ""
 	switch {
 	case doc.html_out != nil:
-		// H6 (HTML reader spec §4.2): the shadow's `nwt:N` image, resolved through the
+		// H6: the shadow's `nwt:N` image, resolved through the
 		// converter's resource table. A shown, waiting or dropped image returns "";
-		// a remote one's placeholder may carry an action (§6.4), its own span below.
+		// a remote one's placeholder may carry an action, its own span below.
 		msg, act, act_url = html_embed(e, doc, emb, measure)
 		if msg == "" {return}
 	case emb.kind == .Note && aok && exists:
@@ -732,7 +880,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	case !aok || !exists:
 		msg = strings.concatenate({"“", name, "” could not be found."}, context.temp_allocator)
 	case:
-		img := md_img_request(doc, abs)
+		img := md_img_request(doc, abs, fit = {emb.sw, emb.sh, max(1, measure - e.indent)})
 		e.img_gen = g_md_img_gen
 		switch img.state {
 		case .Pending:
@@ -743,8 +891,9 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 		case .Missing:
 			msg = strings.concatenate({"“", name, "” could not be found."}, context.temp_allocator)
 		case .Failed:
-			msg = strings.concatenate({"“", name, "” could not be loaded."}, context.temp_allocator)
+			msg = strings.concatenate({"“", name, "” could not be loaded.", MD_IMG_FORMATS_NOTE if img.format else ""}, context.temp_allocator)
 		case .Too_Large:
+			e.img_wait = img.full // asked again when there is room
 			msg = strings.concatenate({"“", name, "” is too large to show."}, context.temp_allocator)
 		}
 		if msg == "" {return}
@@ -764,7 +913,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	if act != "" {
 		// The action: one span in the link color, after the message on its line.
 		// md_block_links makes its hit from this span's boxes and nothing else, so
-		// what is drawn and what a click reaches are one rectangle (spec §6.5).
+		// what is drawn and what a click reaches are one rectangle.
 		aoff := strings.builder_len(sb^)
 		strings.write_string(sb, act)
 		uoff := strings.builder_len(sb^)

@@ -58,7 +58,7 @@ test_lex_c_css_number_with_unit_suffix :: proc(t: ^testing.T) {
 	testing.expectf(t, found, "CSS: '10px' lexes as one Number token including its unit suffix")
 }
 
-// WAS the disclosed CSS gap (§6w), CLOSED 2026-07-26: "//" inside a url()
+// WAS the disclosed CSS gap, CLOSED 2026-07-26: "//" inside a url()
 // value used to be mistaken for a line comment, because lex_c hardcoded "//"
 // for every language. CSS_KW.line_comment is now "" -- CSS has no
 // line-comment form -- so this is an ordinary declaration again. The
@@ -133,7 +133,7 @@ test_lex_c_css_block_comment_threads_across_lines :: proc(t: ^testing.T) {
 	testing.expectf(t, none_kw, "CSS: real code after the close still lexes")
 }
 
-// SHAPE A, the named risk for this change (docs/development-loop.md §4): a
+// SHAPE A, the named risk for this change: a
 // stateful lexer must keep SCANNING for state past its token-buffer cap even
 // once it stops EMITTING. A new line-comment marker is a new way to stop
 // early, and for CSS the marker is EMPTY -- the case where an inverted
@@ -179,14 +179,14 @@ test_lex_c_sql_types_and_string :: proc(t: ^testing.T) {
 	testing.expectf(t, found_string, "SQL: a quoted string literal is colored (SQL's own '' escape isn't modeled -- see file header on the unmodified grammar)")
 }
 
-// WAS the disclosed SQL gap (§6w), CLOSED 2026-07-26, and the sharper of the
+// WAS the disclosed SQL gap, CLOSED 2026-07-26, and the sharper of the
 // two: SQL comments routinely contain ordinary SQL words, so "-- SELECT the
 // right index" colored SELECT as a Keyword INSIDE what a human reads as a
 // comment. SQL_KW.line_comment is now "--".
 //
 // The word asserted is SELECT specifically, not "some keyword somewhere":
-// §6w's other lesson is that GO_KW shipped without `func` because every
-// fixture reached its words indirectly. This is §6w's own stated symptom,
+// An earlier change's other lesson is that GO_KW shipped without `func` because every
+// fixture reached its words indirectly. This is an earlier change's own stated symptom,
 // pinned by name.
 @(test)
 test_lex_c_sql_dash_dash_is_a_line_comment :: proc(t: ^testing.T) {

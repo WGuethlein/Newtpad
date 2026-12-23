@@ -1,4 +1,4 @@
-// Layer: ui -- the title-bar row (UI spec §4, §5): app mark, File / Edit / View
+// Layer: ui -- the title-bar row: app mark, File / Edit / View
 // (or their ☰), the raised-card tabs, the "+N" overflow, +, the drag area, the
 // search button and the three caption buttons. Hearth batch 3.
 //
@@ -34,7 +34,7 @@ Title_Mode :: enum u8 {
 	Own_Row, // they sit in a 30 px row of their own below it
 }
 
-// The narrow rule (UI spec §5), as data. The row is fitted with the first N steps
+// The narrow rule, as data. The row is fitted with the first N steps
 // of TITLE_GIVE_WAY taken, for the smallest N that fits -- so a step is taken only
 // when every step before it was not enough.
 //
@@ -60,7 +60,7 @@ Title_Step :: enum u8 {
 TITLE_GIVE_WAY := [?]Title_Step{.Tabs_Shrink, .Tabs_Overflow, .Search, .Menus, .Plus, .Mark, .Divider}
 #assert(len(TITLE_GIVE_WAY) == len(Title_Step))
 
-// The row's sizes, in DEVICE pixels (the caller scales the spec's §2.1 values).
+// The row's sizes, in DEVICE pixels (the caller scales the spec's the design values).
 Title_Metrics :: struct {
 	row_h:          f32, // 40: the title-bar row
 	menu_row_h:     f32, // 30: the own menu row (Own_Row mode only)
@@ -110,7 +110,7 @@ Title_Tab :: struct {
 
 // Every tab the row can show at once. Past this the rest go behind "+N" like any
 // other overflow -- a bounded layout that SAYS it was bounded (the count), not one
-// that silently stops (HANDOFF §4, Shape A). The platform's control table is sized
+// that silently stops (the project notes, Shape A). The platform's control table is sized
 // from it.
 TITLE_TABS_MAX :: 96
 // The menu titles the row can hold.
@@ -301,7 +301,7 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 		for k < n - 1 && k < cap_n && f32(k + 1) * m.tab_min + f32(k) * m.tab_gap <= room {k += 1}
 		if k == 0 {return} // not even the active tab: the next step
 		// The first k in display order -- and if the active tab is not among them,
-		// the last shown slot shows it instead (spec §4.4: always visible).
+		// the last shown slot shows it instead (spec: always visible).
 		for i in 0 ..< k {append(&t.shown, i)}
 		if active >= k {t.shown[k - 1] = active}
 		ws := make([]f32, k, context.temp_allocator)
@@ -321,7 +321,7 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 		for i in 0 ..< level {
 			s := steps[i]
 			// Own_Row has no menus in the row to fold and no divider to drop: those
-			// steps are skipped, not taken (spec §5's last paragraph).
+			// steps are skipped, not taken (spec's last paragraph).
 			if in_.mode == .Own_Row && (s == .Menus || s == .Divider) {continue}
 			taken += {s}
 		}
@@ -437,7 +437,7 @@ title_controls :: proc(L: Title_Layout, out: []Rect) -> int {
 		if L.menu_btn_on {put(out, &k, L.menu_btn)}
 	} else if L.n_titles > 0 {
 		// The own menu row is client from its left edge to the last title's right
-		// edge (spec §4.6), and drag area past it.
+		// edge, and drag area past it.
 		last := L.titles[L.n_titles - 1]
 		put(out, &k, {0, L.menu_row.y, last.x + last.w, L.menu_row.h})
 	}

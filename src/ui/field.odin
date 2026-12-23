@@ -1,6 +1,6 @@
 // Layer: ui -- a single-line text field's caret, selection and click geometry.
 //
-// UI spec §2.5: "Glyph x-stops (shape_run's positions) are the one source for a
+// the UI design: "Glyph x-stops (shape_run's positions) are the one source for a
 // caret, a selection and a click inside a chrome text field ... One producer per
 // field: field_layout." The find, replace and palette fields typed at the end of
 // a string and drew their caret at `len(query) * cw` -- a byte count times a
@@ -29,7 +29,7 @@ Field :: struct {
 // string fits. Stateless on purpose: a scroll offset remembered across frames is
 // a second piece of state for the click and the draw to disagree about.
 //
-// The origin is rounded to a whole pixel (UI spec §2.5: "the pen x of each run
+// The origin is rounded to a whole pixel (the UI design: "the pen x of each run
 // starts on a whole pixel"); stops keep their fractions, as the draw does.
 field_layout :: proc(x, y, w, h, pad, baseline: f32, stops: []f32, caret: int) -> (f: Field) {
 	f.x, f.y, f.w, f.h = x, y, w, h

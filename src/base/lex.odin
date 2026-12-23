@@ -10,7 +10,7 @@
 //
 // That is not bureaucracy: it is what keeps a lexer testable with
 // `odin test src\base` alone, with no Document, no Text, no GPU — the only
-// fast test loop this project has (see the project rules's layer-boundaries rule).
+// fast test loop this project has (see the project rules layer-boundaries rule).
 // Keep this constraint in mind before adding an import here.
 package base
 
@@ -39,7 +39,7 @@ Token_Kind :: enum u8 {
 	// `Token.role`, an index into the role list the definition was parsed
 	// against (Lang_Roles.fg), not a fixed mapping from the kind.
 	Lang,
-	// --- Prism's classes (HANDOFF 6du): what the markdown preview needs to
+	// --- Prism's classes: what the markdown preview needs to
 	// color a code fence the way Obsidian's reading view does. Each maps to
 	// one theme role (program/highlight.odin); several Prism classes share one
 	// where Obsidian gives them one color.

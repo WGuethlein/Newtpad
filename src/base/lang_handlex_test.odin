@@ -3,7 +3,7 @@ package base
 import "core:strings"
 import "core:testing"
 
-// Golden spans for the 2026-12-09 hand-lexer improvements (HANDOFF §6dq):
+// Golden spans for the 2026-12-09 hand-lexer improvements:
 // realistic PowerShell, cmd and C# lines, each asserted by the KIND covering a
 // named substring -- so a test reads like the line it checks, and a lexer that
 // shifts a boundary by one byte fails it.
@@ -72,7 +72,7 @@ test_handlex_powershell_script :: proc(t: ^testing.T) {
 	golden_line(t, ps, `$a = $b-$c  # arithmetic, not a parameter`, {{"$b", .Type}, {"-", .None}, {"$c", .Type}, {"# arithmetic, not a parameter", .Comment}})
 
 	// A hyphenated bareword is a cmdlet only in command position, and only with
-	// an approved verb or a -Parameter after it (review round 2).
+	// an approved verb or a -Parameter after it.
 	golden_line(t, ps, `npm run build-prod`, {{"build-prod", .None}})
 	golden_line(t, ps, `$stamp = $(Get-Date -Format yyyy-MM-dd)`, {{"Get-Date", .Function}, {"-Format", .Param}, {"yyyy-MM-dd", .None}})
 	golden_line(t, ps, `$(yyyy-MM-dd)`, {{"yyyy-MM-dd", .None}})

@@ -3,7 +3,7 @@
 // (lex.odin): a line's bytes and the state the previous line ended in, to tokens
 // and the state this line ends in. No allocation.
 //
-// Precedence at each byte, outside a region (spec §1.3.3):
+// Precedence at each byte, outside a region:
 //   1. a line comment marker            -> the rest of the line, Syn_Comment
 //   2. a region begin, longest first    -> through its end (or the line's end)
 //   3. [[match]] rules, in file order   -> their spans; consumes the match
@@ -38,7 +38,7 @@
 //     a region body's end test is one word compare. langperftest holds the
 //     whole 60-row frame of the worst 8 KB rows found to 1000 us at -o:speed.
 //   - SCANNING PAST `out`. Emission stops at out's capacity; the scan for state
-//     does not (§6w's lesson, shipped wrong twice by hand lexers).
+//     does not (an earlier change's lesson, shipped wrong twice by hand lexers).
 package base
 
 import "base:intrinsics"

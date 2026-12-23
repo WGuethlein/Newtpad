@@ -14,7 +14,7 @@
 # EVERYTHING THIS WRITES IS ASCII, deliberately. PowerShell 5.1 decodes a
 # BOM-less .ps1 as ANSI, so a non-ASCII character in a script literal is already
 # mojibake before rc sees it -- that shipped a mangled em dash into the v0.13.0
-# release notes once (docs/development-loop.md, "Shell"). The copyright line
+# release notes once. The copyright line
 # lives in newtpad.rc as "(C)" for the same reason; it never passes through here.
 param(
     [string]$Source = 'src\program\version.odin',

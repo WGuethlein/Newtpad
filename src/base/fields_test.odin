@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// Field wrap's grammar and split (fields.odin, HANDOFF §6dy).
+// Field wrap's grammar and split (fields.odin, the project notes).
 
 @(private = "file")
 F_FG := []string{"Text_Primary", "Text_Muted", "Accent", "Warning", "Danger", "Syn_Keyword", "Syn_String", "Syn_Number", "Syn_Type"}

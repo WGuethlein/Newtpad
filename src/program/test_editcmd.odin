@@ -1,4 +1,4 @@
-// Layer: program -- headless checks for HANDOFF §6ed: the line editing commands
+// Layer: program -- headless checks for the project notes: the line editing commands
 // (linecmdtest), the selected-word highlight and Select Next (wordhitest), and
 // Reopen Closed Tab + Recent Files (reopentest). The dispatch arms live in
 // test_modes.odin with the rest (modeguardtest reads them there); each one is
@@ -385,7 +385,7 @@ when NEWTPAD_TESTS {
 		wh_seam_one(bad, t, "capped row split", strings.to_string(b), false, 0, 4)
 	}
 
-	// THE LINE BREAK IN THE HIGHLIGHT (§6en, the owner's four "asd" lines). The
+	// THE LINE BREAK IN THE HIGHLIGHT (an earlier change, the owner's four "asd" lines). The
 	// seam is the drawn rect against the text's own extent: a word highlight and a
 	// selection of a word cover exactly its cells; a selection draws the newline
 	// hint (0.4 of a cell) only on a row whose LINE BREAK it contains -- never on

@@ -1,5 +1,5 @@
 // Layer: program -- the chrome's proportional text: sizes, measuring, drawing,
-// fitting and the width cache (UI spec §2.5, Hearth batch 2).
+// fitting and the width cache.
 //
 // Until v0.118.0 the chrome was a monospace face on the cell grid and every width
 // was `len * cw`. It is Segoe UI Variable Text now (plat.text_load_ui_faces), so a
@@ -24,7 +24,7 @@ import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
 
-// --- sizes (UI spec §2.5's chrome scale) ------------------------------------
+// --- sizes (the UI design chrome scale) ------------------------------------
 //
 // UI_PX and UI_SMALL_PX keep their names (they are read in ~150 places) and take
 // the spec's body and caption sizes. The other four roles are new with D.
@@ -154,7 +154,7 @@ chrome_metrics :: proc(t: ^plat.Text, h, pad, gap, baseline: f32, label := ui.Te
 
 // --- vertical centering ---------------------------------------------------------
 //
-// UI spec §2.5: baseline = row_y + round((row_h - (ascent + descent)) / 2 + ascent),
+// the UI design: baseline = row_y + round((row_h - (ascent + descent)) / 2 + ascent),
 // ascent and descent from text_vmetrics at the scaled pixel size. Returned
 // RELATIVE to the row's top, so it can be a ui.Metrics.baseline.
 chrome_baseline_off :: proc(t: ^plat.Text, row_h, px: f32, set := plat.Font_Set.UI) -> f32 {
@@ -172,7 +172,7 @@ chrome_baseline :: proc(t: ^plat.Text, row_y, row_h, px: f32, set := plat.Font_S
 // --- drawing ----------------------------------------------------------------
 
 // Draw `s` with its baseline at `y`, its origin at `x` rounded to a whole pixel
-// (spec §2.5: "the pen x of each run starts on a whole pixel"; glyphs inside keep
+// (spec: "the pen x of each run starts on a whole pixel"; glyphs inside keep
 // fractional advances). Returns the x where the run ends (the origin plus its
 // measured width) -- the number a caller placing the next run must use.
 chrome_text :: proc(dl: ^rd.Draw_List, s: string, x, y, px: f32, color: [4]f32, set := plat.Font_Set.UI) -> f32 {
@@ -182,7 +182,7 @@ chrome_text :: proc(dl: ^rd.Draw_List, s: string, x, y, px: f32, color: [4]f32, 
 	return ox + chrome_text_w(dl.txt, s, px, set)
 }
 
-// --- icons (UI spec §2.6) -----------------------------------------------------
+// --- icons -----------------------------------------------------
 //
 // An icon is drawn at a whole-pixel size `px` with its box's top-left at (x, y),
 // both rounded to whole pixels: the raster is made for exactly that grid, so a
@@ -210,7 +210,7 @@ icon_draw :: proc(dl: ^rd.Draw_List, id: ui.Icon_Id, x, y, px: f32, color: [4]f3
 }
 
 // The selected segment of a segmented control. Segment_On and the track are both
-// COLOR_WINDOW in high contrast (§17.2's table) and both labels WindowText, so
+// COLOR_WINDOW in high contrast (the design's table) and both labels WindowText, so
 // there the selected one gets a 1 px WindowText outline: the shape carries the
 // state. Nothing is drawn otherwise.
 segment_on_mark :: proc(dl: ^rd.Draw_List, r: ui.Rect, radius: f32) {
@@ -226,7 +226,7 @@ g_icon_rasters: int
 
 Fit_Mode :: enum u8 {
 	End, // "a very long na…"
-	Middle, // "2026-07-27-b…sync.md" -- file names keep their extension (spec §4.4)
+	Middle, // "2026-07-27-b…the project notes" -- file names keep their extension
 	Start, // "…\Code\Newtpad" -- a folder keeps the end that tells two apart
 }
 

@@ -4,7 +4,7 @@
 //
 // Both tables are DATA — an extension list, an indexed switch that is really
 // just a lookup table — never a decision tree that grows a branch per lexer.
-// See the project rules's "commands declared once" rule for [Command_Id]Command; the
+// See the project rules "commands declared once" rule for [Command_Id]Command; the
 // same shape applies here, just without the #assert-on-length machinery
 // (there is no fixed "one entry per lexer" invariant to violate the way
 // there is for commands).
@@ -203,13 +203,13 @@ lex_shell_ps1_valid :: proc(line: []u8, candidate_end: int) -> bool {
 	return base.lex_shell_resync_valid(&base.POWERSHELL, line, candidate_end)
 }
 
-// THE ONE TYPE TABLE (2026-12-09, the design notes (2026-12-09-file-type-design.md)).
+// THE ONE TYPE TABLE.
 // One row per File_Type (filetype.odin): its name, its lexer and resync
 // registration, whether it is delimited (and by what), whether the markdown views
 // fit it, and which formatter Format Document runs. Before this table those were
 // five lists keyed on the extension -- EXT_LEXERS here, LANG_NAMES for the status
 // cell, doc_is_tabular's four extensions, MARKDOWN_EXTS, and format_kind_for's
-// formatter lists -- and they disagreed (audit 09-12): `.tab` had a grid and no
+// formatter lists -- and they disagreed: `.tab` had a grid and no
 // coloring, `.svg` a formatter and no coloring, six markdown extensions a
 // preview and no lexer until a guard was added to make two of the lists agree.
 // A column on one row cannot disagree with another column on the same row.
@@ -253,7 +253,7 @@ lex_shell_ps1_valid :: proc(line: []u8, candidate_end: int) -> bool {
 // Python and Sass are rows with a NAME and nothing else: Python has no lexer that
 // honestly fits its grammar (significant indentation, triple-quoted strings), and
 // Sass's indented syntax is not CSS -- sending a `.sass` to the CSS formatter
-// flattened the file (audit 05-02), which is why its formatter is .None.
+// flattened the file, which is why its formatter is .None.
 FILE_TYPES := [File_Type]Type_Info {
 	.Plain         = {name = "Plain Text", key = "plain"},
 	.Log           = {name = "Log", key = "log", lexer = lex_log_adapt, sniffable = true},
@@ -362,7 +362,7 @@ token_kind_role :: proc(k: base.Token_Kind) -> Color_Role {return TOKEN_KIND_ROL
 // The EXTENDED table (6du): Prism's classes onto the theme's roles, for a theme
 // that sets the extended roles (theme_extended: the Obsidian themes). Several
 // Prism classes share a role wherever Obsidian gives them one color -- the
-// full map is HANDOFF 6du's table.
+// full map is the project notes' table.
 @(private = "file")
 TOKEN_KIND_ROLE := [base.Token_Kind]Color_Role {
 	.None      = .Syn_Punct, // unreachable -- see comment above
@@ -471,7 +471,7 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 // The bound is in TOKENS, and a token is not a character: lex_c emits one per
 // punctuation BYTE (its `.Punct` branch, lex_c.odin), so density swings by
 // nearly 4x with the content. Measured by running the real lexers over real
-// input (2026-07 review):
+// input:
 //
 //   hand-written source, this repo through lex_c/ODIN_KW:  4.9–5.9 chars/token
 //                                     worst single line:  46 tokens / 223 chars
@@ -512,7 +512,7 @@ token_role :: proc(tok: base.Token) -> (role: Color_Role, ok: bool) {
 // logical line — up to RENDER_LINE_CAP (8192) bytes, four rows' worth — so a
 // dense wrapped line can exhaust it partway down and leave its later rows
 // bare. That is a known limit, not a state bug (see above), and it is in
-// HANDOFF §5 with the reason the obvious fix is wrong.
+// the project notes with the reason the obvious fix is wrong.
 HL_MAX_ROW_TOKENS :: 512
 
 // Total bytes handed to a lexer, accumulated across calls. Exists only for
@@ -572,8 +572,7 @@ HL_MERGE_MAX_PRODUCERS :: 3
 //
 // Factored out of doc_draw, which previously had this inlined, so
 // highlighttest can call the literal proc doc_draw draws with rather than a
-// second copy that could quietly diverge — "test the seam, not the unit"
-// (the project rules). A 2026-07 review flagged this mechanism as untested; the
+// second copy that could quietly diverge — "test the seam, not the unit". A 2026-07 review flagged this mechanism as untested; the
 // "link precedence" checks in highlighttest exist to close that gap.
 highlight_merge_spans_n :: proc(out: []plat.Text_Span, producers: ..[]plat.Text_Span) -> int {
 	survivors: [HL_MAX_ROW_TOKENS]plat.Text_Span
@@ -635,7 +634,7 @@ highlight_merge_spans_n :: proc(out: []plat.Text_Span, producers: ..[]plat.Text_
 // lexer > rules**. doc_draw calls this and so does rulestest, so sabotaging
 // the order here fails the tests — which is the point. A test that spelled the
 // order out itself would agree with a swapped call site, which is the project rules
-// §6j's shape ("the test on the wrong side of the seam").
+// an earlier change's shape ("the test on the wrong side of the seam").
 //
 // The parameters are named rather than variadic for the same reason: a swap at
 // the call site is visible as `lex_spans = links`, not as two adjacent slices
@@ -688,8 +687,7 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 		if tok.kind == .None {continue}
 		role, ok := token_role(tok)
 		if !ok {continue} // plain text under this theme (6du)
-		// A log's ERROR / FATAL / CRITICAL level word is drawn in Danger (UI spec
-		// §8). The word is asked of the definition the row tint asks
+		// A log's ERROR / FATAL / CRITICAL level word is drawn in Danger. The word is asked of the definition the row tint asks
 		// (logrows.odin); only a level token of the Log type qualifies.
 		if tok.kind == .Keyword && doc.file_type == .Log && tok.start + tok.len <= len(row_bytes) && base.log_word_is_error(row_bytes[tok.start:tok.start + tok.len]) {
 			role = .Danger

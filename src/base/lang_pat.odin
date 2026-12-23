@@ -1,6 +1,5 @@
 // Layer: base -- the pattern language of a language definition (`languages\*.lang`,
-// docs/languages.md). NOT a regular expression engine, on purpose
-// (the design notes (2026-12-09-user-coloring-design.md) §1.3.4):
+// docs/languages.md). NOT a regular expression engine, on purpose:
 //
 //   - core:text/regex renumbers captures when a group does not participate, and
 //     a definition's `roles = [...]` list is keyed by group number;
@@ -593,7 +592,7 @@ pm_once :: proc(c: ^Pat_Ctx, n: i8, pos: int) -> (int, bool) {
 		if pos >= len(line) || !pat_in_set(&nd.set, line[pos]) {return pos, false}
 		b := line[pos]
 		q := pos + 1
-		// A whole UTF-8 sequence, never half of one (audit 09-06's codepoint split).
+		// A whole UTF-8 sequence, never half of one (audit's codepoint split).
 		if b >= 0xC0 {
 			more := 1 if b < 0xE0 else (2 if b < 0xF0 else 3)
 			for k := 0; k < more && q < len(line) && line[q] & 0xC0 == 0x80; k += 1 {q += 1}

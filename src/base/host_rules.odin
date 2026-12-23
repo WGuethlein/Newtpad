@@ -1,5 +1,5 @@
 // Layer: base -- which hosts and peer addresses the HTML reader refuses to fetch
-// an image from (HTML reader spec §6.2, review #11). Pure.
+// an image from (HTML reader spec, review #11). Pure.
 //
 // Two questions, one parser:
 //
@@ -11,8 +11,9 @@
 //     `0177.0.0.1` and `2130706433` are all 127.0.0.1.
 //
 //   peer_is_inward(addr) -- AFTER connecting, from the address WinHTTP reports:
-//     loopback, unspecified, private, link-local, CGNAT, ULA, or an IPv4-mapped
-//     form of one. This is what catches a public name that resolves inward.
+//     loopback, unspecified, private, link-local, site-local, CGNAT, ULA, a tunnel
+//     whose far end cannot be read, or an address that carries an inward IPv4 one.
+//     This is what catches a public name that resolves inward.
 package base
 
 // Parse an IPv4 address as inet_aton does. The last part fills the remaining
@@ -165,8 +166,9 @@ ip4_inward :: proc(a: u32) -> bool {
 }
 
 // Is the connected peer address loopback, unspecified, private, link-local,
-// CGNAT, ULA, or an IPv4-mapped/compatible form of one? An address that does not
-// parse is inward too: refuse what cannot be classified.
+// site-local, CGNAT or ULA, or does it carry an IPv4 address that is (mapped,
+// NAT64, 6to4)? An address that does not parse is inward too: refuse what cannot
+// be classified.
 @(optimization_mode = "favor_size")
 peer_is_inward :: proc(addr: string) -> bool {
 	if v4, ok := ip4_parse(addr); ok {return ip4_inward(v4)}
@@ -182,13 +184,20 @@ peer_is_inward :: proc(addr: string) -> bool {
 	switch {
 	case a[0] & 0xFE == 0xFC:
 		return true // ULA fc00::/7
-	case a[0] == 0xFE && a[1] & 0xC0 == 0x80:
-		return true // link-local fe80::/10
+	case a[0] == 0xFE && a[1] & 0x80 == 0x80:
+		return true // link-local fe80::/10, and site-local fec0::/10 before ULA replaced it
 	case a[0] == 0xFF:
 		return true // multicast
 	case a[0] == 0x00 && a[1] == 0x64 && a[2] == 0xFF && a[3] == 0x9B:
-		// NAT64 64:ff9b::/96 wraps an IPv4 address: classify that.
+		// NAT64 64:ff9b::/96 wraps an IPv4 address: classify that. The rest of the
+		// block, 64:ff9b:1::/48 above all, is for a network's own translation.
+		for k in 4 ..< 12 {if a[k] != 0 {return true}}
 		return ip4_inward(u32(a[12]) << 24 | u32(a[13]) << 16 | u32(a[14]) << 8 | u32(a[15]))
+	case a[0] == 0x20 && a[1] == 0x02:
+		// 6to4 2002::/16 carries the far end's IPv4 address in the next four bytes.
+		return ip4_inward(u32(a[2]) << 24 | u32(a[3]) << 16 | u32(a[4]) << 8 | u32(a[5]))
+	case a[0] == 0x20 && a[1] == 0x01 && a[2] == 0 && a[3] == 0:
+		return true // Teredo 2001::/32: a PC behind a NAT, never an image server
 	}
 	return false
 }

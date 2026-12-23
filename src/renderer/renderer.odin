@@ -1,8 +1,8 @@
-// Layer: renderer — the CPU-side draw list (UI spec §19.3). It owns no GPU
+// Layer: renderer — the CPU-side draw list. It owns no GPU
 // object: per the layer rule all D3D11/COM lives in platform, and this package
 // hands platform plain-data instance slices (plat.Quad, plat.Text_Instance).
 //
-// THE START OF THE RENDERER EXTRACTION (Hearth plan, batch 1). Today only the
+// THE START OF THE RENDERER EXTRACTION. Today only the
 // CHROME draws through a Draw_List -- tab rail, menu bar and dropdowns, palette,
 // find bar, filter banner, status bar, Settings / Font pages, history panel. The
 // document passes (editor, grid, preview) still call plat.quads_draw and
@@ -18,12 +18,12 @@
 // same order, which drawcount's frame digest checks (it is blind to call
 // boundaries by design, see platform/draw_trace.odin).
 //
-// Memory: the three arrays live on context.temp_allocator (the project rules's Memory
+// Memory: the three arrays live on context.temp_allocator (the project rules Memory
 // row): built and flushed inside one frame, freed by the frame's free_all, or by
 // on_resize's own per-invocation arena when the repaint comes from WM_SIZE.
 // No new arena.
 //
-// Not here yet: scissor commands (§19.3 lists them; no chrome surface clips
+// Not here yet: scissor commands (the design lists them; no chrome surface clips
 // today, so a command with no producer would be dead code). Icon glyphs landed
 // in batch 2 as `glyph`: an atlas entry like any other, no new kind.
 package renderer

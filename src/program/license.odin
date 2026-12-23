@@ -1,7 +1,6 @@
-// Layer: program -- THE LICENSE, around the check (license spec
-// the design notes (2026-12-13-license.md); HANDOFF §6fc). The check itself
+// Layer: program -- THE LICENSE, around the check. The check itself
 // is src/base/license.odin; a review reads that, then this file, and has all of
-// it. The updater has no license rule (spec §6, amended 2026-12-19).
+// it. The updater has no license rule.
 //
 //   license_start       at start: read license.txt and license-state.txt
 //   license_enter       a pasted block: check it at once, store it, one line
@@ -9,7 +8,7 @@
 //   license_on_save     after a save that succeeded: the reminder, once a day
 //   license_buy         the Buy link, on a click only
 //
-// No feature is locked, ever (owner decision P01). Nothing here touches the
+// No feature is locked, ever. Nothing here touches the
 // network. The reminder is an Info notice: it never takes focus, never blocks,
 // and runs after the save has finished.
 //
@@ -17,7 +16,7 @@
 // before the owner makes the license key) cannot accept any key, so it sells
 // nothing: no reminder, no Buy, no price, no License row (license_selling).
 //
-// NOTHING SOLD BEFORE 1.0 (HANDOFF §6ff): a 0.x version is free under the
+// NOTHING SOLD BEFORE 1.0: a 0.x version is free under the
 // Sustainable Use License, so it sells nothing either: no reminder, no Buy, no
 // price. It still ACCEPTS a key (Paste, the check, About's line, Remove, the
 // update window), so a real key can be tried before 1.0 (license_accepting).
@@ -31,15 +30,13 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
-// The trusted license public keys and the revoked list, compiled in (spec §2.3).
+// The trusted license public keys and the revoked list, compiled in.
 LICENSE_PUBKEY_TEXT :: #load("license_pubkey.txt", string)
 LICENSE_REVOKED_TEXT :: #load("license_revoked.txt", string)
 
 // The checkout page. Opened only when the user clicks Buy, never on its own.
 LICENSE_BUY_URL :: "https://newtpad.com/buy"
-// No price anywhere in the program (owner decision 2026-12-19, HANDOFF §6ff):
-// the price page has a personal, an early and a business price, and a price
-// compiled in is wrong the day any of them changes. Never "one-time" (P03).
+// No price anywhere in the program: one that is compiled in is wrong the day it changes.
 
 License_State :: struct {
 	have:       bool, // a key that passed base.license_check: not revoked, a trusted signature
@@ -144,7 +141,7 @@ license_today :: proc() -> int {
 
 // --- the store ------------------------------------------------------------------
 
-// The session ROOT (spec §3): a torn-off window's process reads the same key.
+// The session ROOT: a torn-off window's process reads the same key.
 @(private = "file")
 license_dir :: proc() -> (string, bool) {
 	when NEWTPAD_TESTS {if headless_store_refused() {return "", false}}
@@ -196,7 +193,7 @@ license_load :: proc(st: ^License_State) {
 
 // license-state.txt: "quiet_from YYYY-MM-DD", "last_reminder YYYY-MM-DD". A
 // line that does not parse is 0 (not known). quiet_from is the first run of a
-// build that SELLS (HANDOFF §6ff): the 14 quiet days count from when selling
+// build that SELLS: the 14 quiet days count from when selling
 // started. "first_run", which 0.141.0 to 0.142.1 wrote while they sold nothing,
 // is not read: a 0.x user who updates to 1.0 gets 14 quiet days from then.
 @(private = "file")
@@ -272,7 +269,7 @@ license_start :: proc(app: ^App) {
 		base.log_info("license: licensed (key %s, updates until %s)", base.license_key_id(&st.lic), base.license_date_text(st.lic.until, ub[:]))
 	}
 	when NEWTPAD_TESTS {
-		// A driven instance's pictures (HANDOFF §6fc): trust the test key. Test
+		// A driven instance's pictures: trust the test key. Test
 		// builds only.
 		if t := os.get_env("NEWTPAD_LICENSE_TEST", context.temp_allocator); t != "" {
 			if strings.contains(t, "key") {
@@ -287,7 +284,7 @@ license_start :: proc(app: ^App) {
 
 // --- entering and removing a key -------------------------------------------------
 
-// The one plain line for each verdict (spec §2.2).
+// The one plain line for each verdict.
 license_verdict_text :: proc(v: base.License_Verdict) -> string {
 	switch v {
 	case .Ok:
@@ -395,7 +392,7 @@ license_buy :: proc(app: ^App) {
 	if !plat.shell_open_url(LICENSE_BUY_URL) {notice_error(app, fmt.tprintf("Could not open %s.", LICENSE_BUY_URL), .License_Result)}
 }
 
-// --- the reminder (spec §4) ----------------------------------------------------------
+// --- the reminder ----------------------------------------------------------
 
 // After a save that succeeded (save_request). The save is over: nothing here can
 // stop, delay or change it. At most once a day; never for a copy whose key
@@ -454,7 +451,7 @@ license_reminder_post :: proc(app: ^App) {
 	notice_post(app, license_reminder_text(&app.license), .Info, .License_Reminder, {{buy, .License_Buy, ""}, {"Enter key", .License_Enter, ""}})
 }
 
-// About > License (spec §5.1): the description.
+// About > License: the description.
 license_about :: proc(app: ^App) -> string {
 	if app.license.have && !license_covered(&app.license) {
 		ub: [10]u8

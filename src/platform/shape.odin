@@ -1,6 +1,6 @@
 // Layer: platform — the proportional text shaper for the markdown preview.
 //
-// UI spec §9.1: "one text shaper — given a font + a max width, emit positioned
+// the UI design: "one text shaper — given a font + a max width, emit positioned
 // glyphs and a height. This is the only new code." It exists because the preview
 // pane is read-only output with no caret, no column and no selection anchor, so
 // it does not need the editor's cell grid — and the grid is precisely what stops
@@ -20,12 +20,12 @@
 // Line breaking is greedy — accumulate advances, break at the last space before
 // the measure — which is what browsers do for body text. No Knuth-Plass, no
 // hyphenation, no complex-script shaping (that is IDWriteTextAnalyzer and it is
-// tracked separately in HANDOFF §5).
+// tracked separately in the project notes).
 //
 // Per-glyph advances come from glyph_get, i.e. from the SAME map (Text.cache,
 // keyed by Glyph_Key{set, face, index, px}) that backs the glyph atlas. There is
 // no second cache and no second measurement path: the number the shaper lays out
-// with is the number the draw's Glyph carries. §9.1's "preview glyphs go into
+// with is the number the draw's Glyph carries. The design's "preview glyphs go into
 // the same atlas and the same instanced draw call as everything else" is a
 // consequence of that, not a separate promise.
 package platform
@@ -56,7 +56,7 @@ Shaped_Glyph :: struct {
 	r:    rune,
 }
 
-// One run of text in one face at one size. §9.3 puts inline code at 0.92 S on
+// One run of text in one face at one size. The design puts inline code at 0.92 S on
 // the mono face inside a paragraph at 1.00 S on the body face, so a paragraph
 // is a SEQUENCE of these that has to break as one line — see shape_spans.
 Shape_Span :: struct {
@@ -73,7 +73,7 @@ Shape_Span :: struct {
 	// advance before the span's first glyph, `pad_r` after its last. The glyphs do
 	// not move inside the span; the text AROUND it does, which is what Chromium does
 	// with an inline code span's 0.3 em padding or a link's room for its
-	// external-link icon. Zero for everything else (batch 4).
+	// external-link icon. Zero for everything else.
 	pad_l: f32,
 	pad_r: f32,
 }
@@ -178,7 +178,7 @@ text_advance :: proc(gfx: ^Gfx, t: ^Text, r: rune, px: f32, set := Font_Set.Body
 // assertions written against this entry point before shape_spans existed —
 // passes unchanged.
 //
-// `line_height` is the requested leading in pixels (§9.3 asks for 1.65 * S on
+// `line_height` is the requested leading in pixels (the design asks for 1.65 * S on
 // body text); pass <= 0 for the face's own ascent + descent + lineGap. It is
 // clamped up to ascent + descent (line_box_h). The leading is split half above
 // and half below, as browsers do, so the first baseline is not jammed against
@@ -207,7 +207,7 @@ shape_run :: proc(
 // Shape a SEQUENCE of runs — each with its own face and size — as one line-broken
 // paragraph into a column `max_width` pixels wide.
 //
-// This is what §9.3 needs and shape_run cannot express: inline code at 0.92 S on
+// This is what the design needs and shape_run cannot express: inline code at 0.92 S on
 // the mono face inside prose at 1.00 S on the body face is a paragraph whose
 // spans differ in both, and it must break as ONE line.
 //
@@ -252,7 +252,7 @@ shape_spans :: proc(
 	// it is shorter than the face's ink, which then overflows the box by half the
 	// difference each side. A browser does this, so the markdown preview -- which
 	// is measured against Obsidian -- asks for it; an h1 at line-height 1.2 is
-	// 31.07 px there, where the clamp made it Segoe UI's 1.33 em (HANDOFF 6dr).
+	// 31.07 px there, where the clamp made it Segoe UI's 1.33 em.
 	css_leading := false,
 ) -> (
 	s: Shaped,
@@ -402,7 +402,7 @@ shape_spans :: proc(
 			// A TAB TAKES ITS ADVANCE AND EMITS NO GLYPH. No font has one for
 			// U+0009, so rune_face resolves it to index 0 and the draw rasterizes
 			// .notdef -- a hollow rectangle, which is exactly what a Tab inside a
-			// fenced code block looked like (Wyatt, live use, v0.37.0 §7).
+			// fenced code block looked like (the owner, live use, v0.37.0 the design).
 			// text_cell_width_at's own comment says this in as many words for the
 			// grid ("a tab must never reach the glyph-metrics path"); the shaper
 			// had the advance right and then queued the glyph anyway.
@@ -504,7 +504,7 @@ shape_spans :: proc(
 	// actual glyph count is smaller whenever the run has multi-byte runes or
 	// dropped zero-width/CR runes. shrink to the real length before slicing, so
 	// `shaped_free`'s `delete(s.glyphs, allocator)` frees exactly what was
-	// allocated — `allocator` exists so the §9.1 block/span cache can own this
+	// allocated — `allocator` exists so the the design block/span cache can own this
 	// memory, and a tracking or sized allocator will reject a delete whose
 	// length disagrees with what was handed out.
 	shrink(&ga)
@@ -543,7 +543,7 @@ Shape_Column :: struct {
 
 // Shape a ROW of independently wrapped columns into one Shaped.
 //
-// What §9.3's table row needs and shape_spans cannot express: a table cell wraps
+// What the design's table row needs and shape_spans cannot express: a table cell wraps
 // inside ITS OWN column, not inside the pane, and the row is as tall as its
 // tallest cell. Every column goes through shape_spans — the same single greedy
 // breaker every paragraph goes through, at the same advance oracle — so a wrapped
@@ -560,7 +560,7 @@ Shape_Column :: struct {
 // column's `x` plus the position the shaper gave it inside that column plus the
 // alignment slack of the line it landed on. Nothing else contributes, so two rows
 // handed the same `cols` cannot put their columns in different places — which is
-// the property §9.3 puts tables on the mono face for.
+// the property the design puts tables on the mono face for.
 //
 // The per-column Shapeds are intermediates on the temp allocator; only the merged
 // result is built on `allocator`, which is the cache that owns it (see the
@@ -661,7 +661,7 @@ shape_columns :: proc(
 // quad sampled at a fractional position puts a vertical seam through every
 // character). A caller that wants to know where a glyph landed must ask the
 // same Shaped this was handed, never re-derive it — that re-derivation is the
-// bug class HANDOFF §6j counts sixteen instances of.
+// bug class the project notes counts sixteen instances of.
 //
 // `spans` must be the SAME slice the run was shaped from: each glyph's `span`
 // indexes it for the face and size to rasterize at. `colors` is parallel to it,
@@ -690,7 +690,7 @@ shaped_draw :: proc(
 	base: [4]f32,
 	colors: [][4]f32 = nil,
 	lines: int = -1,
-	// High contrast (UI spec 17.2): glyph i is drawn in `on_color` when on[i] is
+	// High contrast: glyph i is drawn in `on_color` when on[i] is
 	// set -- the text on a selection. nil in every other frame, so nothing that
 	// is drawn today moves.
 	on: []bool = nil,
@@ -751,7 +751,7 @@ Span_Metrics :: struct {
 // `requested` <= 0 means the face's own ascent + descent + lineGap. Whatever it
 // is, it is clamped up to ascent + descent, because a line box shorter than the
 // face's own ink would put glyphs outside the height the run reports, which is
-// the one thing that height is for. Georgia's asc + desc is 1.136 em, so §9.3's
+// the one thing that height is for. Georgia's asc + desc is 1.136 em, so the design's
 // 1.00 S rows silently get 1.136 S of box — the reason Shaped.line_h is
 // authoritative and must be read back rather than assumed.
 //

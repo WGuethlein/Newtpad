@@ -1,4 +1,4 @@
-// Layer: base -- the HTML reader's typing throttle (spec §6.6, review #12). Pure;
+// Layer: base -- the HTML reader's typing throttle (spec, review #12). Pure;
 // the clock is a parameter.
 //
 // Typing `<img src="https://example.com/a.png">` in Split makes a new remote URL

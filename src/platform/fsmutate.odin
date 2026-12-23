@@ -30,7 +30,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The filesystem operations `fsmutate` performs, by name -- the rows of the
-	// lock matrix in docs/audits/2026-12-09/06-platform.md. `lockprobe` iterates
+	// lock matrix in the project notes. `lockprobe` iterates
 	// this list, so a new operation is measured the moment it is added here.
 	FSMUTATE_OPS := [?]string {
 		"truncate",

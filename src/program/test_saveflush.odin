@@ -1,4 +1,4 @@
-// Layer: program -- savestreamtest's flush rows (data safety batch 1, spec A3):
+// Layer: program -- savestreamtest's flush rows:
 // the atomic commit does not replace the target when the temp's flush or close
 // fails. The dispatch arm is savestreamtest's, in test_modes.odin.
 //

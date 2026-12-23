@@ -14,6 +14,14 @@ Piece :: struct {
 	len:      int,
 }
 
+// Bytes that lie in the add arena: what one pt_insert wrote. Chunks never move,
+// shrink or go away before pt_destroy, so a span stays readable for the life of
+// the table, whatever the tree does with the pieces over it.
+Span :: struct {
+	chunk:      i32,
+	start, len: int,
+}
+
 Node :: struct {
 	piece:       Piece,
 	left, right: ^Node,
@@ -209,14 +217,32 @@ pt_is_original :: proc(pt: ^Piece_Table) -> bool {
 	return r.left == nil && r.right == nil && !r.piece.from_add && r.piece.start == 0 && r.piece.len == pt.src.len
 }
 
-pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) {
+// Returns where the bytes went, for a caller that may put them back later with
+// pt_insert_span (most ignore it).
+pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) -> (s: Span) {
 	if len(text) == 0 {return}
-	p := clamp(pos, 0, pt.length)
 	chunk, start := add_reserve(pt, len(text))
 	copy(pt.add_chunks[chunk][start:], text)
-	l, r := split(pt.root, p)
-	pt.root = merge(merge(l, mk(Piece{true, chunk, start, len(text)})), r)
-	pt.length += len(text)
+	s = Span{chunk, start, len(text)}
+	pt_insert_span(pt, pos, s)
+	return
+}
+
+// The bytes of a span. nil for one that is not inside this table's arena.
+pt_span_bytes :: proc(pt: ^Piece_Table, s: Span) -> []u8 {
+	if s.chunk < 0 || int(s.chunk) >= len(pt.add_chunks) || s.start < 0 || s.len <= 0 {return nil}
+	c := pt.add_chunks[s.chunk]
+	if s.start + s.len > len(c) {return nil}
+	return c[s.start:s.start + s.len]
+}
+
+// Insert bytes that are in the add arena already: one more piece over them, no
+// copy. Any number of pieces may name the same bytes (an undo snapshot's do).
+pt_insert_span :: proc(pt: ^Piece_Table, pos: int, s: Span) {
+	if pt_span_bytes(pt, s) == nil {return}
+	l, r := split(pt.root, clamp(pos, 0, pt.length))
+	pt.root = merge(merge(l, mk(Piece{true, s.chunk, s.start, s.len})), r)
+	pt.length += s.len
 }
 
 pt_delete :: proc(pt: ^Piece_Table, pos, count: int) {
@@ -587,7 +613,7 @@ blank_byte :: proc(b: u8) -> bool {
 // Bounded because the scan is backward from the end with nothing else to stop
 // it: a multi-GB log whose tail is blank would walk the whole buffer on the
 // input thread, inside a keystroke, with no way for the caller to tell it had
-// been truncated. That is development-loop.md §4's Shape A, the shape this
+// been truncated. That is the project notes Shape A, the shape this
 // codebase has produced eight times, and `exact` is the confession that shape
 // always lacked.
 pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool) {
@@ -627,7 +653,7 @@ pt_content_end_cap :: proc(pt: ^Piece_Table, cap: int) -> (end: int, exact: bool
 	// Nothing but blanks in everything scanned. Two very different reasons, and
 	// the whole point of `exact` is to keep them apart:
 	//   floor == 0 -- the scan saw the ENTIRE buffer, so the document really is
-	//     all blank, and the answer is the whole buffer (Wyatt's decision 3: a
+	//     all blank, and the answer is the whole buffer (the owner's decision 3: a
 	//     select-all there must not visibly do nothing). That is a fact.
 	//   floor  > 0 -- the cap ran out first. The same value is returned, but it
 	//     is a fallback, not a finding, and a caller that wants to say "trimmed"

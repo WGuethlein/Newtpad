@@ -6,7 +6,7 @@ import "core:testing"
 // Written before lex_c's real implementation (see lex_c.odin's header) — run
 // against the STUB (always returns 0 tokens, state_in unchanged) first and
 // watch every non-empty case fail, then again after the implementation lands
-// and watch them all pass. See task-4-report.md for both runs' output.
+// and watch them all pass. See the project notes for both runs' output.
 //
 // Grammar tests below use small ad-hoc Keyword_Sets built to exercise exactly
 // one feature each, rather than always reaching for a real per-language
@@ -22,8 +22,7 @@ ctok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind:
 		got.start == want_start && got.len == want_len && got.kind == want_kind,
 		// No literal '{' in this format string: Odin's fmt reads "{0," as a
 		// brace-index verb and renders "%!(MISSING CLOSE BRACE)" instead of
-		// the numbers, which garbles the one output sabotage discipline
-		// (docs/development-loop.md §3) depends on reading. Found 2026-07-26
+		// the numbers, which garbles the one output sabotage discipline depends on reading. Found 2026-07-26
 		// while sabotaging task 4; it had been silently mangling every
 		// ctok_eq failure since this file was written.
 		"%s: got start=%d len=%d kind=%v, want start=%d len=%d kind=%v",
@@ -690,7 +689,7 @@ test_lex_c_resync_valid_accepts_close_of_already_open_comment :: proc(t: ^testin
 // word in the wrong bucket, a missing type_intro entry) fails here instead
 // of only showing up looking "subtly wrong" in a real file later.
 //
-// CORRECTION (2026-07 review, IMPORTANT 1): every check below MUST include
+// CORRECTION: every check below MUST include
 // at least one word taken from the plain `keywords` list, not only words
 // reached via `type_intro` (class/struct/interface/...). GO_KW originally
 // shipped missing `func` and `map` — 20 real keywords instead of 25 — and
@@ -820,7 +819,7 @@ test_lex_c_kw_table_odin :: proc(t: ^testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Nested block comments (IMPORTANT 2, 2026-07 review) — Odin and Rust ONLY.
+// Nested block comments — Odin and Rust ONLY.
 // Confirmed empirically for this task (not reasoned from memory): both
 // `odin check` and `rustc`, the actual toolchains available in this
 // environment, were run against "/* outer /* inner */ still comment */" and
@@ -911,8 +910,7 @@ test_lex_c_cpp_still_non_nesting_via_real_table :: proc(t: ^testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// The resync validator's own capacity truncation (IMPORTANT 3, 2026-07
-// review). lex_c_resync_valid's `toks: [256]Token` can fill before reaching
+// The resync validator's own capacity truncation. lex_c_resync_valid's `toks: [256]Token` can fill before reaching
 // a candidate on a dense enough line -- lex_c keeps SCANNING past capacity
 // (by design) but stops EMITTING, so a String/Comment token past the 256th
 // slot is simply never written, and the validator's loop has nothing to
@@ -945,7 +943,7 @@ test_lex_c_resync_valid_always_rejects_for_nest_comments_languages :: proc(t: ^t
 }
 
 // ---------------------------------------------------------------------------
-// JS/TS regex literals (IMPORTANT 6, 2026-07 review). Before this fix, lex_c
+// JS/TS regex literals. Before this fix, lex_c
 // had NO concept of a regex literal at all: each '/' was examined on its
 // own, which was usually harmless (a lone '/' with no special following byte
 // just falls through as an ordinary, uncolored byte) but broke badly the

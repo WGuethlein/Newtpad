@@ -25,7 +25,7 @@ djoin :: proc(a, b: string) -> string {
 
 // DEBUG BEHAVIOR, separate from DEBUG SYMBOLS. Odin's `-debug` does both: it
 // writes a PDB and sets ODIN_DEBUG. The release build needs the PDB (crash
-// reports must resolve, HANDOFF 6fa) and must not get the behavior: log level
+// reports must resolve, the project notes) and must not get the behavior: log level
 // Debug, warnings echoed to stderr, the debug-only asserts. So the release passes
 // `-debug -define:NEWTPAD_DEBUG=false`, and nothing in src/ reads ODIN_DEBUG
 // except this line and its twin in platform/file.odin. Same name, same default,
@@ -126,7 +126,7 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 // outlives the process.
 //
 // The save is the crash journal, not session_save: session_save allocates, opens
-// paths and was measured waiting for a heap another thread held (spec C2.1).
+// paths and was measured waiting for a heap another thread held.
 // emergency_write takes no lock and allocates nothing; the next start converts
 // the journal into backups and session.txt (emergency_adopt).
 @(private = "file")
@@ -212,11 +212,11 @@ diag_tab :: proc(what: string, slot: int, active: bool, open: int) {
 
 // PRESS-ROUTING DIAGNOSTIC, off unless NEWTPAD_PREVIEW_DIAG is set.
 //
-// Wyatt, live use 2026-08-06: *"i can't drag, right-click, etc, copy, anything on
+// the owner, live use 2026-08-06: *"i can't drag, right-click, etc, copy, anything on
 // the preview"*. The preview's hit-test and its selection-to-text path both pass
 // headlessly (`mdhittest`, with a real offscreen device), so the defect is in the
 // frame loop's ROUTING of the press -- and the frame loop is the one thing this
-// environment cannot execute (HANDOFF section 7). Three bugs have now hidden
+// environment cannot execute. Three bugs have now hidden
 // there for exactly that reason.
 //
 // So the app reports instead. One line per press over a markdown pane, naming

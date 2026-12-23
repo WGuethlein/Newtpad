@@ -1,5 +1,5 @@
 // Layer: program -- FIELD WRAP: a log line's visual rows break at its field
-// boundaries, with a hanging indent (the design notes, 2026-12-10-field-wrap-design.md, HANDOFF §6dy).
+// boundaries, with a hanging indent (the design notes, the project notes).
 //
 // THE ROW MODEL. There is no second wrap producer. wrap_row_end (doc.odin) is
 // still the one place a row ends; under field wrap it also ends one at the next
@@ -11,10 +11,10 @@
 //
 // The hang moves into ONE producer, row_hang_cells, which both wrap_row_end's
 // budget and row_indent_cells (draw, caret, click, selection, find, links) call.
-// That is §6cc's seam: a row broken at one width and painted at another is the
-// drawn-vs-clicked bug §6j counts sixteen of.
+// That is an earlier change's seam: a row broken at one width and painted at another is the
+// drawn-vs-clicked bug an earlier change counts sixteen of.
 //
-// THE SHAPE A TRAP (spec §1.2). eff_wrap_at may hand wrap_row_end a FAKE line
+// THE SHAPE A TRAP. eff_wrap_at may hand wrap_row_end a FAKE line
 // start 8 KiB back from a deep row of a long line. A split of that fake line
 // would be confident and wrong, so field_line_split first checks the one-byte
 // predicate "the byte before ls is a newline"; failing it is no split, cached.
@@ -43,7 +43,7 @@ Field_Cache_Entry :: struct {
 }
 
 // The split cache: ONE, process-wide, not one per Document (audit 2026-12-09
-// release-size note, HANDOFF §6eb). It used to be an inline
+// release-size note, the project notes). It used to be an inline
 // [FIELD_CACHE_N]Field_Cache_Entry in Document -- ~11 KB -- and every place that
 // copies a Document by value (doc_open's and doc_from_content's returns into
 // `d^`, session restore, the reload) is compiled by LLVM into a per-field copy
@@ -125,7 +125,7 @@ field_next_break :: proc(doc: ^Document, line_start, p: int) -> int {
 // THE hang for the row starting at `row_start` of the logical line at
 // `line_start`. 0 on a first row. Under field wrap with a split for this line:
 // the field indent on a row that starts at a field break, and the field indent +
-// WRAP_INDENT_EXTRA on a continuation inside a field (§8's rule, D8). Otherwise
+// WRAP_INDENT_EXTRA on a continuation inside a field (the design's rule, D8). Otherwise
 // wrap_indent_cells (today's rule). Clamped to cols / WRAP_INDENT_MAX_FRAC in
 // both cases.
 row_hang_cells :: proc(doc: ^Document, t: ^plat.Text, line_start, row_start, cols: int) -> int {
@@ -160,7 +160,7 @@ field_split_line :: proc(doc: ^Document, line: []u8) -> (base.Field_Split, bool)
 	return {}, false
 }
 
-// --- color (spec §3) ----------------------------------------------------------------
+// --- color ----------------------------------------------------------------
 
 // The lexer slot's spans for one row under field wrap: a span per COLORED field
 // (role set; an `@level` that [levels] did not know is uncolored), clipped to
@@ -212,7 +212,7 @@ doc_row_field_spans :: proc(s: ^base.Field_Split, ls, start, end: int, lex: []pl
 	return n
 }
 
-// --- the source (spec §2.3) -------------------------------------------------------
+// --- the source -------------------------------------------------------
 
 Field_Source_Kind :: enum u8 {None, Definition, Auto}
 
@@ -290,7 +290,7 @@ field_source_resolve :: proc(doc: ^Document) {
 
 // [detect] of every loaded definition that HAS [fields], over a document's head:
 // user definitions first, then built-ins, sharing one LANG_DETECT_STEPS budget,
-// as langs_detect does. The type is not touched (D2, spec §2.3).
+// as langs_detect does. The type is not touched.
 langs_detect_fields :: proc(head: []u8) -> (slot: int, ok: bool) {
 	langs_ensure()
 	steps := 0
@@ -319,7 +319,7 @@ field_wrap_label :: proc(doc: ^Document) -> string {
 	return "    Field Wrap (Alt+Shift+Z)"
 }
 
-// --- per-type memory (spec §4.4) ----------------------------------------------------
+// --- per-type memory ----------------------------------------------------
 
 FIELD_WRAP_TYPES_MAX :: 64
 

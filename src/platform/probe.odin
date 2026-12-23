@@ -50,7 +50,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The file system of the volume `path` lives on ("NTFS", "ReFS", "exFAT", ...),
-	// or "" if it cannot be asked. The lock matrix is per file system (spec D8).
+	// or "" if it cannot be asked. The lock matrix is per file system.
 	volume_fs_name :: proc(path: string, allocator := context.temp_allocator) -> string {
 		root: [win.MAX_PATH_WIDE]u16
 		if !GetVolumePathNameW(wide_path(path), &root[0], u32(len(root))) {return ""}

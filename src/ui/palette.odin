@@ -1,4 +1,4 @@
-// Layer: ui -- the command palette's geometry (UI spec §7.1).
+// Layer: ui -- the command palette's geometry.
 //
 // The same split as the menus: `program` turns its result list into plain rows
 // (a heading or an item) and this places the panel, the input row, the list and
@@ -10,7 +10,7 @@
 // Pure arithmetic over f32 in device pixels: the caller scales the metrics.
 package ui
 
-// Spec §7.1 in device pixels.
+// Spec the design in device pixels.
 Palette_Metrics :: struct {
 	w:        f32, // 620
 	top:      f32, // 64: the panel's top, from the window's
@@ -27,7 +27,7 @@ Palette_Metrics :: struct {
 	bar_w:    f32,
 	bar_in:   f32,
 	thumb_min: f32,
-	// A FOOTER FLYOUT (spec §13.2; the file-type list): a non-zero anchor is the
+	// A FOOTER FLYOUT (spec; the file-type list): a non-zero anchor is the
 	// footer cell's hit rect, and the panel hangs above it through picker_layout
 	// instead of sitting centered at `top`. `w` is then the flyout's 290 and
 	// `list_max` its 330.

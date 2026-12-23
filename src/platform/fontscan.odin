@@ -1,6 +1,6 @@
 // Layer: platform — find every monospaced font installed on this machine.
 //
-// Wyatt, 2026-08-04: enumerate off-thread, exclude symbol charsets, merge with
+// the owner, 2026-08-04: enumerate off-thread, exclude symbol charsets, merge with
 // the curated table so known families keep their exact style files.
 //
 // WHAT THIS DOES NOT USE: IDWriteFontCollection. See base/sfnt.odin's header for
@@ -34,7 +34,7 @@ import win "core:sys/windows"
 //
 // It is NOT a "must cover Latin" rule, and the difference matters. Requiring
 // Latin coverage would exclude the CJK monospace faces (Sarasa Mono, Noto Sans
-// Mono CJK, MS Gothic) that Wyatt wants offerable later, and text_cell_width_at
+// Mono CJK, MS Gothic) that the owner wants offerable later, and text_cell_width_at
 // already returns width 2 for full-width cells, so the grid can take them. What
 // is required is that the face draws TEXT -- and a CJK mono face has ASCII at one
 // advance, because that is what makes it a mono face.

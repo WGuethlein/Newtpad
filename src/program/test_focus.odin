@@ -1,4 +1,4 @@
-// Layer: program -- `focustest` (Hearth batch 9b, UI spec §18.2): the keyboard
+// Layer: program -- `focustest`: the keyboard
 // focus regions and the one focus ring.
 //
 //   1. F6 visits the regions in order (title row, editor, find card, band,
@@ -268,7 +268,7 @@ when NEWTPAD_TESTS {
 		bad := 0
 		fmt.println("focustest:")
 		g_theme = theme_dark()
-		// 360 logical px is the window's floor (spec §5): 540 px at 150 %.
+		// 360 logical px is the window's floor: 540 px at 150 %.
 		for width in ([]i32{1280, 480, 360}) {bad += ft_run(width, 720, 1)}
 		for width in ([]i32{1280, 720, 540}) {bad += ft_run(width, 720, 1.5)}
 		return bad
@@ -559,7 +559,7 @@ when NEWTPAD_TESTS {
 		app_activate(&app, 2)
 		d = app_active(&app)
 
-		// The find card's buttons and chips (Hearth batch 9c).
+		// The find card's buttons and chips.
 		bad += ft_find_part(&app, &h, d, W, H)
 
 		// No keyboard focus, no ring; a ring is keyboard-only.

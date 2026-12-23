@@ -1,4 +1,4 @@
-// Layer: program -- Find in All Tabs (HANDOFF §6ee, competitors-2026-12 gap 5).
+// Layer: program -- Find in All Tabs (the project notes, competitors-2026-12 gap 5).
 //
 // ONE toggle in the find bar ("All tabs", Alt+A), drawn only while more than one
 // text tab is open, off by default and never saved: principle 3 (fight options)
@@ -17,7 +17,7 @@
 // A count is keyed on (doc.revision, pt.length, find_query_key): an edit, an
 // append or a new query makes it stale, and find_all_tick restarts it. At most
 // FIND_ALL_WORKERS large tabs are counted at once; small ones are counted inline
-// the way find_recompute scans them. A results list is owed (HANDOFF §6ee).
+// the way find_recompute scans them. A results list is owed.
 package main
 
 import "core:fmt"
@@ -67,13 +67,25 @@ find_all_tick :: proc(app: ^App) {
 	key := find_query_key(src)
 	busy := 0
 	for d in app.docs {if d != nil && d.fcount.s.th != nil {busy += 1}}
+	cost := 0
 	for d in app.docs {
-		if d == nil || d == src || d.kind != .Text || find_count_current(d, key) {continue}
+		if d == nil || d == src || d.kind != .Text {continue}
+		if find_count_current(d, key) {
+			if find_count_waiting(d) && busy < FIND_ALL_WORKERS {
+				find_count_go(d)
+				busy += 1
+			}
+			continue
+		}
 		own := 1 if d.fcount.s.th != nil else 0 // a stale worker of its own is replaced, not added
 		if d.pt.length > SEARCH_SYNC_MAX && busy - own >= FIND_ALL_WORKERS {continue} // a later frame
 		f := &src.find
-		started := find_count_start(d, key, f.query[:], f.regex, f.case_sens, f.whole_word)
+		started := find_count_start(d, key, f.query[:], f.regex, f.case_sens, f.whole_word, busy - own < FIND_ALL_WORKERS)
 		busy += (1 if started else 0) - own
+		// Small tabs are counted here, on this thread: no more of a slow pattern in one
+		// frame than one search of the active tab may cost.
+		cost += d.fcount.s.cost
+		if cost > REGEX_WORK {break}
 	}
 }
 
@@ -84,7 +96,7 @@ find_all_running :: proc(app: ^App) -> bool {
 	if !find_scope(app).on || src == nil || !src.find.active || len(src.find.query) == 0 {return false}
 	key := find_query_key(src)
 	for d in app.docs {
-		if d != nil && d != src && d.kind == .Text && !find_count_current(d, key) {return true}
+		if d != nil && d != src && d.kind == .Text && (!find_count_current(d, key) || find_count_waiting(d)) {return true}
 	}
 	return false
 }
@@ -110,6 +122,7 @@ Find_All_Total :: struct {
 	tabs:    int, // tabs holding at least one
 	before:  int, // matches in the tabs left of the active one (strip order)
 	partial: bool, // some count is not final: the total is a floor
+	unread:  bool, // a tab's file could not be read to its end: a floor too, for good
 }
 
 find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
@@ -123,25 +136,25 @@ find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 		t.total += n
 		if n > 0 {t.tabs += 1}
 		if partial {t.partial = true}
+		if find_tab_unread(d, d == src, key) {t.unread = true}
 	}
 	return
 }
 
 // The find bar's count text and whether it is the "nothing found" state (drawn
 // in danger). ONE producer for both, so the color cannot describe one scope
-// while the text describes the other. Off scope it is find_status_info's text
-// and its old color rule, unchanged.
+// while the text describes the other. Off scope it is find_status_info's text.
 find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) {
 	f := &doc.find
 	if !find_scope(app).on || len(f.query) == 0 || search_bad_pattern(doc) {
-		return find_status_info(doc), len(f.matches) == 0 && len(f.query) > 0
+		return find_status_info(doc), len(f.matches) == 0 && len(f.query) > 0 && find_settled(doc)
 	}
 	t := find_all_totals(app)
-	plus := "+" if t.partial else ""
+	plus := "+" if t.partial || t.unread else ""
 	noun := "tab" if t.tabs == 1 else "tabs"
 	if t.total == 0 {
-		if t.partial {return "", false} // still counting: no number yet, like one tab
-		return "No matches", true
+		if t.partial {return FIND_SEARCHING, false} // still counting: no number yet, like one tab
+		return FIND_UNREADABLE if t.unread else "No matches", true
 	}
 	if f.current >= 0 && f.current < len(f.matches) {
 		return fmt.tprintf("%d of %d%s in %d %s", t.before + f.current + 1, t.total, plus, t.tabs, noun), false
@@ -188,9 +201,11 @@ find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool)
 		if c, _ := find_all_tab_count(app, d, key); c == 0 {continue}
 		app_activate(app, slot)
 		find_all_adopt(d, src)
-		d.find.hop = 1 if forward else -1
-		d.find.jumped = true // the hop selects, not the caret-nearest jump
-		find_merge(d) // resolves at once when the search ran inline
+		d.find.jumped = true // the step selects, not the caret-nearest jump
+		// The first match as soon as one is published, the last once the scan is
+		// done: at once when the search ran inline.
+		find_merge(d)
+		find_aim(d, 1 if forward else -1, 0, reveal = true)
 		return true
 	}
 	return false
@@ -242,6 +257,12 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (replaced,
 		}
 		if doc_read_only_view(d) {
 			skipped += 1
+			continue
+		}
+		// The confirmed text, or none (edit_may_begin): the search of the tab before this
+		// one can have taken a while.
+		if doc_source_fresh(d) != .Ready {
+			complete = false
 			continue
 		}
 		was_open := d.find.active

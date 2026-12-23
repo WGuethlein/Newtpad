@@ -1,4 +1,4 @@
-// Layer: program -- the empty tab's one hint line (UI spec §15, Hearth batch 9b).
+// Layer: program -- the empty tab's one hint line.
 //
 // A new tab shows the caret at the text origin and, on the line below it, one
 // line of 13 px Text_Muted chrome text: "Type, or drop a file here · Ctrl+O to

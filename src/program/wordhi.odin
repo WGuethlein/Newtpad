@@ -1,5 +1,5 @@
 // Layer: program -- highlight other uses of the selected word, and Ctrl+D "select
-// next occurrence" (HANDOFF §6ed, competitors-2026-12 gap 2).
+// next occurrence" (the project notes, competitors-2026-12 gap 2).
 //
 // THE HIGHLIGHT is viewport-first: it reads only the rows on screen, through the
 // same visible_begin/visible_next walk the draw uses, under a per-frame byte
@@ -68,7 +68,7 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 		if !ok {break}
 		// A Gap has no bytes. A context row holds no match START (it would be a
 		// Match row), but a multi-line match's tail can reach one, and that is
-		// highlighted by offset like anywhere else (spec §4).
+		// highlighted by offset like anywhere else.
 		if it.kind == .Gap {continue}
 		if mi < 0 {
 			lo, hi := 0, len(starts)
@@ -93,7 +93,7 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 			if mend > start {
 				startcol := min(line_cell_col(doc, t, start, max(m, start)), VISIBLE_COLS)
 				endcol := min(line_cell_col(doc, t, start, min(mend, vis_end)), VISIBLE_COLS)
-				// The row's hanging indent (§8), from the same producer the draw and
+				// The row's hanging indent, from the same producer the draw and
 				// the click read -- a match highlight that ignored it would sit to the
 				// left of the text it is supposed to be marking on a continuation row.
 				ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w

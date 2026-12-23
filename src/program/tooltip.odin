@@ -1,4 +1,4 @@
-// Layer: program -- tooltips (UI spec §2.2, §4.2, §4.4, §5, §12.1; Hearth batch 9b).
+// Layer: program -- tooltips.
 //
 // A tooltip names a control that has no words of its own (an icon button), or
 // says the part of a label that did not fit (a tab's full path, a pattern error
@@ -21,8 +21,7 @@ import rd "src:renderer"
 import ui "src:ui"
 
 TOOLTIP_DELAY_MS :: 500
-// The tooltip appears over 50 ms, opacity only, and goes at once (UI spec
-// §18.1). With Windows' "show animations" off (g_motion false) it is there
+// The tooltip appears over 50 ms, opacity only, and goes at once. With Windows' "show animations" off (g_motion false) it is there
 // at once.
 TOOLTIP_FADE_MS :: 50
 
@@ -40,7 +39,8 @@ Tip_Kind :: enum u8 {
 	Overflow,
 	Footer_Cell, // index = the Footer_Kind
 	Find_Count, // the count's text when its box cut it
-	Find_Step, // index 0 = previous, 1 = next: WHY the button is disabled (§18.3)
+	Find_Step, // index 0 = previous, 1 = next: WHY the button is disabled
+	Link, // index = Link_Tip.key: the address that a Ctrl+click opens (link_click.odin)
 }
 
 Tip_Id :: struct {
@@ -121,7 +121,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		case .Tab:
 			v := B.views[h.index]
 			d := app.docs[v.slot]
-			// The full path (spec §4.4). An untitled tab has none, and its label
+			// The full path. An untitled tab has none, and its label
 			// already says all there is.
 			if d == nil || d.path == "" {return}
 			return {{.Tab, v.slot}, v.card, d.path}, true
@@ -129,7 +129,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 			v := B.views[h.index]
 			d := app.docs[v.slot]
 			if d == nil {return}
-			return {{.Tab_Close, v.slot}, v.parts.slot, "Not saved. Close tab" if d.modified else tip_with_chord("Close tab", .Tab_Close)}, true
+			return {{.Tab_Close, v.slot}, v.parts.slot, "Not saved. Close tab" if doc_unsaved(d) else tip_with_chord("Close tab", .Tab_Close)}, true
 		case .Search:
 			return {{.Search, 0}, B.search, tip_with_chord("Search commands and tabs", .Palette_Open)}, true
 		case .Menu_Button:
@@ -143,7 +143,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	}
 	if doc.kind != .Text {return}
 
-	// The find card's count, when its box cut it (spec §12.1: a pattern's reason
+	// The find card's count, when its box cut it (spec: a pattern's reason
 	// is end-ellipsized, "full text in the tooltip").
 	if doc.find.active {
 		V := find_card(doc, t, W, find_env(app, doc))
@@ -152,7 +152,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 				return {{.Find_Count, 0}, V.count, V.env.count}, true
 			}
 		}
-		// A disabled control says why (spec §18.3): the step buttons with nothing
+		// A disabled control says why: the step buttons with nothing
 		// to step to. find_can_step is the draw's own "is it dimmed" predicate.
 		if hit := ui.find_card_hit(V.L, x, y); (hit.kind == .Prev || hit.kind == .Next) && !find_can_step(doc, V.env) {
 			why := "No results" if len(doc.find.query) > 0 else "Type the text to find"
@@ -166,6 +166,9 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		if s := footer_cell_tip(c); s != "" {
 			return {{.Footer_Cell, int(c.kind)}, c.o.box, s}, true
 		}
+	}
+	if l := &app.link_tip; l.n > 0 && ui.rect_hit(l.rect, x, y) {
+		return {{.Link, l.key}, l.rect, string(l.buf[:l.n])}, true
 	}
 	return
 }
@@ -242,7 +245,7 @@ tooltip_view_at :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Win
 	return
 }
 
-// The paint: Bg_Raised, a Border_Strong ring, radius 6, 12 px (spec §2.2). Drawn
+// The paint: Bg_Raised, a Border_Strong ring, radius 6, 12 px. Drawn
 // last, over everything.
 tooltip_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, win: ^plat.Window) {
 	if win == nil {return}
@@ -251,7 +254,7 @@ tooltip_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docum
 	b := V.box
 	R6 := sx(6)
 	rad := [4]f32{R6, R6, R6, R6}
-	// Opacity only (spec §18.1): the box and the words fade in together; nothing
+	// Opacity only: the box and the words fade in together; nothing
 	// moves or grows.
 	a := tooltip_alpha(app)
 	fade :: proc(c: [4]f32, a: f32) -> [4]f32 {return {c.r, c.g, c.b, c.a * a}}

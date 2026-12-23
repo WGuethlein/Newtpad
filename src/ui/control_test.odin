@@ -93,7 +93,7 @@ label_and_chord_sit_inside_the_box :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.cx, b.tx + measure(M, "Filter", M.label) + M.gap)
 }
 
-// PROPORTIONAL (Hearth batch 2): the width is the label's MEASURED width, not a
+// PROPORTIONAL: the width is the label's MEASURED width, not a
 // rune count times an advance. Two labels of four runes each, one of narrow
 // glyphs and one of wide ones, must produce boxes 32 px apart -- a producer that
 // fell back to counting runes would make them equal.
@@ -222,7 +222,7 @@ pack_ties_break_toward_the_later_item :: proc(t: ^testing.T) {
 	testing.expect(t, keep[0] && keep[1] && !keep[2], "rightmost goes first on a tie")
 }
 
-// SHAPE A (HANDOFF §4): a bounded scan must not report a confident wrong answer.
+// SHAPE A: a bounded scan must not report a confident wrong answer.
 // `used` has to describe the set `keep` marks, not the set pack started with.
 //
 // SWEEPS EVERY WIDTH, and the first version of this test did not — it checked

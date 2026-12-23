@@ -10,7 +10,7 @@
 //
 // **NEVER call this from the UI thread.** Every WinHTTP call below is synchronous.
 // On a captive portal or a dead DNS the connect blocks for the full resolve +
-// connect timeout, and on the UI thread that is a frozen window. the project rules's rule
+// connect timeout, and on the UI thread that is a frozen window. The project rules rule
 // -- the main thread builds UI and handles input and nothing else -- is the whole
 // reason update.odin runs this on a worker.
 //
@@ -298,7 +298,7 @@ http_get :: proc(
 	// commented the other way round — as if the session set it and this merely
 	// restated it locally — which would have invited someone to delete the one
 	// that works and keep the one that does nothing. Behavior was always right;
-	// the comment was backwards. (Batch 11 whole-branch review.)
+	// the comment was backwards.
 	WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &feat, size_of(feat))
 
 	// No additional headers, no body. The User-Agent rides on the session agent
@@ -347,7 +347,7 @@ http_get :: proc(
 	return sink.buf[:], status, .Ok
 }
 
-// --- the HTML reader's image fetch (HTML reader spec §6.2, T7) ----------------
+// --- the HTML reader's image fetch ----------------
 //
 // Two procedures, split so a test can replace the network and keep the policy:
 //
@@ -420,7 +420,7 @@ Http_Hop :: struct {
 Http_Hop_Proc :: #type proc(r: Http_Request, allocator: runtime.Allocator) -> Http_Hop
 
 when NEWTPAD_TESTS {
-	// A test mode may replace ONE HOP, never http_fetch (spec §6.2, review #15).
+	// A test mode may replace ONE HOP, never http_fetch (spec, review #15).
 	g_http_hop: Http_Hop_Proc = http_hop
 }
 
@@ -727,7 +727,7 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 	return host, path, .None
 }
 
-// A host as the HTML reader's placeholder names it (spec §6.4): the ASCII
+// A host as the HTML reader's placeholder names it: the ASCII
 // (punycode) form of a Unicode name, so a look-alike cannot pass for another
 // site. A name Windows refuses is shown as written: the fetch refuses it too.
 @(optimization_mode = "favor_size")

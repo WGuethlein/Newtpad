@@ -53,7 +53,7 @@ field_selection_span_is_ordered_and_clipped :: proc(t: ^testing.T) {
 
 @(test)
 icon_set_has_the_spec_count :: proc(t: ^testing.T) {
-	// The twenty-two of §2.6 come first; the rest are rotations and captions.
+	// The twenty-two come first; the rest are rotations and captions.
 	testing.expect_value(t, int(Icon_Id.Alert) + 1, ICON_SPEC_COUNT)
 }
 
@@ -93,7 +93,7 @@ icon_coverage_stays_inside_its_bounds :: proc(t: ^testing.T) {
 // (The plan asked for a center pixel >= 0.9; a 1.5 px stroke centered on an
 // integer grid line puts 0.75 in two pixels, by the area it covers, so 0.9 is
 // not reachable at 16 px without moving the geometry. The sum is the derivable
-// value; see HANDOFF §6eg.)
+// value.)
 @(test)
 icon_stroke_cross_section_carries_the_stroke :: proc(t: ^testing.T) {
 	for px in ([]int{16, 20, 24, 28, 32}) {

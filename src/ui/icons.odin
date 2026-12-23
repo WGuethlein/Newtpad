@@ -1,4 +1,4 @@
-// Layer: ui -- the line icons (UI spec §2.6) as geometry, and their rasterizer.
+// Layer: ui -- the line icons as geometry, and their rasterizer.
 //
 // WHY HERE AND NOT IN program/icons.odin, where the plan put them: an icon is
 // pure geometry -- lines, arcs, circles in grid units -- and its raster is pure
@@ -45,7 +45,7 @@ Icon_Id :: enum u8 {
 	Chevron_Up,
 	Chevron_Right,
 	Chevron_Left,
-	// The caption glyphs (spec §4.3): a 10-unit box at a 1 px-per-scale stroke,
+	// The caption glyphs: a 10-unit box at a 1 px-per-scale stroke,
 	// not the 16 grid at 1.5.
 	Caption_Min,
 	Caption_Max,
@@ -53,7 +53,7 @@ Icon_Id :: enum u8 {
 	Caption_Close,
 }
 
-// The spec's twenty-two (§2.6's table), in its order. The rotations and the
+// The spec's twenty-two (the design's table), in its order. The rotations and the
 // caption glyphs are extra and not counted against it.
 ICON_SPEC_COUNT :: 22
 
@@ -92,7 +92,7 @@ icon_grid :: proc(id: Icon_Id) -> f32 {
 	return 16
 }
 
-// Stroke width in PIXELS at a raster of `px` (UI spec §3.4/§3.5): 1.5 * s for the
+// Stroke width in PIXELS at a raster of `px`: 1.5 * s for the
 // set, where s = px / 16; max(1, round(s)) for a caption glyph, s = px / 10.
 icon_stroke :: proc(id: Icon_Id, px: int) -> f32 {
 	s := f32(px) / icon_grid(id)
@@ -228,7 +228,7 @@ prim_dist :: proc(pr: Prim, p: [2]f32) -> (stroke_d: f32, fill_sd: f32) {
 //
 // Per pixel, the distance from its center to the nearest primitive, in PIXELS,
 // and coverage = clamp(0.5 + stroke/2 - d, 0, 1): the same one-pixel analytic edge
-// the rect shader uses for its stroke (spec §2.6, §19). A filled region uses
+// the rect shader uses for its stroke. A filled region uses
 // clamp(0.5 - sd, 0, 1). Round caps and joins fall out of the distance itself --
 // the distance to a segment's endpoint is a circle around it.
 icon_raster :: proc(id: Icon_Id, px: int, allocator := context.allocator) -> []u8 {

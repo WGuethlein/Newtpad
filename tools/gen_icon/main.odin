@@ -1,5 +1,5 @@
 // Generates src/platform/newtpad.ico by hand -- no image library, because the
-// dependency bar (the project rules) is "OS APIs + at most a couple of trusted
+// dependency bar is "OS APIs + at most a couple of trusted
 // single-file libraries, each individually justified," and a whole PNG/ICO
 // encoder is not worth justifying for one asset. Run with:
 //
@@ -11,10 +11,9 @@
 // ---------------------------------------------------------------------------
 // THE ARTWORK
 //
-// "16a Caret on paper" from docs/ui-spec/newtpad-ui-spec-v1.md §16: paper
+// "16a Caret on paper" from the project notes: paper
 // #F2EBE0 with a #B9B0A2 border, two text lines #8A8076, the clay caret
-// #B0542A under them. It is THE SAME DRAWING as the app mark in the title row
-// (spec §4.5), from the same producer: ui.app_mark_layout (src/ui/mark.odin),
+// #B0542A under them. It is THE SAME DRAWING as the app mark in the title row, from the same producer: ui.app_mark_layout (src/ui/mark.odin),
 // asked once per entry for 16/20/24/32/48/64/256 (the spec's required set), so
 // every rectangle is on whole pixels at its own size.
 //
@@ -44,7 +43,7 @@
 // data + AND mask, no file header -- unlike a standalone .bmp, an icon's DIB
 // has no BITMAPFILEHEADER) or a complete PNG file.
 //
-// PNG from 48px up, BMP for 16/20/24/32. CHANGED (2026-07-29 review, F8): this
+// PNG from 48px up, BMP for 16/20/24/32. CHANGED: this
 // was PNG for 256 only, which left 36 KB of the 39 KB resource as raw BGRA --
 // 44% of the whole batch's exe growth, in a file whose every entry is flat
 // color and therefore almost pure run-length. DEFLATE of each stored entry
@@ -111,7 +110,7 @@ RGB :: struct {
 // asserts the same split from the other side, off the committed bytes.
 ICO_PNG_FROM :: 48
 
-// The spec's required set (§16). Every entry is ui.app_mark_layout at its own
+// The spec's required set. Every entry is ui.app_mark_layout at its own
 // size: no table of rectangles lives here any more.
 SIZES := [7]int{16, 20, 24, 32, 48, 64, 256}
 
@@ -288,7 +287,7 @@ encode_bmp_entry :: proc(rgba: []u8, size: int) -> []u8 {
 
 // -------------------------------------------------------------- PNG filters
 
-// Standard PNG Paeth predictor (PNG spec §9.4): picks whichever of a, b, c
+// Standard PNG Paeth predictor (PNG spec): picks whichever of a, b, c
 // is closest to a+b-c, with ties broken a, then b, then c.
 paeth_predictor :: proc(a, b, c: int) -> int {
 	p := a + b - c
@@ -304,7 +303,7 @@ paeth_predictor :: proc(a, b, c: int) -> int {
 	return c
 }
 
-// Applies each of PNG's five per-scanline filters (spec §9.2) to an RGBA8
+// Applies each of PNG's five per-scanline filters to an RGBA8
 // image, bpp=4, and keeps whichever filter minimizes the sum of the
 // filtered bytes read as signed values -- the standard "minimum sum of
 // absolute differences" heuristic (libpng's default). The image is only
@@ -475,7 +474,7 @@ distance_to_code :: proc(dist: int) -> (code, extra_bits, extra_val: int) {
 	return 0, 0, 0
 }
 
-// Fixed Huffman literal/length code table, RFC 1951 §3.2.6.
+// Fixed Huffman literal/length code table, RFC 1951 the design.
 fixed_lit_code :: proc(sym: int) -> (code: u32, nbits: int) {
 	switch {
 	case sym <= 143:
@@ -508,7 +507,7 @@ bw_put_bits :: proc(bw: ^Bit_Writer, value: u32, n: int) {
 }
 
 // Huffman codes are packed starting with the code's most-significant bit
-// (RFC 1951 §3.1.1) -- the opposite order from every other field in the
+// (RFC 1951 the design) -- the opposite order from every other field in the
 // stream -- so reverse it into the normal LSB-first bit packer one bit at a
 // time. n is at most 9 here, so this never gets to matter for speed.
 bw_put_huffman :: proc(bw: ^Bit_Writer, code: u32, n: int) {
@@ -538,7 +537,7 @@ lz_hash :: proc(data: []u8, i: int) -> u32 {
 }
 
 // LZ77 (hash-chain match search, greedy -- no lazy matching) + fixed Huffman
-// deflate, RFC 1951 §3.2.5/3.2.6. Emits a single final block (BFINAL=1,
+// deflate, RFC 1951 the design. Emits a single final block (BFINAL=1,
 // BTYPE=01); deflate blocks have no size limit the way stored blocks do, so
 // one block for the whole image is fine.
 deflate_fixed :: proc(data: []u8) -> []u8 {
@@ -671,7 +670,7 @@ br_align_byte :: proc(br: ^Bit_Reader) {
 }
 
 // Reverse of fixed_lit_code: Huffman codes arrive MSB-first, so accumulate
-// bit by bit and check the canonical ranges from RFC 1951 §3.2.6 after each
+// bit by bit and check the canonical ranges from RFC 1951 the design after each
 // bit -- 7-bit codes (256-279) are a strict prefix range of the 8/9-bit ones.
 decode_fixed_litlen :: proc(br: ^Bit_Reader) -> (sym: int, ok: bool) {
 	code := 0

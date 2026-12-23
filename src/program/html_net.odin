@@ -1,5 +1,5 @@
 // Layer: program -- the HTML reader's remote images: the net workers and their
-// two caches (HTML reader spec §6.2, §6.3; T7).
+// two caches.
 //
 // THE ONE CALLER is html_remote_embed (html_view.odin, T8), and only for a tab
 // whose remote images are allowed (the Setting is Load, or the tab's placeholder
@@ -11,14 +11,14 @@
 // per-worker cancel flag). At exit html_net_stop tells the workers to return,
 // cancels what they run, and joins them for at most HTML_NET_STOP_MS; each closes
 // its WinHTTP session on the way out. A worker still inside one blocking WinHTTP
-// phase then is left to the process's hard exit (HANDOFF §6es), well inside the
+// phase then is left to the process's hard exit, well inside the
 // 10 s teardown watchdog.
 //
 // THE SHAPE, in the order a request meets it:
 //
 //   1. html_net_want(url), main thread: a bytes-cache hit is Ready; a failure-cache
 //      hit is that failure; a URL already queued is Pending (duplicates are joined
-//      by hash, spec §6.3 item 4); anything else is queued, Pending.
+//      by hash, spec item 4); anything else is queued, Pending.
 //   2. HTML_NET_WORKERS threads, created on the first request, FIFO. Each holds one
 //      WinHTTP session for all its fetches and calls plat.http_fetch: https on 443
 //      to a public name, redirects re-checked, the peer check, the 8 MB cap, the
@@ -240,7 +240,7 @@ html_net_stop :: proc() -> bool {
 	return all
 }
 
-// "Try again" (spec §6.3 item 3): forget the failure. The next html_net_want
+// "Try again": forget the failure. The next html_net_want
 // queues exactly one fetch.
 @(optimization_mode = "favor_size")
 html_net_retry :: proc(url: string) {
@@ -306,14 +306,14 @@ html_net_merge :: proc() -> bool {
 // entry its bytes decode into (a bytes job with the reader's formats). Starts a
 // fetch on a miss -- so its caller is the consent gate (T8).
 @(optimization_mode = "favor_size")
-html_net_image :: proc(doc: ^Document, url: string) -> (img: ^Md_Img, st: Html_Net_State) {
+html_net_image :: proc(doc: ^Document, url: string, fit := Md_Img_Fit{}) -> (img: ^Md_Img, st: Html_Net_State) {
 	st = html_net_want(url)
 	if st != .Ready {return}
 	key := fmt.tprintf("net|%x|%d", html_net_hash(url), len(url))
-	return md_img_request_bytes(doc, key, html_net_bytes(url)), st
+	return md_img_request_bytes(doc, key, html_net_bytes(url), fit), st
 }
 
-// What a finished fetch means for the placeholder (spec §6.4).
+// What a finished fetch means for the placeholder.
 @(optimization_mode = "favor_size")
 html_net_state_of :: proc(h: plat.Http_Hop) -> Html_Net_State {
 	#partial switch h.refused {
@@ -335,7 +335,7 @@ html_net_state_of :: proc(h: plat.Http_Hop) -> Html_Net_State {
 html_net_worker :: proc(t: ^thread.Thread) {
 	n := &g_html_net
 	k := t.user_index
-	// One session per worker, for its life (spec §6.2): the proxy lookup and the
+	// One session per worker, for its life: the proxy lookup and the
 	// handle are made once. A failure leaves it nil and each hop opens its own.
 	sess, _ := plat.http_session_open()
 	defer plat.http_session_close(&sess)

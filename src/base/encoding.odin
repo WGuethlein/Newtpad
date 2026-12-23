@@ -117,7 +117,7 @@ detect_encoding :: proc(data: []u8) -> (enc: Encoding, bom_len: int) {
 	return .CP1252, 0
 }
 
-// How far detect_encoding_src looks for UTF-8 vs Windows-1252 (audit 05-04).
+// How far detect_encoding_src looks for UTF-8 vs Windows-1252.
 //
 // detect_encoding alone is Shape A: it judges by the first 4 KB and answers
 // "UTF-8" with no hint that it looked at nothing else, so an Excel CSV export
@@ -445,7 +445,7 @@ UTF16_BOM_PROBE :: 2 * SNIFF
 // 8 byte pairs), one whose start is Cyrillic, Greek or CJK (too few NULs), one
 // that starts with U+FEFF (read as a BOM and dropped), or an empty one (which
 // opens as UTF-8). Such a file is saved with a BOM; one detection reads right
-// keeps its bytes (data safety 1, A5 review).
+// keeps its bytes.
 utf16_needs_bom :: proc(head: []u8, enc: Encoding) -> bool {
 	if enc != .UTF16LE && enc != .UTF16BE {return false}
 	body := encode_body_from_utf8(head, enc, context.temp_allocator)

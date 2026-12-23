@@ -124,7 +124,7 @@ key_names := [plat.Key]string {
 	.Enter     = "Enter",
 	.Tab       = "Tab",
 	.Escape    = "Esc",
-	// STAYS "+", and the UI spec's "Ctrl+=" is applied at the DISPLAY layer only
+	// STAYS "+", and the UI design "Ctrl+=" is applied at the DISPLAY layer only
 	// (command_chord's fmt_chord). This array is the keys.txt grammar as well as
 	// the display name, and keymap_parse splits a line on its FIRST '=' -- so
 	// naming this key "=" would make `ctrl+= = Zoom_In` parse as the chord

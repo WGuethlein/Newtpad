@@ -16,8 +16,7 @@ shtok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
 		// desynchronizes the whole argument list -- so the want triple was
-		// mis-bound too. That garbles the one output sabotage discipline
-		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
+		// mis-bound too. That garbles the one output sabotage discipline depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
 		// written. See lex_c_test.odin for where it was found.
 		"%s: got start=%d len=%d kind=%v, want start=%d len=%d kind=%v",
@@ -131,7 +130,7 @@ test_lex_shell_batch_percent_variables :: proc(t: ^testing.T) {
 	bytes := transmute([]u8)line
 	out: [8]Token
 	n, _ := lex_shell_legacy(bytes, .Normal, &BATCH, out[:])
-	// 2026-12-09: `echo` in command position is now a .Function (§6dq).
+	// 2026-12-09: `echo` in command position is now a .Function.
 	testing.expectf(t, n == 4, "want 4 tokens, got %d", n)
 	if n != 4 {return}
 	shtok_eq(t, out[0], 0, 4, .Function, "echo, a cmd built-in")

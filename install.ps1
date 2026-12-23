@@ -61,7 +61,7 @@ if (-not $SkipBuild) {
 $source = Join-Path $PSScriptRoot 'build\newtpad.exe'
 if (-not (Test-Path $source)) { throw "no exe at $source - run without -SkipBuild" }
 # build\newtpad.exe is shared by the debug and release builds, so -SkipBuild could
-# install a debug exe (audit 04-05). Read the PE header and the size; refuse anything
+# install a debug exe. Read the PE header and the size; refuse anything
 # that is not a release build, and say why. (A debug build also refuses --install.)
 $kind = & (Join-Path $PSScriptRoot 'tools\exe_kind.ps1') -Path $source
 if ($LASTEXITCODE -ne 0) { throw "refusing to install: $kind. Run .\build.bat release first." }

@@ -1,5 +1,5 @@
 // Layer: base -- the HTML reader's converter: HTML in, a Markdown text (the
-// "shadow") plus side tables out (HTML reader spec §3). Pure: no platform, no
+// "shadow") plus side tables out. Pure: no platform, no
 // program. The Markdown preview then lays the shadow out as it would any note.
 //
 // ONE PASS, NO TREE, NO RECURSION. Tokens come from html_tokenize.odin (which
@@ -13,13 +13,13 @@
 //   - the inline state: counters for bold, italic ... code (saturating at 64),
 //     and the open link. Formatting tags never go on the stack, so misnesting
 //     resolves the way the adoption agency does for a reader.
-//   - an EMITTER (Html_Em) per output level: the top level writes out.md, and
+//   - an EMITTER (Html_Em) per output level: the top level writes the project notes, and
 //     each open table (up to 4 deep) has its own, writing its cell buffer.
 //   - per table, one cell buffer and a cell index (no allocation per cell), so a
 //     table can be written as a GFM pipe table or, when a cell holds a block, as
-//     ordinary blocks -- decided at </table> (§3.6).
+//     ordinary blocks -- decided at </table>.
 //
-// WRITING MARKDOWN THE PREVIEW READS BACK EXACTLY (§3.9). Every text byte that
+// WRITING MARKDOWN THE PREVIEW READS BACK EXACTLY. Every text byte that
 // base.md_escapable names is written with a backslash; link labels are raw and
 // split at `]`; destinations are `nwt:N` tokens into out.res; formatting is
 // toggles that always close before a line ends; no line exceeds HTML_MD_LINE
@@ -33,7 +33,7 @@ package base
 
 import "core:unicode/utf8"
 
-// The intent stream (§8.4) is test-only: it costs code the release never runs.
+// The intent stream is test-only: it costs code the release never runs.
 HTML_INTENT :: #config(NEWTPAD_TESTS, true)
 
 HTML_MAX_DEPTH :: 512
@@ -67,7 +67,7 @@ HTML_NOTICE_SCRIPTED :: "This page is built by scripts, which Newtpad does not r
 HTML_NOTICE_EMPTY :: "This file has no text to show."
 HTML_NOTICE_PACKED :: "This page keeps its text inside scripts. Newtpad does not run scripts, so it shows only the page's fallback text."
 
-// A page PACKED into a script (HANDOFF §6fb, the owner's H19): a bundler or a
+// A page PACKED into a script: a bundler or a
 // "save as one file" tool that writes the page into a script and a loader that
 // unpacks it, so a reader with scripts off shows only the fallback ("This page
 // requires JavaScript", "Unpacking..."). The shadow then starts with
@@ -109,8 +109,8 @@ Html_Res :: struct {
 	kind:  Html_Res_Kind,
 	url:   string,
 	// An Image_Remote's URL as the page wrote it (still percent-encoded): what
-	// the fetch asks for. `url` is the decoded form the rules classified (§4.2);
-	// fetching that would send `%2F` as `/` and `%3F` as `?` (spec §14.2).
+	// the fetch asks for. `url` is the decoded form the rules classified;
+	// fetching that would send `%2F` as `/` and `%3F` as `?`.
 	fetch: string,
 	host:  string,
 	alt:  string,
@@ -133,7 +133,7 @@ Html_Intent_Kind :: enum u8 {
 	Notice,
 }
 
-// Per block, from the HTML events -- not from the Markdown written (§8.4).
+// Per block, from the HTML events -- not from the Markdown written.
 Html_Intent_Block :: struct {
 	kind:              Html_Intent_Kind,
 	level:             u8, // heading level
@@ -181,7 +181,7 @@ Html_Out :: struct {
 	intent_text:    [dynamic]u8,
 }
 
-// Zero fields take the defaults. `partial` is the first-open prefix (§5.2): a
+// Zero fields take the defaults. `partial` is the first-open prefix: a
 // source longer than src_cap ends with "Reading the rest of the file…" and is
 // not marked truncated.
 Html_Limits :: struct {
@@ -448,7 +448,7 @@ tag_class :: proc(t: Html_Tag) -> Html_Class {
 	return .Block
 }
 
-// Tags whose presence in a table cell makes the table a layout table (§3.6).
+// Tags whose presence in a table cell makes the table a layout table.
 @(private = "file")
 @(optimization_mode = "favor_size")
 tag_is_cell_block :: proc(t: Html_Tag) -> bool {
@@ -615,7 +615,7 @@ Html_Conv :: struct {
 	title:       [dynamic]u8,
 	title_done:  bool,
 	saw_script:  bool,
-	// A page packed into a script (HANDOFF §6fb, owner's H19): what the decision
+	// A page packed into a script: what the decision
 	// at the end reads. Bytes, not elements, so one 2 MB bundle counts as such.
 	script_at:   int, // +1: the source offset of the open <script>'s `<` (0 none)
 	script_len:  int, // source bytes inside <script> elements, tags included
@@ -938,7 +938,7 @@ when HTML_INTENT {
 	// </table>: the blocks born in the table's cells, put in the order the table
 	// is WRITTEN -- caption and fostered content first; then a layout table's
 	// cells as their own blocks, or ONE Table block holding a data table's cell
-	// runs row by row, the header row first, an image as its italic alt (§3.6).
+	// runs row by row, the header row first, an image as its italic alt.
 	@(private = "file")
 	intent_table :: proc(c: ^Html_Conv, t: ^Html_Table, nborn: int, layout: bool, head: int) {
 		o := c.out
@@ -1086,7 +1086,7 @@ em_piece :: proc(c: ^Html_Conv, em: ^Html_Em, kind: Html_Piece, s: string) {
 	em.after_br = kind == .Raw
 	// A soft break draws as a space. At a pending space it costs nothing, so it
 	// comes early; with none (a word longer than the line, two code spans that
-	// would merge) the reader sees a space the source did not have (§3.5).
+	// would merge) the reader sees a space the source did not have.
 	if em.blk != .Heading && em.line_content && (em_line_len(em) + n + (448 if space else 48) > HTML_MD_LINE || (kind == .Code && em.last_code && !space)) {
 		when HTML_INTENT {intent_run(c, " ", {})}
 		em_soft_break(c, em)
@@ -1635,7 +1635,7 @@ table_finish :: #force_no_inline proc(c: ^Html_Conv) {
 	ncols := 0
 	// The preview draws a pipe table only outside lists and quotes: inside one
 	// its rows are text. A data table in an item or a quote at the top level is
-	// LIFTED (HANDOFF §6fb): written as a pipe table after the outermost item or
+	// LIFTED: written as a pipe table after the outermost item or
 	// quote that holds it closes (lift_flush), so it stays a table with its rows
 	// and columns. One inside a table cell is written as blocks there, as before.
 	contained := parent.ncont + parent.base_depth > 0
@@ -2034,7 +2034,7 @@ url_host :: proc(dst: ^[dynamic]u8, rest: string) -> (host: string, port: string
 
 // Strip a query and fragment, percent-decode, `/` -> `\`. "" for a device
 // result (`\\?\`, `\\.\`), and for a UNC one unless `unc` (an image source,
-// §6ey: the image door decides whether its server may be read; a link to a
+// the image door decides whether its server may be read; a link to a
 // share stays text here).
 @(private = "file")
 @(optimization_mode = "favor_size")
@@ -2181,7 +2181,7 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 		url = local_path(c, raw[8:] if lower_prefix(raw, "file:///") else d[8:])
 		if len(url) > 0 {kind = .Image_Local}
 	case lower_prefix(d, "file://"):
-		// `file://host/share/x.png` is `\\host\share\x.png` (§6ey): a local image
+		// `file://host/share/x.png` is `\\host\share\x.png`: a local image
 		// resource, which the image door reads only on an allowed server.
 		src := raw[7:] if lower_prefix(raw, "file://") else d[7:]
 		if len(src) + 2 <= len(fbuf) {
@@ -2201,7 +2201,7 @@ image_res :: #force_no_inline proc(c: ^Html_Conv, raw, alt: string, w, h: int) -
 // The payload of an Image_Data url (`data:image/...[;base64],...`), decoded: the
 // URL standard's forgiving base64 when the header ends `;base64` (ASCII whitespace
 // skipped, at most two `=` at the end), percent-decoding otherwise. ok false on a
-// malformed payload. Pure; the image worker calls it (HTML reader spec §4.2), so a
+// malformed payload. Pure; the image worker calls it, so a
 // payload is never decoded on the main thread.
 @(optimization_mode = "favor_size")
 html_data_url_bytes :: proc(url: string, allocator := context.allocator) -> (b: []u8, ok: bool) {
@@ -2758,7 +2758,7 @@ notice :: proc(c: ^Html_Conv, text: string) {
 // 64 KB blocks and polls `cancel` once per block: false = canceled (out is
 // then partial and must be destroyed). A refused read ends the conversion with
 // truncated = .Read_Fault and still returns true. Never recursive; memory is
-// bounded by the caps in §3.7.
+// bounded by the caps.
 @(optimization_mode = "favor_size")
 html_to_md :: proc(read: Html_Reader_Source, limits: Html_Limits, cancel: ^bool, out: ^Html_Out) -> bool {
 	c := new(Html_Conv, loc = HTML_LOC)

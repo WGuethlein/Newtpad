@@ -102,7 +102,7 @@ title_row_wide_holds_everything :: proc(t: ^testing.T) {
 	testing.expect(t, L.taken == {}, "a wide row takes no step")
 	testing.expect_value(t, len(L.tabs), 4)
 	testing.expect(t, L.mark_on && L.titles_on && L.search_on && L.plus_on && L.divider_on)
-	// spec §2.1: 12 pad, 16 mark, 6 gap -> File at 34.
+	// spec: 12 pad, 16 mark, 6 gap -> File at 34.
 	testing.expect_value(t, L.titles[0].x, f32(34))
 	check_row(t, L, in_, "1600")
 }

@@ -6,8 +6,7 @@
 // so a "random" crash arrives with the sequence that led to it. Then it tells
 // the user their work was saved and where the report is.
 //
-// THE FILTER RUNS IN A BROKEN PROCESS, and is split in two for that reason
-// (spec C2.2). The SAVE runs on the faulting thread and must succeed whatever
+// THE FILTER RUNS IN A BROKEN PROCESS, and is split in two for that reason. The SAVE runs on the faulting thread and must succeed whatever
 // state the process is in: it takes no lock, calls no allocator (neither the
 // heap nor the temp allocator), formats nothing with fmt, and opens no path --
 // everything it needs (the journal's handle, buffers, the main thread's handle)
@@ -30,6 +29,14 @@ foreign import kernel32 "system:Kernel32.lib"
 foreign kernel32 {
 	GetTickCount64 :: proc() -> u64 ---
 	GetSystemTime :: proc(st: ^win.SYSTEMTIME) ---
+	// Windows 8.1 and later.
+	PssCaptureSnapshot :: proc(process: win.HANDLE, flags, context_flags: win.DWORD, snapshot: ^win.HANDLE) -> win.DWORD ---
+	PssFreeSnapshot :: proc(process, snapshot: win.HANDLE) -> win.DWORD ---
+}
+foreign import dbghelp_crash "system:Dbghelp.lib"
+@(default_calling_convention = "system")
+foreign dbghelp_crash {
+	SymInitializeW :: proc(process: win.HANDLE, search_path: win.wstring, invade: win.BOOL) -> win.BOOL ---
 }
 foreign import user32_crash "system:User32.lib"
 @(default_calling_convention = "system")
@@ -82,7 +89,7 @@ Crash_State :: struct {
 	dir_show:  [CRASH_PATH_MAX]u16,
 	dir_show_len: int,
 	// The main thread, so a worker that faults can stop it before the save reads
-	// the documents it edits (spec C2.2 step 2).
+	// the documents it edits.
 	main_tid:    u32,
 	main_thread: win.HANDLE,
 	// The helper thread and its two events: `go` wakes it, `reported` says the
@@ -101,6 +108,9 @@ Crash_State :: struct {
 	// What a panic or an assert said (diag_assert_fail), copied byte by byte.
 	note:      [512]u8,
 	note_len:  int,
+	// What became of the dump, for the report.
+	dump_done: bool,
+	dump_err:  u32, // 0: written
 	// The report's full path, as the helper named it, for the message box.
 	txt_w:     [CRASH_PATH_MAX + 64]u16,
 }
@@ -522,7 +532,7 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 			}
 		}
 	}
-	// 6.
+	// 6. Windows ends the process next (NtTerminateProcess: no lock, no DLL code).
 	return win.EXCEPTION_EXECUTE_HANDLER
 }
 
@@ -569,7 +579,8 @@ crash_helper_run :: proc() {
 		// to hang (it allocates and is not thread-safe), so it runs last, over a
 		// report that is already on disk.
 		crash_write_report(txt, code, addr, info, false)
-		crash_write_minidump(dmp, info)
+		g_crash.dump_err = crash_write_minidump(dmp, info)
+		g_crash.dump_done = true
 		crash_write_report(txt, code, addr, info, true)
 		win.CloseHandle(txt)
 		win.CloseHandle(dmp)
@@ -689,8 +700,27 @@ crash_buf_dec_zero :: proc "contextless" (c: ^Crash_Buf, v, width: int) {
 	crash_buf_str(c, crash_buf_string(&t))
 }
 
+// The dump is taken of a SNAPSHOT of this process, never of the process itself.
+// MiniDumpWriteDump on a live process suspends every other thread, and then loads
+// a DLL. When a suspended thread held the heap, that load waited for good, and the
+// filter thread with the time limit was suspended too: the crashed process never
+// ended (5 of 8 runs with a held heap). A snapshot has no thread to suspend, so
+// the filter's limit always works. If there is no snapshot there is no dump, and
+// the report says why: the old way is not a fallback.
+//
+// Returns 0, or the error.
 @(private = "file")
-crash_write_minidump :: proc "contextless" (h: win.HANDLE, info: ^win.EXCEPTION_POINTERS) {
+crash_write_minidump :: proc "contextless" (h: win.HANDLE, info: ^win.EXCEPTION_POINTERS) -> u32 {
+	// A copy-on-write clone of the memory, and the threads with their registers.
+	// No handles: naming one can hang. USE_VM_ALLOCATIONS keeps the capture off the
+	// heap; RELEASE_SECTION lets the clone go of the exe file.
+	PSS_FLAGS :: 0x1 | 0x80 | 0x100 | 0x200 | 0x2000_0000 | 0x8000_0000 // VA_CLONE | THREADS | THREAD_CONTEXT | .._EXTENDED | USE_VM_ALLOCATIONS | RELEASE_SECTION
+	CONTEXT_ALL :: 0x0010_001F // AMD64
+	self := win.GetCurrentProcess()
+	snap: win.HANDLE
+	if e := PssCaptureSnapshot(self, PSS_FLAGS, CONTEXT_ALL, &snap); e != 0 {return u32(e)}
+	defer PssFreeSnapshot(self, snap)
+
 	mei := win.MINIDUMP_EXCEPTION_INFORMATION {
 		// The FAULTING thread: this runs on the helper, and the dump must say
 		// whose stack the exception record belongs to.
@@ -702,7 +732,22 @@ crash_write_minidump :: proc "contextless" (h: win.HANDLE, info: ^win.EXCEPTION_
 	// fault and nearby state, without a full-memory dump's size.
 	dump_type := transmute(win.MINIDUMP_TYPE)(u32(0x1) | u32(0x40) | u32(0x1000)) // DataSegs | IndirectlyReferencedMemory | WithThreadInfo
 	mei_ptr := &mei if info != nil else nil
-	win.MiniDumpWriteDump(win.GetCurrentProcess(), win.GetCurrentProcessId(), h, dump_type, mei_ptr, nil, nil)
+	cb := win.MINIDUMP_CALLBACK_INFORMATION{CallbackRoutine = crash_dump_callback}
+	if !win.MiniDumpWriteDump(snap, win.GetCurrentProcessId(), h, dump_type, mei_ptr, nil, &cb) {
+		return max(u32(win.GetLastError()), 1)
+	}
+	return 0
+}
+
+// Tells MiniDumpWriteDump that the handle is a snapshot (S_FALSE), and lets it
+// do the usual thing for the rest.
+@(private = "file")
+crash_dump_callback :: proc "system" (_: win.PVOID, input: ^win.MINIDUMP_CALLBACK_INPUT, output: ^win.MINIDUMP_CALLBACK_OUTPUT) -> win.BOOL {
+	// The C struct is packed to 4 bytes: ProcessId, ProcessHandle, CallbackType at
+	// 12. Odin's binding is not packed, and puts it at 16.
+	kind := (^win.MINIDUMP_CALLBACK_TYPE)(uintptr(input) + 12)^
+	if kind == .IsProcessSnapshotCallback {output.Status = 1}
+	return win.TRUE
 }
 
 // The .txt report, written over `h` from its start. `symbols` adds dbghelp's
@@ -740,6 +785,15 @@ crash_write_report :: proc(h: win.HANDLE, code: u32, addr: uintptr, info: ^win.E
 		}
 	}
 	crash_buf_str(&b, "\n")
+	// The first pass says "not finished", which stays true if the helper hangs.
+	crash_buf_str(&b, "dump:      ")
+	if !g_crash.dump_done {
+		crash_buf_str(&b, "not finished\n")
+	} else if g_crash.dump_err != 0 {
+		crash_buf_str(&b, "failed (error 0x");crash_buf_hex(&b, u64(g_crash.dump_err));crash_buf_str(&b, ")\n")
+	} else {
+		crash_buf_str(&b, "written\n")
+	}
 
 	// CRASH-03: for an access violation (or an in-page error), the operation and
 	// the DATA address -- poison, a small integer and a stale heap pointer each
@@ -847,10 +901,28 @@ g_sym_ready: bool
 @(private = "file")
 sym_init :: proc() {
 	if g_sym_ready {return}
+	dir: [CRASH_PATH_MAX]u16
+	if crash_sym_dir(dir[:]) == 0 {return} // a report without names
 	win.SymSetOptions(win.SYMOPT_LOAD_LINES | 0x2) // LOAD_LINES | UNDNAME
-	if win.SymInitialize(win.GetCurrentProcess(), nil, win.TRUE) == win.TRUE {
+	if SymInitializeW(win.GetCurrentProcess(), cast(win.wstring)&dir[0], win.TRUE) == win.TRUE {
 		g_sym_ready = true
 	}
+}
+
+// Where dbghelp looks for symbols: this exe's own folder, where the build puts
+// the PDB, and nowhere else. With no path given it looks in the current folder,
+// which is whatever folder Newtpad was started from, and at the symbol servers
+// the environment names. Writes the folder and its terminator into `out` and
+// returns the length; 0 when it does not fit, or holds the `;` that would split
+// it into two. No allocation: a crashed process calls this.
+crash_sym_dir :: proc "contextless" (out: []u16) -> int {
+	n := int(win.GetModuleFileNameW(nil, raw_data(out), u32(len(out))))
+	if n <= 0 || n >= len(out) {return 0}
+	for n > 0 && out[n - 1] != '\\' {n -= 1}
+	if n == 0 {return 0}
+	out[n] = 0
+	for c in out[:n] {if c == ';' {return 0}}
+	return n
 }
 
 // Resolve an address to `name +offset`, writing the name into `out` (which must

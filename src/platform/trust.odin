@@ -1,5 +1,4 @@
-// Layer: platform -- trusted servers (HANDOFF §6ey; design
-// the design notes (2026-12-13-trusted-servers.md)).
+// Layer: platform -- trusted servers.
 //
 // Which server would a path from a document reach, and may it be reached without
 // a user action? Three parts:
@@ -63,7 +62,7 @@ MUTZ_NOSAVEDFILECHECK :: 0x1
 SERVER_NAME_MAX :: 253
 SERVER_BUF :: 256
 
-// The zones Windows has. Local intranet and Trusted sites are allowed (owner, 2026-12-13).
+// The zones Windows has. Local intranet and Trusted sites are allowed.
 ZONE_LOCAL_MACHINE :: 0
 ZONE_INTRANET :: 1
 ZONE_TRUSTED :: 2
@@ -84,7 +83,7 @@ Path_Class :: enum u8 {
 is_sep :: proc(b: u8) -> bool {return b == '\\' || b == '/'}
 
 // One server name, as written in a path, to its normal form in `out`. ok=false
-// for anything that is not plainly a name (fail closed): see the design §1.
+// for anything that is not plainly a name (fail closed): see the design the design.
 server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 	h := raw
 	if at := strings.index_byte(h, '@'); at >= 0 {
@@ -148,7 +147,7 @@ server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 // dots and spaces (`...`, `. .`, Win32 strips trailing dots and spaces)? On a
 // network path such a component can walk out of the share and onto ANOTHER
 // server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalizes to
-// `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole (§6ey review).
+// `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole.
 has_fold_component :: proc(s: string) -> bool {
 	i := 0
 	for i <= len(s) {
@@ -208,7 +207,7 @@ path_classify :: proc(path: string, out: []u8) -> (cls: Path_Class, host: string
 	t, srv := drive_cached(p[0], out)
 	if drive_type_is_local(t) {return .Local, ""}
 	// A network drive's root is a share: `..` past it is the redirector's business,
-	// so it is refused as on a UNC path (§6ey review).
+	// so it is refused as on a UNC path.
 	if t == DRIVE_REMOTE && srv != "" && !has_fold_component(p[3:]) {return .Net, srv}
 	return .Refused, ""
 }
@@ -243,7 +242,7 @@ drive_target_server :: proc(target: string, out: []u8) -> string {
 
 // The per-letter cache: drive type and, for a network drive, its server. An
 // answer lives DRIVE_CACHE_TTL (it used to live for the process, so a letter
-// `net use`d after it was first seen stayed "local" until restart: §6eu).
+// `net use`d after it was first seen stayed "local" until restart: an earlier change).
 DRIVE_CACHE_TTL :: 10 * time.Second
 
 @(private = "file")
@@ -394,7 +393,7 @@ zone_worker :: proc(_: ^thread.Thread) {
 			}
 			// ONLY this shape: `\\host\newtpad\zone`, built and pinned in base
 			// (zone_url_test.odin). A host and one component (`file://host/x`) made
-			// urlmon reach the network (design §2).
+			// urlmon reach the network.
 			url := base.zone_lookup_url(host)
 			if sm != nil && url != "" {
 				z: u32 = ZONE_INTERNET
@@ -460,7 +459,7 @@ trust_zone_state :: proc(host: string) -> Trust_State {
 	if len(g_zone.entries) >= ZONE_CACHE_MAX {
 		// The oldest entry whose lookup is NOT in flight goes: evicting one in flight
 		// would drop its answer, and with more than ZONE_CACHE_MAX servers in view the
-		// pictures would never settle (§6ey review). All in flight: this server stays
+		// pictures would never settle. All in flight: this server stays
 		// Pending (refused) with no lookup until one lands.
 		old := -1
 		for e, i in g_zone.entries {
@@ -478,7 +477,7 @@ trust_zone_state :: proc(host: string) -> Trust_State {
 }
 
 // Wait for a pending zone answer, at most `max` (a Ctrl+click only: the user
-// asked, and a lookup takes tens of microseconds, design §2). Merges what lands.
+// asked, and a lookup takes tens of microseconds, design the design). Merges what lands.
 // Returns whether trust_gen moved.
 trust_zone_wait :: proc(host: string, max: time.Duration) -> (changed: bool) {
 	t0 := time.tick_now()
@@ -588,7 +587,7 @@ trust_gen :: proc() -> u64 {return g_zone.gen + g_safe.gen}
 // --- network read errors ----------------------------------------------------------
 
 // file_stamp, and the Win32 error when it failed (0 when it did not). For the
-// network image worker: a missing FILE is not a missing SERVER (§6ey review).
+// network image worker: a missing FILE is not a missing SERVER.
 file_stamp_err :: proc(path: string) -> (st: File_Stamp, err: u32) {
 	st = file_stamp(path)
 	if !st.ok {err = u32(win.GetLastError())}
@@ -631,12 +630,11 @@ Auto_Read :: enum u8 {
 }
 
 // May a path taken from a document's TEXT be touched without the user asking?
-// THE ONE PRODUCER (HANDOFF §6eu, extended §6ey). `.Local` is exactly the old
+// THE ONE PRODUCER. `.Local` is exactly the old
 // answer. `.Network` is a picture-safe network path: a mapped network drive (the
 // user mapped it, so the session to that server already exists), or a UNC path
 // whose server is on the SAFE LIST. The Windows zone is NOT asked here, so no
-// picture host ever reaches MapUrlToZone: the owner's decision of 2026-12-13
-// (§6ey) -- a dotless name is Local intranet on his PC, and a hostile DHCP DNS
+// picture host ever reaches MapUrlToZone: the owner's decision of 2026-12-13 -- a dotless name is Local intranet on his PC, and a hostile DHCP DNS
 // suffix or LLMNR answer would make a previewed note leak his sign-in with no
 // click. Zones only skip the QUESTION on a Ctrl+click (link_net_route).
 // Device paths and every refused shape stay refused whatever the list says.

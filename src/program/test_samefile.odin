@@ -1,4 +1,4 @@
-// Layer: program -- `samefiletest` (data safety batch 1, spec A1): a Save As onto
+// Layer: program -- `samefiletest`: a Save As onto
 // the tab's own file under another spelling is the same file, by FILE IDENTITY,
 // at every place that used to compare strings: the changed-on-disk stage, the
 // damaged-original stage, and doc_save_err's pin settle.
@@ -160,9 +160,8 @@ when NEWTPAD_TESTS {
 		bad += sf_pin_part()
 		plat.drive_dialog_clear()
 		plat.identity_fail_path = ""
-		// A skip is not a pass: a run that could not reach the 8.3 case, the second
-		// volume or the large file has not shown them, and "all ok" would say it
-		// had. It fails unless NEWTPAD_ALLOW_SKIPS=1, and then the last line says
+		// A skip is not a pass: a run that could not reach the 8.3 case or the
+		// large file has not shown them, and "all ok" would say it had. It fails unless NEWTPAD_ALLOW_SKIPS=1, and then the last line says
 		// how many it skipped.
 		if sf_skips > 0 {
 			if os.get_env("NEWTPAD_ALLOW_SKIPS", context.temp_allocator) == "1" {
@@ -369,21 +368,42 @@ when NEWTPAD_TESTS {
 			plat.file_delete(other)
 		}
 		{
-			// 9b. A target on ANOTHER volume than the tab's file (whose stamp has an
-			// ID): one open. The exe's folder is the second volume when it is one.
+			// 9b. A target on ANOTHER volume than the tab's file: one open, because
+			// the volumes already differ. The tab's stamp is given another volume
+			// number, so the case runs on a machine with one volume too.
 			a: App
 			d, _ := sf_open_dirty(&a, "c9b.txt", BODY_SF)
+			far := sf_path("c9b-far.txt")
+			plat.file_write_atomic(far, transmute([]u8)string("far\n"))
+			fs := plat.file_stamp_id(far)
+			if d != nil && fs.ok && plat.file_stamp_has_id(d.disk_stamp) && fs.vol == d.disk_stamp.vol {
+				d.disk_stamp.vol = ~d.disk_stamp.vol
+				o0 := plat.stamp_id_opens
+				own := save_same_file(d, far)
+				o1 := plat.stamp_id_opens
+				sf_chk(&bad, own == .Different && o1 - o0 == 1, fmt.tprintf("9b another volume: %v with %d open(s)", own, o1 - o0))
+			} else {
+				sf_chk(&bad, false, "9b could not open the fixture, or its stamp has no identity")
+			}
+			app_destroy(&a)
+			plat.file_delete(far)
+		}
+		{
+			// 9c. The same with a real second volume, when the exe's folder is on
+			// one. Not a skip when it is not: 9b has shown the rule.
+			a: App
+			d, _ := sf_open_dirty(&a, "c9c.txt", BODY_SF)
 			exe_dir := filepath.dir(os.args[0])
 			far := strings.concatenate({exe_dir, fmt.tprintf("\\samefile-vol-%d.txt", os.get_pid())}, context.temp_allocator)
 			plat.file_write_atomic(far, transmute([]u8)string("far\n"))
 			fs := plat.file_stamp_id(far)
 			if d == nil || !fs.ok || !plat.file_stamp_has_id(d.disk_stamp) || fs.vol == d.disk_stamp.vol {
-				sf_skip(fmt.tprintf("9b (no second volume: the exe's folder %q is on the scratch folder's volume, or unreadable)", exe_dir))
+				fmt.printfln("  --   9c not run: the exe's folder %q is on the scratch folder's volume, or cannot be written", exe_dir)
 			} else {
 				o0 := plat.stamp_id_opens
 				own := save_same_file(d, far)
 				o1 := plat.stamp_id_opens
-				sf_chk(&bad, own == .Different && o1 - o0 == 1, fmt.tprintf("9b another volume: %v with %d open(s)", own, o1 - o0))
+				sf_chk(&bad, own == .Different && o1 - o0 == 1, fmt.tprintf("9c a real second volume: %v with %d open(s)", own, o1 - o0))
 			}
 			app_destroy(&a)
 			plat.file_delete(far)

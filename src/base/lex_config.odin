@@ -26,7 +26,7 @@
 // oversight. Unlike YAML's block scalar (whose entire reason for existing
 // is to hold a many-line document fragment, so getting it wrong reads as a
 // broken FILE) a TOML multi-line string is comparatively rare in the
-// key/value-heavy files Wyatt actually opens, and the failure mode is
+// key/value-heavy files the owner actually opens, and the failure mode is
 // bounded and self-correcting: a `#` appearing inside the string's body on
 // some interior line would be mistaken for a fresh comment on THAT line
 // only; the very next line resumes ordinary scanning correctly, because

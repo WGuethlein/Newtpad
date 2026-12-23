@@ -14,6 +14,7 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 import "base:intrinsics"
 import "core:thread"
 import plat "src:platform"
@@ -56,33 +57,31 @@ Settings :: struct {
 	reflow_col:      int,
 	font_family:     string, // family NAME, not a path — paths differ per machine
 	font_style:      plat.Font_Style,
-	// There is no chrome font setting any more (Hearth batch 2, UI spec §2.5 and
-	// §11.4): the chrome is Segoe UI Variable Text, or Segoe UI. The old
+	// There is no chrome font setting any more: the chrome is Segoe UI Variable Text, or Segoe UI. The old
 	// `ui_font_family` key is read and ignored, and no longer written.
 	//
-	// UI spec §4.6 / §11.3's `Menu bar: In title bar / Own row` (Hearth batch 3).
+	// the UI design / the design's `Menu bar: In title bar / Own row`.
 	// false (the default) = File / Edit / View share the title-bar row with the
 	// tabs -- the owner's choice, "I personally like the same row"; true = their
 	// own 30 px row below it. Stored as `menu_bar_row`.
 	//
-	// It replaced `show_menu_bar` (v1's "Show menu bar: off" mode, removed by
-	// §11.3): an old file's `show_menu_bar` line is read and ignored, so 0 and 1
+	// It replaced `show_menu_bar` (v1's "Show menu bar: off" mode, removed): an old file's `show_menu_bar` line is read and ignored, so 0 and 1
 	// both land on In title bar -- the menus take 121 px of a row the user already
 	// has, and a narrow window folds them into ☰ anyway.
 	menu_own_row:    bool,
 	link_style:      Link_Style, // when/how clickable links are shown
 	split_frac:      f32, // Markdown Split divider position; a global preference (not per-file/per-tab)
-	// Remembered per-FAMILY view (not per-extension, not per-file — Wyatt's call:
+	// Remembered per-FAMILY view (not per-extension, not per-file — the owner's call:
 	// one default for "markdown-ish" and one for "tabular", learned from the last
 	// view used). Applied only on a fresh open (app_apply_view_defaults); session
 	// restore carries its own per-tab state and must never be overridden by this.
 	md_default:      Md_Mode,
-	// The HTML reader's family default (spec §2.2): learned and applied on the same
+	// The HTML reader's family default: learned and applied on the same
 	// terms as md_default, but its own value, so reading Markdown in Read does not
 	// open every .html in Read. Zero = .Off = Write. No Settings row (Q1).
 	html_default:    Md_Mode,
 	table_default:   bool,
-	// "Images from the internet" (HTML reader spec §2.4, §6.1): false = Ask (the
+	// "Images from the internet": false = Ask (the
 	// default: a placeholder, and one click allows a tab for the session), true =
 	// Load (every HTML tab in Read or Split loads them as they come into view).
 	html_remote_images: bool,
@@ -94,15 +93,14 @@ Settings :: struct {
 	// once instead of once per file.
 	table_header_mode: Table_Header_Mode,
 	// Where the markdown preview puts its readable column (C7 / W3). Full is the
-	// default and means no column at all -- see Md_Column, and §1.1 of the design
-	// doc for why that is the state matching Obsidian as Wyatt actually runs it.
+	// default and means no column at all -- see Md_Column, and the design of the design
+	// doc for why that is the state matching Obsidian as the owner actually runs it.
 	md_column:         Md_Column,
 	// When on, toggling a view updates the defaults above; off turns them into a
 	// pin instead of a running average of what you last did.
 	remember_views:  bool,
-	// About > "Check at start" (installer/updater spec §6.1): once a day, at
-	// start, ask GitHub for the latest version. On by default (owner decision 2,
-	// 2026-12-13); the manual "Check for updates" works either way.
+	// About > "Check at start": once a day, at
+	// start, ask GitHub for the latest version. On by default; the manual "Check for updates" works either way.
 	update_auto:     bool,
 	// The one-time "drawing without graphics acceleration" note has been shown
 	// (owner decision D1, gfx_software_note). No settings row: over Remote Desktop
@@ -114,29 +112,29 @@ Settings :: struct {
 	// FIELD_WRAP_TYPES_MAX. Learned and applied only for a type someone named
 	// (fields.odin, field_wrap_learn). Kept as written: an unknown key is a
 	// removed .lang that may come back, as filetypes.txt keeps them. No settings
-	// row (spec §4.4).
+	// row.
 	field_wrap_types: string,
-	// Does the caret blink? UI spec §8 asks for a 500ms blink and this ships it on,
+	// Does the caret blink? The UI design asks for a 500ms blink and this ships it on,
 	// but it gets a setting rather than being unconditional: a steady caret is a
-	// real accessibility need, and §12's own Reduce-motion row already names the
+	// real accessibility need, and the design's own Reduce-motion row already names the
 	// caret as a thing that stops moving when motion is reduced. One of the few
 	// options that earns its place against principle 3.
 	caret_blink:     bool,
-	// The current line's background tint (UI spec §8: "3% when on"). OFF by
+	// The current line's background tint (the UI design: "3% when on"). OFF by
 	// default, which is the spec's own choice and principle 1's -- content owns the
 	// screen, and a tint on every line the caret visits is chrome that follows you.
 	current_line:    bool,
-	// The line-number gutter (UI spec §8: "44px right-aligned + 12px gap, off by
+	// The line-number gutter (the UI design: "44px right-aligned + 12px gap, off by
 	// default"). Off by default per the spec, and REACHABLE -- it has a settings
 	// row and a command, unlike caret_blink and current_line above, which shipped
 	// in v0.42.0 with no UI at all and are therefore settable only by hand-editing
 	// this file. That is owed work, not a precedent worth copying: a default-off
 	// option nobody can turn on has not shipped.
 	gutter:          bool,
-	// The markdown preview's proportional body face (UI spec §9.3). Empty means
+	// The markdown preview's proportional body face. Empty means
 	// "no preference" -- text_load_body_face then walks its curated order, which
 	// is what every install did before this existed, so an old settings.txt and a
-	// fresh one behave the same. May also name the EDITOR's mono family: §9.3 asks
+	// fresh one behave the same. May also name the EDITOR's mono family: the design asks
 	// for that option explicitly, "for people who want the preview to match the
 	// source", and platform/text.odin's find_family already allows a mono family
 	// into the .Body chain (never the reverse, which would put proportional
@@ -154,7 +152,7 @@ Settings :: struct {
 	// already falls back to Dark for whatever it can't resolve, by design;
 	// that is where an unresolvable name degrades, not here.
 	theme_name:      string,
-	// The safe list (HANDOFF §6ey): servers whose pictures show and whose links open
+	// The safe list: servers whose pictures show and whose links open
 	// with no question, comma-joined in their normal form (plat.server_normalize),
 	// at most TRUSTED_SERVERS_MAX. Added only by the link question's "Always open";
 	// removed in Settings ▸ Advanced. Pushed to the platform by trusted_sync.
@@ -168,7 +166,7 @@ font_choices: [dynamic]string
 
 // The system scan, off the main thread.
 //
-// Wyatt chose: the curated list shows immediately and the scanned families join
+// the owner chose: the curated list shows immediately and the scanned families join
 // it when the worker lands (2026-08-04). So this is deliberately NOT waited on
 // anywhere -- font_choices_refresh reports whatever is ready, and the list grows
 // once. Nothing blocks, and the first open of the font page is as fast as it was
@@ -243,7 +241,7 @@ font_choices_refresh_from :: proc(scanned: []plat.Scanned_Family) {
 	// ONE ORDER, whatever the scan's: plat.font_scan returns its families in a
 	// map's iteration order, which changes from one start to the next (the map's
 	// seed is its address). Unsorted, row 6 of the Text font list was MingLiU in one
-	// instance and MS Gothic in the next (HANDOFF §6eo, A1). Case-insensitive, and
+	// instance and MS Gothic in the next. Case-insensitive, and
 	// stable so two names that differ only in case keep the curated one first.
 	slice.stable_sort_by(font_choices[:], proc(a, b: string) -> bool {
 		return font_name_less(a, b)
@@ -263,7 +261,7 @@ font_name_less :: proc(a, b: string) -> bool {
 
 // (preview_font_choices, the old Preview font row's cycle through every body
 // face and then the editor's own, went with Hearth batch 8: the Reading font
-// is Sans / Serif now, spec §9.3 and §11.3, and an older saved family is kept
+// is Sans / Serif now, spec and the design, and an older saved family is kept
 // as a third segment -- settings_sheet.odin's sheet_reading_seg.)
 
 // Load the chosen preview face. Its own proc because the Body chain has to be
@@ -311,11 +309,11 @@ settings_default :: proc() -> Settings {
 		md_column = .Center, // Obsidian's own default: a centered 700px column (6dr)
 		remember_views = true, // remembering is on by default; the toggle pins it
 		update_auto = true, // owner decision 2: check at start, then ask
-		caret_blink = true, // spec §8's 500ms blink; the setting exists to turn it OFF
-		current_line = false, // spec §8: "off by default"
-		gutter = false, // spec §8: "off by default"
+		caret_blink = true, // spec's 500ms blink; the setting exists to turn it OFF
+		current_line = false, // spec: "off by default"
+		gutter = false, // spec: "off by default"
 		preview_font = "", // no preference: BODY_FAMILIES' order decides (Segoe UI, then the serifs)
-		// A NEW settings file follows Windows (UI spec 1.6). An existing one
+		// A NEW settings file follows Windows. An existing one
 		// keeps the theme it names, and one written before this default existed
 		// (no theme_name line) keeps the Dark it always meant: settings_load.
 		theme_name = THEME_FOLLOW_WINDOWS,
@@ -324,7 +322,7 @@ settings_default :: proc() -> Settings {
 
 settings_path :: proc() -> (string, bool) {
 	// The root, not this process's store: settings are shared by every window,
-	// a torn-off one or another Windows session's (spec C5.4).
+	// a torn-off one or another Windows session's.
 	dir, ok := session_root() // honors NEWTPAD_SESSION_DIR, so tests stay isolated
 	if !ok {
 		return "", false
@@ -357,20 +355,44 @@ tab_width_normalize :: proc(n: int) -> int {
 // Unknown keys are ignored rather than fatal, so an older build reading a newer
 // file degrades instead of failing.
 settings_load :: proc() -> Settings {
-	s := settings_default()
 	path, ok := settings_path()
-	if !ok {
-		return s
+	if !ok {return settings_default()}
+	data, read := plat.file_read_all(path, context.temp_allocator)
+	if !read {return settings_default()}
+	return settings_parse(string(data))
+}
+
+// Will the NEXT start restore the session? Read from the file, now: another window of
+// this user can have changed it since this one read it, and so can any editor. `known`
+// is false when the file is there and cannot be read. No file, or one without the line, is
+// an answer too, the default -- but only after the last look: a save of the settings takes
+// the name away for up to 3 ms, and an editor can empty the file before it writes it.
+settings_restore_next :: proc() -> (restore, known: bool) {
+	path, ok := settings_path()
+	if !ok {return false, false}
+	context.allocator = context.temp_allocator // settings_parse clones the font names
+	for try in 0 ..< 3 {
+		if try > 0 {time.sleep(20 * time.Millisecond)} // a scanner's open is brief
+		last := try == 2
+		if data, read := plat.file_read_all(path); read {
+			s := string(data)
+			said := strings.contains(s, "restore_session 0") || strings.contains(s, "restore_session 1")
+			if said || last {return settings_parse(s).restore_session, true}
+		} else if st, why := plat.file_stamp_why(path); last && !st.ok && why == .Not_Found {
+			return settings_default().restore_session, true
+		}
 	}
-	data, err := plat.file_read_all(path, context.temp_allocator)
-	if !err {
-		return s
-	}
+	return false, false
+}
+
+@(private = "file")
+settings_parse :: proc(data: string) -> Settings {
+	s := settings_default()
 	// The file exists, so this is not a new install: Follow Windows is the
-	// default for a NEW settings file only (UI spec 1.6), and a file with no
+	// default for a NEW settings file only, and a file with no
 	// theme_name line was written when the default was Dark.
 	s.theme_name = "Dark"
-	for line in strings.split_lines(string(data), context.temp_allocator) {
+	for line in strings.split_lines(data, context.temp_allocator) {
 		parts := strings.split_n(strings.trim_space(line), " ", 2, context.temp_allocator)
 		if len(parts) < 2 {continue}
 		switch parts[0] {
@@ -406,10 +428,10 @@ settings_load :: proc() -> Settings {
 		case "menu_bar_row":
 			s.menu_own_row = parts[1] == "1"
 		case "show_menu_bar":
-		// The v1 setting (Hearth batch 3, UI spec §11.3): read and ignored. Both
+		// The v1 setting: read and ignored. Both
 		// values migrate to In title bar, the default; it is not written back.
 		case "ui_font_family":
-		// Ignored on load (UI spec §2.5): the Interface font setting is gone and
+		// Ignored on load: the Interface font setting is gone and
 		// the chrome face is fixed. Named here so the key reads as known, not lost.
 		case "font_style":
 			if n, pok := strconv.parse_int(parts[1]); pok && n >= 0 && n <= int(max(plat.Font_Style)) {

@@ -1,13 +1,13 @@
 // Layer: program -- keyword->color rules (%APPDATA%\Newtpad\rules.txt).
 //
-// Research §C calls this "disproportionately loved by log users": the poor
+// Research the design calls this "disproportionately loved by log users": the poor
 // man's highlighting that needs no lexer. One `pattern = Role_Name` per line,
 // matched as a LITERAL SUBSTRING against every visible row, every frame.
 //
 // Four decisions carry the whole design, and each one is here because the
 // alternative has a concrete cost:
 //
-//   1. LITERAL SUBSTRINGS, NOT REGEX. Regex costs 16-19 ms/MB (HANDOFF §6d)
+//   1. LITERAL SUBSTRINGS, NOT REGEX. Regex costs 16-19 ms/MB
 //      and this runs per visible row per frame, inside the budget the lexer
 //      already spends. A literal multi-pattern scan is what the renderer can
 //      afford; `^ERROR` is a pattern that matches the five characters "^ERRO"
@@ -56,7 +56,7 @@ import plat "src:platform"
 // per visible row per frame: at the cap, a worst-case row (every byte starting
 // a candidate that fails late) costs RULES_MAX x RULES_PATTERN_MAX byte
 // compares per row. The measured cost at this cap is in rulestest and in
-// the task notes; the instruction from the plan was to
+// the project notes; the instruction from the plan was to
 // lower the cap rather than ship a number over ~1 ms per frame.
 //
 // 64 is also exactly the width of the first_byte bitmask below, which is what
@@ -110,7 +110,7 @@ RULES_MAX_ROW_SPANS :: 256
 // Past the budget the row stops being colored and still DRAWS in full -- the
 // same degradation the lexer's own HL_MAX_ROW_TOKENS gives. rulestest measures
 // the adversarial frame and FAILS over the budget, so this number is GATED
-// rather than asserted; see §6ad's SEARCH_FIRST_PAINT for the same shape, and
+// rather than asserted;d's SEARCH_FIRST_PAINT for the same shape, and
 // see that mode for why the release gate is the real one.
 RULES_MAX_ROW_PROBES :: 4096
 
@@ -231,7 +231,7 @@ rules_index :: proc(r: ^Color_Rules) {
 // (`syn_keyword`). They differ only in case, so one equal_fold over
 // theme_role_keys covers both -- and that is deliberate rather than lucky: the
 // single [Color_Role]string total array stays the only place a role name is
-// written, so a role added without a key is still a compile error (§6x).
+// written, so a role added without a key is still a compile error.
 rules_role_from_name :: proc(s: string) -> (Color_Role, bool) {
 	if s == "" {return {}, false}
 	for key, role in theme_role_keys {
@@ -588,7 +588,7 @@ rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 }
 
 // Edit Color Rules: writes the seeded file if there isn't one, then opens it as
-// a tab -- the loop Edit Current Theme... (§6x) and Edit Keybindings... (§6ad)
+// a tab -- the loop Edit Current Theme... and Edit Keybindings...
 // already give the theme and the keymap, for the same reason. A documented file
 // format nobody has a file for is not a feature.
 //

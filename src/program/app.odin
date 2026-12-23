@@ -6,7 +6,7 @@
 // comment), so a hole with a live tab to its right persists until that tab
 // closes too. Indices stay valid either way. (Per the tabs decision: stable
 // addresses, plain slot indices, no generational handles until a job re-resolves
-// a handle across a frame; see HANDOFF Decisions.)
+// a handle across a frame.)
 package main
 
 import "core:path/filepath"
@@ -18,7 +18,7 @@ App :: struct {
 	active:     int, // slot index of the active document
 	mru:        [dynamic]int, // live slots, most-recently-active first
 	// (tab_scroll, the rail's horizontal scroll, went with Hearth batch 3: the row
-	// overflows into "+N" with the active tab in the last shown slot, UI spec §4.4.)
+	// overflows into "+N" with the active tab in the last shown slot, the UI design.)
 	menu:       Menu_State,
 	// The column filter's generated dropdown rows (menu_filter_items). App-owned
 	// because menu_open_target keeps the slice and a menu survives into the NEXT
@@ -54,22 +54,24 @@ App :: struct {
 	// A stand-in for a real chrome focus model, which batch 14 needs anyway for
 	// menus and the palette. When that exists this becomes one case of it.
 	// How recently each command was run, as a monotonic counter rather than a
-	// clock: UI spec 7 breaks ranking ties by "recency of use -- a palette that
+	// clock: the UI design 7 breaks ranking ties by "recency of use -- a palette that
 	// learns beats a clever scorer", and the only question it has to answer is
 	// which of two commands was used later. Not persisted; a session is the
 	// right horizon for "what am I doing today".
 	cmd_used:      [Command_Id]u32,
 	cmd_clock:     u32,
 	kbd_tab_focus: bool,
-	// Keyboard focus in the title row or the band (focus.odin, UI spec §18.2).
+	// Keyboard focus in the title row or the band (focus.odin, the UI design).
 	// Zero: the keys are with the text, the find card or the footer.
 	focus:         Focus_Id,
 	// The tooltip's timer: what the pointer rests on, and since when (tooltip.odin).
 	tip:           Tip_State,
+	// The preview's link under the pointer, and where it goes (link_click.odin).
+	link_tip:      Link_Tip,
 	tab_drag:      bool,
 	tab_drag_slot: int,
 	// Where the press that began the drag landed, and whether the pointer has since
-	// gone 4 px from it (UI spec §4.4: reorder with a 4 px threshold). Until it has,
+	// gone 4 px from it (the UI design: reorder with a 4 px threshold). Until it has,
 	// a held tab neither moves nor draws as dragged -- a click that wobbles a pixel
 	// is a click.
 	tab_drag_x0:    i32,
@@ -91,15 +93,25 @@ App :: struct {
 	backup_card:     bool,
 	backup_card_gen: u64,
 	backup_card_n:   int, // how many tabs the card describes
-	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error (spec §11.6)
-	// The footer's "Saved" (spec §11.6: a plain save shows no card).
+	// A text was read again under an edit in this frame: nothing else in the frame
+	// edits either (commands.odin edit_may_begin). Off at the frame's end.
+	edits_dropped:   bool,
+	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error
+	// The footer's "Saved" (spec: a plain save shows no card).
 	saved_started:  time.Tick,
 	saved_on:       bool,
 	// The question dialog's queue (question.odin, Hearth batch 7).
 	question:       Question_State,
-	// A window with no store is closing once its tabs' questions are answered
-	// (nostore_close_request).
-	nostore_closing: bool,
+	// The window closes once the questions of its close are answered
+	// (window_close_request), and the tab (by gen) the user was on before them.
+	closing:        bool,
+	close_from:     u64,
+	// The last close or sign-out could not read whether the next start restores the
+	// session (session_keep): taken as "no" until one can. Not in `settings`, which a
+	// change of any other setting writes to the file.
+	restore_unsure: bool,
+	// The tabs answered "Close without saving" in this close (window_close_mark).
+	close_marks:    [dynamic]Close_Mark,
 	// The link an Open_Network question is about (trust.odin): its text lives here,
 	// never in the question's POD payload.
 	net_link:       Net_Link,
@@ -125,7 +137,7 @@ App :: struct {
 // minutes whenever the app wasn't actively redrawing -- see the report on
 // this finding. The zero Tick is always in the past (it predates process
 // start), so a never-set notice_started reads as already-expired for free.
-// UI spec §11.6: "Info and Success hide after 7 s" (it was 4 in the status line).
+// The UI design: "Info and Success hide after 7 s" (it was 4 in the status line).
 NOTICE_SECONDS :: 7.0
 
 // The clock every frame-loop timer reads: the caret blink, the autosave debounce,
@@ -146,7 +158,7 @@ app_since :: proc(t: time.Tick) -> time.Duration {return time.tick_diff(t, app_n
 // severity on the existing transient rather than three parallel mechanisms --
 // there is one message slot and this says what is in it.
 //
-// UI spec 13 asks for two things the old single kind could not express: "Saved
+// the UI design 13 asks for two things the old single kind could not express: "Saved
 // for 1.5s in success, then gone" (a CELL, in the right group), and "errors take
 // the whole bar in danger UNTIL DISMISSED. Nothing in this app should ever need
 // a modal dialog." An error therefore has no timeout at all, which is the one
@@ -154,11 +166,11 @@ app_since :: proc(t: time.Tick) -> time.Duration {return time.tick_diff(t, app_n
 Notice_Kind :: enum u8 {
 	Info, // the card, NOTICE_SECONDS, no icon
 	Success, // the card with a check; "Saved" alone is the footer's cell instead
-	Error, // the card with `alert`, until closed or acted on (spec §11.6)
+	Error, // the card with `alert`, until closed or acted on
 }
 
 // Post a notice (notice.odin decides whether it shows now or waits behind an
-// Error). "Saved" with .Success is the footer's cell, not a card (spec §11.6: a
+// Error). "Saved" with .Success is the footer's cell, not a card (spec: a
 // plain save shows no card).
 app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
 	if kind == .Success && msg == "Saved" {
@@ -169,8 +181,8 @@ app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
 	notice_post(a, msg, kind)
 }
 
-// A failure that must not be missed, and must not be a modal dialog (spec §11.5:
-// errors are not questions). Stays until closed or acted on (spec §11.6).
+// A failure that must not be missed, and must not be a modal dialog (spec:
+// errors are not questions). Stays until closed or acted on.
 app_error :: proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
 
 // Whether the transient notice is still within its display window. One proc
@@ -180,13 +192,13 @@ app_error :: proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
 //
 // .Info only. The other two kinds are drawn as cells or as the whole bar, and
 // each has its own liveness question below -- asking this about a .Success would
-// give it NOTICE_SECONDS instead of §13's 1.5, and asking it about an .Error
+// give it NOTICE_SECONDS instead3's 1.5, and asking it about an .Error
 // would expire something the spec says stays until dismissed.
 app_notice_active :: proc(a: ^App) -> bool {
 	return a.notice != "" && a.notice_kind != .Error && time.duration_seconds(app_since(a.notice_started)) < NOTICE_SECONDS
 }
 
-// Whether the footer's `Saved` cell is still showing. §13's 1.5s, not NOTICE_SECONDS.
+// Whether the footer's `Saved` cell is still showing. The design's 1.5s, not NOTICE_SECONDS.
 app_saved_active :: proc(a: ^App) -> bool {
 	return a.saved_on && time.duration_seconds(app_since(a.saved_started)) < SAVED_SECONDS
 }
@@ -263,7 +275,7 @@ app_live_count :: proc(a: ^App) -> (n: int) {
 // is the order tabs were added, and the only thing that ever reorders it is an
 // explicit user drag (app_swap_tabs). This used to reuse the first nil slot, so
 // closing a middle tab and then opening a file put the new tab in the hole --
-// Wyatt: "sometimes tabs get added in the middle of the tab list... it should
+// the owner: "sometimes tabs get added in the middle of the tab list... it should
 // always appear at the end if it was newly created, dragged in, or opened", and
 // on seeing the diagnosis, "I don't want random order tabs, unacceptable."
 //
@@ -309,7 +321,7 @@ app_activate :: proc(a: ^App, slot: int) {
 	// the rule is enforced once rather than at each of them. Left open, the text sat
 	// in a buffer nothing draws, and a later close or quit of that tab lost it.
 	if prev := app_active(a); prev != nil && a.active != slot {table_edit_settle(prev)}
-	// ...and an open CONTEXT menu closes (owner's decision, context-menu spec §9.1):
+	// ...and an open CONTEXT menu closes:
 	// its rows describe the tab being left, and a menu left up over a different
 	// document is an invisible-target bug waiting for a pick. Every tab switch
 	// comes through here -- Ctrl+Tab, the strip, a file handed over by Explorer --
@@ -388,7 +400,7 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 		doc,
 		Doc_View {
 			wrap = doc.wrap,
-			// The reader's own family default (HTML reader spec §2.2).
+			// The reader's own family default.
 			md_mode = a.settings.html_default if doc_reader(doc) == .Html else a.settings.md_default,
 			table = a.settings.table_default,
 			table_header_mode = a.settings.table_header_mode,
@@ -433,7 +445,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 // that for every tab but the active one, so closing the active tab after a
 // relaunch emptied the MRU with N-1 restored tabs still open, opened an untitled
 // tab, and -- that tab being the only MRU entry -- reopened it on every close
-// after that (audit 2026-12-09, 08-01). The MRU is a preference order; the live
+// after that. The MRU is a preference order; the live
 // slots are the truth. Through app_activate, not `a.active = `, in both branches:
 // a raw assignment skips the lazy index start, so a tab that had never been shown
 // would come up with no line index and no lexer index.
@@ -532,11 +544,11 @@ app_destroy :: proc(a: ^App) {
 	delete(a.notice_wait)
 	for &q in a.question.queue {question_free(&q)}
 	delete(a.question.queue)
+	delete(a.close_marks)
 	closed_destroy(a)
 }
 
-// The document's display name: file base name, or "Untitled" for a scratch
-// (UI spec §4.4).
+// The document's display name: file base name, or "Untitled" for a scratch.
 doc_display_name :: proc(d: ^Document) -> string {
 	if d.path != "" {
 		return filepath.base(d.path)
@@ -547,7 +559,7 @@ doc_display_name :: proc(d: ^Document) -> string {
 }
 
 // The tab label proper. The dirty marker used to be a "*" prepended HERE,
-// which is exactly what UI spec 4.2 says not to do: it moves the point at which
+// which is exactly what the UI design 4.2 says not to do: it moves the point at which
 // a long name truncates the moment a file becomes modified. It is now a mark the
 // layout reserves room for on every tab (ui_tabs.odin).
 tab_title :: proc(d: ^Document, allocator := context.temp_allocator) -> string {
@@ -576,7 +588,7 @@ tab_name_ambiguous :: proc(a: ^App, d: ^Document) -> bool {
 // The tab's label: the filename, plus its parent folder when that filename is
 // open twice. The dirty marker is NOT here -- it lives in a reserved slot the
 // layout keeps on every tab, so a file becoming modified never moves the point
-// at which the label truncates (UI spec 4.2).
+// at which the label truncates.
 tab_label :: proc(a: ^App, d: ^Document, allocator := context.temp_allocator) -> string {
 	name := tab_title(d, allocator)
 	if !tab_name_ambiguous(a, d) {return name}

@@ -1,9 +1,9 @@
-// Layer: program -- `cmdlinetest` (Hearth batch 8, part 0): the command line
+// Layer: program -- `cmdlinetest`: the command line
 // arrives in UTF-8.
 //
 // The bug: `os.args` is the C runtime's narrow argv, built through the ANSI code
 // page, so `newtpad.exe "C:\тест.txt"` arrived as `C:\????.txt` and did not
-// open (HANDOFF §6el). `main` now replaces it with `plat.command_line_args()`.
+// open. `main` now replaces it with `plat.command_line_args()`.
 //
 //   1. `plat.command_line_split` on raw UTF-16 lines: Cyrillic, CJK, an emoji
 //      (a surrogate pair), a combining sequence, quotes, spaces, a trailing

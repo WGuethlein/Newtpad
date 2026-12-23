@@ -1,4 +1,4 @@
-// Layer: ui -- the notice card's geometry (UI spec §11.6; Hearth batch 7).
+// Layer: ui -- the notice card's geometry.
 //
 // ONE PRODUCER. notice_layout places the card above the footer, the icon, the
 // wrapped text, the action links and the close button; the draw, the click, the

@@ -1,4 +1,4 @@
-# The update signature for one release exe (installer/updater spec section 8).
+# The update signature for one release exe.
 # release.ps1 runs it before `git tag`; tools\sign\test.ps1 runs it on fixtures.
 # Run from the repo root (newtpad-sign reads src\program\release_pubkey.txt).
 #
@@ -9,7 +9,7 @@
 #   exit 1  STOP the release. A key is trusted (release_pubkey.txt holds one) but
 #           the private key is missing, does not match, or signing failed. An
 #           unsigned release then would be refused by every installed copy, so
-#           it must never be published (red-team REVISE 3).
+#           it must never be published.
 #
 # The private key: $env:NEWTPAD_RELEASE_KEY, else
 # %USERPROFILE%\.newtpad-release\release-ed25519.key. Never in the repo.

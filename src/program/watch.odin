@@ -8,8 +8,7 @@
 // the redirector timeout — the same reason doc_open never reads a non-fixed
 // drive through a file source (it copies the file instead). The main thread must never block on the filesystem.
 //
-// The worker copies its inputs (the project rules: "Jobs copy their inputs, work in
-// private memory, merge results once per frame"). It holds no Document pointer
+// The worker copies its inputs. It holds no Document pointer
 // and no borrowed path: documents are freed on close and doc.path is reallocated
 // on every save, so either would be a use-after-free.
 package main
@@ -51,6 +50,7 @@ Watch_Entry :: struct {
 	gen:   u64,
 	path:  string, // owned by the watcher, cloned from doc.path
 	stamp: plat.File_Stamp,
+	seen:  plat.File_Stamp, // in `found`: what the worker compared `stamp` with
 }
 
 Watcher :: struct {
@@ -64,7 +64,7 @@ Watcher :: struct {
 	found:   [dynamic]Watch_Entry, // stamps the worker observed as changed
 	pending: bool, // atomic: `found` is non-empty
 	// What the worker's own temp arena still holds at the end of a cycle, and how
-	// many cycles it has run (both atomic; watchtest reads them -- audit 04-01).
+	// many cycles it has run (both atomic; watchtest reads them -- audit).
 	temp_held: int,
 	cycles:    int,
 	// The wait between cycles; 0 is WATCH_INTERVAL_MS. Only watchtest sets it.
@@ -121,7 +121,7 @@ watcher_publish :: proc(w: ^Watcher, app: ^App) {
 		if slot < 0 || slot >= len(app.docs) {return}
 		d := app.docs[slot]
 		if d == nil || d.path == "" || len(w.want) >= WATCH_MAX {return}
-		append(&w.want, Watch_Entry{slot = slot, gen = d.gen, path = strings.clone(d.path), stamp = d.disk_stamp})
+		append(&w.want, Watch_Entry{slot = slot, gen = d.gen, path = strings.clone(d.path), stamp = watch_stamp_of(d)})
 	}
 
 	// THE ACTIVE DOCUMENT FIRST, before the cap can be spent on anything else.
@@ -129,7 +129,7 @@ watcher_publish :: proc(w: ^Watcher, app: ^App) {
 	// This used to walk slots in order and take the first WATCH_MAX with a path,
 	// which meant the cap fell on whichever tabs happened to sit in high slots --
 	// silently, with no indicator and no reload prompt. "Never lock the user's
-	// file" (the project rules) is what makes timestamp polling the whole safety
+	// file" is what makes timestamp polling the whole safety
 	// mechanism here, so a file dropping out of it is not cosmetic.
 	//
 	// A cap has to fall somewhere, but it must not fall on the file being looked
@@ -144,6 +144,15 @@ watcher_publish :: proc(w: ^Watcher, app: ^App) {
 		if slot == app.active {continue} // published above; a second entry would double-stat it
 		add(w, app, slot)
 	}
+}
+
+// What the tab knows about its file, for the worker to compare with. A tab that was
+// told its file is gone knows of no file: "still gone" is then no news, and the
+// file being there again is -- also the same file with the same stamp, which a
+// compare with the tab's own disk_stamp would never report, so the tab would call
+// it gone for good (doc_take_disk_report).
+watch_stamp_of :: proc(d: ^Document) -> plat.File_Stamp {
+	return d.disk_stamp if !d.disk_gone else {}
 }
 
 // Drain what the worker saw. Returns entries whose stamp differs from the one
@@ -182,33 +191,71 @@ watch_poll :: proc(path: string, seen: plat.File_Stamp) -> (now: plat.File_Stamp
 	return now, watch_stamp_changed(now, seen)
 }
 
+// Is this report about what the tab knows NOW? The worker looks at the file while the
+// main thread saves to it, reads it again or takes an earlier report, and its answer
+// comes after that. It compared the file with a version the tab knows no more, and it
+// may have looked in the moment between the old file and the new one of Newtpad's own
+// save, when there is none. The next poll compares with what the tab knows now.
+watch_report_current :: proc(d: ^Document, c: Watch_Entry) -> bool {
+	return c.seen == watch_stamp_of(d)
+}
+
+// One report of the worker, as the frame loop takes it. True when the session must be
+// written again: the tab's file is gone, is back, or changed.
+watch_report_take :: proc(a: ^App, d: ^Document, c: Watch_Entry, t: ^plat.Text) -> bool {
+	if !watch_report_current(d, c) {return false}
+	was_gone := d.disk_gone
+	if !doc_take_disk_report(d, c.stamp, t) {return false}
+	if was_gone && c.stamp.ok {disk_remade_notice(a, d)}
+	return true
+}
+
+// A file that was there and is not is looked at again after this long, before the
+// worker says that it is gone. Programs save by deleting or renaming the old file
+// first, and a look in between must not turn an ordinary save into "deleted and made
+// again" (doc_take_disk_report).
+WATCH_GONE_AGAIN_MS :: 200
+
 @(private = "file")
 watch_worker :: proc(data: rawptr) {
 	w := (^Watcher)(data)
 	local: [dynamic]Watch_Entry
 	defer delete(local)
-	for !intrinsics.atomic_load(&w.cancel) {
+	cycle: for !intrinsics.atomic_load(&w.cancel) {
 		// Copy the request list, then stat with the lock released — a stat can
 		// block for many seconds on an unreachable share and must not hold the
 		// main thread out of the mutex while it does.
 		sync.mutex_lock(&w.mu)
 		for e in local {delete(e.path)}
 		clear(&local)
-		for e in w.want {append(&local, Watch_Entry{e.slot, e.gen, strings.clone(e.path), e.stamp})}
+		for e in w.want {append(&local, Watch_Entry{e.slot, e.gen, strings.clone(e.path), e.stamp, {}})}
 		sync.mutex_unlock(&w.mu)
 
-		for &e in local {
-			if intrinsics.atomic_load(&w.cancel) {break}
-			now, changed := watch_poll(e.path, e.stamp)
-			if !changed {continue}
-			sync.mutex_lock(&w.mu)
-			append(&w.found, Watch_Entry{e.slot, e.gen, strings.clone(e.path), now})
-			sync.mutex_unlock(&w.mu)
-			intrinsics.atomic_store(&w.pending, true)
-			e.stamp = now // don't re-report the same change every cycle
+		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms
+		again := false
+		for pass in 0 ..< 2 {
+			if pass == 1 {
+				if !again {break}
+				sync.sema_wait_with_timeout(&w.wake, time.Duration(min(ms, WATCH_GONE_AGAIN_MS)) * time.Millisecond)
+				if intrinsics.atomic_load(&w.cancel) {break cycle} // that was watcher_stop's post
+			}
+			for &e in local {
+				if intrinsics.atomic_load(&w.cancel) {break}
+				now, changed := watch_poll(e.path, e.stamp)
+				if !changed {continue}
+				if pass == 0 && !now.ok {
+					again = true
+					continue
+				}
+				sync.mutex_lock(&w.mu)
+				append(&w.found, Watch_Entry{e.slot, e.gen, strings.clone(e.path), now, e.stamp})
+				sync.mutex_unlock(&w.mu)
+				intrinsics.atomic_store(&w.pending, true)
+				e.stamp = now // don't re-report the same change every cycle
+			}
 		}
 
-		// THIS THREAD'S temp arena, every cycle (audit 04-01). plat.file_stamp's
+		// THIS THREAD'S temp arena, every cycle. plat.file_stamp's
 		// wide path goes on context.temp_allocator, and the frame loop's free_all
 		// frees only the MAIN thread's -- this one belongs to the worker and nothing
 		// freed it, so it grew ~54 B per stat forever: about 63 MB a day with six
@@ -225,7 +272,6 @@ watch_worker :: proc(data: rawptr) {
 		// median, 58 ms worst, purely waiting for a sleep to end. It also woke this
 		// thread 20 times a second forever to test one flag. One signaled wait is
 		// both faster to cancel and one wakeup per second instead of twenty.
-		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms
 		sync.sema_wait_with_timeout(&w.wake, time.Duration(ms) * time.Millisecond)
 	}
 	for e in local {delete(e.path)}

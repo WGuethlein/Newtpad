@@ -5,8 +5,7 @@
 //
 // Dark is a *consolidation* of the 107 color literals previously hand-picked
 // per call site across src/program, not a literal transcription of all of
-// them: a faithful one-role-per-literal model came to 66 roles (see
-// the design notes (2026-07-25-theme-model-design.md), "Consolidation")
+// them: a faithful one-role-per-literal model came to 66 roles
 // and was rejected as a theme nobody would author. Clustering the 61 distinct
 // values by chroma and luminance found the real structure -- ten neutral tiers
 // absorbing 42 near-duplicate grays/blues across 81 call sites, and fifteen
@@ -53,8 +52,7 @@ Color_Role :: enum u8 {
 	//
 	// Implicit today: every hover surface reaches for Selection_List or
 	// Border_Subtle, so an author cannot make hover quieter than the keyboard
-	// cursor -- which is the one distinction two-weight selection needs (spec
-	// §6, "mouse hover uses bg_hover; keyboard cursor uses the accent fill").
+	// cursor -- which is the one distinction two-weight selection needs (spec, "mouse hover uses bg_hover; keyboard cursor uses the accent fill").
 	// A themer cannot change what has no name.
 	Bg_Hover,
 	// #333B4C (3: ui_tabs.odin:29,231,239 active-tab/overflow/plus fill) +
@@ -106,7 +104,7 @@ Color_Role :: enum u8 {
 	// text). Winner: #FFFFFF (2 sites).
 	Text_Bright,
 
-	// --- Hearth (UI spec §1.2, batch 1): D's surfaces and states that had no
+	// --- Hearth: D's surfaces and states that had no
 	// name. Every one DERIVES (THEME_DERIVATIONS) when a theme file changes the
 	// roles it is made from, so a file written for v0.117.0 still loads and gets
 	// D's surfaces in its own colors.
@@ -147,7 +145,7 @@ Color_Role :: enum u8 {
 	// The keyboard focus ring. Both built-ins give it the same value as Accent,
 	// and it is still its own role: an author may want the accent quiet and
 	// focus loud, and focus is the one cue that must never be tuned away for
-	// aesthetics (spec §18, "if a thing can be reached with Tab, it draws the
+	// aesthetics (spec, "if a thing can be reached with Tab, it draws the
 	// ring"). Consumed by batch 13 through the pipeline this batch adds.
 	Focus_Ring,
 	// The scrollbar thumb. THE role this file has already asked for -- see the
@@ -157,22 +155,22 @@ Color_Role :: enum u8 {
 	// thumb too; Light already shows this as a heavy near-black bar on a pale
 	// track." That note ends "recorded so the next batch finds both candidates
 	// together instead of re-discovering this one alone." This is that batch,
-	// and the UI spec arrived at the same split independently.
+	// and the UI design arrived at the same split independently.
 	//
 	// Border_Subtle, the other candidate recorded there, is NOT split here: its
 	// two jobs (table hairline, active-tab fill) are both chrome on chrome,
 	// while this one is a fill on the document canvas judged at 3:1 for
 	// non-text contrast. Still open.
 	Scrollbar_Thumb,
-	// The alternating row fill in the table view (spec §10). A new role and not
-	// a reuse: §10's central claim is "Column rules are gone -- table_zebra
+	// The alternating row fill in the table view. A new role and not
+	// a reuse: the design's central claim is "Column rules are gone -- table_zebra
 	// carries the eye instead", so the banding is now the ONLY thing separating
 	// one CSV row from the next, and the value it needs is a hair off Bg_Base in
 	// the direction of the surface. Nothing existing sits there. Bg_Panel and
 	// Bg_Raised are the two candidates and both are wrong by a factor: they are
 	// CHROME tiers (the tab rail, the menu drop, and -- in this very view -- the
 	// header band), sized to read as a separate plane, and a band that loud is
-	// exactly the "grid louder than the data" failure §10 removed the column
+	// exactly the "grid louder than the data" failure the design removed the column
 	// rules to avoid. Judged against Bg_Base, not for contrast but for the LACK
 	// of it: themetest asserts an upper bound on this pair, which is the only
 	// contrast assertion in the palette that runs that direction.
@@ -206,7 +204,7 @@ Color_Role :: enum u8 {
 	// CHROME role, shared with dropdown borders and the split divider -- so an
 	// author tuning menu borders moves every markdown rule with them.
 	Md_Rule,
-	// --- preview roles added for the Obsidian themes (HANDOFF 6dt) ---
+	// --- preview roles added for the Obsidian themes ---
 	// Each exists because Obsidian's default theme draws that thing in a color
 	// no other role holds, and each is DERIVED in Dark and Light (theme_derive)
 	// so those two, and every file theme based on them, draw exactly what they
@@ -239,12 +237,11 @@ Color_Role :: enum u8 {
 	Md_Callout_Red,
 	Md_Callout_Purple,
 	Md_Callout_Gray,
-	// The external-link icon after a web link (batch 4). Obsidian draws it as a
+	// The external-link icon after a web link. Obsidian draws it as a
 	// fixed #888 SVG in BOTH of its themes (measured: peak 136 on 30 and on 255),
 	// a color no other role holds. Derived in Dark and Light: Text_Muted.
 	Md_Link_Icon,
-	// --- the preview's own copies of the chrome roles it used to read (UI spec
-	// §1.4, Hearth batch 1). D changes the chrome's text, accent, wash, border
+	// --- the preview's own copies of the chrome roles it used to read. D changes the chrome's text, accent, wash, border
 	// and match colors; the rendered document must not move by one pixel. So
 	// every markdown*.odin read of a chrome role reads its twin instead, and
 	// Dark and Light STATE each twin at exactly the value its chrome role held at
@@ -262,7 +259,7 @@ Color_Role :: enum u8 {
 	Md_Accent_Wash, // was Accent_Wash: the #tag pill
 	Md_Mark, // was Find_Match_Bg: ==highlight==
 	Md_Border, // was Border_Subtle: the property pill's outline
-	// Filter_Bg and Filter_Text are GONE. They existed for one band, and UI spec
+	// Filter_Bg and Filter_Text are GONE. They existed for one band, and the UI design
 	// 12 folds that band into the same Accent_Wash a selected settings row uses:
 	// "a mode must be obvious; it does not have to be the loudest thing on
 	// screen", and one fill meaning "something is active" everywhere is worth
@@ -287,7 +284,7 @@ Color_Role :: enum u8 {
 	// because the job does.
 	Match_Mark,
 
-	// --- Hearth's accent and state roles (UI spec §1.2) ---
+	// --- Hearth's accent and state roles ---
 	Accent_Hover, // a primary button under the pointer
 	Accent_Pressed, // a primary button held down
 	On_Accent, // text and icons ON an accent fill (a lit find chip, a primary button)
@@ -297,7 +294,7 @@ Color_Role :: enum u8 {
 	Find_Match_Current, // the current find hit's fill (with a 1px Accent ring)
 	On_Match_Current, // text on the current hit
 	Log_Error_Row, // the full-width tint behind an ERROR line in a log (batch 9 draws it)
-	// The flat 3px offset rect under a floating surface (§19.1). Stored WITH its
+	// The flat 3px offset rect under a floating surface. Stored WITH its
 	// alpha (#rrggbbaa) and composited by the GPU.
 	Lift,
 	// The full-window dim behind a modal surface. Alpha, like Lift.
@@ -320,7 +317,7 @@ Color_Role :: enum u8 {
 	Syn_Json_Key,
 	Syn_Xml_Tag,
 	Syn_Xml_Attr,
-	// --- the EXTENDED syntax roles (HANDOFF 6du) ---
+	// --- the EXTENDED syntax roles ---
 	// The three colors Obsidian's code palette has that no role above holds:
 	// --code-function (function names, Prism function/builtin/attr-value),
 	// --code-operator, and --code-important (regex, !important, a shebang).
@@ -382,7 +379,7 @@ doc_canvas_clear :: proc() -> [4]f32 {
 }
 
 // An sRGB hex color as a role value: 0xRRGGBB, opaque. The Hearth values are
-// written in the spec's own hex (UI spec §1.1, §1.2) so the two read side by side.
+// written in the spec's own hex so the two read side by side.
 hx :: proc(v: u32) -> [4]f32 {
 	return {f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255, 1}
 }
@@ -392,16 +389,16 @@ hxa :: proc(v: u32) -> [4]f32 {
 	return {f32((v >> 24) & 0xFF) / 255, f32((v >> 16) & 0xFF) / 255, f32((v >> 8) & 0xFF) / 255, f32(v & 0xFF) / 255}
 }
 
-// THE QUIET GRAY -- UI spec §0.2's open question S1, kept as ONE constant per
+// THE QUIET GRAY -- the UI design open question S1, kept as ONE constant per
 // theme so the answer is a one-line change. Text_Muted (footer, shortcuts, hints,
 // descriptions, line numbers) is this and nothing else. The default is the spec's
 // AA gray: 5.4:1 / 6.2:1 on `editor` and >= 4.5 on frame, raised and hover. The
 // prototype's #8F877B / #959088 measure 3.4:1 on light `editor` and fail the AA
-// lock (§0.1); the contrast check in themetest fails if this goes back to them.
+// lock; the contrast check in themetest fails if this goes back to them.
 HEARTH_QUIET_LIGHT :: 0x6F675B
 HEARTH_QUIET_DARK :: 0xA09B93
 
-// v0.117.0's preview values, which the Md_* twins freeze (UI spec §1.4). The
+// v0.117.0's preview values, which the Md_* twins freeze. The
 // literals are the v0.117.0 Dark / Light role values, unchanged to the last
 // digit; themetest holds each twin against tools/theme-fixtures/*-v0117.theme.
 @(private = "file")
@@ -418,12 +415,12 @@ theme_mute :: proc(c, bg: [4]f32, k: f32) -> [4]f32 {
 	return {c.r + k * (bg.r - c.r), c.g + k * (bg.g - c.g), c.b + k * (bg.b - c.b), c.a}
 }
 
-// Direction D "Hearth", dark (UI spec §1.1, §1.2; HANDOFF §6ef). C's
+// Direction D "Hearth", dark. C's
 // near-neutral dark, warmed: chroma stays under 0.02. Every text pair is
 // computed and asserted by themetest's contrast check (WCAG AA 4.5:1 for text,
 // 3:1 for Control_Border, the thumb and the caret).
 //
-// What did NOT change, on purpose (§1.5): every Syn_* role, Link and Bookmark,
+// What did NOT change, on purpose: every Syn_* role, Link and Bookmark,
 // and the preview's own roles (Md_*), which keep their v0.117.0 values so the
 // rendered Markdown document does not move.
 theme_dark :: proc() -> Theme {
@@ -444,7 +441,7 @@ theme_dark :: proc() -> Theme {
 		.Segment_On      = hx(0x43413D),
 		.Control_Border  = hx(0x807B74), // 3.5 on raised
 		.Selection_Doc   = hx(0x3D372F), // text on it 10.2
-		.Selection_List  = hx(0x302F2D), // = hover: one fill for mouse and keyboard (§6.3)
+		.Selection_List  = hx(0x302F2D), // = hover: one fill for mouse and keyboard
 		.Caret           = hx(0xE5946A),
 		.Accent          = hx(0xE5946A), // Clay, dark
 		.Accent_Wash     = hx(0x3A2A21),
@@ -491,13 +488,13 @@ theme_dark :: proc() -> Theme {
 		.Find_Match_Current = hx(0xC08A2E),
 		.On_Match_Current = hx(0x1C1B1A), // 5.7
 		.Log_Error_Row   = hx(0x2B201D),
-		// Owner decisions D06 and D07, 2026-12-13 (HANDOFF §6ew): stronger than
+		// Owner decisions D06 and D07, 2026-12-13: stronger than
 		// the spec's #00000047 / #00000080, which separated a surface from the
 		// dark editor very little.
 		.Lift            = hxa(0x0000008C),
 		.Scrim           = hxa(0x000000B3),
-		// Five hues, one job each (spec §1.3), v0.117.0's values (§1.5): tuned in
-		// HANDOFF §6x, and they measure at or above their old ratios on D's darker
+		// Five hues, one job each, v0.117.0's values: tuned in
+		// the project notes, and they measure at or above their old ratios on D's darker
 		// page. Syn_Comment stays clear of Text_Muted (the gutter numbers sit
 		// beside comments; themetest asserts the separation).
 		.Syn_Keyword     = {0.820, 0.576, 0.820, 1}, // #D193D1  violet
@@ -582,7 +579,7 @@ theme_light :: proc() -> Theme {
 		.Find_Match_Current = hx(0xE5A245),
 		.On_Match_Current = hx(0x1C1B1A), // 7.9
 		.Log_Error_Row   = hx(0xFBEDE9),
-		// Owner decisions D06 and D08, 2026-12-13 (HANDOFF §6ew): the spec's
+		// Owner decisions D06 and D08, 2026-12-13: the spec's
 		// #3C2C1C12 Lift was almost not visible, and its #3B2A1A33 Scrim hardly
 		// separated the Settings sheet from the editor.
 		.Lift            = hxa(0x3C2C1C2E),
@@ -602,8 +599,8 @@ theme_light :: proc() -> Theme {
 	}
 }
 
-// Is this theme light? Decides the derivations that differ by base (§1.2) and
-// DWMWA_USE_IMMERSIVE_DARK_MODE (§1.6). The page's luminance, not a name: a file
+// Is this theme light? Decides the derivations that differ by base and
+// DWMWA_USE_IMMERSIVE_DARK_MODE. The page's luminance, not a name: a file
 // theme on `base dark` that paints a white page is a light theme to the eye.
 theme_is_light :: proc(t: ^Theme) -> bool {
 	return theme_luminance(t[.Bg_Base]) > 0.5
@@ -622,7 +619,7 @@ theme_mix :: proc(a, b: [4]f32, k: f32) -> [4]f32 {
 	return {a.r + k * (b.r - a.r), a.g + k * (b.g - a.g), a.b + k * (b.b - a.b), 1}
 }
 
-// THE DERIVE RULE (UI spec §1.2's "derived" column, §1.4, §1.5). A role in this
+// THE DERIVE RULE (the UI design "derived" column, the design, the design). A role in this
 // table is computed from the roles in `from` WHEN A THEME FILE CHANGES ANY OF
 // THEM and does not set the role itself; otherwise it keeps its base's value,
 // which is what `base dark` inheritance means. So:
@@ -763,13 +760,12 @@ theme_derive_follow :: proc(t: ^Theme, set: bit_set[Color_Role]) -> (derived: bi
 	return
 }
 
-// Obsidian's default dark theme (1.12.7), for the preview's color parity
-// (HANDOFF 6dt; spec 2026-12-09-obsidian-parity-design.md P11). Every value is
+// Obsidian's default dark theme (1.12.7), for the preview's color parity. Every value is
 // one of Obsidian's own: read from the reference dumps where the reading view
 // draws it (tools/obsidian-ref/ref/dark-r700/*.json, head.vars and computed
 // styles), and from the isolated instance's app.css variables over CDP for the
 // rest. A translucent Obsidian color is stored composited over the surface it
-// sits on there, since a role is opaque. HANDOFF 6dt's table maps each role to
+// sits on there, since a role is opaque. The project notes' table maps each role to
 // its variable. Obsidian's palette fails some of the contrast rules Dark and
 // Light are held to (themetest lists them): those are Obsidian's choices and
 // are kept, not "fixed", because the point of this theme is to match.
@@ -856,7 +852,7 @@ theme_obsidian_dark :: proc() -> Theme {
 	}
 	// D's new roles from Obsidian's own neutrals and accent; the Md_* twins equal
 	// the chrome roles this theme states unchanged, so its preview is unchanged
-	// by construction (UI spec §1.5).
+	// by construction.
 	theme_derive_all(&t, THEME_HEARTH_ROLES)
 	return t
 }
@@ -946,7 +942,7 @@ theme_obsidian_light :: proc() -> Theme {
 	}
 	// D's new roles from Obsidian's own neutrals and accent; the Md_* twins equal
 	// the chrome roles this theme states unchanged, so its preview is unchanged
-	// by construction (UI spec §1.5).
+	// by construction.
 	theme_derive_all(&t, THEME_HEARTH_ROLES)
 	return t
 }
@@ -982,7 +978,7 @@ THEME_BUILTINS := [4]Theme_Builtin {
 	{"Obsidian Light", "obsidian-light", theme_obsidian_light, THEME_OBSIDIAN_PINNED},
 }
 
-// UI spec 1.6: a reserved theme name that pairs the two built-ins with Windows'
+// The UI design 1.6: a reserved theme name that pairs the two built-ins with Windows'
 // "app mode". Not Obsidian, not file themes. It resolves through theme_builtin, so
 // every place that asks "is this a built-in, and which?" -- resolve, the file
 // path, the export target and base, the Settings list's file filter -- answers
@@ -1069,7 +1065,7 @@ themes_dir_ensure :: proc() -> (string, bool) {
 // a typo'd digit can never produce transparent black.
 @(private = "file")
 theme_parse_hex :: proc(s: string) -> (col: [4]f32, ok: bool) {
-	// "#rrggbbaa" too since Hearth batch 1 (UI spec §1.2): Lift and Scrim are
+	// "#rrggbbaa" too since Hearth batch 1: Lift and Scrim are
 	// stored with their alpha. Any role may carry one; the seven-digit form is
 	// opaque, exactly as before.
 	if (len(s) != 7 && len(s) != 9) || s[0] != '#' {
@@ -1526,7 +1522,7 @@ theme_reapply_if_active :: proc(app: ^App, path: string) -> bool {
 	return true
 }
 
-// The frame's half of Follow Windows (UI spec 1.6), out of the main loop so
+// The frame's half of Follow Windows, out of the main loop so
 // follow_windows_test runs the exact code. On WM_SETTINGCHANGE "ImmersiveColorSet"
 // (Window.theme_changed): re-read Windows' answer when `live` (never in a driven or
 // headless instance), and re-resolve the theme if it follows Windows -- at once,
@@ -1540,7 +1536,7 @@ theme_follow_system :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed
 	return true
 }
 
-// --- high contrast (UI spec §17.2) ---------------------------------------------
+// --- high contrast ---------------------------------------------
 //
 // With Windows' high contrast on, the chosen theme is set aside and one is built
 // from the system colors: the user has already chosen them. ZERO (off) unless
@@ -1549,7 +1545,7 @@ theme_follow_system :: proc(app: ^App, w: ^plat.Window, live: bool) -> (rethemed
 g_high_contrast: bool
 g_hc_colors: plat.Sys_Colors
 
-// Every role from the six system colors, per §17.2's table. Roles the table does
+// Every role from the six system colors,.2's table. Roles the table does
 // not name follow the nearest kind: a background (code, table head, wash) is
 // Window, a text-like accent (callouts, the preview's accent) is WindowText.
 theme_high_contrast :: proc(c: plat.Sys_Colors) -> (t: Theme) {
@@ -1602,13 +1598,13 @@ HC_NIGHT_SKY :: plat.Sys_Colors {
 
 // Text on a hovered or selected row (Bg_Hover / Selection_List): as drawn, except
 // in high contrast, where the row is COLOR_HIGHLIGHT and its text must be
-// COLOR_HIGHLIGHTTEXT (§17.2) -- WindowText on Highlight can be 1.9:1.
+// COLOR_HIGHLIGHTTEXT -- WindowText on Highlight can be 1.9:1.
 on_hover :: proc(hl: bool, c: [4]f32) -> [4]f32 {
 	return g_theme[.On_Accent] if hl && g_high_contrast else c
 }
 
 // A floating surface's border: 1 px (a hairline), 2 in high contrast, where the
-// Lift and the Scrim are gone and the border is all that separates it (§17.2).
+// Lift and the Scrim are gone and the border is all that separates it.
 float_border :: proc() -> f32 {return hairline() * (2 if g_high_contrast else 1)}
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE follows the theme on screen: set when its base

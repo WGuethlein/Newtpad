@@ -64,7 +64,7 @@ SNIFF_CASES := []Sniff_Case {
 	{"js statements", "let a = 1;\nlet b = 2;\nconst c = a + b;\nconsole.log(c);\nfoo(a, b);\n", true, .Unknown, 0},
 	{"csv preamble of 20 lines", "", true, .Unknown, 0}, // built below
 	{"binary-ish", "abc\x00def\x01\x02\x03\n", true, .Unknown, 0},
-	// Ordinary notes the first version mis-called (review round 1, 2026-12-09).
+	// Ordinary notes the first version mis-called.
 	// Each costs only coloring and an offered Ctrl+T, but a notepad must not look
 	// confused by a shopping list.
 	{"thousands-separated amounts", "1,234\n5,678\n12,345\n987,654\n1,000\n2,500\n", true, .Unknown, 0},
@@ -160,7 +160,7 @@ test_sniff_evidence :: proc(t: ^testing.T) {
 @(test)
 test_sniff_cost :: proc(t: ^testing.T) {
 	// 64 KiB of one byte: Unknown, and timed. The time is a WARN, not a failure
-	// (development-loop.md section 6: a bare ms threshold reddens on load).
+	// (the project notes section 6: a bare ms threshold reddens on load).
 	big := make([]u8, SNIFF_TYPE_BYTES, context.temp_allocator)
 	for i in 0 ..< len(big) {big[i] = 'a'}
 	t0 := time.tick_now()
@@ -177,7 +177,7 @@ test_sniff_cost :: proc(t: ^testing.T) {
 	if ms > 5 || ms2 > 5 {fmt.printfln("WARN sniff cost over 5 ms (%.3f, %.3f)", ms, ms2)}
 }
 
-// --- Markdown on paste (sniff_markdown, HANDOFF §6ee) ---
+// --- Markdown on paste (sniff_markdown, the project notes) ---
 //
 // Each case names the marks it must find, so a case that passes for the wrong
 // reason (one mark counted twice, a mark from inside a fence) fails here.

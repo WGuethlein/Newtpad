@@ -1,4 +1,4 @@
-// Layer: program -- `scanfaulttest` (crash and start-up batch, spec C4): a line
+// Layer: program -- `scanfaulttest`: a line
 // command, a caret move or a view re-anchor over a refused read does the safe
 // thing. A file source that refuses a range (the file changed on disk) reads back
 // as zeros with pt.fault raised; base's scanners now report that as "unknown",

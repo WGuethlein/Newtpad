@@ -52,7 +52,7 @@ FILETYPE       0x1L // VFT_APP
 			// ASCII "(C)", not the copyright sign: this file is compiled by rc
 			// under whatever codepage the build host has, and the project has
 			// already shipped one mojibake em dash from exactly that class of
-			// assumption (docs/development-loop.md, "Shell").
+			// assumption.
 			VALUE "LegalCopyright",   "Copyright (C) 2026 Wyatt Guethlein"
 			VALUE "OriginalFilename", "newtpad.exe"
 			VALUE "ProductName",      "Newtpad"

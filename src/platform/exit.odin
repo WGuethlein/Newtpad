@@ -1,7 +1,7 @@
 // Layer: platform -- the end of the process. A hard exit, and a watchdog on the
 // teardown before it.
 //
-// THE BUG THIS FILE EXISTS FOR (HANDOFF 6es, 2026-12-12). The owner's installed
+// THE BUG THIS FILE EXISTS FOR. The owner's installed
 // v0.124.0 was closed at 8:47 PM. Its log ends with "Newtpad exiting" and its
 // session was saved -- main() ran to its last defer. The PROCESS stayed for 21
 // hours: one thread left, in a wait, about 1000 handles, no window. So the hang
@@ -17,6 +17,7 @@ package platform
 
 import "base:intrinsics"
 import win "core:sys/windows"
+import base "src:base"
 
 // End this process NOW, from inside. No C runtime atexit, no DLL_PROCESS_DETACH,
 // no @(fini) -- on purpose: that is the phase that hung (above). The kernel
@@ -31,7 +32,7 @@ process_exit_hard :: proc "contextless" (code: u32) {
 	for {win.Sleep(win.INFINITE)} // TerminateProcess on ourselves does not return
 }
 
-// --- the restart after an update (installer/updater spec §5.3) ----------------
+// --- the restart after an update ----------------
 //
 // "Restart now" arms this and then closes the window the ordinary way: hot exit
 // saves every tab. The successor is started HERE, in process_exit_hard -- the one
@@ -50,7 +51,7 @@ restart_armed: bool // atomic: the main thread and the teardown watchdog can bot
 // process). Main thread.
 exit_restart_arm :: proc(exe: string) -> bool {
 	when NEWTPAD_TESTS {if g_drive.on {return false}}
-	if exe == "" {return false}
+	if !base.program_path_ok(exe) {return false} // process_spawn's rule
 	cmd := cmdline_quote(exe, nil)
 	w := win.utf8_to_utf16(cmd, context.temp_allocator)
 	if len(w) + 1 > len(restart_cmd) {return false}
@@ -75,7 +76,7 @@ when NEWTPAD_TESTS {
 
 @(private = "file")
 exit_restart_fire :: proc "contextless" () {
-	// Test and clear in ONE step (red-team recommendation 9): the main thread
+	// Test and clear in ONE step: the main thread
 	// and the 10 s watchdog can both call process_exit_hard, and two successors
 	// must never start.
 	if !intrinsics.atomic_exchange(&restart_armed, false) {return}
@@ -135,7 +136,7 @@ exit_watchdog_thread :: proc "system" (param: rawptr) -> win.DWORD {
 }
 
 when NEWTPAD_TESTS {
-	// The two hangs of HANDOFF 6es, on demand, so exittest.py can prove each
+	// The two hangs of the project notes, on demand, so exittest.py can prove each
 	// guard. NEWTPAD_TEST_EXIT_HANG = "teardown": main calls this right after it
 	// arms the watchdog, and it never returns. = "after_main": the @(fini) below
 	// never returns -- it runs after main() has returned, where the real hang was.

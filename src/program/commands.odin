@@ -29,7 +29,7 @@ Ctx :: enum u8 {
 	// The footer has the keyboard (F6; footer.odin): Left/Right move between its
 	// cells, Enter opens one, Esc or F6 gives the keyboard back.
 	Footer,
-	// The title row or the band has the keyboard (F6; focus.odin, spec §18.2):
+	// The title row or the band has the keyboard (F6; focus.odin, spec):
 	// Tab and the arrows move between its controls, Enter opens one, Esc gives the
 	// keyboard back. Last, so no existing context changes value.
 	Region,
@@ -76,7 +76,7 @@ Command_Id :: enum u8 {
 	Block_Extend_Up,
 	Block_Extend_Down,
 	Toggle_Wrap,
-	Toggle_Field_Wrap, // log lines break at their fields (fields.odin, HANDOFF §6dy)
+	Toggle_Field_Wrap, // log lines break at their fields (fields.odin, the project notes)
 	Toggle_Table,
 	Toggle_Preview,
 	// Opens the palette's type picker for the active document. The status bar's
@@ -205,14 +205,14 @@ Command_Id :: enum u8 {
 	// binding the chord fell through resolve_key to the editor's .Paste and the
 	// clipboard landed in the DOCUMENT while the find bar had focus -- and the
 	// viewport is not editable while it does, so the text could not be taken
-	// back out without closing the bar first. Wyatt, live use, 2026-07-29.
+	// back out without closing the bar first. The owner, live use, 2026-07-29.
 	Find_Paste,
 	Find_Confirm,
 	// The two step verbs, split out for exactly the reason the replace verbs
 	// below were: .Find_Confirm reads DIRECTION off the shift key in the action,
 	// so "search backwards" could be spelled by one gesture and named nowhere. A
 	// button carries no key event, so the find bar's `↑` had nothing to dispatch.
-	// Naming them also puts both in the palette and the menus, which §7 asks for
+	// Naming them also puts both in the palette and the menus, which the design asks for
 	// ("every command in it is also in a menu") and which Shift+Enter never was.
 	Find_Step_Next,
 	Find_Step_Prev,
@@ -235,7 +235,7 @@ Command_Id :: enum u8 {
 	Find_Replace_All,
 	Find_Filter_Page_Up,
 	Find_Filter_Page_Down,
-	// The filter view's own verbs (filter-selection spec §5, §8). Targetless
+	// The filter view's own verbs. Targetless
 	// outside a live filter list, so none of them is offered in the palette.
 	// Filter_Jump: leave the filter for the full document at the filter caret --
 	// Enter with list focus and a double-click both dispatch it.
@@ -259,10 +259,10 @@ Command_Id :: enum u8 {
 	Copy_Cell,
 	Copy_Row,
 	Table_Filter_To_Value,
-	// The filter view's context lines, on or off (HANDOFF §6dx): Alt+X in the find
+	// The filter view's context lines, on or off: Alt+X in the find
 	// bar, the palette, and the checkable row in the filter view's menu.
 	Filter_Context_Toggle,
-	// Line editing, case, select-next, reopen and recent files (HANDOFF §6ed). One
+	// Line editing, case, select-next, reopen and recent files. One
 	// block at the END, so no existing Command_Id changes value. Line commands
 	// live in linecmd.odin, select-next in wordhi.odin, the last two in recent.odin.
 	Duplicate_Line,
@@ -298,13 +298,13 @@ Command_Id :: enum u8 {
 	Footer_Next,
 	Footer_Activate,
 	Footer_Leave,
-	// Hearth batch 9b: keyboard focus regions (focus.odin, UI spec §18.2).
+	// Hearth batch 9b: keyboard focus regions (focus.odin, the UI design).
 	Region_Next, // F6; Shift+F6 goes back (shift is read in the action)
 	Region_Leave,
 	Region_Item_Prev,
 	Region_Item_Next,
 	Region_Activate,
-	// HTML reader spec §6.1 (T8): what a click on a remote image's placeholder does,
+	// HTML reader spec (T8): what a click on a remote image's placeholder does,
 	// for the active tab: allow images from the internet for this session.
 	Html_Show_Remote_Images,
 }
@@ -370,7 +370,7 @@ command_table := [Command_Id]Command {
 	.Block_Extend_Down        = {"Extend Column Selection Down", "Edit", .Active},
 	// No "Toggle" verb: every one of these carries a check mark, which already
 	// says it is a toggle, and the word cost seven characters of menu width on
-	// three of the four longest rows (UI spec 6).
+	// three of the four longest rows.
 	.Toggle_Wrap              = {"Word Wrap", "View", .Active},
 	.Toggle_Field_Wrap        = {"Field Wrap", "View", .Active},
 	.Toggle_Table            = {"Table View (CSV/TSV)", "View", .Active},
@@ -389,9 +389,9 @@ command_table := [Command_Id]Command {
 	// dropdown_w sizes a panel from its widest label, and 53 characters of
 	// "Remove Duplicate Lines (exact match, keeps the first)" made the Edit menu
 	// wider than the whole menu bar. They also set the palette's width floor at
-	// ~700px, which is why it is 720 against ui-spec 7's 560.
+	// ~700px, which is why it is 720 against the UI design 7's 560.
 	//
-	// The behavior they described is not lost: it is in features.md, and the case
+	// The behavior they described is not lost: it is in the project notes, and the case
 	// that actually needs saying at the moment of choosing -- the 16 MB / 1,000,000
 	// line refusal -- is what command_disabled_hint puts in the accelerator column.
 	.Unwrap_Lines             = {"Unwrap Selected Lines", "Edit", .Active},
@@ -549,7 +549,7 @@ command_table := [Command_Id]Command {
 // A default key binding. Matching uses (key, ctrl, alt) within a context. A
 // command may have several bindings (e.g. Find_Close on Esc and Ctrl+F).
 //
-// THE SHIFT BIT (Hearth batch 9b). Until it existed shift was never part of a
+// THE SHIFT BIT. Until it existed shift was never part of a
 // chord: a row answered with or without Shift, and the action read ev.shift
 // (selection extend, search direction, Ctrl+Shift+Tab). A row WITH the bit
 // answers only while Shift is held, and a chord with Shift held matches its own
@@ -596,18 +596,17 @@ default_bindings := []Binding {
 	{.V, true, false, .Editor, .Paste, false},
 	{.S, true, false, .Editor, .Save, false},
 	{.F, true, false, .Editor, .Find_Open, false},
-	// The keyboard's way to the context menu a right-click opens (spec §6).
+	// The keyboard's way to the context menu a right-click opens.
 	{.Apps, false, false, .Editor, .Context_Menu, false},
 	{.H, true, false, .Editor, .Replace_Open, false},
 	{.L, true, false, .Editor, .Filter_Open, false}, // Ctrl+L opens find with the filter armed
 	{.G, true, false, .Editor, .Goto_Line, false}, // Ctrl+G
-	// The Shift chords (owner decisions D13 and D15, 2026-12-13, HANDOFF §6ew).
+	// The Shift chords.
 	// Each was a Ctrl+Alt substitute until then, only because a Binding had no
 	// Shift bit; the Ctrl+Alt rows are gone, not kept as second chords. A
 	// keys.txt line still binds any chord to them (keymap.odin).
 	{.S, true, false, .Editor, .Save_As, true}, // Ctrl+Shift+S (was Ctrl+Alt+S)
-	// Redo's second chord, as in Sublime, VS Code and most of Windows (owner's
-	// answer Q01, 2026-12-13). Ctrl+Y stays first, so the menus still teach it.
+	// Redo's second chord, as in Sublime, VS Code and most of Windows. Ctrl+Y stays first, so the menus still teach it.
 	{.Z, true, false, .Editor, .Redo, true}, // Ctrl+Shift+Z
 	// VS Code's Shift+Alt+F, shown as Alt+Shift+F: command_chord writes the
 	// modifiers in one order everywhere (Ctrl, Alt, Shift). Alt+F alone is still
@@ -633,8 +632,8 @@ default_bindings := []Binding {
 	{.Left, false, true, .Editor, .Block_Extend_Left, false}, // Alt+Left / Alt+Shift+Left
 	{.Right, false, true, .Editor, .Block_Extend_Right, false}, // Alt+Right / Alt+Shift+Right
 	{.Z, false, true, .Editor, .Toggle_Wrap, false}, // Alt+Z
-	// Alt+Shift+Z beside Alt+Z (owner D15): a row of its own, so the menu and the
-	// palette can show it (spec D4 is why it was never a shift read in the action).
+	// Alt+Shift+Z beside Alt+Z: a row of its own, so the menu and the
+	// palette can show it (spec is why it was never a shift read in the action).
 	{.Z, false, true, .Editor, .Toggle_Field_Wrap, true}, // Alt+Shift+Z (was Ctrl+Alt+Z)
 	{.T, true, false, .Editor, .Toggle_Table, false}, // Ctrl+T: CSV/TSV table view
 	{.M, true, false, .Editor, .Toggle_Preview, false}, // Ctrl+M: markdown preview -> split -> off
@@ -642,7 +641,7 @@ default_bindings := []Binding {
 	{.Minus, true, false, .Editor, .Zoom_Out, false}, // Ctrl+- / Ctrl+numpad-
 	{.Num0, true, false, .Editor, .Zoom_Reset, false}, // Ctrl+0
 	{.P, true, false, .Editor, .Palette_Open, false}, // Ctrl+P
-	{.Comma, true, false, .Editor, .Settings_Open, false}, // Ctrl+, (spec §11.1)
+	{.Comma, true, false, .Editor, .Settings_Open, false}, // Ctrl+,
 	{.F2, true, false, .Editor, .Bookmark_Toggle, false}, // Ctrl+F2
 	{.F2, false, false, .Editor, .Bookmark_Cycle, false}, // F2 / Shift+F2 -- shift read in the action
 	// --- palette context ---
@@ -718,7 +717,7 @@ default_bindings := []Binding {
 	{.R, false, true, .Find, .Find_Toggle_Regex, false},
 	{.C, false, true, .Find, .Find_Toggle_Case, false},
 	{.W, false, true, .Find, .Find_Toggle_Word, false},
-	// The filter view's context lines (HANDOFF §6dx). X for conteXt: C, R and W are
+	// The filter view's context lines. X for conteXt: C, R and W are
 	// taken, and Alt+X is no menu mnemonic (F/E/V/N/H).
 	{.X, false, true, .Find, .Filter_Context_Toggle, false},
 	{.L, true, false, .Find, .Find_Toggle_Filter, false},
@@ -740,9 +739,9 @@ default_bindings := []Binding {
 	// do not win the lookup first: the list routes what the editor routes.
 	{.Page_Up, false, false, .Filter_List, .Page_Up, false},
 	{.Page_Down, false, false, .Filter_List, .Page_Down, false},
-	// --- HANDOFF §6ed: line editing, select next, reopen (one block, last) ---
+	// --- the project notes: line editing, select next, reopen (one block, last) ---
 	// Sublime's and VS Code's Ctrl+Shift+D / Ctrl+Shift+K, and every browser's
-	// Ctrl+Shift+T (owner D13, 2026-12-13). They were Ctrl+Alt+D/K/T until the
+	// Ctrl+Shift+T. They were Ctrl+Alt+D/K/T until the
 	// Shift bit could express them. Ctrl+D (Duplicate in Notepad++) goes to
 	// Select Next, as in Sublime and VS Code.
 	{.D, true, false, .Editor, .Duplicate_Line, true}, // Ctrl+Shift+D
@@ -751,21 +750,21 @@ default_bindings := []Binding {
 	{.Slash, true, false, .Editor, .Toggle_Line_Comment, false}, // Ctrl+/
 	{.D, true, false, .Editor, .Select_Next_Occurrence, false}, // Ctrl+D
 	{.T, true, false, .Editor, .Reopen_Closed_Tab, true}, // Ctrl+Shift+T
-	// --- Find in All Tabs (HANDOFF §6ee) ---
+	// --- Find in All Tabs ---
 	// Alt+A for All, beside Alt+C/W/R; A is no menu mnemonic (F/E/V/N/H).
 	{.A, false, true, .Find, .Find_Toggle_All_Tabs, false},
 	// F3 / Shift+F3 step from the bar (shift read in the action), the chord every
 	// notepad uses; Enter / Shift+Enter still do.
 	{.F3, false, false, .Find, .Find_Step_Next, false},
-	// --- the footer (Hearth batch 5) ---
-	// F6 takes the keyboard to the footer and back (spec §18.2's region cycle,
+	// --- the footer ---
+	// F6 takes the keyboard to the footer and back (spec's region cycle,
 	// with the footer as the one region this batch adds).
 	{.Escape, false, false, .Footer, .Footer_Leave, false},
 	{.Left, false, false, .Footer, .Footer_Prev, false},
 	{.Right, false, false, .Footer, .Footer_Next, false},
 	{.Tab, false, false, .Footer, .Footer_Next, false}, // Shift+Tab goes back (shift read in the action)
 	{.Enter, false, false, .Footer, .Footer_Activate, false},
-	// --- focus regions (Hearth batch 9b, UI spec §18.2) ---
+	// --- focus regions ---
 	// F6 walks title row -> editor -> find card -> band -> footer; Shift+F6 walks
 	// back (shift read in the action, as F2 / Shift+F2). It was the footer's own
 	// toggle from batch 5 until this batch. .Filter_List reaches the .Find row.
@@ -827,7 +826,7 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 		parts[n] = key_name(b.key)
 		// DISPLAY ONLY, and it has to happen here rather than in key_names: the
 		// key is unshifted on a US layout, so "Ctrl+=" is what the user actually
-		// presses and what the UI spec's §6 mockup shows -- but key_names is also
+		// presses and what the UI design the design mockup shows -- but key_names is also
 		// the keys.txt grammar, and keymap_parse splits a line on its first '='.
 		// Renaming the key there would make `ctrl+= = Zoom_In` unparseable and
 		// would silently break every keys.txt already spelling it "+".
@@ -856,12 +855,12 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 // Show a save failure. Silence here is a data-loss bug: the user believes the
 // file was written, and in a release build (-subsystem:windows) stderr is gone.
 @(private = "file")
-// UI spec 13: "Errors take the whole bar in danger until dismissed -- Could not
+// The UI design 13: "Errors take the whole bar in danger until dismissed -- Could not
 // save: file is read-only. NOTHING IN THIS APP SHOULD EVER NEED A MODAL DIALOG."
 // This proc was the modal that rule names: a failed save put up a message box
 // that had to be clicked before anything else could happen.
 //
-// Since Hearth batch 7 (spec §11.5: "errors are not questions") a failed save is
+// Since Hearth batch 7 (spec: "errors are not questions") a failed save is
 // an Error notice with two actions, Save as… and Try again (notice.odin). `app`
 // is never nil on a real path (every save starts at command_dispatch, which has
 // one); without one the failure goes to the log and stderr, never to a modal.
@@ -880,7 +879,7 @@ report_save :: proc(app: ^App, err: plat.Write_Error, path: string, w: ^plat.Win
 }
 
 // A failed save, as the notice says it: the file's name and the reason, in two
-// sentences (spec §11.6). plat.write_error_text is the long form, kept for the log.
+// sentences. plat.write_error_text is the long form, kept for the log.
 save_error_text :: proc(err: plat.Write_Error, path: string) -> string {
 	name := filepath.base(path)
 	switch err {
@@ -926,7 +925,7 @@ Same_File :: enum u8 {
 
 // Is `path` the document's own file, however it is spelled (an 8.3 name, a
 // mapped drive for a UNC path, a junction, a hard link, \\?\, `..`)? Data safety
-// spec A1: a Save As onto the tab's own file under another spelling skipped the
+// spec: a Save As onto the tab's own file under another spelling skipped the
 // changed-on-disk question, the damaged-original question and the pin settle.
 // By FILE IDENTITY (volume serial + file ID). The order of the steps bounds the
 // opens: 0 for the tab's own spelling, 1 for a new name or a target on another
@@ -976,7 +975,7 @@ save_disk_same_bytes :: proc(doc: ^Document, now: plat.File_Stamp, path: string)
 	return base.disk_hash_bytes(b) == doc.disk_hash
 }
 
-// What a save request came to. ASKED is the new one (Hearth batch 7): the save
+// What a save request came to. ASKED is the new one: the save
 // needs the user's answer first (the original changed on disk, or the encoding
 // would lose characters), a question is queued, and the save -- and whatever was
 // to follow it, `after` -- continues in question_run when it is answered.
@@ -993,13 +992,38 @@ Save_Result :: enum u8 {
 // flag), so each is asked at most once per save (and again only when what it
 // asked about changed).
 @(optimization_mode = "favor_size")
+// The file a save replaces can be the original of ANOTHER tab: Save As over a large file
+// that is open there and read in blocks. That tab's unsaved text needs its original, so
+// it is secured first, as that tab's own save does (doc_save_before). When that cannot
+// be done, nothing is written. A tab with nothing unsaved in it reads the new file.
+save_secure_others :: proc(app: ^App, doc: ^Document, path: string) -> bool {
+	if app == nil {return true}
+	for o in app.docs {
+		if o == nil || o == doc || doc_text_here(o) || o.src_damaged || o.recovered {continue}
+		if !o.modified && len(o.redo) == 0 {continue}
+		if save_same_file(o, path) == .Different || doc_pin_settle(o) || !o.modified {continue}
+		app_error(app, fmt.tprintf("Could not save %s. Another tab has unsaved changes in that file, and there is no room to keep the original that they need. Save that tab first.", filepath.base(path)))
+		return false
+	}
+	return true
+}
+
+// ...and after the save, that new file. Now and not when the watcher tells: this is
+// Newtpad's own doing, and the next key can be in that tab.
+save_reread_others :: proc(app: ^App, doc: ^Document, path: string) {
+	for o in app.docs {
+		if o == nil || o == doc || o.modified || doc_text_here(o) || save_same_file(o, path) == .Different {continue}
+		if plat.file_source_look(o.fsrc) == .Gone {doc_reload(o)}
+	}
+}
+
 save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false) -> Save_Result {
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
 	table_edit_settle(doc)
 	// Is the target the document's own file, however it is spelled? Asked once,
-	// by file identity (save_same_file; data safety spec A1): a Save As dialog
+	// by file identity (save_same_file; data safety spec): a Save As dialog
 	// hands back its own spelling, and an 8.3 name, a mapped drive, a junction or
 	// a hard link passed a string compare as "another file". Unknown is Same:
 	// the stages below decide whether to ask, and their unknown cases ask.
@@ -1018,8 +1042,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		question_ask(app, Question{kind = .Save_Damaged, after = after, target = question_target}, doc)
 		return .Asked
 	}
-	// Another program changed the file since Newtpad read or wrote it (HANDOFF
-	// §6fe): writing over it is asked, not assumed. The watcher's disk_changed is
+	// Another program changed the file since Newtpad read or wrote it: writing over it is asked, not assumed. The watcher's disk_changed is
 	// not enough on its own -- it polls about once a second, and a change inside
 	// that window is not known to the tab at all, clean or dirty -- so the file is
 	// stat'd NOW. Only a save onto the document's own file: Save As elsewhere
@@ -1028,7 +1051,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	if own != .Different {
 		// A stat on the UI thread, beside the write to the same path that follows
 		// (plat.file_stamp's list of such callers). WITH its failure class: only a
-		// file that is NOT FOUND may be written back without a question (spec D3).
+		// file that is NOT FOUND may be written back without a question.
 		// Access denied, a pending delete or a share error is a file that may still
 		// hold another program's bytes, and the unknown case is the one that asks.
 		now, why := plat.file_stamp_why(path)
@@ -1063,9 +1086,11 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// The notice carries the tab it is about from the moment it is posted: its
 	// actions run on that tab or on none (notice_press), never on whatever tab
 	// happens to be active, and never on a card posted earlier.
+	if !save_secure_others(app, doc, path) {return .Failed}
 	saved := report_save(app, doc_save_err(doc, path), path, w, doc.gen)
 	if saved && app != nil {
-		// UI spec 13: "Saved for 1.5s in success, then gone. No toast, no dialog,
+		save_reread_others(app, doc, path)
+		// The UI design 13: "Saved for 1.5s in success, then gone. No toast, no dialog,
 		// no sound." A save that succeeds currently says nothing at all, so the
 		// only confirmation is the asterisk disappearing from a tab you may not be
 		// looking at. app_note already owns the transient-message lifetime.
@@ -1206,7 +1231,7 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 		question_ask(app, Question{kind = .Reopen_Encoding, enc = enc}, doc)
 		return
 	}
-	if !doc_reload_forced(doc, enc) {
+	if !reload_discarding(app, doc, enc) {
 		app_error(app, fmt.tprintf("Could not reopen %s. The file could not be read.", doc_display_name(doc)))
 		return
 	}
@@ -1219,7 +1244,7 @@ reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: ba
 // Its own procedure so csvedittest can reach the decision.
 close_needs_prompt :: proc(d: ^Document) -> bool {
 	table_edit_settle(d)
-	return d.modified
+	return doc_unsaved(d)
 }
 
 // Close a tab, asking to save first if it has unsaved changes. Since Hearth batch
@@ -1240,34 +1265,154 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	close_now(app, slot)
 }
 
-// A window with no store (session_use_window_store failed) keeps nothing at its
-// close: no backup, no session, no crash journal. So its close first asks about
-// each modified tab, as closing that tab does, and returns true when it asked:
-// the window stays open until the answers are in (nostore_close_settle).
-nostore_close_request :: proc(app: ^App, w: ^plat.Window) -> bool {
-	asked := false
-	for d, i in app.docs {
-		if d != nil && close_needs_prompt(d) {
-			request_close_tab(app, i, w)
-			asked = true
+// --- closing the window ----------------------------------
+//
+// THE ONE GATE for every close that a person starts: the X, Alt+F4, File > Exit,
+// the taskbar, "Restart now", and a sign-out that waited. main.odin asks it at the
+// one place where the frame loop ends for Window.should_close. Returns true when the
+// window stays open: it asked, or a file waits to be opened; false, and it closes.
+//
+// Every unsaved text is put where the next start shows it (session_keep). A tab
+// whose text cannot be kept gets the ordinary close question, in tab order, all of
+// them queued at once. After the last answer the gate runs again
+// (window_close_settle), because the text can have changed; it lets the window go
+// when nothing is left to ask. "Close without saving" is only a note until then
+// (Close_Mark): the gate throws those texts away as its last step. So it ends for
+// every answer: a Save leaves nothing unsaved, a note is not asked about again while
+// it holds, and a Cancel, or a save that did not happen, ends the close and drops
+// the notes (window_close_stop).
+//
+// Not through here, each because nobody can answer: a graphics device lost for good
+// (main.odin) and the forced end of a session (on_end_session) call session_keep
+// themselves; a crash writes the journal (emergency.odin); a killed process has its
+// last autosave.
+window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) -> bool {
+	// The tab the user was on: the questions bring others to the front, and the next
+	// start opens where they were. Before the drop, which ends an earlier round.
+	if !app.closing {
+		d := app_active(app)
+		app.close_from = d.gen if d != nil else 0
+	}
+	// A question that is up, of an earlier round or of its own, takes its safe
+	// answer: the close asks what is still open now.
+	question_drop_all(app)
+	app_settle_cell_edits(app)
+	// The window itself is gone (WM_DESTROY): no question can be seen or answered, and
+	// a note whose close did not end is no answer.
+	if w.destroyed {
+		session_keep(app, owns, can_sweep, forced = true)
+		return false
+	}
+	// A noted tab is unsaved work like any other here: only its question is left out.
+	for r in session_keep(app, owns, can_sweep) {
+		if d := app.docs[r.slot]; !window_close_marked(app, d) {
+			question_ask(app, Question{kind = .Close_Tab, closing = true, why = r.why}, d)
 		}
 	}
-	if asked {app.nostore_closing = true}
-	return asked
+	if !question_active(app) {
+		// A file that another launch handed over while a question showed (main.odin
+		// holds it back then). That launch is gone, so nobody else opens it: the close
+		// ends here, before anything is thrown away, and the file opens in the next
+		// frame. The user asked for it after they asked to close.
+		if w.open_count > 0 {
+			window_close_stop(app, app.active)
+			w.should_close = false
+			return true
+		}
+		window_close_discard(app)
+		if app.closing {
+			for d, i in app.docs {if d != nil && d.gen == app.close_from {app_activate(app, i)}}
+			app.closing = false
+		}
+		return false
+	}
+	app.closing = true
+	w.should_close = false
+	plat.window_ask_attention(w)
+	return true
 }
 
-// Once per frame, after the questions: every modified tab was saved or discarded,
-// so the window closes. One that is still modified was canceled: it stays open.
-nostore_close_settle :: proc(app: ^App, w: ^plat.Window) {
-	if w != nil {
-		dirty := false
-		for d in app.docs {if d != nil && d.modified {dirty = true}}
-		w.end_session_block = dirty
+// Once per frame, after the questions: every one of a close is answered, so the
+// close goes on, through the gate again. And what a sign-out would be told now.
+window_close_settle :: proc(app: ^App, w: ^plat.Window, owns: bool) {
+	w.end_session_block = session_risk_known(app, owns)
+	if app.closing && !question_active(app) {w.should_close = true}
+}
+
+// The close ends here and the window stays open, at the tab in `slot`: Cancel, or a
+// Save that failed or was canceled. The questions behind it are not asked, the notes
+// go (each of those tabs is as it was before the close), and "Restart now" is off, or
+// the next ordinary close would start Newtpad again.
+window_close_stop :: proc(app: ^App, slot: int) {
+	app.closing = false
+	clear(&app.close_marks)
+	question_drop_all(app)
+	plat.exit_restart_disarm()
+	app_activate(app, slot)
+}
+
+// "Close without saving" while the window closes: a note, and nothing else, until the
+// window really goes. The text, its undo history and its backup stay, and everything
+// but the gate goes on seeing unsaved work: the autosave, the crash journal, a
+// sign-out. The note is about the tab as the user saw it: its text, and what was known
+// about its file. When one of them changes, the note no longer fits, and the gate asks
+// about the tab again.
+Close_Mark :: struct {
+	gen, revision, epoch: u64,
+	length:               int,
+	gone, changed:        bool, // Document.disk_gone, Document.disk_changed
+}
+
+@(private = "file")
+close_mark_of :: proc(d: ^Document) -> Close_Mark {
+	return {d.gen, d.revision, d.offset_epoch, d.pt.length, d.disk_gone, d.disk_changed}
+}
+
+window_close_mark :: proc(app: ^App, d: ^Document) {append(&app.close_marks, close_mark_of(d))}
+
+@(private = "file")
+window_close_marked :: proc(app: ^App, d: ^Document) -> bool {
+	now := close_mark_of(d)
+	for m in app.close_marks {if m == now {return true}}
+	return false
+}
+
+// The window goes: throw away what the notes say, all of it now. A tab with a file is
+// read again from disk, so that it is in the next start's session as a clean tab; an
+// untitled one closes, and so does one whose file is gone or cannot be read. The read
+// blocks as any Reload does: a file of 16 MB or more on a local disk is only opened,
+// not read (block reads); a smaller one, or one on a network share, is read whole.
+//
+// By gen, one tab at a time: closing the last one opens a fresh tab, and the slots move.
+@(private = "file")
+window_close_discard :: proc(app: ^App) {
+	for m in app.close_marks {
+		for d, slot in app.docs {
+			if d == nil || d.gen != m.gen {continue}
+			// Changed since, and kept: no answer for this text. Or saved: a tab asked about
+			// again after its file changed is what the old note saw once it is saved over it.
+			if close_mark_of(d) != m || !doc_unsaved(d) {break}
+			if d.path != "" && !d.disk_gone && reload_discarding(app, d) && !doc_unsaved(d) {break}
+			close_now(app, slot)
+			break
+		}
 	}
-	if !app.nostore_closing || question_active(app) {return}
-	app.nostore_closing = false
-	for d in app.docs {if d != nil && d.modified {return}}
-	if w != nil {w.should_close = true}
+	clear(&app.close_marks)
+}
+
+// Read the tab's file again at the user's word, `force_enc` as in doc_reload_forced.
+// The tab's copy in the Recovered folder (an earlier close that was canceled can have
+// put it there, recovered_keep) goes with the text, or the next start would bring back
+// what was thrown away. Only after the read worked: until then the tab still has the
+// text, and that file can be its only copy on disk.
+reload_discarding :: proc(app: ^App, d: ^Document, force_enc: Maybe(base.Encoding) = nil) -> bool {
+	file, stamp := strings.clone(d.recovered_file, context.temp_allocator), d.recovered_stamp
+	if !doc_reload_forced(d, force_enc) {return false}
+	if file != "" {
+		d.recovered_file, d.recovered_stamp = strings.clone(file), stamp // the reload let go of it
+		recovered_release(app, d)
+	}
+	return true
 }
 
 // The user overlay (keys.txt, see keymap.odin) is consulted FIRST; only a chord
@@ -1422,7 +1567,7 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) ->
 	//
 	// The find bar is a text field too, and the fallback above gave it every
 	// MODIFIED editor chord including the ones that write to the buffer. That is
-	// the whole of the Ctrl+V report (Wyatt, 2026-07-29) and it was never only
+	// the whole of the Ctrl+V report and it was never only
 	// about paste: with the query focused, Ctrl+X cut the document's selection,
 	// Ctrl+Z/Ctrl+Y undid and redid the document, Ctrl+Backspace deleted a word
 	// behind an invisible caret and Alt+Up/Down moved document lines -- all of
@@ -1439,7 +1584,7 @@ resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) ->
 		if find_fallback_writes_doc(cmd) {return .None}
 		return cmd
 	}
-	// The filter list (filter-selection spec §8): its own rows above, then the
+	// The filter list: its own rows above, then the
 	// find bar's (Backspace edits the query, Ctrl+L/Alt+C toggle, Esc is its own
 	// row), then the EDITOR's for every modifier -- unmodified included, which is
 	// the difference from .Find: the list is a read-only editor, so the arrows,
@@ -1486,7 +1631,7 @@ Key_Route :: struct {
 // main.odin's loop body on 2026-08-05; the loop is now `key_route` + `continue`
 // on consumed + `command_dispatch`.
 //
-// THE REASON IS A TEST, not tidiness. §6ct fixed an Alt reveal that stuck for the
+// THE REASON IS A TEST, not tidiness. An earlier change fixed an Alt reveal that stuck for the
 // whole session on the Settings and Font pages -- those contexts outrank .Menu
 // below, so after an Alt tap no later key was ever routed to .Menu and nothing
 // reached menu_close. Its test could only drive menu_close directly, which pins
@@ -1496,7 +1641,7 @@ Key_Route :: struct {
 //
 // So this performs the menu_close calls rather than returning "the caller should
 // close the menu": a decision here and its effect back in main.odin would rebuild
-// the exact seam §6ct came from. A test asserting app.menu.mode after this
+// the exact seam an earlier change came from. A test asserting app.menu.mode after this
 // returns proves the chain; a test asserting a returned bool proves the decision
 // and nothing about the wiring.
 //
@@ -1548,7 +1693,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 			// consumed after the commit, so a commit that re-sorted would
 			// leave it naming a different row entirely -- an index read in
 			// an order it was not taken in, which is the shape
-			// development-loop §4 calls Shape B. Tab means "the next cell in
+			// the project notes calls Shape B. Tab means "the next cell in
 			// this row"; the row moves when it is left for good, by Enter or
 			// by a click elsewhere.
 			next_row, next_col := doc.table_edit_row, doc.table_edit_col + 1
@@ -1586,7 +1731,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	} else if focus_chrome(app, app_active(app)) {
 		// The title row or the band (F6): below the menu and the palette for the
 		// same reason, so a menu opened from a focused title hands the keys back
-		// to that title when it closes (spec §18.2).
+		// to that title when it closes.
 		ctx = .Region
 	} else if ad := app_active(app); ad.find.active {
 		ctx = .Find
@@ -1625,7 +1770,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	if ctx != .Menu && app.menu.mode {
 		menu_close(app)
 	}
-	// CTRL+A IN A CHROME TEXT FIELD SELECTS THE FIELD (Hearth batch 7). The find
+	// CTRL+A IN A CHROME TEXT FIELD SELECTS THE FIELD. The find
 	// card's two fields and the palette's query have had a selection model since
 	// batch 6 (chrome_field.odin); before that the chord fell through to the
 	// document "by decision", because a field had no selection to put it in.
@@ -1661,7 +1806,7 @@ block_extend_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, dline, d
 // The status note for a column-select refusal. ONE table, read by the keyboard
 // path above and the Alt-drag in main.odin, which used to carry a copy each --
 // and both copies told a field-wrapped view to "press Alt+Z", which switches to
-// word wrap and refuses again (§6dy owed).
+// word wrap and refuses again (an earlier change owed).
 block_refusal_note :: proc(r: Block_Refusal) -> string {
 	switch r {
 	case .Wrap_On:
@@ -1731,7 +1876,7 @@ replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 		if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
 		append(&set, Replace_Tab{gen = d.gen, revision = d.revision, epoch = d.offset_epoch, length = d.pt.length})
 	}
-	question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial, key = key, set = set[:]})
+	question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial || t.unread, key = key, set = set[:]})
 }
 
 // Find in All Tabs' Replace all, once its question is answered (question_run):
@@ -1757,10 +1902,13 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	// Say so when the pass could not have seen the whole document. The
 	// alternative -- replacing a prefix in silence -- looks exactly like
 	// replacing everything, so a half-finished rename reads as a finished one
-	// until something downstream breaks. A notice that stays (spec §11.5: nothing
+	// until something downstream breaks. A notice that stays (spec: nothing
 	// that only informs is modal), with the way to continue as its action.
 	if !complete {
-		if app != nil {
+		if app != nil && search_faulted(doc) {
+			// Replacing again would stop at the same place.
+			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. The rest of the file could not be read: another program changed it.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {}, doc.gen)
+		} else if app != nil {
 			notice_error(app, fmt.tprintf("Replaced %d occurrence%s. There may be more: the search had not finished, or found more matches than it tracks at once.", replaced, "" if replaced == 1 else "s"), .Replace_Incomplete, {{"Replace all again", .Find_Replace_All, ""}}, doc.gen)
 		}
 		return
@@ -1802,7 +1950,7 @@ block_edit_note :: proc(app: ^App) {
 // there is not even a history row to notice.
 //
 // (This note used to say "all three commands are palette-only". They stopped
-// being palette-only when they got menu rows, per ui-spec 7's "every command in
+// being palette-only when they got menu rows, per the UI design 7's "every command in
 // it is also in a menu" -- the argument survives the change, the premise did not.)
 @(private = "file")
 sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
@@ -1869,6 +2017,7 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 // there is no newline case to worry about: Enter is .Insert_Newline, which
 // drops the rectangle with every other block-unaware mutating command below.
 editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
+	if !edit_may_begin(app, doc) {return}
 	if block_active(doc) {
 		buf, n := utf8.encode_rune(r)
 		if !block_replace(doc, t, buf[:n]) {block_edit_note(app)}
@@ -1880,6 +2029,51 @@ editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
 // Run a command. `rows` is the visible row count (page moves); `w` supplies the
 // HWND for clipboard / Save-dialog. The active-context split means each command
 // is unambiguous here.
+// May an edit of `doc` begin? THE FIRST LINE OF EVERY WAY TO EDIT, before it takes an
+// offset (doc.odin doc_source_fresh says why). There are four:
+//
+//   editor_input_rune     a typed character, a column of them
+//   command_dispatch      every command that edits (command_edits_text): a key, the
+//                         menu, the palette, a button, a click on a checkbox or on a
+//                         row of the history, paste, cut, undo, the driver
+//   table_edit_commit     a cell of the grid, whatever closes it
+//   question_run          Replace in all tabs, for each tab, before the first one
+//
+// When the text was read again, the edit was aimed at one that is not there any more.
+// It is dropped, with everything else that wants to edit in this frame, and a notice
+// says so. A new command that edits goes into command_edits_text and into the list of
+// savedstatetest part 20; test builds count an edit that did not ask (g_edit_unchecked).
+edit_may_begin :: proc(app: ^App, doc: ^Document) -> bool {
+	if app != nil && app.edits_dropped {return false}
+	fresh := doc_source_fresh(doc)
+	if fresh == .Ready {return true}
+	if app != nil {
+		app.edits_dropped = true
+		edit_refused_note(app, doc, fresh)
+	}
+	return false
+}
+
+edit_refused_note :: proc(app: ^App, doc: ^Document, fresh: Source_Fresh) {
+	name := doc_display_name(doc)
+	if fresh == .Gone {
+		notice_post(app, fmt.tprintf("%s is not on disk any more, and this tab holds only a part of it. It cannot be edited. Copy what you need.", name), .Info, .Source_Gone, gen = doc.gen)
+	} else {
+		notice_post(app, fmt.tprintf("%s changed on disk and was read again. What you just typed or pressed was not used.", name), .Info, .Source_Reread, gen = doc.gen)
+	}
+}
+
+// Every command that can change the text or how it is written. Wider than
+// command_mutates_doc, which is about views that must not be edited: these also
+// begin an edit there, or one of a kind that needs no such guard.
+command_edits_text :: proc(cmd: Command_Id) -> bool {
+	#partial switch cmd {
+	case .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm:
+		return true
+	}
+	return command_mutates_doc(cmd)
+}
+
 // Commands that write to the document buffer. Table view blocks every one of
 // them (see the guard in command_dispatch): the grid is read-only text and the
 // only writes are the controlled cell-edit splice (table_edit_commit).
@@ -1934,7 +2128,7 @@ command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-// The line commands of HANDOFF §6ed, plus the older Move Line pair: the set that
+// The line commands of the project notes, plus the older Move Line pair: the set that
 // says so when a read-only view or a live rectangle refuses it, rather than
 // doing nothing in silence.
 command_is_line_edit :: proc(cmd: Command_Id) -> bool {
@@ -2068,12 +2262,11 @@ leave_table_view :: proc(doc: ^Document) {
 	table_view_reset(doc)
 }
 
-// Set a document's Markdown view. Ctrl+M's cycle and View > Markdown view (Hearth
-// batch 4) both come through here, so a mode change has one set of consequences.
+// Set a document's Markdown view. Ctrl+M's cycle and View > Markdown view both come through here, so a mode change has one set of consequences.
 md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	if doc == nil {return}
 	if m == doc.md_mode {
-		// WRITE FROM THE GRID (§6en). The grid keeps md_mode at Off, so the
+		// WRITE FROM THE GRID. The grid keeps md_mode at Off, so the
 		// footer's Write segment was "already current" there and a click on it
 		// did nothing -- a dead button on any tab that shows both switches (an
 		// untitled one). Write is the text editor: from the grid it leaves it.
@@ -2107,7 +2300,7 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	// buffer, so without this an untitled Ctrl+M would teach the family a
 	// default from a buffer that was never actually markdown.
 	//
-	// The family is the READER (HTML reader spec §2.2): an HTML file teaches
+	// The family is the READER: an HTML file teaches
 	// html_default and a Markdown file md_default, so a .html left in Read does not
 	// open the next .md in Read, nor the reverse.
 	if app.settings.remember_views && doc.type_src == .Extension {
@@ -2151,7 +2344,7 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 // .Block_Extend_Right and nothing else.
 command_named :: proc(ev: plat.Key_Event) -> bool {return ev.key == .None}
 
-// Ctrl+C in the filter view (spec §4): the visible filtered lines, or an honest
+// Ctrl+C in the filter view: the visible filtered lines, or an honest
 // refusal. Over the limit the clipboard is left untouched and an error says so;
 // an empty selection is silent; a clipboard that refuses is an error rather
 // than the silent no-op the editor's Copy has always been. `limit` is a
@@ -2235,7 +2428,7 @@ filter_copy_notice :: proc(doc: ^Document, lines: int, unread := 0) -> string {
 // command_dispatch's filter-view interception. Returns true when it handled (or
 // refused) the command; false lets the ordinary arm run.
 //
-// THE STRUCTURAL RULE (HANDOFF §6dl). While the list owns the view the document's
+// THE STRUCTURAL RULE. While the list owns the view the document's
 // caret and selection are hidden, so a command that reads or moves doc.cursor /
 // doc.anchor acts on text nobody can see -- F2 moved it, Ctrl+G moved it, Open Link
 // launched the link under it and Ctrl+F seeded the query from it, each found one
@@ -2349,7 +2542,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// re-checks the FILTER selection (filter_context_set).
 	case .Filter_Context_Toggle:
 		return .Pass
-	// §6ed. The line commands write the buffer. Select Next would move the hidden
+	// The line commands write the buffer. Select Next would move the hidden
 	// caret, so it is the list's -- which answers it with a notice (filter_command).
 	// Reopen and Open Recent are tab and palette state.
 	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
@@ -2363,7 +2556,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 }
 
 // The notice a refused writer shows, from a key, the menu or the palette alike:
-// ui-spec's bracketed-caps notice, naming the way out. A key used to be silent, so
+// The UI design bracketed-caps notice, naming the way out. A key used to be silent, so
 // Delete or Ctrl+Z with list focus looked like a dead key. SHORT because it now
 // fires on every refused keystroke and the centered notice is not clamped against
 // the status bar's cells: the batch's 66-character wording overprinted `N
@@ -2457,7 +2650,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// set, whatever that dispatch does: if a guard below refuses the click's
 	// Md_Toggle_Task, the click must not survive to be acted on by a later palette
 	// run of the same command, which would then toggle the clicked line rather
-	// than the caret's (review of batch 2, 2026-12-10).
+	// than the caret's.
 	task_click, task_done := g_md_task_click, g_md_task_done
 	g_md_task_click = -1
 	// The document-kind gate, ahead of every other guard: it is the one rule the
@@ -2477,10 +2670,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// grid directly and so never covered the full Markdown Preview, which is
 	// documented read-only (markdown.odin) and draws no caret -- Backspace,
 	// Enter, Tab, Paste, Cut, Undo and the whole-buffer line-ending rewrite all
-	// ran against an invisible caret in the rendered view. Wyatt, live use,
+	// ran against an invisible caret in the rendered view. The owner, live use,
 	// 2026-07-28.
 	//
-	// Except Undo and Redo in the grid with no cell open (2026-12-09 audit T-08):
+	// Except Undo and Redo in the grid with no cell open:
 	// table_undo_allowed carries why that is safe.
 	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {
 		// The line commands are run BY NAME (Ctrl+/, Ctrl+J, the palette, the Edit
@@ -2490,12 +2683,14 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		return
 	}
 	// The filter view is a read-only editor over the filtered lines (filter-
-	// selection spec §8): while its list owns the view, movement, Select All,
+	// selection spec): while its list owns the view, movement, Select All,
 	// Copy and the bookmark toggle act on the FILTER caret, and the writers are
 	// refused -- they reach here from the Edit menu and the palette too, which
 	// bypass resolve_key's fallback refusal. One interception, so the hidden
 	// document caret cannot be moved or written at from any route.
 	if filter_list_owns(doc) && filter_command(app, doc, cmd, ev, w, t, rows) {return}
+	// Enter in the search field finds; in the replace field it replaces.
+	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && doc.find.field == 0) && !edit_may_begin(app, doc) {return}
 	// A live rectangle is only meaningful to the handful of commands that know
 	// about it. Every OTHER document-mutating command edits at doc.cursor
 	// through a path that writes doc.cursor directly rather than via set_cursor
@@ -2509,7 +2704,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// The exceptions handle it themselves: Backspace/Delete_Fwd edit the
 	// rectangle, Cut clears it in block_cut_delete, Undo/Redo clear it in
 	// apply_snapshot (doc.odin) because a restored tree may not have the rows
-	// at all, and Insert_Tab -- Wyatt's call -- edits the rectangle exactly
+	// at all, and Insert_Tab -- the owner's call -- edits the rectangle exactly
 	// like a typed character does (see the .Insert_Tab case below) rather
 	// than clearing it and falling through to a single tab at the caret.
 	// Insert_Newline stays OUT of this exception list deliberately: splitting
@@ -2535,7 +2730,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		#partial switch cmd {
 		case .Backspace, .Delete_Fwd, .Cut, .Undo, .Redo, .Insert_Tab,
 		     .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph,
-		     // Refuse in line_cmd_dispatch, with the rectangle intact (§6ed).
+		     // Refuse in line_cmd_dispatch, with the rectangle intact.
 		     .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
 		case:
 			block_clear(doc)
@@ -2607,7 +2802,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// everything already proven about block_replace/block_apply: bottom-
 		// up ordering, one undo step for the whole rectangle, the
 		// BLOCK_EDIT_MAX_LINES row cap, and virtual-space padding on rows
-		// shorter than the rectangle's left edge. Wyatt's call (asked and
+		// shorter than the rectangle's left edge. The owner's call (asked and
 		// answered): this is what VS Code and Sublime do, and it is the
 		// natural companion to the existing prefix-typing behavior.
 		if block_active(doc) {
@@ -2656,12 +2851,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Copy:
 		// A live PREVIEW selection takes priority, and can only be live when the
 		// editor's is not -- taking either one clears the other, so there is never
-		// a question of which highlight Ctrl+C meant (Wyatt, 2026-08-02).
+		// a question of which highlight Ctrl+C meant.
 		if doc != nil && md_pdoc(doc).md_sel_on {
 			// A BARE CLICK in the preview sets md_sel_on with both ends equal. That
 			// is an empty selection, and copying it is a no-op that says nothing --
 			// it used to fall into the error below and report a zero-width
-			// selection as "too large for the clipboard" (audit 2026-12-09, MD-03).
+			// selection as "too large for the clipboard".
 			// md_sel_ok is the one producer of "has width", the same question the
 			// context menu grays its Copy row on.
 			if !md_sel_ok(md_pdoc(doc)) {return}
@@ -2700,7 +2895,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		} else if s := doc_selected_text(doc, context.temp_allocator); s != "" {
 			// The return value used to be dropped, so a clipboard that refused
 			// the text (05-04's invalid UTF-8 makes that reachable) was a Ctrl+C
-			// that silently did nothing. Filter-selection spec §4.
+			// that silently did nothing. Filter-selection spec.
 			if ok, nuls, why := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
 				clip_nul_note(app, nuls, false)
 			} else {
@@ -2934,7 +3129,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Reflow_Paragraph:
 		reflow_dispatch(app, doc, t, app.settings.reflow_col)
 	case .Format_Document:
-		// VS Code's Format Document. Wyatt asked for it 2026-07-30 with a .log file
+		// VS Code's Format Document. The owner asked for it 2026-07-30 with a .log file
 		// that is one unreadable line and a tasks.json showing the wanted result,
 		// then for CSS/SCSS and XML on 2026-08-02. It EDITS the buffer -- undoable,
 		// like any other edit -- rather than rendering a view, which is what "format
@@ -2943,7 +3138,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// ONE command for three languages, dispatching on format_kind_for: one
 		// chord, one menu row, and the note says which formatter ran so it is never
 		// a mystery. JavaScript is deliberately not among them -- see
-		// requested-features.md; it needs a parser, not a token re-emitter.
+		// the project notes; it needs a parser, not a token re-emitter.
 		if doc == nil {break}
 		// A whole-buffer rewrite: an open grid cell commits first, or its captured
 		// span would name bytes the formatter moved and table_edit_line_intact would
@@ -2971,31 +3166,41 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			break
 		}
 		src := base.pt_collect(&doc.pt, context.allocator)
-		// The tab width, in spaces. Wyatt's call: the output matches how the editor
+		if len(src) != doc.pt.length {
+			delete(src)
+			app_note(app, FORMAT_NO_MEMORY_NOTE)
+			break
+		}
+		// The tab width, in spaces. The owner's call: the output matches how the editor
 		// is already set up rather than hard-coding two. All three formatters take
 		// it, so the file type does not change how the result is indented.
 		tabw := plat.text_tab_width(t)
 		out: []u8
 		at, what, why := 0, "", ""
+		limit := "" // the size or the memory stopped it, not the text
 		switch kind {
 		case .Json:
 			e: base.Json_Error
-			out, e, at = base.json_format(src, tabw, context.allocator)
+			out, e, at = base.json_format(src, tabw, context.allocator, g_format_out_max)
 			what, why = "JSON", base.json_error_text(e)
+			limit = format_limit_note(e == .Output_Too_Large, e == .No_Memory)
 		case .Css:
 			e: base.Css_Error
-			out, e, at = base.css_format(src, tabw, context.allocator)
+			out, e, at = base.css_format(src, tabw, context.allocator, g_format_out_max)
 			what, why = "CSS", base.css_error_text(e)
+			limit = format_limit_note(e == .Output_Too_Large, e == .No_Memory)
 		case .Xml:
 			e: base.Xml_Error
-			out, e, at = base.xml_format(src, tabw, context.allocator)
+			out, e, at = base.xml_format(src, tabw, context.allocator, g_format_out_max)
 			what, why = "XML", base.xml_error_text(e)
+			limit = format_limit_note(e == .Output_Too_Large, e == .No_Memory)
 		case .Html:
 			// Same errors and the same `at`, so it shares xml_error_text -- it is
 			// xml_format with one more rule, not a second formatter.
 			e: base.Xml_Error
-			out, e, at = base.html_format(src, tabw, context.allocator)
+			out, e, at = base.html_format(src, tabw, context.allocator, g_format_out_max)
 			what, why = "HTML", base.xml_error_text(e)
+			limit = format_limit_note(e == .Output_Too_Large, e == .No_Memory)
 		case .None:
 		}
 		// COMPUTED BEFORE `src` IS FREED. This compared against `src` after the
@@ -3010,8 +3215,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// peak from 657 MB to 529 MB on that same file, for one moved line.
 		delete(src)
 		defer delete(out)
+		if limit != "" {
+			// Nothing is wrong with the text, so the caret stays where it is.
+			app_note(app, limit)
+			break
+		}
 		if out == nil {
-			// MARKED, NOT SILENTLY REFUSED -- the rule §10 applies to malformed CSV
+			// MARKED, NOT SILENTLY REFUSED -- the rule the design applies to malformed CSV
 			// rows. The caret goes to the offending byte so the reader is looking at
 			// the problem rather than hunting for it, and the note names both what it
 			// was read AS and what is wrong there -- the first matters now that three
@@ -3042,7 +3252,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// Preview and in Markdown Split nothing reads the flag -- the grid draws
 		// cells, markdown_draw replaces the text pass, and Split force-wraps via
 		// doc_wraps regardless -- so Alt+Z was a key that did nothing, silently,
-		// with no way to tell that from a broken build. Wyatt hit exactly that
+		// with no way to tell that from a broken build. The owner hit exactly that
 		// and reported word wrap "wasn't toggling in the viewport".
 		//
 		// Refusing rather than flipping quietly is the point: a flip you cannot
@@ -3064,7 +3274,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 				return
 			}
 		}
-		// Radio-like with field wrap (HANDOFF §6dy): from a field-wrapped view,
+		// Radio-like with field wrap: from a field-wrapped view,
 		// Alt+Z gives word wrap, and Alt+Z again gives none.
 		if doc.field_wrap {
 			doc.field_wrap = false
@@ -3080,7 +3290,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// while already wrapped (block_extend).
 		if block_active(doc) {block_clear(doc)}
 	case .Toggle_Field_Wrap:
-		// Field wrap (fields.odin, HANDOFF §6dy): the same three refusals as Word
+		// Field wrap (fields.odin, the project notes): the same three refusals as Word
 		// Wrap, for the same reason -- those views lay the document out
 		// themselves -- each naming the key that leaves.
 		if doc == nil || doc.kind != .Text {return}
@@ -3170,7 +3380,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			// from the EXTENSION: doc_is_tabular is true for an untitled buffer, and
 			// for a .txt whose content looked like CSV -- and the default this
 			// teaches is applied to files named .csv, so only a file named that way
-			// may teach it (spec 2026-12-09 §5).
+			// may teach it.
 			if app.settings.remember_views && doc.type_src == .Extension && doc_is_tabular(doc) {
 				app.settings.table_default = doc.table
 				settings_save(app.settings)
@@ -3224,7 +3434,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// and re-ticks everything, so without this every reopen silently undid the
 		// filtering that was just done -- and since the dropdown closes on a click,
 		// reopening is exactly what you do to untick a second value. That is what
-		// "it doesn't look like it actually filters anything" was (Wyatt, v0.49.0):
+		// "it doesn't look like it actually filters anything" was:
 		// the filter worked and was thrown away a moment later.
 		if table_filtered(doc) && doc.table_filter.col == col {
 			menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
@@ -3362,7 +3572,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			app_note(app, fmt.tprintf("No preview for %s. Set View > File Type… to Markdown.", FILE_TYPES[doc_file_type(doc)].name))
 		}
 	case .Md_View_Set:
-		// View > Markdown view > Write / Split / Read (Hearth batch 4): the mode
+		// View > Markdown view > Write / Split / Read: the mode
 		// the picked row names, through the one writer Ctrl+M's cycle uses.
 		if doc.kind == .Text && doc_can_markdown(doc) {
 			md_view_set(app, doc, Md_Mode(clamp(app.menu.ctx_payload, 0, len(Md_Mode) - 1)))
@@ -3379,7 +3589,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// View > Theme > a name: what the Settings row does, by name.
 		menu_theme_apply(app, app.menu.ctx_payload)
 	case .Tab_Width_Set:
-		// The footer's tab-size flyout (Hearth batch 5): the Settings row's value,
+		// The footer's tab-size flyout: the Settings row's value,
 		// set by name, through the same apply and save.
 		app.settings.tab_width = clamp(app.menu.ctx_payload, plat.TAB_WIDTH_MIN, plat.TAB_WIDTH_MAX)
 		if rc := active_render_ctx; rc != nil {settings_apply(rc)}
@@ -3430,7 +3640,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Palette_Backspace:
 		palette_backspace(app)
 
-	// --- the chrome fields' caret keys (Hearth batch 2) ---
+	// --- the chrome fields' caret keys ---
 	//
 	// The palette first: it is modal, so while it is up it holds the keys even
 	// with the find bar open underneath.
@@ -3502,18 +3712,19 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// The message box this replaced asked "Save changes?" and only No reloaded
 		// (Yes did nothing at all). The question now says what it does: Reload or
 		// Cancel, with Cancel focused (question_view).
-		if doc.modified {
+		// Only for text the user would lose: a tab that is unsaved only because its file
+		// changed shows an older version of it, and asked to be shown the new one.
+		if doc.modified && (doc_edited(doc) || doc.recovered || doc.src_damaged) {
 			question_ask(app, Question{kind = .Reload}, doc)
 			break
 		}
-		if !doc_reload(doc) {
+		if !reload_discarding(app, doc) {
 			app_error(app, fmt.tprintf("Could not reload %s. The file could not be read.", doc_display_name(doc)))
 		}
 
 	case .Exit:
-		// No prompt, matching the close button: unsaved buffers are persisted as
-		// session backups on the way out (hot exit). A File>Exit that prompted
-		// would be stricter than the close button, which is worse than either.
+		// The close button's own way: unsaved text is kept for the next start, and
+		// only text that cannot be kept is asked about (window_close_request).
 		plat.window_request_close(w)
 
 	// --- menu bar ---
@@ -3576,8 +3787,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			app_note(app, "Could not open the logs folder.")
 		}
 	case .Open_Recovered_Folder:
-		// Unsaved texts Newtpad could not restore at a start (session.odin, spec
-		// A4). Newtpad's own folder, never a path from document text, so
+		// Unsaved texts Newtpad could not restore at a start (session.odin, spec). Newtpad's own folder, never a path from document text, so
 		// path_auto_readable does not apply. Created first: the command is in the
 		// palette before anything was ever rescued.
 		if dir, ok := recovered_dir(); !ok || !plat.shell_open_folder(dir) {
@@ -3747,8 +3957,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// list showing and no replace field, from the query into the list (the
 		// list's own Tab row brings it back, .Filter_Focus_Field).
 		//
-		// Hearth batch 9c: the card's buttons and chips are Tab stops (spec
-		// §18.2). The two old moves are kept -- query to replace field, query to
+		// Hearth batch 9c: the card's buttons and chips are Tab stops. The two old moves are kept -- query to replace field, query to
 		// the list -- and Tab goes on to the buttons where it used to do nothing
 		// or turn back: from the LAST field forwards, from the query backwards
 		// (Shift+Tab). focus.odin owns the walk.

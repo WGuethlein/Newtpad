@@ -1,5 +1,4 @@
-// Layer: ui -- the Settings sheet's geometry (UI spec §11.1-§11.3, §11.7; Hearth
-// batch 8).
+// Layer: ui -- the Settings sheet's geometry.
 //
 // ONE PRODUCER. settings_sheet_layout places the sheet, the section navigation
 // (a column, or a row of segments below 640 px), the close button, the body's

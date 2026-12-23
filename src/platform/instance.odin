@@ -8,6 +8,10 @@
 // exits — the file lands as a new tab in the window the user already has.
 package platform
 
+import "core:fmt"
+import "core:hash"
+import "core:os"
+import "core:strings"
 import win "core:sys/windows"
 
 foreign import kernel32_inst "system:Kernel32.lib"
@@ -34,6 +38,20 @@ OPEN_REQUEST :: win.ULONG_PTR(0x4E455754)
 @(private = "file")
 MUTEX_NAME :: "Local\\NewtpadSingleInstance"
 
+// One instance per STORE. NEWTPAD_SESSION_DIR names another store than the user's
+// own, so a process that has it set is not a second launch of the user's Newtpad:
+// it must not send its file there, and above all it must not hold the user's
+// mutex, or a Newtpad started meanwhile would come up without its tabs. (The
+// release gate runs the shipped exe on a scratch store on the owner's machine.)
+// Unset, which is every normal start, the name is unchanged.
+@(private = "file")
+store_scoped :: proc(name: string) -> string {
+	dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+	if dir == "" {return name}
+	abs := strings.to_lower(path_absolute(dir), context.temp_allocator)
+	return fmt.tprintf("%s.%x", name, hash.fnv64a(transmute([]u8)strings.trim_right(abs, `\/`)))
+}
+
 @(private = "file")
 instance_mutex: win.HANDLE
 
@@ -43,7 +61,7 @@ instance_mutex: win.HANDLE
 instance_claim :: proc() -> bool {
 	// A driven instance (drive.odin) claims a namespaced mutex, so it can never
 	// collide with -- or be mistaken for -- the owner's real Newtpad.
-	name := MUTEX_NAME
+	name := store_scoped(MUTEX_NAME)
 	when NEWTPAD_TESTS {
 		if g_drive.on {name = g_drive.mutex_name}
 		if instance_test_mutex != "" {name = instance_test_mutex}
@@ -53,8 +71,6 @@ instance_claim :: proc() -> bool {
 	return win.GetLastError() != win.ERROR_ALREADY_EXISTS
 }
 
-// Is a Newtpad running for this user (the single-instance mutex exists)? The
-// uninstall mode asks it before it removes anything; it closes nothing.
 // Is any Newtpad window open, in any process? A torn-off window runs in its own
 // process and does not hold the mutex, so instance_running alone misses it. The
 // uninstall refuses while one is open.
@@ -62,6 +78,9 @@ instance_window_open :: proc() -> bool {
 	return win.FindWindowW(win.utf8_to_wstring(WINDOW_CLASS), nil) != nil
 }
 
+// Is a Newtpad running on this user's own store (the single-instance mutex
+// exists)? The uninstall mode asks it before it removes anything; it closes
+// nothing. One on another store is found by its window, above.
 instance_running :: proc() -> bool {
 	SYNCHRONIZE :: 0x0010_0000
 	h := OpenMutexW(SYNCHRONIZE, win.FALSE, win.utf8_to_wstring(MUTEX_NAME))
@@ -132,8 +151,7 @@ HANDOVER_TIMEOUT_MS :: u32(3000)
 
 // Send one message to the primary's window and say if it was ANSWERED. Never
 // SendMessageW: that waits forever on a window whose thread does not pump, and
-// the launch that called it becomes one more process that never ends (HANDOFF
-// 6es -- the ghost primary). ABORTIFHUNG gives up at once on a window the system
+// the launch that called it becomes one more process that never ends (the project notes -- the ghost primary). ABORTIFHUNG gives up at once on a window the system
 // already knows is hung.
 @(private = "file")
 instance_ask :: proc(hwnd: win.HWND, msg: win.UINT, lparam: win.LPARAM, timeout_ms: u32) -> bool {
@@ -149,13 +167,13 @@ PRIMARY_PROP :: "NewtpadPrimary"
 
 instance_mark_primary :: proc(w: ^Window) {
 	if w == nil || w.hwnd == nil {return}
-	SetPropW(w.hwnd, win.utf8_to_wstring(PRIMARY_PROP), win.HANDLE(uintptr(1)))
+	SetPropW(w.hwnd, win.utf8_to_wstring(store_scoped(PRIMARY_PROP)), win.HANDLE(uintptr(1)))
 }
 
 // Take the mark off again, at the START of shutdown (main.odin, right after
 // window_hide). The window is only hidden there, not destroyed, and it lives
 // until the process ends -- so with the mark left on, a process that hangs on its
-// way out keeps taking every later launch's hand-over (HANDOFF 6es). NOT done by
+// way out keeps taking every later launch's hand-over. NOT done by
 // testing IsWindowVisible in the search: the window is hidden during startup too,
 // and a multi-file open from Explorer must find it then.
 instance_unmark_primary :: proc(w: ^Window) {
@@ -165,14 +183,14 @@ instance_unmark_primary :: proc(w: ^Window) {
 
 @(private = "file")
 instance_unmark_hwnd :: proc(hwnd: win.HWND) {
-	win.RemovePropW(hwnd, win.utf8_to_wstring(PRIMARY_PROP))
+	win.RemovePropW(hwnd, win.utf8_to_wstring(store_scoped(PRIMARY_PROP)))
 }
 
 // The top-level window of `class` that carries the primary mark, or nil.
 @(private = "file")
 instance_find_primary_in :: proc(class: string) -> win.HWND {
 	wc := win.utf8_to_wstring(class)
-	prop := win.utf8_to_wstring(PRIMARY_PROP)
+	prop := win.utf8_to_wstring(store_scoped(PRIMARY_PROP))
 	h := FindWindowExW(nil, nil, wc, nil)
 	for h != nil {
 		if GetPropW(h, prop) != nil {return h}
@@ -218,7 +236,7 @@ when NEWTPAD_TESTS {
 		}
 		win.RegisterClassExW(&cls) // a second registration fails harmlessly
 		h := win.CreateWindowExW(win.WS_EX_TOOLWINDOW, wc, win.utf8_to_wstring("instancetest"), win.WS_POPUP, 0, 0, 1, 1, nil, nil, inst, nil)
-		if h != nil && primary {SetPropW(h, win.utf8_to_wstring(PRIMARY_PROP), win.HANDLE(uintptr(1)))}
+		if h != nil && primary {SetPropW(h, win.utf8_to_wstring(store_scoped(PRIMARY_PROP)), win.HANDLE(uintptr(1)))}
 		return rawptr(h)
 	}
 	instance_test_window_destroy :: proc(h: rawptr) {if h != nil {win.DestroyWindow(win.HWND(h))}}
@@ -239,7 +257,6 @@ when NEWTPAD_TESTS {
 
 // Absolute form of `path`, temp-allocated. Falls back to the input unchanged if
 // the OS can't resolve it (the caller's open attempt reports the real error).
-@(private = "file")
 path_absolute :: proc(path: string) -> string {
 	if path == "" {return ""}
 	buf: [4096]u16

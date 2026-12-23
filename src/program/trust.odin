@@ -1,6 +1,5 @@
 // Layer: program -- trusted servers: the safe list in the settings, the frame's
-// trust step, and the question a Ctrl+click on a network link asks (HANDOFF §6ey;
-// design the design notes (2026-12-13-trusted-servers.md)).
+// trust step, and the question a Ctrl+click on a network link asks.
 //
 // The platform (trust.odin there) answers "which server would this path reach"
 // and "is that server allowed" (Local intranet / Trusted sites, or the safe list).
@@ -19,7 +18,7 @@ import plat "src:platform"
 TRUSTED_SERVERS_MAX :: 16
 
 // How long a Ctrl+click waits for a server's first zone answer before it asks.
-// The lookup takes tens of microseconds (design §2); this is for the frame it lands.
+// The lookup takes tens of microseconds; this is for the frame it lands.
 TRUST_CLICK_WAIT :: 250 * time.Millisecond
 
 // The settings' `trusted_servers`, each entry through plat.server_normalize:
@@ -143,7 +142,7 @@ net_link_host :: proc(app: ^App) -> string {return string(app.net_link.host[:app
 // Reveal a network target in Explorer: what a non-local link has always done
 // (link_follow's SECURITY NOTE). Explorer resolves it in its own process, so a
 // dead share never blocks this thread. Opening a text file on a share in a tab
-// would read it here, on the UI thread: owed (HANDOFF §6ey).
+// would read it here, on the UI thread: owed.
 link_net_open :: proc(app: ^App, abs: string) {
 	if !plat.shell_reveal(abs) {
 		notice_error(app, fmt.tprintf("Could not open %s.", abs), .Link_Failed)

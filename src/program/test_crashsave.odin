@@ -1,4 +1,4 @@
-// Layer: program -- `crashsavetest` (crash and start-up batch, spec C2, C3):
+// Layer: program -- `crashsavetest`:
 // the crash filter saves the user's work in a broken process -- with our own
 // log lock held, the sink's lock held, the process heap locked, the temp arena
 // wrecked, on a worker thread, and with two threads faulting at once -- and
@@ -49,7 +49,7 @@ when NEWTPAD_TESTS {
 		switch kind {
 		case "loglock":
 			// The faulting thread holds the ring's lock: the old filter's first
-			// log call waited for it forever (reproduced, spec C2.1).
+			// log call waited for it forever (reproduced, spec).
 			base.log_hold_lock_for_test()
 			cs_null_write()
 		case "diaglock":
@@ -65,7 +65,7 @@ when NEWTPAD_TESTS {
 			cs_null_write()
 		case "heaplock":
 			// Another thread holds the process heap for 15 s when this one faults
-			// (spec C2.1: the old save waited on it). The journal needs no heap.
+			// (spec: the old save waited on it). The journal needs no heap.
 			locked: i32
 			holder :: proc(t: ^thread.Thread) {
 				g := (^i32)(t.data)
@@ -73,6 +73,43 @@ when NEWTPAD_TESTS {
 				intrinsics.atomic_store(g, 1)
 				time.sleep(15 * time.Second)
 				plat.heap_unlock_for_test()
+			}
+			t := thread.create(holder)
+			t.data = &locked
+			thread.start(t)
+			for intrinsics.atomic_load(&locked) == 0 {intrinsics.cpu_relax()}
+			cs_null_write()
+		case "heappulse":
+			// Another thread holds the heap nearly all the time for 3 s: 20 ms held,
+			// 0.1 ms free. The dump code gets through its first allocations, one per
+			// gap, and then meets a held heap wherever it is. When it wrote the dump
+			// of the live process, it had suspended the holder by then, and the child
+			// never ended. `heaplock` met that only sometimes.
+			locked: i32
+			holder :: proc(t: ^thread.Thread) {
+				t0 := time.tick_now()
+				for time.tick_since(t0) < 3 * time.Second {
+					plat.heap_lock_for_test()
+					intrinsics.atomic_store((^i32)(t.data), 1)
+					time.sleep(20 * time.Millisecond)
+					plat.heap_unlock_for_test()
+					gap := time.tick_now()
+					for time.tick_since(gap) < 100 * time.Microsecond {intrinsics.cpu_relax()}
+				}
+			}
+			t := thread.create(holder)
+			t.data = &locked
+			thread.start(t)
+			for intrinsics.atomic_load(&locked) == 0 {intrinsics.cpu_relax()}
+			cs_null_write()
+		case "heapdead":
+			// The heap is held for good, as by a main thread that the filter stopped
+			// inside an allocation. No dump is possible; the time limit must end it.
+			locked: i32
+			holder :: proc(t: ^thread.Thread) {
+				plat.heap_lock_for_test()
+				intrinsics.atomic_store((^i32)(t.data), 1)
+				for {time.sleep(time.Hour)}
 			}
 			t := thread.create(holder)
 			t.data = &locked
@@ -225,9 +262,64 @@ when NEWTPAD_TESTS {
 	}
 
 	// A crash code: the access violation, or the trap an optimized build turns
-	// a null store into (HANDOFF 6fa) -- never 0, never the killed code.
+	// a null store into -- never 0, never the killed code.
 	cs_is_crash_code :: proc(code: u32) -> bool {
 		return code == 0xC0000005 || code == 0xC000001D || code == 0x80000003 || code == 0xC000008C
+	}
+
+	// What is wrong with the minidump at `path`, "" when it is useful: it must name
+	// the fault, and hold the faulting thread with its registers and the stack they
+	// point into, the exe's module, and more than one thread.
+	cs_dump_fault :: proc(path: string) -> string {
+		b, ok := plat.file_read_all(path, context.temp_allocator)
+		if !ok {return "no file"}
+		u32_at :: proc(b: []u8, at: int) -> int {
+			if at < 0 || at + 4 > len(b) {return 0}
+			return int(b[at]) | int(b[at + 1]) << 8 | int(b[at + 2]) << 16 | int(b[at + 3]) << 24
+		}
+		u64_at :: proc(b: []u8, at: int) -> u64 {return u64(u32_at(b, at)) | u64(u32_at(b, at + 4)) << 32}
+		if len(b) < 32 || string(b[:4]) != "MDMP" {return fmt.tprintf("not a minidump (%d bytes)", len(b))}
+		threads, modules, exc := 0, 0, 0
+		dir := u32_at(b, 12)
+		for i in 0 ..< u32_at(b, 8) {
+			at := u32_at(b, dir + i * 12 + 8)
+			switch u32_at(b, dir + i * 12) {
+			case 3:
+				threads = at
+			case 4:
+				modules = at
+			case 6:
+				exc = at
+			}
+		}
+		if exc == 0 {return "no exception stream"}
+		if threads == 0 {return "no thread list"}
+		if modules == 0 {return "no module list"}
+		tid, code, addr := u32_at(b, exc), u32(u32_at(b, exc + 8)), u64_at(b, exc + 24)
+		if !cs_is_crash_code(code) {return fmt.tprintf("exception code 0x%x", code)}
+		rsp := u64_at(b, u32_at(b, exc + 164) + 0x98) // CONTEXT.Rsp
+		rip := u64_at(b, u32_at(b, exc + 164) + 0xF8)
+		if rip != addr {return fmt.tprintf("rip 0x%x is not the fault address 0x%x", rip, addr)}
+		if u32_at(b, threads) < 2 {return "fewer than two threads"}
+		stack := false
+		for i in 0 ..< u32_at(b, threads) {
+			t := threads + 4 + i * 48
+			if u32_at(b, t) != tid {continue}
+			start, size, rva := u64_at(b, t + 24), u32_at(b, t + 32), u32_at(b, t + 36)
+			stack = rsp >= start && rsp < start + u64(size) && rva > 0 && rva + size <= len(b)
+		}
+		if !stack {return "the faulting thread's stack is not there"}
+		for i in 0 ..< u32_at(b, modules) {
+			m := modules + 4 + i * 108
+			if addr >= u64_at(b, m) && addr < u64_at(b, m) + u64(u32_at(b, m + 8)) {return ""}
+		}
+		return "no module holds the fault address"
+	}
+
+	// The one dump in `store`, judged.
+	cs_store_dump_fault :: proc(store: string) -> string {
+		d := cs_crash_files(store, ".dmp")
+		return cs_dump_fault(d[0]) if len(d) == 1 else fmt.tprintf("%d dumps", len(d))
 	}
 
 	// The crash journal the child left is whole (the filter wrote it to the end).
@@ -273,6 +365,8 @@ when NEWTPAD_TESTS {
 		got := cs_text_saved(store)
 		cs_chk(bad, got == CRASH_TEXT, fmt.tprintf("%s: the dirty tab's text was saved (%q)", kind, got))
 		cs_chk(bad, len(cs_crash_files(store, ".txt")) == 1, fmt.tprintf("%s: one report was written (%d)", kind, len(cs_crash_files(store, ".txt"))))
+		fault := cs_store_dump_fault(store)
+		cs_chk(bad, fault == "", fmt.tprintf("%s: the dump holds the fault, its stack, the threads and the modules (%q)", kind, fault))
 	}
 
 	// The report of a panic or an assert names what it said.
@@ -367,6 +461,43 @@ when NEWTPAD_TESTS {
 		cs_lock_case(&bad, "loglock")
 		cs_lock_case(&bad, "diaglock")
 		cs_lock_case(&bad, "null")
+
+		fmt.println("-- a crashed process always ends --")
+		{
+			// Side by side: `heapdead` takes the helper's whole 20 s.
+			Case :: struct {
+				kind:  string,
+				ms:    u32, // it must be gone by then
+				dump:  bool, // and leave a useful dump
+				store: string,
+				h:     rawptr,
+				t0:    time.Tick,
+			}
+			cases := [?]Case{{kind = "heappulse", ms = 30_000, dump = true}, {kind = "heapdead", ms = 30_000}}
+			for &c in cases {
+				ok: bool
+				c.store, ok = cs_store(&bad, c.kind)
+				if !ok {continue}
+				c.t0 = time.tick_now()
+				c.h = plat.process_start_for_test(plat.exe_path(), {"crashtest", c.kind})
+			}
+			for c in cases {
+				if c.h == nil {cs_chk(&bad, false, fmt.tprintf("%s: the child started", c.kind));continue}
+				code, exited := plat.process_wait_code_for_test(c.h, c.ms)
+				took := time.duration_milliseconds(time.tick_since(c.t0))
+				cs_chk(&bad, exited && cs_is_crash_code(code), fmt.tprintf("%s: the child ended by itself (exited %v, seen after %.0f ms, 0x%x)", c.kind, exited, took, code))
+				cs_chk(&bad, cs_text_saved(c.store) == CRASH_TEXT, fmt.tprintf("%s: the dirty tab's text was saved", c.kind))
+				reps := cs_crash_files(c.store, ".txt")
+				rep := cs_disk(reps[0]) if len(reps) == 1 else ""
+				if c.dump {
+					fault := cs_store_dump_fault(c.store)
+					cs_chk(&bad, fault == "" && strings.contains(rep, "\ndump:      written\n"), fmt.tprintf("%s: the dump holds the fault, its stack, the threads and the modules (%q)", c.kind, fault))
+				} else {
+					// Opening the report needs the heap now and then: it may be missing.
+					cs_chk(&bad, rep == "" || strings.contains(rep, "\ndump:      not finished\n"), fmt.tprintf("%s: a report, if there is one, says that the dump is not finished (%d)", c.kind, len(reps)))
+				}
+			}
+		}
 
 		fmt.println("-- CRASH-08: two threads fault at once --")
 		{

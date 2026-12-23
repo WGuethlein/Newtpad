@@ -1,5 +1,5 @@
 Newtpad
-Copyright (c) 2026 Wyatt Guethlein. All rights reserved.
+Copyright (c) 2026 the owner. All rights reserved.
 
 Licensed under the Sustainable Use License 1.0, reproduced verbatim below.
 Third-party notices are in THIRD-PARTY-NOTICES.txt.

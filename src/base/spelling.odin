@@ -1,6 +1,6 @@
 // Layer: base -- the old (British) spellings a user's file can still hold.
 //
-// Newtpad writes American English since v0.142.0 (HANDOFF §6fd). A name a user
+// Newtpad writes American English since v0.142.0. A name a user
 // typed into one of their own files -- a theme key, a rules.txt or .lang role --
 // must keep working in the spelling it was written in, so every reader of such
 // a name tries it as written first and, only when that finds nothing, tries it

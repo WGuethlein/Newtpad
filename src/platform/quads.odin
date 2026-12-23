@@ -30,8 +30,7 @@ Quad :: struct {
 	color:    [4]f32, // rgba, 0..1
 	radius:   [4]f32, // per corner: TL, TR, BR, BL. 0 = square
 	softness: f32, // 0 = a crisp antialiased edge; >0 = a shadow's blur radius
-	// 0 = filled. > 0 = a RING this many px wide, inside the rect's edge (UI spec
-	// §19.1): the focus ring and a bordered surface's border are one instance.
+	// 0 = filled. > 0 = a RING this many px wide, inside the rect's edge: the focus ring and a bordered surface's border are one instance.
 	// Taken out of the old padding, so the instance stays 64 bytes.
 	stroke:   f32,
 	_pad:     [2]f32, // keep the instance 16-byte aligned
@@ -162,7 +161,7 @@ float4 ps_main(VSOut i) : SV_TARGET {
 		// undefined.
 		float aa = max(fwidth(d), 1e-5);
 		if (i.stroke > 0.0) {
-			// A RING (UI spec §19.1): coverage inside the outer edge times coverage
+			// A RING: coverage inside the outer edge times coverage
 			// outside the inner edge, which is the same field shifted in by
 			// the stroke width. A LINEAR ramp one pixel wide, not the fill's smoothstep:
 			// it is the exact box-filtered coverage of an axis-aligned edge, so a

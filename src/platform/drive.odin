@@ -1,7 +1,7 @@
 // Layer: platform -- the live driver's input half and its pipe. DEBUG ONLY: the
 // whole file is inside `when NEWTPAD_TESTS`, so a release exe carries none of it.
 //
-// What this is for (the design notes (2026-12-09-live-driver-design.md)): an
+// What this is for: an
 // agent drives a real Newtpad through its real frame loop -- keys, text, focus --
 // without ever touching the physical keyboard, mouse or foreground. The rules this
 // file exists to keep, all of them safety rules because the owner is using the
@@ -86,7 +86,7 @@ when NEWTPAD_TESTS {
 		// read as the second half of a double-click with last_click_ms == 0.
 		g_drive.clock_ms = 100_000
 		// Children (a torn-off tab, a second launch) inherit this, which is how a
-		// driven child knows it is driven (spec §6 item 4; T6 picks it up).
+		// driven child knows it is driven (spec item 4; T6 picks it up).
 		win.SetEnvironmentVariableW(win.utf8_to_wstring("NEWTPAD_DRIVE"), win.utf8_to_wstring(ns))
 		return true
 	}
@@ -364,7 +364,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The US layout, for typing. A deliberate table rather than VkKeyScanW, which
-	// would follow the owner's layout and differ machine to machine (spec R4).
+	// would follow the owner's layout and differ machine to machine.
 	@(private)
 	us_key :: proc(r: rune) -> (vk: win.WPARAM, shift: bool, ok: bool) {
 		switch r {
@@ -1188,8 +1188,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// The in-app question dialog's door to the oracle (Hearth batch 7, HANDOFF
-	// §6el). The four confirm_* kinds stopped being message boxes; the program's
+	// The in-app question dialog's door to the oracle. The four confirm_* kinds stopped being message boxes; the program's
 	// question queue asks here when it shows a question, with the kind's old name,
 	// and maps the answer to a button. "hold" (queueable for these kinds only)
 	// leaves the question up, so a script can see it in `state` and answer it with

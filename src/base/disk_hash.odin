@@ -1,5 +1,5 @@
 // Layer: base -- the byte witness for "is the file on disk still what Newtpad
-// last read or wrote?" (save-changed-on-disk spec, HANDOFF §6fe).
+// last read or wrote?".
 //
 // One hash, in one place, so the open, the save and the check before a save
 // cannot disagree about it. Streaming, because the save feeds it the chunks it

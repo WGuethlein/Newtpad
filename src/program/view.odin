@@ -23,7 +23,7 @@ Doc_View :: struct {
 	// path -- both build a Doc_View and neither has to know that the grid has a
 	// second piece of state.
 	table_header_mode: Table_Header_Mode,
-	// Field wrap (HANDOFF §6dy). Riding here is what keeps it across a reload and
+	// Field wrap. Riding here is what keeps it across a reload and
 	// a restore; `wrap` above is still the word-wrap choice underneath.
 	field_wrap:        bool,
 }

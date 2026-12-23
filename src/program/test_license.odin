@@ -1,5 +1,4 @@
-// Layer: program -- licensetest, the license through the App (license spec §9;
-// HANDOFF §6fc). One argument, exits non-zero on a failure.
+// Layer: program -- licensetest, the license through the App. One argument, exits non-zero on a failure.
 //
 // THE RULES: the store is NEWTPAD_SESSION_DIR (a missing one is a failure, never
 // the real %APPDATA%\Newtpad); the keys are a fixed TEST seed (never the owner's
@@ -211,7 +210,7 @@ when NEWTPAD_TESTS {
 		app_destroy(&app5)
 	}
 
-	// A key from a later version (HANDOFF §6ff): a business key's org and seats
+	// A key from a later version: a business key's org and seats
 	// in About, an unknown field ignored, a critical one refused in plain words.
 	@(private = "file")
 	lt_business :: proc(bad: ^int, app: ^App) {
@@ -521,7 +520,7 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
-	// Nothing sold before 1.0 (HANDOFF §6ff): a 0.x build that trusts a key takes
+	// Nothing sold before 1.0: a 0.x build that trusts a key takes
 	// one and shows it, and shows no reminder, no price and no Buy.
 	@(private = "file")
 	lt_before_sales :: proc(bad: ^int, dir: string) {
@@ -567,7 +566,7 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
-	// A key the running build is newer than (spec §6, amended 2026-12-19): never
+	// A key the running build is newer than: never
 	// a refusal; it acts as no key, with the reminder worded for a renewal, from
 	// the first day, once a day. Nothing in 0.x.
 	@(private = "file")
@@ -620,7 +619,7 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
-	// The quiet days start when selling starts (HANDOFF §6ff): a 0.x build
+	// The quiet days start when selling starts: a 0.x build
 	// records nothing, and a first_run written by 0.141.0 to 0.142.1 is not read.
 	@(private = "file")
 	lt_quiet_from :: proc(bad: ^int, dir: string) {
@@ -672,7 +671,7 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
-	// No price anywhere (HANDOFF §6ff): every string the license code can show,
+	// No price anywhere: every string the license code can show,
 	// in every state, holds no "$".
 	@(private = "file")
 	lt_no_price :: proc(bad: ^int) {

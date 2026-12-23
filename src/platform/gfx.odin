@@ -13,11 +13,11 @@ import dxgi "vendor:directx/dxgi"
 // An sRGB-typed view over a UNORM buffer, so the GPU converts on read and write
 // and every BLEND happens in linear light.
 //
-// UI spec 19: "Gamma matters more than antialiasing here. Light text on a dark
+// the UI design 19: "Gamma matters more than antialiasing here. Light text on a dark
 // ground gets thin if blended in sRGB." Text is composited as
 // text*cov + dst*(1-cov), and doing that on gamma-encoded values weights the
 // partially-covered pixels wrongly -- light glyphs on a dark page lose stem
-// weight, which is one honest candidate for the chrome text Wyatt reported as
+// weight, which is one honest candidate for the chrome text the owner reported as
 // hard to read.
 //
 // The TYPE is on the VIEW, not the buffer: a flip-model swapchain is created
@@ -148,7 +148,7 @@ gfx_check_tearing :: proc(factory2: ^dxgi.IFactory2) -> bool {
 
 // --- the device ladder ----------------------------------------------------------
 
-// NEWTPAD_GFX=software (owner decision D5): a switch in the SHIPPED build, no UI,
+// NEWTPAD_GFX=software: a switch in the SHIPPED build, no UI,
 // for a support answer ("set this and tell me if the problem goes away"). Read
 // once. gfx_force_software turns it on from inside the program: device recovery
 // after repeated losses (D3), and the tests.
@@ -231,7 +231,7 @@ GFX_TEST_FAIL_HR :: i32(-2005270524) // 0x887A0004
 // measurement taken without a window runs against the same device
 // configuration — same flags, same feature levels — the product runs against.
 //
-// THE LADDER (crash/start-up spec C1.4): .HARDWARE, then .WARP, the software
+// THE LADDER (crash/start-up spec): .HARDWARE, then .WARP, the software
 // rasterizer every Windows since 8 has. Before it, a machine with no hardware
 // device (some servers and VMs, a broken driver) made Newtpad exit with no
 // window and no message. NEWTPAD_GFX=software skips the first rung.
@@ -388,7 +388,7 @@ gfx_describe :: proc(gfx: ^Gfx, buf: []u8) -> string {
 // This exists because a D3D device does not need a *window* — only a swapchain
 // does — but the only way to get one here used to be gfx_init, so every headless
 // mode that needed the GPU (`drawcount`, `atlasgrowtest`) created a visible
-// window it never pumped. That is what development-loop.md §6 warns about, and
+// window it never pumped. That is what the project notes warns about, and
 // it also made `drawcount`'s output depend on the machine: the monitor's DPI
 // scaled every metric, and the physical mouse position over that window changed
 // how many hover quads the frame drew. An instrument whose reading moves with
@@ -789,7 +789,7 @@ gfx_begin_frame :: proc(gfx: ^Gfx, r, g, b: f32) {
 	// says #221F1C), so passing it through raw brightens the whole canvas by a
 	// full gamma stop.
 	//
-	// That shipped in v0.26.0 and Wyatt's word for it was "all washed out". The
+	// That shipped in v0.26.0 and the owner's word for it was "all washed out". The
 	// shaders were converted and the CLEAR was not, which is the failure mode of
 	// changing a pipeline's color space: every producer has to move, and the one
 	// that is not a shader is the one you forget.
@@ -911,7 +911,7 @@ gfx_release_for_new :: proc(gfx: ^Gfx) {
 	gfx_destroy(gfx)
 }
 
-// Make the device again after a loss (owner decision D3): the ladder from the
+// Make the device again after a loss: the ladder from the
 // top (gfx_force_software first, to land on WARP), a new swap chain for the same
 // window, its render target. The window and buffer sizes carry over.
 //

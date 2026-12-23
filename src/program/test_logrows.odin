@@ -1,4 +1,4 @@
-// Layer: program -- `logrowtest` (Hearth batch 9c; UI spec §8): log error rows,
+// Layer: program -- `logrowtest`: log error rows,
 // through real frames.
 //
 //   1. in a Log tab the rows whose level token is ERROR, FATAL or CRITICAL --

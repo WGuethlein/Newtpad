@@ -1,4 +1,4 @@
-// Layer: ui -- the Split view's divider (UI spec §9.4; Hearth batch 9c).
+// Layer: ui -- the Split view's divider.
 //
 // ONE PRODUCER: split_layout returns both panes, the divider's line and its hit
 // band. The draw (the line), the press and the pointer shape (the band), the

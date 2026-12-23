@@ -1,5 +1,4 @@
-// Layer: base -- the HTML reader's tokenizer and character references (HTML
-// reader spec §3.1, §3.4). Pure: no platform, no program.
+// Layer: base -- the HTML reader's tokenizer and character references. Pure: no platform, no program.
 //
 // A forgiving tokenizer modeled on the HTML Living Standard's states, cut down
 // to what a reader needs. It never fails: every byte sequence is some sequence of

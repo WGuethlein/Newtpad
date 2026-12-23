@@ -1,5 +1,5 @@
 // Layer: platform -- what the built-in installer and the updater need from
-// Windows (installer/updater spec §5.1, §7; HANDOFF §6ez):
+// Windows:
 //
 //   - HKCU registry values and keys, through ONE prefix (reg_full). In a test
 //     build every write and delete refuses unless a test root is set, and the
@@ -91,7 +91,7 @@ reg_create_key :: proc(sub: string) -> bool {
 }
 
 // What a registry read found. MISSING and FAILED are different answers on
-// purpose (red-team REVISE 1): the user PATH is rewritten from what was read, and
+// purpose: the user PATH is rewritten from what was read, and
 // a read that FAILED -- a value of another type (REG_MULTI_SZ, REG_BINARY), a
 // value that grew between the two calls, text that is not valid UTF-16, a refused
 // read -- must never be treated as "empty", or the rewrite would drop every
@@ -314,7 +314,7 @@ install_notify_shell :: proc() {
 // Send a folder to the Recycle Bin (recoverable). In a test build: refused and
 // counted -- the owner's Recycle Bin is outside the test's temp folder.
 //
-// FOF_WANTNUKEWARNING (red-team REVISE 4): when Windows cannot recycle -- a
+// FOF_WANTNUKEWARNING: when Windows cannot recycle -- a
 // folder too big for the bin, a bin set to delete at once, a %APPDATA%
 // redirected to a network share -- it asks the user before it deletes for good,
 // even with FOF_NOCONFIRMATION. That folder holds the text of unsaved tabs.
@@ -446,7 +446,7 @@ shortcut_target :: proc(lnk: string) -> string {
 // --- the exe swap ----------------------------------------------------------------
 
 // What exe_replace did, as the FINAL state of the target -- not only which step
-// failed (red-team REVISE 5). Every rollback step is checked, so a failure that
+// failed. Every rollback step is checked, so a failure that
 // could not be undone is reported as what it left, never as "nothing changed".
 Replace_Result :: enum u8 {
 	Ok,
@@ -513,7 +513,7 @@ exe_previous_name :: proc(target: string) -> string {
 }
 
 // Replace the file at `target` with `data` (already verified by the caller),
-// safely: §5.1 of the spec. `target` may be a running exe. On a failure the old
+// safely: the design of the spec. `target` may be a running exe. On a failure the old
 // exe is put back and the result says so; if putting it back fails too, the
 // result says what is at the target now and the old exe is kept beside it under
 // a name the next start does not delete. No `.new` is left behind.
@@ -632,7 +632,7 @@ file_move :: proc(from, to: string) -> bool {
 }
 
 // A yes/no message box for the uninstall mode (no window, no renderer there; the
-// crash reporter's exception to spec §11.5). `default_no`: No has the focus.
+// crash reporter's exception to spec). `default_no`: No has the focus.
 message_yes_no :: proc(title, text: string, default_no := false) -> bool {
 	MB_YESNO :: 0x4
 	MB_ICONQUESTION :: 0x20

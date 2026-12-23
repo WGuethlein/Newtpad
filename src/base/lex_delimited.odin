@@ -31,7 +31,7 @@
 // inside the same field. It was left out rather than half-built: unlike
 // lex_xml's comment (whose sole purpose IS to span lines) or lex_c's block
 // comment, a genuinely multi-line CSV cell is comparatively rare in files
-// Wyatt actually opens (exported spreadsheets more often escape newlines as
+// the owner actually opens (exported spreadsheets more often escape newlines as
 // literal "\n" or strip them), and the failure mode is bounded and
 // self-correcting: it mis-colors only the lines the embedded newline
 // spans, not "the rest of the file forever" the way an unclosed XML/C

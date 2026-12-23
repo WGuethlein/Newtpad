@@ -1,4 +1,4 @@
-// Layer: program -- `emptyhinttest` (Hearth batch 9b; UI spec §15): the empty
+// Layer: program -- `emptyhinttest`: the empty
 // tab's one hint line, through real frames.
 //
 //   1. a new untitled tab draws the line on the SECOND text row, from the text

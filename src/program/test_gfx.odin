@@ -1,5 +1,4 @@
-// Layer: program -- the graphics device at start-up and in software
-// (crash and start-up batch, spec C1).
+// Layer: program -- the graphics device at start-up and in software.
 //
 // `gfxwarptest`: the device ladder's two rungs draw the same frame. A real
 // frame (render_frame: tabs, menu row, editor text with a selection, a Markdown
@@ -254,7 +253,7 @@ when NEWTPAD_TESTS {
 		free_all(context.temp_allocator)
 	}
 
-	// The one-time note (owner decision D1): the first software start shows it and
+	// The one-time note: the first software start shows it and
 	// records that it did; the next start does not; a hardware start never does;
 	// another notice is not replaced by it.
 	@(private = "file")
@@ -415,7 +414,7 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
-	// --- devicelosttest: recovery (owner decision D3) ----------------------------
+	// --- devicelosttest: recovery ----------------------------
 	//
 	// The device is lost, device_recover makes it all again, and the next frame
 	// is the frame before the loss, pixel for pixel. Through render_frame, so

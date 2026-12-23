@@ -142,7 +142,7 @@ main :: proc() {
 	// from main: it ends the process itself (plat.process_exit_hard), which skips
 	// the C runtime's exit and every DLL detach ON PURPOSE. That phase hung for 21
 	// hours on the owner's machine after a clean close, and the hidden process
-	// then took every later launch's hand-over (HANDOFF 6es). Nothing there is
+	// then took every later launch's hand-over. Nothing there is
 	// needed: the session is saved and the log is closed by now. `gui_run` is set
 	// after diag_init, so --version and the headless modes still return normally.
 	gui_run := false
@@ -257,7 +257,7 @@ main :: proc() {
 
 	// Clear orphan atomic-write temp files from a prior crash: in this process's
 	// own store only. With none, session_dir() is the main store, whose temp files
-	// are its owner's, being written now (review round 2, item 5).
+	// are its owner's, being written now.
 	session_sweep_own_tmp(main_store)
 	perf_mark("start: session_sweep_tmp")
 
@@ -301,7 +301,7 @@ main :: proc() {
 	// Newtpad is also open in another Windows session of this account (D8). This
 	// window adopts the stores of windows that are gone (its own earlier one, after
 	// a close or a crash), as the main store's owner does: unsaved work, whatever
-	// the Restore setting says (spec C5.2 points 3-5).
+	// the Restore setting says.
 	if other_session {
 		crash: Emerg_Adopt
 		// Counted in `start`: an adopted tab is in memory only (its old store is
@@ -333,8 +333,7 @@ main :: proc() {
 	if !owns_store {notice_error(&app, NO_STORE_NOTE, .No_Store)}
 	diag_bind_app(&app, owns_store, session_can_sweep)
 	// A torn-off tab is in memory only: handover_read has deleted the file it
-	// came in. Its first backup is written on the first frame, not ~2 s later
-	// (review round 2, O4).
+	// came in. Its first backup is written on the first frame, not ~2 s later.
 	handed_over := false
 	if detach {
 		// A torn-off tab: the whole document arrived in a file, because it may be
@@ -359,7 +358,10 @@ main :: proc() {
 			handed_over = true
 		}
 	} else if path != "" {
-		if !app_open_path(&app, path) {
+		// Absolute before anything keeps it, as the hand-over to a running window
+		// does: the session records the tab's path, and the next start runs in
+		// another folder, where a relative one is no file, or another one.
+		if !app_open_path(&app, plat.path_absolute(path)) {
 			fmt.eprintfln("Newtpad: could not open %q", path)
 		}
 	}
@@ -382,13 +384,13 @@ main :: proc() {
 	// settings_load already rejected as unrecognized (see its "theme_name"
 	// case), so this can never leave g_theme at the zero value.
 	//
-	// Follow Windows (UI spec 1.6) reads Windows' app mode once, here, and again
+	// Follow Windows reads Windows' app mode once, here, and again
 	// only when WM_SETTINGCHANGE names "ImmersiveColorSet" (the loop below). A
 	// driven instance never reads it: the driver says what it is.
 	system_theme_live := true
 	when NEWTPAD_TESTS {if g_driver.on {system_theme_live, g_system_light = false, g_driver.args.system_light}}
 	if system_theme_live {g_system_light = plat.system_apps_use_light()}
-	// High contrast (spec 17.2) likewise: read here and on a setting or system
+	// High contrast likewise: read here and on a setting or system
 	// color change; a driven instance gets it from `--high-contrast` only.
 	if system_theme_live {g_high_contrast, g_hc_colors = plat.system_high_contrast()}
 	if system_theme_live {g_motion = plat.system_client_animation()} // tooltip.odin: the 50 ms fade
@@ -414,10 +416,10 @@ main :: proc() {
 	} else if app.settings.font_style != .Regular {
 		plat.text_load_family(&text, "Consolas", app.settings.font_style)
 	}
-	// The chrome's family is not read from settings any more (UI spec §2.5, §11.3:
+	// The chrome's family is not read from settings any more (the UI design, the design:
 	// the Interface font setting is removed). text_load_faces loaded Segoe UI
 	// Variable Text, or its fallback, and `ui_font_family` is ignored on load.
-	// The preview's body face (§9.3). Same shape and same failure rule as the two
+	// The preview's body face. Same shape and same failure rule as the two
 	// above, and needed here for the same reason the comment at tab_width gives:
 	// text_load_faces ran back at text_init, BEFORE settings were read, so the
 	// saved preference has never been seen. settings_apply_preview_font only runs
@@ -468,7 +470,7 @@ main :: proc() {
 	hscrollbar_drag := false
 	md_preview_drag := false
 	divider_drag := false // dragging the Markdown Split divider (md_divider_rect)
-	// Dragging a table column's header edge (UI spec §10). -1 when idle. The
+	// Dragging a table column's header edge. -1 when idle. The
 	// grab is the pointer's offset from the edge at the press, so the edge does
 	// not jump to the cursor on the first frame of the drag -- the same thing
 	// hscroll_grab does for the horizontal thumb.
@@ -500,8 +502,7 @@ main :: proc() {
 	redraw_now := false
 	gfx_losses: Gfx_Losses
 
-	// The updater and the installer at start (installer/updater spec §5.2, §6.1,
-	// §7.3), the primary only: the old exe a previous update left, one quiet
+	// The updater and the installer at start, the primary only: the old exe a previous update left, one quiet
 	// check a day, and the offer to install when this copy is not the installed
 	// one. Both of the last two are no-ops in a test build.
 	// The license key and the first run (license.odin), every window's process:
@@ -513,7 +514,16 @@ main :: proc() {
 		install_offer_at_start(&app)
 	}
 
-	for !window.should_close {
+	for {
+		// THE ONE PLACE A CLOSE ENDS THE LOOP, at its top and not after the pump: a
+		// close can also arrive inside the frame (a sign-out while a file dialog is
+		// open), and what the frame typed after it must be judged too. The gate says
+		// whether the window may go; when it asked instead, the question is drawn now.
+		asked := false
+		if window.should_close {
+			if !window_close_request(&app, window, owns_store, session_can_sweep) {break}
+			asked = true
+		}
 		// Sleep when idle instead of spinning at vsync (which pinned a core the whole
 		// time the app was open). Keep spinning only for the one thing that needs a
 		// frame with no incoming message: a held drag auto-scrolling past an edge.
@@ -523,7 +533,7 @@ main :: proc() {
 		// on disk still surfaces within the watcher's own ~1 s cadence).
 		drive_busy := false // a driven command in flight spins like a held drag
 		when NEWTPAD_TESTS {drive_busy = drive_wants_frame(&g_driver)}
-		if !first_frame && !redraw_now && !(window.mouse_down || app.tab_drag) && !drive_busy {
+		if !first_frame && !redraw_now && !asked && !(window.mouse_down || app.tab_drag) && !drive_busy {
 			d0 := app_active(&app)
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
@@ -533,7 +543,7 @@ main :: proc() {
 			// of a full disk would be a cost of its own.
 			polling := (session_dirty && sched.txt_hold == {}) || !doc_index_done(d0) || lex_index_pending(d0) || search_running(d0) || find_all_running(&app) || scrollbar_drag || hscrollbar_drag || app.menu.scroll_drag || update_running(&app.update) || md_images_pending()
 			idle := 200 if polling else 1000
-			// The caret blink is the ONE timer in this app (UI spec §10), so it
+			// The caret blink is the ONE timer in this app, so it
 			// shortens this sleep to the next phase change and to nothing else --
 			// wake, flip the caret, sleep again. Only while a caret is actually
 			// drawn: the grid and a full Preview have none, an inactive window
@@ -543,11 +553,11 @@ main :: proc() {
 				idle = caret_blink_wait_ms(time.duration_milliseconds(app_since(last_input)), true, idle)
 			}
 			// A submenu waiting on the pointer's 120 ms rest: a resting pointer sends
-			// no messages, so wake for it (Hearth batch 4).
+			// no messages, so wake for it.
 			if ms, ok := menu_sub_wait_ms(&app); ok {idle = min(idle, ms)}
-			// The footer's 1 s linger after the pointer leaves (Hearth batch 5).
+			// The footer's 1 s linger after the pointer leaves.
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
-			// A tooltip due after the pointer's 500 ms rest (Hearth batch 9b).
+			// A tooltip due after the pointer's 500 ms rest.
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
 			// The HTML reader's job, its debounce, its downloads and its typing
 			// throttle: no message arrives when any of them ends.
@@ -555,16 +565,13 @@ main :: proc() {
 			plat.window_wait_message(window, u32(max(1, idle)))
 		} else {
 			// gfxlosttest: the wait was skipped for the recovery and nothing else.
-			when NEWTPAD_TESTS {if redraw_now && !first_frame && !(window.mouse_down || app.tab_drag) && !drive_busy {g_test_recover_redraws += 1}}
+			when NEWTPAD_TESTS {if redraw_now && !first_frame && !asked && !(window.mouse_down || app.tab_drag) && !drive_busy {g_test_recover_redraws += 1}}
 		}
 		redraw_now = false
 		plat.window_pump_events(window)
-		// No store: nothing is kept at the close, so a modified tab is asked about
-		// first (Save / Discard), and the window closes when they are answered.
-		if window.should_close && !owns_store && nostore_close_request(&app, window) {window.should_close = false}
 		// Decoded preview images become textures here, once per frame, before any draw.
 		md_images_merge(&gfx)
-		// Trusted servers (§6ey): the safe list, the zone answers, the network image
+		// Trusted servers: the safe list, the zone answers, the network image
 		// watchdog; pictures and links that depended on a server's answer refresh.
 		trust_frame(&app, window)
 		when NEWTPAD_TESTS {if g_driver.on {drive_frame_begin(&g_driver, window, &app, &text)}}
@@ -575,7 +582,7 @@ main :: proc() {
 		px, char_w, line_h := rc.px, rc.char_w, rc.line_h
 		// An open menu was laid out at the old scale and anchored in the old
 		// pixel space: close it rather than rescale an anchor that no longer
-		// names the point that was clicked (context-menu spec §5).
+		// names the point that was clicked.
 		if window.dpi_changed {menu_close(&app)}
 		window.dpi_changed = false
 		// Windows switched between light and dark apps: re-read it, and re-theme
@@ -600,7 +607,7 @@ main :: proc() {
 		// same code path, not a parallel copy — so that mode actually exercises
 		// what the frame loop runs.
 		//
-		// NOT while a question shows (Hearth batch 7): the open waits in the
+		// NOT while a question shows: the open waits in the
 		// window's queue until the last question is answered, as it waited in the
 		// message box's modal loop -- a tab must not open, and take the active slot,
 		// under a dialog about another one.
@@ -632,8 +639,7 @@ main :: proc() {
 		fcaret_before := doc.fsel.caret // the filter caret's twin of cursor_before
 
 		// (An error used to be dismissed here by the next keystroke, because it held
-		// the whole status bar. It is a card since Hearth batch 7 and, per spec
-		// §11.6, stays until it is closed or acted on: it covers nothing you type.)
+		// the whole status bar. It is a card since Hearth batch 7 and, per spec, stays until it is closed or acted on: it covers nothing you type.)
 		//
 		// THE QUESTION DIALOG IS MODAL (Hearth batch 7, question.odin): while one
 		// shows it takes every key, character and press this frame collected, and
@@ -658,7 +664,7 @@ main :: proc() {
 			}
 			// A FILTER DROPDOWN TAKES TYPING FIRST. *"there should also be a search
 			// bar of sorts in this menu of the column choices... it's annoying to
-			// scroll to find the one you need"* (Wyatt, v0.49.0). It is checked
+			// scroll to find the one you need"*. It is checked
 			// ahead of every other consumer because the dropdown is on top of all of
 			// them and, unlike a bar menu, it has a field to type into.
 			if menu_filter_query_rune(&app, window.chars[i]) {
@@ -672,7 +678,7 @@ main :: proc() {
 				continue
 			}
 			// ...and so does an open bar menu: a letter moves its keyboard row to the
-			// next row starting with it (Hearth batch 4) instead of typing behind it.
+			// next row starting with it instead of typing behind it.
 			if menu_type_ahead(&app, window.chars[i]) {
 				continue
 			}
@@ -681,7 +687,7 @@ main :: proc() {
 			} else if app.footer.focus || focus_chrome(&app, doc) {
 				// The footer, the title row or the band has the keyboard (F6): none
 				// is a field, and a character typed at it must not edit the text
-				// behind it. Space opens the focused control, as Enter does (§18.2;
+				// behind it. Space opens the focused control, as Enter does (the design;
 				// VK_SPACE has no Key, so it arrives here and not as a chord).
 				if window.chars[i] == ' ' {
 					doc = frame_command(.Footer_Activate if app.footer.focus else .Region_Activate, {}, &app, window, &text, srows)
@@ -699,7 +705,7 @@ main :: proc() {
 				// Preview reached this loop unguarded until 2026-07-28: `doc.table`
 				// was open-coded here, so typing in the rendered view ran
 				// editor_input_rune and edited the file blind, with nothing drawn to
-				// show where. Wyatt, live use. The keys that edit without producing a
+				// show where. The owner, live use. The keys that edit without producing a
 				// character (Backspace, Enter, Paste, Undo) come through
 				// command_dispatch and are stopped by the guard there.
 				if doc.table && doc.table_editing {table_edit_rune(doc, window.chars[i])}
@@ -755,7 +761,7 @@ main :: proc() {
 			// menu_close rules all live in key_route (commands.odin) as of
 			// 2026-08-05 -- see the comment there for why they moved. The short
 			// version: none of it could be reached from a headless mode while it sat
-			// inline here, and §6ct's stuck Alt reveal was a bug in exactly that
+			// inline here, and an earlier change's stuck Alt reveal was a bug in exactly that
 			// wiring. This loop now decides only whether to dispatch.
 			//
 			// PER ITERATION, and that is a use-after-free fix, not tidiness. `doc` is
@@ -810,12 +816,13 @@ main :: proc() {
 		// The footer's reveal: the pointer over it (and the linger after).
 		footer_hover_update(&app, window)
 		// The tooltip's timer: which control the pointer rests on (tooltip.odin).
+		link_tip_update(&app, &gfx, &text, window, doc, px)
 		tooltip_update(&app, doc, &text, window, tip_input)
 		// A press anywhere gives the keyboard back from the footer; a press on a
 		// footer cell runs the cell below, as a click and not as keyboard focus.
 		// (A right press does the same in frame_context_press, its one reader.)
 		if window.mouse_pressed {app.footer.focus, app.focus = false, {}}
-		// A press in the QUERY FIELD places the caret (Hearth batch 2), and holding
+		// A press in the QUERY FIELD places the caret, and holding
 		// the button drag-selects. Ahead of palette_click, which would swallow it
 		// as "inside the box, not a row"; mouse_down is kept so the drag can run.
 		if app.palette.active && window.mouse_pressed {
@@ -921,8 +928,7 @@ main :: proc() {
 		// the palette, a menu command, the history panel and the strip itself.
 		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 
-		// THE FIND CARD AND THE BAND take their presses before anything under them
-		// (Hearth batch 6). The card floats over the editor's text, so every
+		// THE FIND CARD AND THE BAND take their presses before anything under them. The card floats over the editor's text, so every
 		// content handler below -- the scrollbars, the grid's cells, the preview,
 		// the filter list, the caret -- would otherwise read a press on it as a press
 		// on the text it covers. The card eats exactly its own box
@@ -930,7 +936,7 @@ main :: proc() {
 		frame_find_press(&app, window, &text, &doc, srows)
 		// THE FOOTER takes its strip next, ahead of every content handler: the
 		// read-only swallow of a table grid, a full Preview and Split's preview half
-		// had no bottom bound and ate every press on the footer there (§6en).
+		// had no bottom bound and ate every press on the footer there.
 		doc = frame_footer_press(&app, window, &text, doc, srows)
 		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		ed_right := doc_editor_right(doc, f32(window.width), app.settings.split_frac)
@@ -958,7 +964,7 @@ main :: proc() {
 		// the bar's rightmost SCROLLBAR_W pixels started a jump-scroll instead of
 		// reaching the bar -- and it consumes mouse_pressed here, hundreds of lines
 		// before the status cells are hit-tested. Harmless while the last cell's
-		// box stopped 12px short of the window edge; §13's cells are flush to it, so
+		// box stopped 12px short of the window edge; the design's cells are flush to it, so
 		// that strip became the `Tab 4` cell's own padding and the error bar's
 		// dismissal target. The scrollbar has never had any business in that row.
 		if bar_pressed == .V_Editor {
@@ -1002,7 +1008,7 @@ main :: proc() {
 		// compete over the same pixels.
 		if bar_pressed == .Divider {
 			if window.mouse_count >= 2 {
-				// A double-click puts the divider back in the middle (spec §9.4).
+				// A double-click puts the divider back in the middle.
 				app.settings.split_frac = 0.5
 				settings_save(app.settings)
 				window.mouse_down = false
@@ -1059,7 +1065,7 @@ main :: proc() {
 				// Not resolution-gated the way the document view now is: table_links
 				// decorates whatever links_scan finds in a cell, so a dead target here
 				// still underlines. link_follow at least says so instead of doing
-				// nothing. (Gating the table's decoration too is HANDOFF §6l work.)
+				// nothing. (Gating the table's decoration too is the project notes work.)
 				doc = frame_link_follow(&app, &text, window, doc, tl.text, tl.link)
 				rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 				window.mouse_pressed = false
@@ -1067,8 +1073,7 @@ main :: proc() {
 			}
 		}
 
-		// Dragging a table column's header edge, and double-clicking it to fit
-		// (§10). Before the cell-edit branch below, which is gated on the whole
+		// Dragging a table column's header edge, and double-clicking it to fit. Before the cell-edit branch below, which is gated on the whole
 		// content area including the header band -- an edge press has to be taken
 		// here or it falls through to a hit-test that refuses it and then to the
 		// read-only swallow, which is what "click does nothing" looks like.
@@ -1088,7 +1093,7 @@ main :: proc() {
 					}
 					window.mouse_pressed = false
 				} else if c, hit := table_header_at(doc, char_w, f32(window.width), f32(window.mouse_x), f32(window.mouse_y), px); hit != .None {
-					// §10's "click to sort with an accent arrow", and the chevron that
+					// The design's "click to sort with an accent arrow", and the chevron that
 					// opens the column's menu. AFTER the edge test above, never
 					// before: within ±4px of a boundary the user is aiming at the
 					// divider, and reordering the whole file on a slightly-off resize
@@ -1105,7 +1110,7 @@ main :: proc() {
 					//
 					// The sort is not a Command_Id and not in the palette,
 					// deliberately. It is a per-column gesture with no argument the
-					// palette could carry, §10 names the header click as its
+					// palette could carry, the design names the header click as its
 					// affordance, and adding a palette row that needed a column would
 					// be the "dispatch that silently does nothing" shape this batch
 					// fixed once already. .Sort_Lines stays refused in table view: that
@@ -1223,7 +1228,7 @@ main :: proc() {
 			// don't consume: let the read-only block below swallow it uniformly
 		}
 
-		// The HTML reader's placeholder action (spec §6.5): a plain click acts on the
+		// The HTML reader's placeholder action: a plain click acts on the
 		// release over the same action, a Ctrl+click at once. Ahead of the read-only
 		// swallow below (frame_preview_select), which would eat the press: it takes
 		// the press itself, so the swallow, the Ctrl+click link path and the caret
@@ -1235,6 +1240,12 @@ main :: proc() {
 			html_action_frame(&gfx, &text, window, doc, px, app.settings.split_frac, plat.key_ctrl_down())
 		}
 
+		// A Ctrl+click on a link in the preview, ahead of the read-only swallow below.
+		if d, taken := frame_preview_link_click(&app, &gfx, &text, window, doc, px, app.settings.split_frac, rows); taken {
+			doc = d
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+		}
+
 		// Read-only content: the table grid, a full preview, and the preview half of
 		// a split take no caret. Swallow any press the scrollbars above did not claim
 		// (so the wheel still scrolls, and the bars still drag). After the scrollbars,
@@ -1244,8 +1255,7 @@ main :: proc() {
 			// all, and it was missed in v0.52.0: the GRID is a read-only surface, so
 			// `ro` is true for every press in it, so mouse_down was zeroed on the frame
 			// after a dropdown scrollbar was grabbed. The press landed and the drag
-			// died one frame later -- *"clicking the bar works but not hold and drag"*
-			// (Wyatt, v0.53.0). The filter dropdown only ever opens over the grid, so
+			// died one frame later -- *"clicking the bar works but not hold and drag"*. The filter dropdown only ever opens over the grid, so
 			// this path was not an edge case for it, it was the only path.
 			drags := Drag_Latches{scrollbar_drag, hscrollbar_drag, md_preview_drag, divider_drag, table_resize_col >= 0, app.menu.scroll_drag, md_pdoc(doc).md_sel_drag, doc.fsel.drag}
 			// THE COLUMN CONTROL takes its click first, before the read-only swallow
@@ -1301,11 +1311,11 @@ main :: proc() {
 					md_split_click_sync(doc, &text, &c, ro, window.mouse_count, ed_right, f32(window.mouse_x), f32(window.mouse_y), rows)
 				}
 			}
-			// Preview selection (UI spec §9.4), read on the way past for the same
+			// Preview selection, read on the way past for the same
 			// reason the sync gesture above is: the swallow below zeroes both
 			// mouse_pressed AND mouse_down every frame over a read-only surface, so
 			// a drag has to be started and extended here or it dies the frame after
-			// the press -- which is precisely the §6bu bug, one surface over.
+			// the press -- which is precisely the an earlier change bug, one surface over.
 			//
 			// A SINGLE press only. The second press of a cluster is already the
 			// click-to-sync-scroll gesture above, so double-click-selects-a-word
@@ -1361,7 +1371,7 @@ main :: proc() {
 
 		// Divider resize cursor, then Ctrl+hover over a link: hand cursor. Uses the
 		// live cursor position, not window.mouse_y, which WM_MOUSEMOVE only updates
-		// while a button is held — that exact mistake is in the §6j bug list. The
+		// while a button is held — that exact mistake is in the an earlier change bug list. The
 		// same md_divider_rect the drag above hit-tests against, so the cursor
 		// changes exactly where a press would grab.
 		{
@@ -1410,7 +1420,7 @@ main :: proc() {
 				// -- including the ones that DROPPED at this width, which is the half
 				// a hardcoded row test would get wrong.
 				//
-				// UI spec 13: "Every cell is clickable. A status bar that only reports
+				// the UI design 13: "Every cell is clickable. A status bar that only reports
 				// is half a status bar." A cell that acts on click and does not change
 				// the pointer is the same argument the find bar's buttons already
 				// carry two branches down: nothing on screen says it can be clicked.
@@ -1474,29 +1484,9 @@ main :: proc() {
 		// it always meant — you can click into the middle of a URL to edit it.
 		if window.mouse_pressed && plat.key_ctrl_down() && !doc.filter {
 			mmx, mmy := f32(window.mouse_x), f32(window.mouse_y)
-			// Same dispatch, same producers, same order as the hover cursor
-			// above: the preview pane's shaped rectangles first, the editor's
-			// grid only where the editor actually is.
-			if h, found := md_preview_link_at(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac, mmx, mmy); found {
-				if h.action != .None {
-					// The HTML reader's placeholder action is never followed as a link
-					// (spec §6.5). html_action_frame has already taken its press; this
-					// holds if that ever changes.
-				} else if h.missing != "" {
-					// A wikilink or embed with no note beside the file (P1): say so.
-					app_note(&app, fmt.tprintf("No note named %s beside this file.", h.missing))
-				} else if h.anchor != "" {
-					// The HTML reader's `#id` (spec §4.3): scroll to it, open nothing.
-					c, cok := md_scroll_ctx(&gfx, &text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac)
-					if !cok || !html_anchor_scroll(doc, &c, &text, h.anchor, rows) {
-						app_note(&app, fmt.tprintf("No part of this file is named #%s.", h.anchor))
-					}
-				} else {
-					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
-				}
-				window.mouse_pressed = false
-				window.mouse_down = false
-			} else if !md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, mmx) {
+			// The editor's grid, only where the editor actually is: the preview
+			// pane's links were followed above (frame_preview_link_click).
+			if !md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, mmx) {
 				if h, hfound := links_hit(links_layout(doc, &text, drawn), px, char_w, mmx, mmy); hfound {
 					doc = frame_link_follow(&app, &text, window, doc, h.text, h.link)
 					window.mouse_pressed = false
@@ -1506,8 +1496,7 @@ main :: proc() {
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		}
 
-		// Filter view: a read-only editor over the filtered lines (filter-selection
-		// spec §8). A single press places the filter caret, Shift extends, a held
+		// Filter view: a read-only editor over the filtered lines. A single press places the filter caret, Shift extends, a held
 		// drag selects, a DOUBLE press jumps to the line in the full document --
 		// the same .Filter_Jump that Enter dispatches, through frame_command.
 		// Before the editor's caret handling below, which must never see these
@@ -1531,7 +1520,7 @@ main :: proc() {
 
 		// Mouse: press places/extends the caret (double=word, triple=line); drag extends.
 		if window.mouse_pressed {
-			// The other half of the one-selection rule (§9.4 selection, Wyatt's call
+			// The other half of the one-selection rule (the design selection, the owner's call
 			// 2026-08-02): a press that places the editor's caret drops the
 			// preview's highlight, exactly as taking a preview selection drops the
 			// editor's. Whichever one is on is the one Ctrl+C copies, so two live
@@ -1559,8 +1548,7 @@ main :: proc() {
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
 		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {
-			// g_field_drag: a drag-select inside a chrome text field (Hearth batch
-			// 2) holds the button too, and must not also drag-select the document.
+			// g_field_drag: a drag-select inside a chrome text field holds the button too, and must not also drag-select the document.
 			// doc.fsel.drag: the filter view's selection drag owns the held button
 			// (frame_filter_select); the hidden document caret must not follow it.
 			// doc.md_sel_drag: a preview selection drag keeps mouse_down set across
@@ -1647,15 +1635,11 @@ main :: proc() {
 			d := app.docs[c.slot]
 			// The slot may have been closed and reused since the stat began.
 			if d == nil || d.gen != c.gen {continue}
-			if !c.stamp.ok {
-				d.disk_gone = true
-				continue
-			}
-			d.disk_gone = false
-			// An open grid cell is SETTLED first (committed if typed into), then the
-			// merge. One proc, doc_take_disk_change, so
-			// the tests drive this order; see it for why the cell commits rather than
-			// cancels.
+			// Gone, back, or changed: watch_report_take and doc_take_disk_report decide
+			// (watch.odin, tail.odin), and the tests drive the same procs. For a change, an open grid cell is SETTLED first
+			// (committed if typed into), then the merge: modified / append / reload, plus
+			// the tail-follow pin around them (doc_take_disk_change says why the cell
+			// commits rather than cancels).
 			//
 			// Record the version we just saw in every branch. The worker re-reports
 			// any file whose stamp differs from the one we publish, so a change the
@@ -1664,8 +1648,9 @@ main :: proc() {
 			// backup of every dirty buffer, once a second, on an idle app.
 			// disk_changed is the flag that remembers; disk_stamp only records what
 			// we have already been told.
-			// Modified / append / reload, plus the tail-follow pin around them.
-			doc_take_disk_change(d, c.stamp, &text)
+			if !watch_report_take(&app, d, c, &text) {continue}
+			session_dirty = true
+			if !c.stamp.ok {continue} // gone: there are no new bytes to re-read below
 			// If what changed on disk was the active theme's file, re-apply it.
 			// Only on a branch that actually took the new bytes: when
 			// d.disk_changed is set the user's edits won.
@@ -1681,7 +1666,6 @@ main :: proc() {
 				// And settings.txt (Settings ▸ Advanced ▸ Open settings file).
 				settings_reload_if_active(&app, d.path)
 			}
-			session_dirty = true
 		}
 
 		// Same rule as the watcher above: the update worker only reports, and
@@ -1690,7 +1674,7 @@ main :: proc() {
 		update_poll(&app, window)
 		// A definition's rules that ran out of steps on a drawn line: say so once.
 		langs_frame(&app)
-		// THE QUESTION DIALOG'S ONE POINT PER FRAME (Hearth batch 7): the answer
+		// THE QUESTION DIALOG'S ONE POINT PER FRAME: the answer
 		// recorded this frame (a key, a click, or the driver's oracle) runs here,
 		// after every input path that can ask and before the draw. Its run may
 		// close or switch the active tab; `doc` is re-read on the next line.
@@ -1698,7 +1682,7 @@ main :: proc() {
 			question_pump(&app, window)
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
 		}
-		if !owns_store {nostore_close_settle(&app, window)}
+		window_close_settle(&app, window, owns_store)
 		// The notice card's clock: the pause under the pointer, and the expiry.
 		notice_tick(&app, notice_hovered(&app, window, &text))
 
@@ -1723,7 +1707,7 @@ main :: proc() {
 		if !doc.filter && (app.active == active_before || doc.fsel.reveal) && (doc.cursor != cursor_before || doc.fsel.reveal) {
 			doc_ensure_cursor_visible(doc, &text, rows, drawn)
 		} else if filter_list_owns(doc) && app.active == active_before && (doc.fsel.caret != fcaret_before || doc.fsel.reveal) {
-			// The filter view's branch: its own caret, its own rows (spec §3). The
+			// The filter view's branch: its own caret, its own rows. The
 			// hidden document caret never scrolls this view.
 			filter_ensure_caret_visible(doc, &text, rows, drawn)
 		}
@@ -1791,7 +1775,7 @@ main :: proc() {
 			@(static) last: [512]u8
 			@(static) last_len: int
 			tbuf: [512]u8
-			title := fmt.bprintf(tbuf[:], "%s%s - Newtpad", "*" if doc.modified else "", doc_display_name(doc))
+			title := fmt.bprintf(tbuf[:], "%s%s - Newtpad", "*" if doc_unsaved(doc) else "", doc_display_name(doc))
 			if len(title) != last_len || string(last[:last_len]) != title {
 				plat.window_set_title(window, title)
 				copy(last[:], transmute([]u8)title)
@@ -1827,7 +1811,7 @@ main :: proc() {
 			plat.window_show(window) // see first_frame above: after the present, never before
 			perf_mark("start: window_show")
 			// About's Graphics line, and the one-time note when drawing is in
-			// software (owner decision D1). After the show: a note on a window
+			// software. After the show: a note on a window
 			// nobody can see yet would time out unread.
 			gfx_about_set(&app, &gfx)
 			gfx_software_note(&app, &gfx)
@@ -1849,9 +1833,12 @@ main :: proc() {
 		if plat.gfx_is_lost(&gfx) {
 			reason := plat.gfx_lost_reason(&gfx)
 			app_settle_cell_edits(&app) // an open cell's text is unsaved work too
-			// owns_store, as the autosave below: a torn-off window owns a store of
-			// its own, and `primary` skipped its save (spec C1.4 point 4).
-			saved := owns_store && session_save(&app, session_can_sweep)
+			// No question can be drawn, so every text that can be written is
+			// (session_keep, forced), and the message says "saved" only when all of
+			// them were. owns_store, as the autosave below: a torn-off window owns a
+			// store of its own, and `primary` skipped its save.
+			lost := session_keep(&app, owns_store, session_can_sweep, forced = true)
+			saved := owns_store && session_save(&app, session_can_sweep) && len(lost) == 0
 			tail :=
 				"Your open tabs and unsaved changes have been saved, and will be restored when you start Newtpad again." if saved else "Newtpad could not save your session, so unsaved changes may be lost."
 			plat.message_error(window.hwnd, fmt.tprintf("Newtpad has to close because %s.\n\n%s", reason, tail))
@@ -1866,14 +1853,14 @@ main :: proc() {
 			doc_recover_from_fault(doc)
 			fmt.eprintln("Newtpad: file changed on disk mid-read; showing a recovered copy")
 		}
-		// The pin (block-read spec T7): every tab with unsaved edits over a file
+		// The pin: every tab with unsaved edits over a file
 		// source gets its original copied to a private spool -- background tabs
 		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 
 		// Autosave the session once input has settled (primary instance only) --
 		// and, while typing never settles, at least every SESSION_SNAPSHOT_MAX_S
-		// after the first unsaved input (review round, HANDOFF §6el): a session of
+		// after the first unsaved input: a session of
 		// continuous typing otherwise never snapshots, and a crash or a killed
 		// process loses all of it. The interval stretches to 100x the last
 		// snapshot's own cost, so a forced one never takes more than 1% of the
@@ -1886,9 +1873,9 @@ main :: proc() {
 		if owns_store && autosave_due(session_dirty, time.duration_seconds(app_since(last_input)), overdue || save_now, sched, time.tick_now()) {
 			save_now = false
 			t_snap := time.tick_now()
-			session_retry_pinned() // a backup no tab took: moved when it can be (spec A4)
+			session_retry_pinned() // a backup no tab took: moved when it can be
 			// Each failing tab waits for its own retry time; every other tab is
-			// written as usual (review round 2, F3).
+			// written as usual.
 			txt_ok := session_save(&app, session_can_sweep, now = t_snap)
 			last_snapshot_s = time.duration_seconds(time.tick_since(t_snap))
 			autosave_after(&sched, &app, txt_ok, time.tick_now())
@@ -1898,10 +1885,11 @@ main :: proc() {
 			}
 		}
 		if sched.txt_hold != {} {session_txt_held_flag(&app)}
-		// The one card for failed backups, or its removal (spec A2, D1): every
+		// The one card for failed backups, or its removal: every
 		// frame, so a Save of the failing tab takes it down at once, not at the
 		// next autosave. A loop over the tabs; no I/O.
 		backup_notice_settle(&app)
+		disk_remade_settle(&app)
 		// Nothing failing any more (the user saved those tabs): no retry is due.
 		if sched.retry_at != {} && !session_backup_failing(&app) {sched.retry_at = {}}
 		when NEWTPAD_TESTS {
@@ -1943,6 +1931,9 @@ main :: proc() {
 	// write below carries it (table_edit_settle). Unconditional -- a window that does
 	// not own the store has nothing to persist to, and the commit costs nothing.
 	app_settle_cell_edits(&app)
+	// Hot exit: the open tabs, and every unsaved text. The gate has done this for a
+	// window with unsaved text; again here for the ways out that do not pass it, and
+	// because it costs a session.txt and nothing for a text that is already written.
 	if owns_store {
 		session_retry_pinned()
 		session_save(&app, session_can_sweep) // hot-exit: persist tabs + unsaved buffers
@@ -2056,7 +2047,7 @@ ctx_press_route :: proc(
 	// Painted over the content (the history panel; a menu still up): hit-testing
 	// this point against the document would read a coordinate in the wrong space.
 	if overlay || !is_text {return .Swallow}
-	// The status bar: no menus on status cells (owner's decision).
+	// The status bar: no menus on status cells.
 	if my >= content_bottom {return .Swallow}
 	if table {
 		if on_header {return .Table_Header}
@@ -2064,7 +2055,7 @@ ctx_press_route :: proc(
 		return .Table_Cell
 	}
 	// The find bar and the filter banner sit between the chrome and the rows: no
-	// menus on find fields (owner's decision).
+	// menus on find fields.
 	if my < rows_top {return .Swallow}
 	switch md_mode {
 	case .Preview:
@@ -2100,7 +2091,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 	// The find card covers the text it floats over: a right press on it is the
 	// card's (no menu), exactly as a left press is (frame_find_press).
 	if is_text && doc.find.active && ui.find_card_eats(find_card(doc, text, W, find_env(app, doc)).L, mx, my) {overlay = true}
-	// ...and so is the notice card (Hearth batch 7).
+	// ...and so is the notice card.
 	if nh, _ := ui.notice_hit(notice_layout_for(app, text, W, H), mx, my); nh != .None {overlay = true}
 	route := ctx_press_route(
 		is_text, doc.table, doc.md_mode,
@@ -2199,7 +2190,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 	case .Gutter:
 		off := doc_pos_at(doc, text, i32(mx), i32(my), px, char_w, drawn)
 		ls := base.pt_line_start(&doc.pt, off)
-		// The line's number was clicked: select the line (owner's decision) -- unless
+		// The line's number was clicked: select the line -- unless
 		// a selection already covers it, which is kept so Copy takes all of it.
 		lo, hi := doc_sel_range(doc)
 		if block_active(doc) || !(lo < hi && lo <= ls && ls < hi) {
@@ -2301,7 +2292,7 @@ frame_link_follow :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc
 // Ctrl+L shows the filter banner, Ctrl+F/Ctrl+H the find bar. Keyed on the
 // document alone, a frame that toggled the filter clamped the filter view's
 // scroll against the full document's row count, a row too many -- a Ctrl+L
-// return saved at the bottom came back one row higher (HANDOFF 6dz).
+// return saved at the bottom came back one row higher.
 Frame_Doc :: struct {
 	doc:                       ^Document,
 	gen:                       u64,
@@ -2328,7 +2319,7 @@ frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^p
 		// `drawn` adds the partial last row, and goes to the DRAW and the
 		// HIT-TEST. A half-visible line is on screen, so it must be
 		// clickable; before this there was a full row's worth of dead space at
-		// the bottom of the viewport (Wyatt, live use). See doc_drawn_rows.
+		// the bottom of the viewport (the owner, live use). See doc_drawn_rows.
 		//
 		// doc_ensure_cursor_visible takes BOTH: `drawn` decides whether the
 		// caret already counts as on screen (it must agree with doc_pos_at, or
@@ -2340,7 +2331,7 @@ frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^p
 		// The GRID view takes NEITHER. It used to take `rows`, on the reasoning
 		// that "table_draw has its own header/row geometry, and splitting a
 		// layout this task does not otherwise touch is how the two halves of a
-		// widget end up one row apart" -- but §10's geometry is now genuinely
+		// widget end up one row apart" -- but the design's geometry is now genuinely
 		// different (a 30px sticky header band above 26px rows, neither of them
 		// the editor's line_height), so `rows` over-counts the grid outright.
 		// Over-counting is not benign in either direction it reaches: it feeds
@@ -2413,7 +2404,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 				// measured in cells). It used to be ONE COLUMN a notch, and with
 				// columns laid out at their content width that was a jump of
 				// wildly varying size -- 8 cells here, 40 there -- which is half
-				// of what Wyatt reported as the scroll "snapping" (v0.34.1). A
+				// of what the owner reported as the scroll "snapping" (v0.34.1). A
 				// notch is now the same distance wherever it is taken.
 				step := int(char_w * 4 + 0.5)
 				doc.table_hscroll_px = clamp(doc.table_hscroll_px + window.scroll_delta * step, 0, table_max_scroll_x(doc, char_w, f32(window.width)))
@@ -2488,7 +2479,7 @@ Hbar :: struct {
 // reads H_SCROLL. Markdown Preview was the same, with no pan axis at all.
 //
 // Resolving it here once, and having the geometry, the drag and the draw all
-// ask, is the project rules's "one layout per widget" applied to the question "which
+// ask, is the project rules "one layout per widget" applied to the question "which
 // number am I scrolling?".
 //
 // THE TWO KINDS NO LONGER DISAGREE ABOUT UNITS, and that distinction is the
@@ -2519,14 +2510,14 @@ Hscroll :: struct {
 	span:     int, // how much is visible in the same unit; sizes the thumb
 }
 
-// L8 (2026-07-29 review): `rows` was in this signature for symmetry with the
+// L8: `rows` was in this signature for symmetry with the
 // vertical model, but neither branch below reads it -- the grid branch sizes
 // its span from the pixel width, and the .Cells branch reads doc_max_hscroll,
 // which doc_update_max_hscroll (the caller's job, once per frame) already
 // measured against the actual row count. Removed rather than documented, since
 // there was nothing to document.
 hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: Hscroll) {
-	if doc == nil {return} // the filter view pans like the editor (spec §3)
+	if doc == nil {return} // the filter view pans like the editor
 	// The grid replaces the text pass entirely, so its axis is columns and the
 	// widest source line is irrelevant to it.
 	if doc.table && doc.kind == .Text {
@@ -2536,7 +2527,7 @@ hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: H
 		if m.max <= 0 {return}
 		m.pos = clamp(doc.table_hscroll_px, 0, m.max)
 		// The pannable width, in the SAME unit as pos and max. That is the whole
-		// of the second half of Wyatt's v0.34.1 report: this used to be
+		// of the second half of the owner's v0.34.1 report: this used to be
 		// table_cols_fitting, a column COUNT, paired with a pos that was a column
 		// INDEX, so hscrollbar_geo's `max + span` total was two units added
 		// together and the thumb resized as it moved.
@@ -2547,7 +2538,7 @@ hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: H
 	// Preview lays markdown out to the pane width, so there is nothing to pan
 	// horizontally; Split's editor half wraps for the same reason. (A markdown
 	// TABLE wider than the pane is still clipped -- that is a separate problem
-	// needing the table to scroll, not the pane. Tracked in HANDOFF 5.)
+	// needing the table to scroll, not the pane. Tracked in the project notes 5.)
 	if doc.kind == .Text && doc.md_mode != .Off {return}
 	if doc_wraps(doc) {return}
 	m.max = doc_max_hscroll(doc)
@@ -2576,9 +2567,9 @@ hscroll_set :: proc(doc: ^Document, m: Hscroll, pos: int) {
 // A procedure rather than the literal it used to be because the GRID has to
 // RESERVE this strip. In the text view the bar is an overlay -- it floats over
 // the bottom of the last row, which is a sliver of a line the reader can scroll
-// away from -- but §10's summary row is a permanent band pinned to the same
+// away from -- but the design's summary row is a permanent band pinned to the same
 // bottom edge, so the two occupied the same 8px and the summary was painted
-// under the bar (Wyatt, live use, v0.34.0). Neither is optional, so the summary
+// under the bar (the owner, live use, v0.34.0). Neither is optional, so the summary
 // yields: table_bottom_band_h reserves both out of the grid's row budget and
 // takes this number from here rather than restating it. A second copy of `8`
 // would put the reservation and the bar half a pixel apart at 125% and the
@@ -2623,11 +2614,10 @@ hscrollbar_geo :: proc(doc: ^Document, winw, winh: f32, m: Hscroll) -> (b: Hbar)
 // `md_sel` is the seventh: a selection being dragged across the preview
 // (doc.md_sel_drag). It shipped with v0.62.0 WITHOUT being here, so the swallow
 // zeroed mouse_down on the press frame that started the selection and every
-// mouse selection in the preview ended zero-width on frame 2 (audit 2026-12-09,
-// MD-01) -- the §6bu/col_resize shape a third time.
+// mouse selection in the preview ended zero-width on frame 2 -- the an earlier change/col_resize shape a third time.
 //
 // `filter_sel` is the eighth: a selection being dragged in the filter view
-// (doc.fsel.drag, filter-selection spec §8). In Split a drag that crosses the
+// (doc.fsel.drag, filter-selection spec). In Split a drag that crosses the
 // divider is over the preview half, where `ro` would zero the held button and
 // kill the drag on the crossing frame. It was added WITH its latch entry, its
 // settle (frame_sel_settle), its activate-drop and its editor-branch exclusion,
@@ -2649,11 +2639,11 @@ Drag_Latches :: struct {
 // That is exactly what shipped: `hscroll` was missing from this list while the
 // other three were present, so dragging the grid's horizontal bar moved it on
 // the press frame and froze — "it only moves when you click, not when you hold
-// and drag" (Wyatt, live use, v0.17.1). It went unnoticed because the bar was
+// and drag" (the owner, live use, v0.17.1). It went unnoticed because the bar was
 // dead in the grid until the fix immediately before it, and because in the
 // plain text view `ro` is false so nothing is swallowed at all.
 //
-// `col_resize` (§10's drag-a-header-edge, 2026-07-31) is the fifth, and it was
+// `col_resize` (the design's drag-a-header-edge, 2026-07-31) is the fifth, and it was
 // written without this list at first — the column moved on the press frame and
 // then froze, the identical symptom, in the identical surface. The struct did
 // its job: the bug was found by reading this comment, which is the argument for
@@ -2667,7 +2657,7 @@ ro_surface_swallows :: proc(table: bool, md_mode: Md_Mode, in_preview_half: bool
 // What one mouse press over the content area MEANS, before anything acts on it.
 //
 // The preview's own half of the frame loop's press handling, lifted out on
-// 2026-09-03 for the reason HANDOFF §6cz lifted `key_route` out: three preview
+// 2026-09-03 for the reason the project notes lifted `key_route` out: three preview
 // bugs in a row have hidden in the frame loop, which is the one path this
 // environment cannot execute, and each time the response was another headless
 // test of a procedure the loop calls rather than of the loop's own decision.
@@ -2773,7 +2763,7 @@ frame_press_route :: proc(window: ^plat.Window, doc: ^Document, ed_right: f32, d
 // tab strip, or off the top of the window) never reached it, and the latch
 // outlived the button. The next press was then not swallowed (the latch is what
 // turns the read-only swallow off) and fell through to the editor, placing the
-// caret from preview-pane pixels (whole-branch review, 2026-12-09). The other
+// caret from preview-pane pixels. The other
 // six latches never had this shape: each is cleared by an unconditional
 // `!mouse_down` check outside any gate. This is that check for the seventh --
 // and, generalized rather than copied, for the eighth: the filter view's
@@ -2807,7 +2797,7 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 		if pos, pok := md_preview_pos_at(gfx, text, pd, px, f32(window.width), f32(window.height), split_frac, f32(window.mouse_x), f32(window.mouse_y)); pok {
 			pd.md_sel_a, pd.md_sel_b = pos, pos
 			pd.md_sel_on, pd.md_sel_drag = true, true
-			// One live selection in the window (Wyatt, 2026-08-02): taking
+			// One live selection in the window: taking
 			// one here drops the editor's, so Ctrl+C is never ambiguous
 			// about which of two highlights it means. The filter view's
 			// selection is the third such highlight (filter_sel_set drops
@@ -2834,7 +2824,7 @@ frame_preview_select :: proc(gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.Win
 	}
 }
 
-// What one mouse event in the filter view MEANS (filter-selection spec §8): the
+// What one mouse event in the filter view MEANS: the
 // press_route precedent, for the filter list. Pure -- scalars and flags only --
 // so pressroutetest drives its whole truth table.
 //
@@ -2921,7 +2911,7 @@ frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Docume
 // from `table` alone, not from which pane the press is in). x >= ed_right
 // restricts this to the preview pane's columns.
 //
-// THE GESTURE IS A DOUBLE PRESS, and that is the fix for Wyatt's report -- "when
+// THE GESTURE IS A DOUBLE PRESS, and that is the fix for the owner's report -- "when
 // you click in the markdown preview on split mode it shifts the edit side
 // up/down" (live use, 2026-07-29). The capability is spec'd (9.1 names
 // click-to-sync-scroll, 9.4 lists scroll sync as a Split rule) and stays; only
@@ -2949,7 +2939,7 @@ frame_filter_select :: proc(text: ^plat.Text, window: ^plat.Window, doc: ^Docume
 // bar and the empty-strip cases are refused by the placement md_block_at_y reads
 // instead (md_place_next), whatever their assertion names say. Same shape the branch already
 // diagnosed and removed at md_layout_slot -- a guard crediting itself with a
-// fix (2026-07-29 review, F5).
+// fix.
 //
 // A separate, named proc rather than inlined in main()'s loop: main() is the
 // live WM_* loop and cannot run in a headless test, so a gate that lived only
@@ -2964,7 +2954,7 @@ md_split_click_gate :: proc(doc: ^Document, c: ^Md_Scroll_Ctx, ro: bool, clicks:
 // The gesture's EFFECT, extracted from main()'s loop for the same reason the gate
 // was: main() is the live WM_* loop and cannot run headless, so the only thing a
 // test could reach was the gate's return value -- and a gate returning `false` is
-// not the same claim as "the editor did not move". The bug Wyatt reported is
+// not the same claim as "the editor did not move". The bug the owner reported is
 // about `doc.top` moving, so `doc.top` is what a test has to be able to watch.
 //
 // Returns whether it scrolled. `doc.md_sync_top` follows `doc.top` because the
@@ -2991,7 +2981,7 @@ md_split_click_sync :: proc(
 
 // The vertical scrollbar's track, in client pixels. ONE definition, consumed by
 // the thumb draw, the find-match marks, the Markdown Split preview bar and both
-// drag hit-tests — the project rules's "one layout per widget" applied to a widget that
+// drag hit-tests — the project rules "one layout per widget" applied to a widget that
 // had quietly grown five copies of `h - CHROME_TOP`.
 //
 // Subtracting the bottom bar is the fix, not a refinement: the status line (and
@@ -3009,7 +2999,7 @@ scrollbar_track :: proc(doc: ^Document, winh: f32) -> (top, height: f32) {
 // height were computed inside render_frame -- twice, once for the editor bar and
 // once for the Split preview's -- so the DRAG could not see the thumb at all.
 // Not being able to see it is precisely why the drag re-derived the scroll
-// position from the raw pointer y on every frame, which is the bug Wyatt hit:
+// position from the raw pointer y on every frame, which is the bug the owner hit:
 // press-and-hold anywhere on the thumb re-ran the rail-click jump every frame
 // and the view lurched out from under the grab.
 //
@@ -3046,7 +3036,7 @@ vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text,
 	// doc_max_top -- never pt.length. Dividing by pt.length made the ratio peak
 	// at (length - one screenful)/length, so the thumb stopped short by exactly
 	// the visible fraction of the file: on a document where a screen is a fifth
-	// of the content it halted at 80%, which is what Wyatt measured by eye.
+	// of the content it halted at 80%, which is what the owner measured by eye.
 	// doc_scroll_to_fraction (the inverse vbar_drag_to calls through) maps by
 	// the same doc_max_top, so the two stay exact inverses of each other.
 	// A sorted grid's bar is ROW-proportional in both halves, because under a
@@ -3056,7 +3046,7 @@ vscrollbar_geo :: proc(doc: ^Document, x, winh: f32, bottom: int, t: ^plat.Text,
 	// may sit before the first's), which the clamp would have quietly turned into a
 	// 24px thumb that never grew. table_sort_thumb is doc_scroll_to_fraction's exact
 	// inverse for the same reason the byte pair below are each other's.
-	// D12 (owner, 2026-12-13): the whole document fits its pane -- there is no
+	// D12: the whole document fits its pane -- there is no
 	// scrollable range and the view is at its start -- so there is NO bar: not
 	// drawn, not latched, not a target (bar_at reads the latch). Asked every
 	// frame from the frame's own rows, so wrap, a zoom or a resize that makes it
@@ -3083,14 +3073,14 @@ g_vbar_preview: Vbar
 // Where the pointer sat inside the thumb when the drag began, so the thumb stays
 // under the cursor instead of jumping to it. Zero after a press on the bare rail,
 // which is what makes that press put the thumb's top at the cursor -- the jump
-// Wyatt confirmed is the wanted behavior -- and then track smoothly from there.
+// the owner confirmed is the wanted behavior -- and then track smoothly from there.
 vscroll_grab: f32
 preview_grab: f32
 hscroll_grab: f32
 
 // Where in the thumb a press landed. On the thumb, that offset; on the bare
 // rail, zero -- which makes the first drag frame put the thumb's TOP at the
-// cursor, the jump this bar has always made and the one Wyatt confirmed is
+// cursor, the jump this bar has always made and the one the owner confirmed is
 // right. The difference from before is that it now happens once, at the press,
 // rather than being recomputed from the raw pointer on every frame of the hold.
 vbar_grab_at :: proc(b: Vbar, my: f32) -> f32 {
@@ -3131,8 +3121,7 @@ vbar_drag_to :: proc(doc: ^Document, t: ^plat.Text, b: Vbar, my, grab: f32, rows
 // need the document's total HEIGHT, and measuring that means laying the document
 // out, which is the one thing viewport-first forbids.
 //
-// `shown_end` is markdown_draw's `shown` out-param, NOT its `bottom` return
-// (2026-07-29 review, F1). `bottom` only advances past a block the pane
+// `shown_end` is markdown_draw's `shown` out-param, NOT its `bottom` return. `bottom` only advances past a block the pane
 // FINISHED, so when the topmost visible block is taller than the pane --
 // one long paragraph, Split at half width or a larger font -- `bottom` sits at
 // `doc.md_top.block` for the entire scroll through it: `shown_end - doc.md_top.block`
@@ -3267,7 +3256,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// md_column_control's, the same call the click reads.
 			// THE LIVE CURSOR, not window.mouse_x/y. WM_MOUSEMOVE updates those only
 			// while a button is held (window.odin:1009), so a hover driven by them
-			// appears on PRESS and never on hover -- the §6j mistake the grid branch
+			// appears on PRESS and never on hover -- the an earlier change mistake the grid branch
 			// below records in the same file. Every other hover in the product
 			// (the header, the menu, the palette, the tabs, the history) reads this.
 			chx, chy := plat.window_cursor_client(window)
@@ -3286,7 +3275,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// The hovered header cell comes from the LIVE cursor position, not from
 		// window.mouse_x/y: WM_MOUSEMOVE only updates those while a button is held,
 		// so a hover state driven by them would appear on press and never on hover,
-		// which is the §6j mistake the divider's own cursor block records. Resolved
+		// which is the an earlier change mistake the divider's own cursor block records. Resolved
 		// here rather than inside table_draw because the frame loop asks the same
 		// producer for the pointer shape, and a repaint that arrives without going
 		// round the loop (a resize) must still light the header the pointer is over.
@@ -3303,14 +3292,14 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			}
 		}
 	} else {
-		// Under everything else on the row: the current line's tint (UI spec §8,
+		// Under everything else on the row: the current line's tint (the UI design,
 		// off by default). First so a find match and a selection both read ON TOP
 		// of it -- at 3% it would otherwise wash the brighter marks it sits over,
 		// and those two are the ones the reader is looking for.
 		//
 		// Not in the filter view: its rows are matches from all over the file, so
 		// "the current line" is a row of a list rather than a line of the document.
-		// Log error rows (UI spec §8, Hearth batch 9c): the tint under an ERROR /
+		// Log error rows: the tint under an ERROR /
 		// FATAL / CRITICAL line, below the current line's tint, the find marks and
 		// the selection. In the filter view too: its rows are still log lines.
 		{
@@ -3336,7 +3325,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				plat.quads_draw(gfx, quad_pipe, wordq[:nw])
 			}
 		}
-		// In the filter view too (Hearth batch 9c): a listed line shows WHERE on it
+		// In the filter view too: a listed line shows WHERE on it
 		// the text is, as the unfiltered view does. The same producer, on the
 		// list's own rows.
 		{
@@ -3346,8 +3335,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			}
 		}
 		if doc.filter {
-			// The filter view's Gap rows: a quiet Bg_Sunk band with hairlines
-			// (spec §12.2, Hearth batch 6), under their labels.
+			// The filter view's Gap rows: a quiet Bg_Sunk band with hairlines, under their labels.
 			gapq: [96]plat.Quad
 			if ng := filter_gap_rects(doc, text, px, drawn, 0, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), gapq[:]); ng > 0 {
 				plat.quads_draw(gfx, quad_pipe, gapq[:ng])
@@ -3355,7 +3343,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		}
 		// The selection draws in the filter view too -- the FILTER selection, which
 		// doc_selection_rects reads through doc_view_sel_range -- and in the
-		// unfiltered fallback a filter with no rows shows (spec §3).
+		// unfiltered fallback a filter with no rows shows.
 		if !doc_filtering(doc) || filter_list_owns(doc) {
 			selq: [80]plat.Quad
 			// A column rectangle is still a selection (same fill role,
@@ -3364,7 +3352,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// swaps procedures rather than branching inside one of them.
 			ns := block_selection_rects(doc, text, px, char_w, drawn, selq[:]) if block_active(doc) else doc_selection_rects(doc, text, px, char_w, drawn, selq[:])
 			if ns > 0 {
-				// The CURRENT find hit (spec §12.1, Hearth batch 6): when the
+				// The CURRENT find hit: when the
 				// selection is the match find stepped to, it is drawn in
 				// Find_Match_Current with a 1 px Accent ring, so "this one" reads
 				// apart from the other hits and from a plain selection.
@@ -3401,7 +3389,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 						quad_pipe,
 						[]plat.Quad {
 							{
-								// + the row's hanging indent (§8), the same number links_hit
+								// + the row's hanging indent, the same number links_hit
 								// subtracts from a click -- so what is underlined and what is
 								// clickable stay the same pixels on a continuation row.
 								pos = {col_x(char_w, h.col, 0 if h.wrapped else H_SCROLL) + f32(h.indent) * char_w, row_baseline_y(px, h.row) + sx(2)},
@@ -3416,7 +3404,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 
 		cx, cy, caret, bottom = doc_draw(gfx, text, doc, px, char_w, drawn, links)
 
-		// UI spec §15: three hints, bottom-left, text_dim -- "they vanish on the
+		// The UI design: three hints, bottom-left, text_dim -- "they vanish on the
 		// first keystroke; never fade, never animate". So the condition is simply
 		// that the buffer is empty: that IS "before the first keystroke", it needs
 		// no separate flag to go stale, and typing then deleting everything
@@ -3426,13 +3414,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// clear of the first thing typed", which starts top-left at the caret.
 		//
 		// Deliberately NOT gated on `doc.path == ""`. An empty file opened from
-		// disk is just as blank and the hints are just as true; §15 describes the
+		// disk is just as blank and the hints are just as true; the design describes the
 		// state, not the provenance. No logo, no welcome, no recent-files grid --
-		// the rest of §15 is a list of things not to draw.
+		// the rest is a list of things not to draw.
 		if doc != nil && doc.kind == .Text && doc.pt.length == 0 && !doc_read_only_view(doc) && !doc.filter {
 			// Two columns, the second at the widest key's MEASURED width plus a gap:
 			// they were one string each, aligned by padding with spaces, which only
-			// lines up in a monospace face (Hearth batch 2).
+			// lines up in a monospace face.
 			HINT_KEYS := [?]string{"Ctrl+O", "Ctrl+P", "drop"}
 			HINT_TEXT := [?]string{"open a file", "commands", "a file anywhere in this window"}
 			kw := f32(0)
@@ -3442,20 +3430,19 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			// Sits above the status bar, growing upward, so the last hint clears the
 			// bar rather than the first one deciding where the block starts.
 			by := f32(window.height) - doc_bottom_bar_h(doc) - sx(14)
-			// Text_MUTED, where §15 says text_dim -- a deliberate divergence, and the
+			// Text_MUTED, where the design says text_dim -- a deliberate divergence, and the
 			// one place this batch does not follow the spec to the letter.
 			//
 			// Text_Dim is 2.9:1 and the theme file marks it DISABLED ONLY; themetest
 			// enforces zero uses of it in this file and fails the build otherwise.
 			// The exemption WCAG grants is for controls that are dim BECAUSE they are
-			// disabled, and table.odin's em-dash was REVERTED out of that allowlist
-			// (batch 18 review, F5) on the grounds that live information is not
+			// disabled, and table.odin's em-dash was REVERTED out of that allowlist on the grounds that live information is not
 			// chrome. These hints are the same shape: they are instructions the user
 			// is meant to read, not a control that will not respond. Text_Muted
 			// clears AA and is what the dash was moved to.
 			//
-			// So §15 and §18 disagree here, and §18 is the later and more carefully
-			// argued of the two. Worth Wyatt's ruling if he wants them dimmer.
+			// So the design and the design disagree here, and the design is the later and more carefully
+			// argued of the two. Worth the owner's ruling if he wants them dimmer.
 			for i := len(HINT_KEYS) - 1; i >= 0; i -= 1 {
 				plat.text_draw(gfx, text, HINT_KEYS[i], f32(int(TEXT_MARGIN_X)), by, UI_PX, g_theme[.Text_Muted])
 				plat.text_draw(gfx, text, HINT_TEXT[i], f32(int(TEXT_MARGIN_X)) + kw, by, UI_PX, g_theme[.Text_Muted])
@@ -3548,7 +3535,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			g_vbar_editor = vb // what the press hit-tests against next frame
 		}
 		sb_h := vb.track_h
-		// No track fill (UI spec §8, Hearth batch 9c): the thumb alone, rounded,
+		// No track fill: the thumb alone, rounded,
 		// from ui.scrollbar_layout's rect.
 		//
 		// Find-match ticks, drawn UNDER the thumb, in the thumb's own columns.
@@ -3565,7 +3552,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// which can no longer share a batch with the thumb now that something is
 		// drawn between them -- and only while the find bar is open with matches.
 		// find_mark_cap returns 0 otherwise and this whole block is skipped,
-		// allocation included; measured on HANDOFF.md, 7 -> 9 calls with the bar
+		// allocation included; measured on the project notes, 7 -> 9 calls with the bar
 		// open and 4 with it shut, which is what it was before this existed.
 		if mc := find_mark_cap(doc, sb_h); mc > 0 {
 			marks := make([]plat.Quad, mc, context.temp_allocator)
@@ -3598,11 +3585,11 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		plat.quads_draw(gfx, quad_pipe, []plat.Quad{{pos = {er, pvtop}, size = {w - er, pvbot - pvtop}, color = g_theme[.Bg_Base]}})
 		// The visible accent line is thinner than the draggable band; both come from
 		// md_divider_rect so the drawn line always sits exactly where a drag grabs it.
-		// Border_Subtle, not Border_Strong: UI spec §9.4 names it, and the divider
+		// Border_Subtle, not Border_Strong: the UI design names it, and the divider
 		// is a seam between two halves of one document rather than an edge between
 		// two surfaces. Border_Strong is what the table header's rule and the menu
 		// borders use, and at that weight the split reads as two windows.
-		// Hovered or dragged it IS 2 px Border_Strong (§9.4, Hearth batch 9c): the
+		// Hovered or dragged it IS 2 px Border_Strong: the
 		// line from ui.split_layout, the producer of the band a press grabs.
 		// DRAWN AFTER THE PREVIEW (below), not here: the preview's top clip strip
 		// (md_preview_clip) starts at the pane boundary and painted over the line's
@@ -3624,7 +3611,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 			markdown_draw(gfx, quad_pipe, text, pvd, px, mx0, mx1, mytop, mybot, pvd.md_top, &pv_shown)
 			// THE LIVE CURSOR, not window.mouse_x/y. WM_MOUSEMOVE updates those only
 			// while a button is held (window.odin:1009), so a hover driven by them
-			// appears on PRESS and never on hover -- the §6j mistake the grid branch
+			// appears on PRESS and never on hover -- the an earlier change mistake the grid branch
 			// below records in the same file. Every other hover in the product
 			// (the header, the menu, the palette, the tabs, the history) reads this.
 			chx, chy := plat.window_cursor_client(window)
@@ -3662,7 +3649,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	//
 	// 2026-07-29: admission is now per LINE within a block, not per block, because
 	// refusing a whole paragraph left up to a paragraph's height of blank pane
-	// under the last heading (Wyatt, live use) -- "no frame ever shows emptiness".
+	// under the last heading (the owner, live use) -- "no frame ever shows emptiness".
 	// That does NOT widen what overhangs this strip: a line is admitted only when
 	// its own bottom edge clears ybot, and the block's trailing decoration (an
 	// h1/h2 rule) belongs to its last line's bottom (md_line_bottom), so a heading
@@ -3687,27 +3674,27 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	}
 
 	// Everything from here to the present is CHROME, and it draws through one
-	// renderer.Draw_List (UI spec §19.3, Hearth plan batch 1): appended in paint
+	// renderer.Draw_List: appended in paint
 	// order, merged into one draw per run of a kind, submitted by the flush just
 	// before gfx_end_frame. The document passes above still draw directly.
 	dl_store: rd.Draw_List
 	dl := &dl_store
 	rd.begin(dl, gfx, quad_pipe, text)
 
-	// The matching-lines band (spec §12.2, Hearth batch 6): a row under the
+	// The matching-lines band: a row under the
 	// chrome, above the first text row, in the inset doc_update_top_inset
 	// reserved for it. filter_band is its one producer (find_card.odin).
 	//
 	// Drawn BEFORE the chrome: menus and the palette drop down over it.
 	if doc.filter && doc.find.active {filter_band_draw(dl, text, doc, window, w)}
-	// The empty tab's one hint line (spec §15, empty_hint.odin), under the chrome.
+	// The empty tab's one hint line (spec, empty_hint.odin), under the chrome.
 	empty_hint_draw(dl, text, rc.app, doc, w, rc.px, rc.char_w)
 
 	tabs_draw(dl, text, rc.app, window, w)
 	if rc.app.history.open {
 		history_draw(dl, text, rc.app, w, h)
 	}
-	// THE FIND CARD (spec §12.1, Hearth batch 6): floating over the top right of
+	// THE FIND CARD: floating over the top right of
 	// the editor, drawn before the menus so the Options menu lies over it.
 	// find_card is its one producer (find.odin); the paint is find_card.odin's.
 	find_card_draw(dl, text, rc.app, doc, window, w)
@@ -3725,7 +3712,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// (menubartest found it). A footer flyout sits above the footer either way.
 	footer_draw(dl, text, rc.app, doc, w, h)
 	if !sheet_on {menu_draw(dl, text, rc.app, window, w, h)}
-	// THE FOCUS RING (spec §18.2, focus.odin): one draw for the title row, the
+	// THE FOCUS RING (spec, focus.odin): one draw for the title row, the
 	// band and the footer, from the focused control's own layout rect.
 	focus_ring_pass(dl, rc.app, doc, text, window, w, h, rc.window != nil && rc.window.kbd_nav)
 
@@ -3740,7 +3727,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		menu_draw(dl, text, rc.app, window, w, h)
 	}
 
-	// The palette is modal (UI spec 7.1): last, so its Scrim dims everything
+	// The palette is modal: last, so its Scrim dims everything
 	// under it -- the find bar and the status bar included, which drew after it
 	// until Hearth batch 1.
 	if rc.app.palette.active {
@@ -3750,7 +3737,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// palette included, with its own Scrim -- the window is modal to it.
 	question_draw(dl, text, rc.app, w, h)
 	focus_ring_pass(dl, rc.app, doc, text, window, w, h, true, .Question)
-	// THE TOOLTIP (spec §2.2, tooltip.odin): last, over everything. It is drawn
+	// THE TOOLTIP (spec, tooltip.odin): last, over everything. It is drawn
 	// only while nothing modal is up (tooltip_target).
 	tooltip_draw(dl, text, rc.app, doc, rc.window)
 
@@ -3865,7 +3852,7 @@ RESIZE_TEMP_BLOCK :: 256 * 1024
 // second copy of the same intent that has to agree with it.
 //
 // GROWING, and that is the whole fix. v0.31.0 used a fixed 64 KB mem.Arena over a
-// static buffer, which shipped the crash Wyatt hit: drag the right window edge in
+// static buffer, which shipped the crash the owner hit: drag the right window edge in
 // markdown Split view and Newtpad died with STATUS_ARRAY_BOUNDS_EXCEEDED inside
 // plat.shape_spans. A repaint's temp appetite is not bounded by any constant and
 // never was -- changing the WIDTH changes `measure`, which is part of the
@@ -3910,10 +3897,9 @@ resize_temp_end :: proc(arena: ^runtime.Arena) {
 // 0.75 ms per dirty MB in a debug build, ~100 ms at the 128 MB backup cap).
 SESSION_SNAPSHOT_MAX_S :: 10.0
 
-// How long after a failed backup write that tab is first tried again (spec A2,
-// D1). Each retry that fails doubles it, up to BACKUP_RETRY_MAX_S (review C7): a
+// How long after a failed backup write that tab is first tried again. Each retry that fails doubles it, up to BACKUP_RETRY_MAX_S: a
 // disk that stays full costs one write per FAILED tab every 5 minutes. A success
-// resets it. Per document (review round 2, F3): a stuck tab never holds back the
+// resets it. Per document: a stuck tab never holds back the
 // others, which keep the normal autosave cadence. A session.txt that cannot be
 // written backs off the whole pass the same way, since nothing is durable then.
 BACKUP_RETRY_S :: 10.0
@@ -3952,31 +3938,46 @@ autosave_after :: proc(s: ^Autosave_Sched, a: ^App, txt_ok: bool, now: time.Tick
 	s.retry_at = session_next_retry(a)
 }
 
-// Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): the
-// hot-exit snapshot, written synchronously from the window proc. Windows may end the
-// process at any point after the message returns, so the debounced autosave -- up to
-// 2 s behind, or further while typing never pauses -- is not enough. No question is
-// asked and none is dropped: another program can still cancel the logoff, and then
-// the user's question is still there. Its own arena, like on_resize: this can run in
-// the middle of a frame (a modal loop pumps it), and must not touch the frame's.
+// Logoff / restart / shutdown (WM_QUERYENDSESSION, then WM_ENDSESSION TRUE): every
+// unsaved text written where the next start shows it, synchronously from the window
+// proc. Windows may end the process at any point after the message returns, so the
+// debounced autosave -- up to 2 s behind, or further while typing never pauses -- is
+// not enough. Returns whether every text is on disk: false holds the sign-out, and the
+// window asks (window.odin). No question is raised or dropped here: another program
+// can still cancel the logoff, and then the user's question is still there. When the
+// session really ends (`ending`), what can be written is written, with no answer left
+// to give (session_keep, forced). Its own arena, like on_resize: this can run in the
+// middle of a frame (a modal loop pumps it), and must not touch the frame's.
 End_Session_Ctx :: struct {
 	app:       ^App,
 	owns:      bool, // only the store's owner writes it (main.owns_store)
 	can_sweep: bool,
 }
 
-on_end_session :: proc "contextless" (user: rawptr, ending: bool) {
+on_end_session :: proc "contextless" (user: rawptr, ending: bool) -> bool {
 	context = diag_context()
 	c := (^End_Session_Ctx)(user)
-	if c == nil || !c.owns {return}
+	if c == nil {return true}
+	// A close that is asking has no answer yet that counts here: "Close without saving"
+	// is a note (window_close_mark), and the sign-out takes it back.
+	clear(&c.app.close_marks)
 	arena: runtime.Arena
 	scratch, ok := resize_temp_begin(&arena)
-	if !ok {return}
+	if !ok {
+		// Out of memory: nothing can be written, so a text the last autosave does not
+		// hold is a reason to wait.
+		for d in c.app.docs {if d != nil && doc_unsaved(d) && !(d.backup_good && d.backup_rev == d.revision) {return false}}
+		return !session_risk_known(c.app, c.owns)
+	}
 	defer resize_temp_end(&arena)
 	context.temp_allocator = scratch
 	app_settle_cell_edits(c.app) // an open grid cell's text is unsaved work too
-	session_save(c.app, c.can_sweep)
-	base.log_info("end session (%s): session snapshot written", "ending" if ending else "query")
+	risks := session_keep(c.app, c.owns, c.can_sweep, forced = ending)
+	// The clean tabs and their places too: with nothing unsaved session_keep writes
+	// no session.txt.
+	if c.owns {session_save(c.app, c.can_sweep)}
+	base.log_info("end session (%s): session snapshot written, %d text(s) not kept", "ending" if ending else "query", len(risks))
+	return len(risks) == 0
 }
 
 // WM_SIZE calls this so the content re-renders live during a resize. It runs from

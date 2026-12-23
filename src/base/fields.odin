@@ -1,4 +1,4 @@
-// Layer: base -- FIELD SPLITS for field wrap (the design notes, 2026-12-10-field-wrap-design.md, HANDOFF §6dy): where a log line's structured
+// Layer: base -- FIELD SPLITS for field wrap (the design notes, the project notes): where a log line's structured
 // fields begin, so the editor can break its visual rows at them with a hanging
 // indent. Pure, budgeted, allocation-free.
 //
@@ -7,7 +7,7 @@
 // way it ends one at a word-wrap point, so every consumer of rows -- draw,
 // hit-test, caret, selection, copy, gutter, scroll -- follows with no edit.
 //
-// NEVER PARTIAL (development-loop §4, Shape A). A split that ran out of budget,
+// NEVER PARTIAL (the project notes, Shape A). A split that ran out of budget,
 // or whose captures are out of order, is no split at all: the line word-wraps.
 // A partial split would file the later fields into "the message" with
 // confidence, which is the confident wrong answer this codebase keeps meeting.
@@ -156,7 +156,7 @@ lang_check_field_samples :: proc(d: ^Lang_Def, warns: ^[dynamic]Lang_Error) -> (
 	return
 }
 
-// --- the automatic fallback (spec §2.4) ----------------------------------------
+// --- the automatic fallback ----------------------------------------
 // (F1's hard-coded angle-comma splitter is gone: the vendor format is now the
 // built-in angle-field-log definition's [fields].)
 //

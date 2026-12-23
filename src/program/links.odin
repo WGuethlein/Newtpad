@@ -2,7 +2,7 @@
 //
 // The files Newtpad exists for are full of paths: build logs, stack traces,
 // linter output, config files. Following one meant selecting, copying and
-// opening it by hand. Ctrl+click now does it. See HANDOFF §6l for the decisions
+// opening it by hand. Ctrl+click now does it. See the project notes for the decisions
 // this was built to.
 //
 // Two rules shape everything here:
@@ -22,7 +22,7 @@
 //     USB stick, a RAM disk and an ordinary fixed drive are all still resolved —
 //     see plat.path_is_local and OWED below.
 //
-// NETWORK LINKS (HANDOFF §6ey). A UNC or mapped-network-drive target -- written as
+// NETWORK LINKS. A UNC or mapped-network-drive target -- written as
 // such, or a relative link anchored under a document on a share -- is decorated
 // by its SHAPE (plat.path_net_server names its server) and never stat'd here: so
 // "underlined" means "Ctrl+click will open it or ask", not "it exists". The click
@@ -73,25 +73,25 @@ LINK_SCAN_CAP :: 4096
 // Characters that end a bare path or URL. Space is deliberately absent for
 // paths — see path_end below, where it is handled as a special case.
 //
-// `"` here is load-bearing beyond path detection: link_follow's bare-reveal
-// branch hands an unescaped path to plat.explorer_select_arg (see the
-// SECURITY NOTE on link_follow), which is only safe because a scanned token
-// can never contain a `"` -- which is to say, because of this line. See
-// link_is_delim_for_test below.
+// This is about finding a token's end in running text and nothing else. It is
+// NOT what keeps a `"` away from Explorer's command line: a Markdown or HTML
+// link brings its target whole (link_whole), past this list. That rule is
+// base.link_path_ok in link_target_path, and base.shell_path_ok at the call.
 @(private = "file")
 is_delim :: proc(b: u8) -> bool {
 	switch b {
-	case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '|', '*', '?':
+	case ' ', '"', '\'', '<', '>', '|', '*', '?':
 		return true
 	}
-	return false
+	// Tabs and line ends, and the ESC that starts a color code in a log.
+	return b < 0x20 || b == 0x7F
 }
 
-// Test-only mirror of is_delim, so linktest can pin the `"`-is-a-delimiter
-// dependency directly instead of relying on it as a side effect of an
-// unrelated path-detection case. Not gated behind NEWTPAD_TESTS: it is one
-// trivial forwarding call, and link_bare_reveal_target above is kept
-// ungated for the identical reason ("so the DECISION is testable").
+// Test-only mirror of is_delim, so linktest can check that a `"` ends a token
+// directly instead of relying on it as a side effect of an unrelated
+// path-detection case. Not gated behind NEWTPAD_TESTS: it is one trivial
+// forwarding call, and link_bare_reveal_target is kept ungated for the
+// identical reason ("so the DECISION is testable").
 link_is_delim_for_test :: proc(b: u8) -> bool {return is_delim(b)}
 
 // Trailing bytes that are almost always sentence punctuation rather than part
@@ -199,7 +199,7 @@ has_uri_scheme :: proc(s: string) -> bool {
 //
 // A bare separator is NOT evidence. This used to accept any token containing a
 // '/' or a '\', which made `hello/world`, `and/or`, `24/7`, `he/she`, `km/h`
-// and every date written `07/28/2026` into links -- Wyatt reported exactly that.
+// and every date written `07/28/2026` into links -- the owner reported exactly that.
 // English writes a slash between two words all day long; a filesystem does not
 // care. So require a signal only a path has: a known text extension, or a
 // prefix that names a root or an anchor.
@@ -405,6 +405,18 @@ links_scan :: proc(text: string, allocator := context.temp_allocator) -> []Link 
 		// /a_(b) survive — and the markdown link resolved as a bogus relative
 		// path and never opened.
 		if b == '[' {
+			// The Read view's own reader, for where the address ends: before a title,
+			// inside `<...>`, past balanced parentheses. A Link is a span of this text,
+			// so an address with escapes in it, which is not one, is left to the rule
+			// below, and so is anything that is no address by CommonMark's rules.
+			if m, mok := base.md_link_read(text, i); mok && m.strict && !m.escaped {
+				if l, lok := link_whole(text[m.addr[0]:m.addr[1]]); lok {
+					l.start = m.addr[0]
+					append(&out, l)
+					i = m.next
+					continue
+				}
+			}
 			if rb := strings.index_byte(text[i:], ']'); rb > 0 && i + rb + 1 < len(text) && text[i + rb + 1] == '(' {
 				us := i + rb + 2 // start of the target, just past "]("
 				j := us
@@ -434,6 +446,16 @@ links_scan :: proc(text: string, allocator := context.temp_allocator) -> []Link 
 		// (contains a separator or ends in a known text extension). Without that
 		// guard every word in prose becomes a candidate.
 		if !is_delim(b) && (i == 0 || is_delim(text[i - 1]) || text[i - 1] == '(' || text[i - 1] == '[') {
+			// `(`, `!`, `**` right before a Markdown link are not the start of a path
+			// that would swallow it.
+			k := i
+			for k < len(text) && strings.index_byte("(!*_~", text[k]) >= 0 {k += 1}
+			if k > i && k < len(text) && text[k] == '[' {
+				if m, mok := base.md_link_read(text, k); mok && m.strict && !m.escaped {
+					i = k
+					continue
+				}
+			}
 			j := i
 			for j < len(text) && !is_delim(text[j]) {j += 1}
 			run := trim_trailing(text[i:j])
@@ -577,6 +599,10 @@ link_gate :: proc(doc: ^Document, text: string, l: Link) -> bool {
 	if link_cache.budget <= 0 {return false}
 	link_cache.budget -= 1
 	_, ok := link_resolve(doc, text, l)
+	// A target that link_refusal turns down stays a link: its click says why. A
+	// Markdown or HTML link is written as one, so nothing at all on a click would
+	// read as a broken program.
+	if !ok {ok = link_refusal(doc, text, l) != ""}
 	link_cache.entries[strings.clone(raw)] = ok
 	return ok
 }
@@ -584,7 +610,7 @@ link_gate :: proc(doc: ^Document, text: string, l: Link) -> bool {
 // One link, placed on screen. This is the single producer of link geometry:
 // the draw, the hover and the click all consume it, so the span that underlines
 // and the span that is clickable cannot disagree. Producing geometry twice is
-// the seam-bug class this codebase keeps generating — see HANDOFF §6j.
+// the seam-bug class this codebase keeps generating.
 Link_Hit :: struct {
 	row:   int, // visual row within the viewport
 	col:   int, // starting cell on the row (underline + hit-test)
@@ -595,7 +621,7 @@ Link_Hit :: struct {
 	span_start: int,
 	span_len:   int,
 	wrapped:    bool, // on a force-wrapped row, which ignores the horizontal pan
-	// The row's hanging indent in CELLS (§8): a continuation row's glyphs start
+	// The row's hanging indent in CELLS: a continuation row's glyphs start
 	// that far right of the margin. Carried on the hit rather than recomputed by
 	// the consumers, because links_layout is the only one of them that walks rows
 	// and so the only one that knows this row's start -- and because the underline
@@ -622,7 +648,8 @@ Link_Hit :: struct {
 //
 // Every hit is gated on link_resolve before it is emitted, so the invariant the
 // draw, the hover cursor and the click all rely on is **underlined implies
-// openable**. It used to be possible to underline a target detection had
+// openable** -- or, for a target its own text rules out, that the click says why
+// (link_refusal). It used to be possible to underline a target detection had
 // invented -- `hello/world`, `ms-msdt:/id` -- which the click handler then
 // silently declined to open, and that is what "the click doesn't work" was.
 // Resolution is a stat, so it goes through link_cache above; read its comment
@@ -805,7 +832,7 @@ Link_Target :: struct {
 	line:   int,
 	col:    int,
 	is_url: bool,
-	net:    bool, // a network path: decorated by shape, never stat'd (§6ey)
+	net:    bool, // a network path: decorated by shape, never stat'd
 }
 
 when NEWTPAD_TESTS {
@@ -823,7 +850,7 @@ when NEWTPAD_TESTS {
 // for it could block this thread for minutes. The single door: every stat on the
 // resolution path goes through here, so the guard cannot be forgotten by one
 // branch. See plat.path_is_local and rule 3 in this file's header. It asks
-// plat.path_auto_readable, the stricter question (HANDOFF §6eu): a decoration is
+// plat.path_auto_readable, the stricter question: a decoration is
 // not a user action, so a device path or a DOS device name is refused too.
 @(private = "file")
 link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
@@ -843,7 +870,7 @@ link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 //
 // A UNC target, or one on a mapped network drive (in any spelling, and a
 // relative link anchored under a document on a share), resolves BY ITS SHAPE
-// with Link_Target.net set and no stat (§6ey): the click never stats it either,
+// with Link_Target.net set and no stat: the click never stats it either,
 // it goes to link_net_route (reveal or ask). A removable (USB) or RAM-disk
 // target is not penalized: only the network case carries an unbounded wait.
 // Until v0.137.0 such a target did not resolve at all and stayed plain text.
@@ -856,8 +883,37 @@ link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 // ordinary UNC path), an already-absolute token is cloned as-is, and a
 // relative one is anchored to the document's own folder with a parent walk
 // refused outright. Not called for a .URL-kind Link; those go through
-// plat.url_is_openable instead.
+// plat.url_for_shell instead.
+//
+// THE CHARACTER RULE is here, on the finished path, so every kind of link and
+// picture passes it (editor, table, Markdown, HTML, wikilink): a path that no
+// file can have (base.link_path_ok) is no target. The server question
+// (link_net_route) and the shell both get the string this returns, so the one
+// is never asked about another text than the other is given.
 link_target_path :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool) {
+	abs, ok = link_target_join(doc, raw)
+	if ok && !base.link_path_ok(abs) {return "", false}
+	return
+}
+
+// Why this link is never handed to Windows, whatever is on the disk, or "" when
+// no rule on its text stops it. The sentence its click shows (link_follow).
+link_refusal :: proc(doc: ^Document, text: string, l: Link) -> string {
+	raw := text[l.start:l.start + l.target_len]
+	if l.kind == .URL {
+		if _, ok := plat.url_for_shell(raw); !ok {return "Could not open the link: its web address has a character that a site name cannot have."}
+		return ""
+	}
+	if abs, ok := link_target_join(doc, raw); ok && !base.link_path_ok(abs) {
+		return "Could not open the link: its path has a character that a file name cannot have."
+	}
+	return ""
+}
+
+// link_target_path's construction, before the character rule. For that procedure
+// and link_refusal only.
+@(private = "file")
+link_target_join :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool) {
 	if is_smb_url(raw) {
 		body, _ := strings.replace_all(raw[6:], "/", "\\", context.temp_allocator)
 		return strings.concatenate({"\\\\", body}, context.temp_allocator), true
@@ -892,13 +948,13 @@ link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, 
 	abs, aok := link_target_path(doc, raw)
 	if !aok {return {}, false}
 
-	// A network path (§6ey): resolved by its shape, with no stat -- a stat would
+	// A network path: resolved by its shape, with no stat -- a stat would
 	// block this thread for the redirector timeout. The click asks or reveals
 	// (link_net_route); nothing here touches the share.
 	hb: [plat.SERVER_BUF]u8
 	if _, net := plat.path_net_server(abs, hb[:]); net {
 		// No zone lookup here: this also runs for pictures (md_wiki_abs), and no
-		// picture host may reach MapUrlToZone (§6ey owner decision). The click asks
+		// picture host may reach MapUrlToZone. The click asks
 		// the zone and waits up to TRUST_CLICK_WAIT for it (link_net_route).
 		return Link_Target{path = abs, line = l.line, col = l.col, net = true}, true
 	}
@@ -927,7 +983,7 @@ link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, 
 // a stat. Split out from link_follow so the DECISION is testable without
 // invoking the real shell.
 //
-// §6ey: only a LETTER that is not a network drive gets here now (an unmapped
+// only a LETTER that is not a network drive gets here now (an unmapped
 // letter, optical). A UNC path or a network drive goes through link_net_route
 // (allowed: reveal; otherwise the question); a device path (`\\.\pipe\x`,
 // `\\?\GLOBALROOT`) is never handed to the shell.
@@ -957,8 +1013,7 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 // and the keyboard command have no such gate in front of them at all, so for
 // them this is the only thing standing between a dead target and silence.
 //
-// A network target (UNC, mapped network drive) goes to link_net_route first
-// (§6ey): an allowed server's target is revealed as below; any other server's
+// A network target (UNC, mapped network drive) goes to link_net_route first: an allowed server's target is revealed as below; any other server's
 // asks first, because opening it sends the user's sign-in to that computer.
 // What is left for the bare reveal below is a letter that is not local and not
 // a network drive (an unmapped letter, optical media).
@@ -984,19 +1039,18 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 //   3. Reveal-not-execute is already the policy for every non-text target
 //      (link_activate below); this only removes the STAT that used to sit
 //      in front of that same policy for the non-local case.
-//   4. `abs` reaches plat.explorer_select_arg, which quotes it with plain
-//      concatenation and no escaping (see that proc's own comment in
-//      platform/file.odin) -- safe only because a filename containing `"`
-//      cannot exist on NTFS, and `abs` is built from document text rather
-//      than from something stat-confirmed to exist. The real guard is that a
-//      scanned path token can never contain a `"` in the first place: is_delim
-//      above lists it as a token boundary. UNDOCUMENTED DEPENDENCY, now
-//      pinned by a linktest assertion that `"` is a delimiter (M4, 2026-07-29
-//      review) -- relax is_delim later to support quoted paths with spaces
-//      and this concatenation becomes argument injection with no warning at
-//      either end.
+//   4. `abs` reaches plat.explorer_select_arg, which puts it between quotes
+//      with no escaping, so a `"` in it would add arguments of its own. Two
+//      checks stop one, and neither counts on the other or on how the link was
+//      found: link_target_path gives no path for such a target, and
+//      plat.shell_reveal refuses one from any caller.
 link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, text: string, l: Link) {
-	// A network target, from any route (§6ey): an allowed server's is revealed,
+	// A target its own text rules out, first: a short notice, never silence.
+	if why := link_refusal(doc, text, l); why != "" {
+		notice_error(app, why, .Link_Failed)
+		return
+	}
+	// A network target, from any route: an allowed server's is revealed,
 	// any other asks first. Before everything else, so no branch below can hand a
 	// UNC path to the shell without the question.
 	if link_net_route(app, doc, text, l) {return}
@@ -1007,7 +1061,7 @@ link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, t
 		return
 	}
 
-	// Errors, not questions (spec §11.5): an Error notice, never a message box.
+	// Errors, not questions: an Error notice, never a message box.
 	if tgt, rok := link_resolve(doc, text, l); rok {
 		if !link_activate(app, t, tgt) {
 			notice_error(app, fmt.tprintf("Could not open %s.", tgt.url if tgt.is_url else tgt.path), .Link_Failed)

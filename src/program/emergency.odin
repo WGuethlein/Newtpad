@@ -1,4 +1,4 @@
-// Layer: program -- the crash journal (crash and start-up batch, spec C2.2).
+// Layer: program -- the crash journal.
 //
 // When Newtpad crashes, the filter (platform/crash.odin) calls emergency_write,
 // which writes every tab session_save would write -- the same fields, and the
@@ -12,7 +12,7 @@
 // the faulting thread may hold the log lock, another thread may hold the heap
 // lock, the temp arena may be the thing that broke. session_save allocates
 // everywhere, opens paths (kernel32 allocates to convert them) and was measured
-// waiting for the heap (spec C2.1). emergency_write takes no lock, allocates
+// waiting for the heap. emergency_write takes no lock, allocates
 // nothing, formats nothing and opens nothing: everything it uses is prepared by
 // emergency_prepare (the handle, a 256 KB write buffer and a walk stack in BSS),
 // and it reads the documents as plain memory.
@@ -172,7 +172,7 @@ emergency_prepare :: proc(a: ^App) {
 // Journals this process adopted whose cut then failed (another program held
 // the file): their stamps, so emergency_prepare cuts them instead of keeping
 // them aside, which made the next start recover every text again and show a
-// crash note after a normal exit (review P4). Heap, process lifetime; a few.
+// crash note after a normal exit. Heap, process lifetime; a few.
 @(private = "file")
 Emerg_Adopted :: struct {
 	path:  string,
@@ -373,25 +373,24 @@ emergency_write :: proc(a: ^App) -> bool #no_bounds_check {
 // skip rules). An unedited Recovered tab is written too: session_save skips it
 // only while its file exists, and the filter opens no path to ask, so the
 // adoption asks instead (EMERG_RECOVERED). Its file may be gone: another
-// program, or the user from the note's "Open folder", deleted it (review P2).
+// program, or the user from the note's "Open folder", deleted it.
 @(private = "file")
 emerg_keeps :: proc "contextless" (d: ^Document, ti: int) -> bool {
 	if d == nil {return false}
 	if d.path == "" && !d.modified && d.pt.length == 0 {return false}
-	needs := d.modified || (d.path == "" && d.pt.length > 0)
+	needs := doc_unsaved(d) || (d.path == "" && d.pt.length > 0)
 	if ti >= MAX_SESSION_TABS && !needs {return false}
 	return true
 }
 
 @(private = "file")
 emerg_record :: proc(d: ^Document) #no_bounds_check {
-	needs := d.modified || (d.path == "" && d.pt.length > 0)
+	needs := doc_unsaved(d) || (d.path == "" && d.pt.length > 0)
 	// THE RULE: the journal's text for a tab is never worse than its named
 	// autosave, and never nothing when a text exists. In the middle of a command
 	// (between the halves of a replace, between the edits of Replace All or a
 	// column edit, inside an undo) the live tree is a state no person made: the
-	// journal writes the state BEFORE the command, the undo snapshot it took
-	// (review round 2, Z1 and Z5). With none, the last autosave stands when there
+	// journal writes the state BEFORE the command, the undo snapshot it took. With none, the last autosave stands when there
 	// is one; with no autosave either, the live tree, which is consistent and
 	// better than nothing.
 	root, length := d.pt.root, d.pt.length
@@ -407,13 +406,13 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 	text_ok := want_text && usable && emerg_walk(&d.pt, root, length, false)
 	if needs && usable && !text_ok && root == d.pt.root && intrinsics.atomic_load(&d.pre_ok) {
 		// The live tree is not whole: a crash inside a pure insert or delete (one
-		// step, so `editing` is 0). The state before this edit is (review round 3,
-		// Q3). pre_ok is cleared at the end of every edit and press, so this is
+		// step, so `editing` is 0). The state before this edit is. pre_ok is cleared at the end of every edit and press, so this is
 		// never an older command's state.
 		root, length = d.pre_root, d.pre_len
 		want_text = length <= BACKUP_MAX
 		text_ok = want_text && emerg_walk(&d.pt, root, length, false)
 	}
+	mtime, size := session_stamp_of(d)
 	r := Emerg_Rec {
 		magic       = EMERG_REC_MAGIC,
 		cursor      = i64(d.cursor),
@@ -427,8 +426,8 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 		bom         = 1 if d.had_bom else 0,
 		table       = 1 if d.table else 0,
 		backup      = i64(d.backup_slot - 1) if d.backup_slot > 0 else -1,
-		mtime       = d.disk_stamp.mtime,
-		size        = d.disk_stamp.size,
+		mtime       = mtime,
+		size        = size,
 		nbook       = u32(min(len(d.bookmarks), SESSION_BOOKMARKS_MAX)),
 		path_len    = u32(len(d.path)),
 		text_len    = i64(length) if text_ok else 0,
@@ -442,7 +441,7 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 	if text_ok {r.flags |= EMERG_TEXT} else if want_text {r.flags |= EMERG_UNAVAILABLE}
 	// Only a tab that needs a backup may name one, as in session_save: a tab saved
 	// after its last autosave would otherwise come back dirty with that older
-	// text, under the file's current stamp (review P3).
+	// text, under the file's current stamp.
 	if want_text && d.backup_good && d.backup_slot > 0 {r.flags |= EMERG_BACKUP_GOOD}
 	if !needs {r.flags |= EMERG_CLEAN}
 	g_emerg.rhash = FNV_OFFSET
@@ -565,7 +564,7 @@ Emerg_Adopt :: struct {
 // `to_recovered`: send every text to the Recovered folder instead of the
 // store. A start with Restore session off reserves the store's backups for the
 // whole run, so a text converted into one was kept but never shown, under a
-// note that said it was recovered (review P1). The Recovered folder is
+// note that said it was recovered. The Recovered folder is
 // reopened whatever the setting.
 emergency_adopt :: proc(dir: string, to_recovered := false) -> (r: Emerg_Adopt, keep: bool) {
 	names, _ := plat.dir_entries(dir, context.temp_allocator)
@@ -791,7 +790,7 @@ emerg_recovered_path :: proc(index: int, name: string) -> (string, bool) {
 	return "", false
 }
 
-// The note the next start shows after a crash (owner's decision D4). "" when
+// The note the next start shows after a crash. "" when
 // there was no crash to tell of. `reopened`: this start reopens the Recovered
 // folder. A second session's window (D8) does not: the folder is shared, and
 // the main store's owner, live in the other session, may already have its
@@ -807,7 +806,7 @@ emergency_note :: proc(r: Emerg_Adopt, reopened := true) -> string {
 			head = "Newtpad closed unexpectedly last time. Your unsaved changes were recovered and reopened from the Recovered folder." if reopened else "Newtpad closed unexpectedly last time. Your unsaved changes were recovered and saved in the Recovered folder."
 		}
 		// A tab with no autosave to fall back on: say its changes are not
-		// recovered, and claim no autosave (review round 2, Z5).
+		// recovered, and claim no autosave.
 		if r.lost == 1 {
 			return fmt.tprintf("Newtpad closed unexpectedly last time. Your unsaved changes were recovered, except the changes in %s, which could not be recovered.", r.first_lost)
 		} else if r.lost > 1 {

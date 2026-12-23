@@ -1,8 +1,8 @@
 // Layer: base -- a LANGUAGE DEFINITION: the parsed, validated, compiled form of
 // one `languages\*.lang` file (or one of the built-ins embedded from
 // src/program/langs). The format is documented for users in docs/languages.md
-// and designed in the design notes (2026-12-09-user-coloring-design.md)
-// §1.3; this file is its parser and compiler, lex_lang.odin its engine and
+// and designed in the design notes
+// the design; this file is its parser and compiler, lex_lang.odin its engine and
 // lang_pat.odin its pattern language.
 //
 // The format is a STRICT TOML subset: the file highlights as TOML, and nothing

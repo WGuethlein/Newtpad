@@ -42,8 +42,7 @@ when NEWTPAD_TESTS {
 	// 60 of 86 modes counted their failures, printed the count, and returned 0
 	// regardless. The counter was never the missing piece; acting on it was.
 	// `mdtest` is what that cost: it went 0 -> 20 failures between two commits on
-	// the paragraph-join branch while every sweep reading exit codes stayed green
-	// (HANDOFF §5). Nine modes were fixed in three separate rounds, and each round
+	// the paragraph-join branch while every sweep reading exit codes stayed green. Nine modes were fixed in three separate rounds, and each round
 	// was found by looking rather than by the previous fix generalizing -- which is
 	// the argument for a shared exit rather than a 61st hand-written tail.
 	//
@@ -51,13 +50,13 @@ when NEWTPAD_TESTS {
 	// is then part of the one statement that ends the mode, not a line under it
 	// that the next mode's author has to remember to copy.
 	//
-	// The summary says FAIL when it failed, because §7's sweep greps output rather
+	// The summary says FAIL when it failed, because the design's sweep greps output rather
 	// than exit codes and must keep working -- this adds a channel, it does not
 	// replace one. `modeguardtest` enforces that every mode ends here.
 	@(private = "file")
 	// `note` follows "all ok" on the last line (samefiletest: " (2 skipped)").
 	mode_done :: proc(name: string, bad: int, note := "") -> bool {
-		bad := bad + mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name)
+		bad := bad + mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name) + mode_folder_guard(name)
 		if bad > 0 {
 			fmt.printfln("%s: FAIL -- %d failure(s)", name, bad)
 			os.exit(1)
@@ -69,10 +68,10 @@ when NEWTPAD_TESTS {
 	// The same, for the ~15 modes that track a `fail: bool` rather than a count.
 	// Deliberately does NOT print a fabricated "1 failure(s)" -- a flag knows that
 	// something failed and not how much, and a summary that invents a number is
-	// the kind of comment-claiming-evidence-it-lacks that §6bc caught eleven of.
+	// the kind of comment-claiming-evidence-it-lacks that an earlier change caught eleven of.
 	@(private = "file")
 	mode_done_flag :: proc(name: string, fail: bool) -> bool {
-		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name) > 0
+		fail := fail || mode_store_leaks(name) + mode_clip_guard(name) + mode_zone_guard(name) + mode_folder_guard(name) > 0
 		if fail {
 			fmt.printfln("%s: FAIL", name)
 			os.exit(1)
@@ -110,7 +109,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	MODE_GUARD_EXEMPT := []Mode_Guard_Exempt {
 		// Falsifiers: they measure a claim rather than guard a behavior, so their
-		// interesting result is not a failure. HANDOFF §7 lists both, and says to
+		// interesting result is not a failure. The project notes lists both, and says to
 		// sweep them by diffing their printed line.
 		{"menuseam", "falsifier -- DIVERGES is the expected finding, not a defect"},
 		{"drawcount", "falsifier -- reports what a frame costs; there is no pass"},
@@ -136,7 +135,7 @@ when NEWTPAD_TESTS {
 	// `mode_done`, and this is what makes that true of the NEXT one somebody
 	// writes rather than only of the 60 fixed today.
 	//
-	// It is a SOURCE-TEXT check, which HANDOFF §7 rightly flags as brittle
+	// It is a SOURCE-TEXT check, which the project notes rightly flags as brittle
 	// (`tablegridtest` is the cautionary tale). The difference is that the thing
 	// being guarded here IS source text -- "no dispatch arm returns without
 	// routing through the shared exit" is a property of how the file is written,
@@ -411,7 +410,7 @@ when NEWTPAD_TESTS {
 	// was a lowercase letter, a digit or an underscore. So one argument holding
 	// THREE mode names with commas between them ("focustest,tooltiptest,
 	// findcardtest", a helper script's join) was "not a mode" and opened the real
-	// window (HANDOFF 6eq). The argument is now cut into tokens at every other
+	// window. The argument is now cut into tokens at every other
 	// character, case is ignored, and one token that reads as a mode is enough.
 	//
 	// What still passes, so a file that does not exist yet can be named: anything
@@ -606,7 +605,7 @@ when NEWTPAD_TESTS {
 		chk(&bad, dec({exe, "lookalikezztest"}, false, arms[:]) == 2, "...and the same name with no such file is stopped")
 		chk(&bad, os.exists(look), "precondition: the lookalike file exists for the child case below")
 
-		// One argument that is not ONE clean name (HANDOFF 6eq: three names joined
+		// One argument that is not ONE clean name (the project notes: three names joined
 		// with commas opened the real window). Each is stopped when no such file
 		// exists, and passes when it does.
 		for a in ([]string {
@@ -682,7 +681,7 @@ when NEWTPAD_TESTS {
 	// the keys.txt user overlay and installs one, and its assertions would then be
 	// reading the defaults through an overlay rather than the defaults.
 	//
-	// Its own proc rather than a `case` body for the usual reason (§6,
+	// Its own proc rather than a `case` body for the usual reason (the design,
 	// test_mode_dispatch's frame has hit STATUS_STACK_OVERFLOW twice) and because a
 	// summary line plus an exit code needs somewhere to live.
 	// The window must NOT be on screen until a frame has been presented into it.
@@ -700,11 +699,11 @@ when NEWTPAD_TESTS {
 	// What it deliberately does NOT claim to cover: that main.odin still calls
 	// window_show AFTER render_frame rather than before. That is an ordering inside
 	// one procedure, and asserting it would mean matching source text -- the brittle
-	// shape HANDOFF §7 already flags on `tablegridtest`. The comment at `first_frame`
+	// shape the project notes already flags on `tablegridtest`. The comment at `first_frame`
 	// in main.odin carries that half.
 	//
 	// Its own proc, and it holds no App at all: test_mode_dispatch's frame has hit
-	// STATUS_STACK_OVERFLOW twice (development-loop.md §6).
+	// STATUS_STACK_OVERFLOW twice.
 	@(private = "file")
 	window_show_test_run :: proc() {
 		bad := 0
@@ -764,7 +763,7 @@ when NEWTPAD_TESTS {
 			{.D, true, false, .Editor, .Duplicate_Line}, // Ctrl+Shift+D: Select Next -> Duplicate Line
 			{.T, true, false, .Editor, .Reopen_Closed_Tab}, // Ctrl+Shift+T: Table view -> Reopen
 			{.Z, false, true, .Editor, .Toggle_Field_Wrap}, // Alt+Shift+Z: word wrap -> field wrap
-			{.Z, true, false, .Editor, .Redo}, // Ctrl+Shift+Z: Undo -> Redo (owner Q01)
+			{.Z, true, false, .Editor, .Redo}, // Ctrl+Shift+Z: Undo -> Redo
 		}
 		name :: proc(key: plat.Key, ctrl, alt, shift: bool) -> string {
 			return fmt.tprintf("%s%s%s%s", "Ctrl+" if ctrl else "", "Alt+" if alt else "", "Shift+" if shift else "", key_name(key))
@@ -1013,7 +1012,7 @@ when NEWTPAD_TESTS {
 		//
 		// The clear became window_clear_oneshot_presses so the invariant has a name
 		// and this can call it; testing it through the frame loop is not possible
-		// here, since the environment cannot inject GUI input (HANDOFF 7).
+		// here, since the environment cannot inject GUI input.
 		//
 		// The LEFT button is deliberately not in it and is asserted to be left alone:
 		// the caret path claims every left press that reaches it, so it has a
@@ -1040,7 +1039,7 @@ when NEWTPAD_TESTS {
 		// Everything main.odin's key loop does with an event except run it lives in
 		// key_route (commands.odin): the table cell-edit intercept, the context
 		// priority, resolve_key, and the two menu_close rules. It was inline in the
-		// loop until now, so no mode could call it -- and §6ct's stuck Alt reveal was
+		// loop until now, so no mode could call it -- and an earlier change's stuck Alt reveal was
 		// a bug in exactly that wiring, verified only by a live pass because its test
 		// could reach menu_close and not the decision to call it.
 		//
@@ -1049,8 +1048,7 @@ when NEWTPAD_TESTS {
 		// assertion states which context BEATS the ones still active. A per-surface
 		// test would pass with the chain in any order; this one cannot.
 		//
-		// Its own local proc, following the `block_test_*` pattern development-loop.md
-		// §6 prescribes after `blocktest`'s real STATUS_STACK_OVERFLOW. It does NOT
+		// Its own local proc, following the `block_test_*` pattern the project notes prescribes after `blocktest`'s real STATUS_STACK_OVERFLOW. It does NOT
 		// lower the peak here -- keytest_run's own `app` is still live in the frame
 		// that calls this -- so the win is that this frame is separate and does not
 		// grow the dispatcher's. Recorded because the pattern is easy to apply for a
@@ -1080,7 +1078,7 @@ when NEWTPAD_TESTS {
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .History, "history outranks menu/palette/find")
 			ka.history.open = false
 			// The two routes above went past an open menu mode and so ended it (the
-			// §6ct rule below); the precedence question needs it back.
+			// an earlier change rule below); the precedence question needs it back.
 			ka.menu.mode = true
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Menu, "menu outranks palette/find")
 			ka.menu.mode = false
@@ -1090,7 +1088,7 @@ when NEWTPAD_TESTS {
 			find_close(kd)
 			kr_chk(bad, key_route(&ka, kd, ev(.Down), 0).ctx, .Editor, "and the editor is the floor")
 
-			// §6ct, through the routing rather than beside it. (Its first case, a key
+			// An earlier change, through the routing rather than beside it. (Its first case, a key
 			// on the Settings page ending Alt's menu mode, went with the page in Hearth
 			// batch 8; the history panel case below is the same rule.) The NEGATIVE:
 			// while the keys really are going to the menu, the reveal is what is
@@ -1106,7 +1104,7 @@ when NEWTPAD_TESTS {
 			// comment argues against -- passes every other assertion here. It is not
 			// hypothetical: the history panel ALSO outranks .Menu, so under the
 			// narrowed rule an Alt tap with it open sticks the bar for the session.
-			// §6ct verbatim, on a surface that already ships.
+			// An earlier change verbatim, on a surface that already ships.
 			kd.kind = .Text
 			ka.history.open = true
 			ka.menu.mode = true
@@ -1172,7 +1170,7 @@ when NEWTPAD_TESTS {
 			//
 			// Tab's rule: `next_row` is a VISIBLE row index captured BEFORE the
 			// commit, so the commit must not reorder or the index names a different
-			// row -- development-loop §4's Shape B. Sorted ascending the fixture reads
+			// row -- the project notes Shape B. Sorted ascending the fixture reads
 			// a,3|b,1|c,2; retyping visible row 2's "c" to "aa" would sort it to
 			// position 1 if the commit resorted. The assertion is the VALUE of the
 			// cell Tab opens: "2" if the row stayed put, "1" if it moved.
@@ -1203,7 +1201,7 @@ when NEWTPAD_TESTS {
 			// freed box.
 			//
 			// POINTER IDENTITY, not a content comparison: the bug is a use-after-free,
-			// and freed contents can compare equal to anything. development-loop §3.
+			// and freed contents can compare equal to anything. The project notes.
 			kdummy: plat.Window
 			ktext: plat.Text
 			command_dispatch(.Tab_New, {}, &ka, &kdummy, &ktext, 10)
@@ -1300,7 +1298,7 @@ when NEWTPAD_TESTS {
 	// script looked at the file afterwards. That made it two-argument, and
 	// `newtpad resavetest` bare fell through to opening the real GUI and hung -- so
 	// no sweep could run it, so nothing ran it, so it asserted nothing for nine
-	// batches. development-loop.md §6: a mode nothing runs is worse than no mode.
+	// batches. The project notes: a mode nothing runs is worse than no mode.
 	//
 	// One-argument now. With no path it builds its own fixture under %TEMP%, stamps
 	// it with an alternate data stream, saves over it and checks in-process what an
@@ -1398,7 +1396,7 @@ when NEWTPAD_TESTS {
 	// Ground truth for doc_line_no_at, derived the dumb way over the raw bytes:
 	// the 0-based line number containing `at` is the number of newlines strictly
 	// before it. Deliberately shares no code with the thing it checks -- comparing
-	// two derivations of the same expression is what §4 warns about.
+	// two derivations of the same expression is what the design warns about.
 	@(private = "file")
 	li_truth :: proc(c: []u8, at: int) -> (n: int) {
 		for i in 0 ..< at {if c[i] == '\n' {n += 1}}
@@ -1862,7 +1860,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, intrinsics.atomic_load(&d.idx.ckpt_n) == before_n - 1, fmt.tprintf("...and the array is still %d entries, not rebuilt (%d)", before_n - 1, intrinsics.atomic_load(&d.idx.ckpt_n)))
 	}
 
-	// The case Wyatt reported, end to end: edit a cell near the top of a CSV, SAVE,
+	// The case the owner reported, end to end: edit a cell near the top of a CSV, SAVE,
 	// and ask for the row numbers below the edit.
 	//
 	// This is the assertion the whole change exists for, and it is written through
@@ -1948,8 +1946,7 @@ when NEWTPAD_TESTS {
 	// A paste bigger than CKPT_SCAN_CAP. This used to assert the paste was REFUSED
 	// -- two surviving checkpoints further apart than the lookup will scan -- and
 	// called that the bound being real. It was also the gutter going blank for good
-	// over every pasted or tail-appended region more than 128 KB long (audit
-	// 2026-12-09, 07-03), so ckpt_extend now gives inserted text checkpoints of its
+	// over every pasted or tail-appended region more than 128 KB long, so ckpt_extend now gives inserted text checkpoints of its
 	// own, and the contract is the opposite: every offset in the paste answers, and
 	// answers correctly (li_verify counts newlines over the whole buffer).
 	@(private = "file")
@@ -2328,7 +2325,7 @@ when NEWTPAD_TESTS {
 	// (a file source after a change) stops the scan with idx.fault. Driven for
 	// real, through a source that refuses. (Until the block-read swap a mapping
 	// was copied through the SEH shim here, and a page of test memory was revoked
-	// under it; nothing maps a file any more -- HANDOFF 6ea.)
+	// under it; nothing maps a file any more.)
 	@(private = "file")
 	li_part_worker_source :: proc(bad: ^int) {
 		fmt.println("-- the index worker reads through the source --")
@@ -2530,7 +2527,7 @@ when NEWTPAD_TESTS {
 	// in one frame. A restored session has no recency to replay, so restore
 	// invents one: distance from the active tab, right neighbor first. The
 	// first version used display order, so closing tab 7 of 10 after a relaunch
-	// jumped to tab 1 (whole-branch review, 2026-12-09). Five tabs, the middle
+	// jumped to tab 1. Five tabs, the middle
 	// one in front: the MRU must be exactly [2, 3, 1, 4, 0] and successive
 	// closes must walk it in that order.
 	@(private = "file")
@@ -2583,7 +2580,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, app_live_count(&b) == 1 && d != nil && d.path == "", "...and closing the last leaves one untitled tab")
 	}
 
-	// `newtpad followwindowstest` -- UI spec 1.6, Hearth batch 1. The registry
+	// `newtpad followwindowstest` -- the UI design 1.6, Hearth batch 1. The registry
 	// rule (1 or missing = light, 0 = dark) on every case without touching the
 	// registry; the reserved name resolves by the cached answer; a NEW settings
 	// file follows Windows while an existing one keeps its theme (and a pre-1.6
@@ -2691,7 +2688,7 @@ when NEWTPAD_TESTS {
 		mode_done("followwindowstest", bad)
 	}
 
-	// hctest (Hearth batch 9, UI spec 17.2): high contrast replaces whatever theme is
+	// hctest: high contrast replaces whatever theme is
 	// chosen with one built from the six system colors; every role is one of them
 	// (Lift and Scrim transparent); floating surfaces get a 2 px border; a setting
 	// or system-color change flags a re-read, and the frame procedure re-themes.
@@ -2768,7 +2765,7 @@ when NEWTPAD_TESTS {
 		mode_done("hctest", bad)
 	}
 
-	// themetest's Hearth part (HANDOFF 6ef, UI spec 1.1-1.5): D's values are the
+	// themetest's Hearth part (the project notes, the UI design 1.1-1.5): D's values are the
 	// spec's, every new role resolves in all four built-ins, the Md_* twins hold
 	// v0.117.0's values exactly, a v0.117.0 theme file loads and derives every new
 	// role from its own colors, `base dark` + one accent derives the accent family
@@ -2865,7 +2862,7 @@ when NEWTPAD_TESTS {
 		}
 
 		// 5. `base dark` + one accent line: the accent family follows, nothing
-		// else moves (UI spec 1.5's "D's chrome with its own accent").
+		// else moves (the UI design 1.5's "D's chrome with its own accent").
 		{
 			p := write(dir, "hearth-accent", "base dark\naccent #00ff00\n")
 			t := theme_load_file(p, theme_light())
@@ -2909,7 +2906,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// themetest's Obsidian part (HANDOFF 6dt): both themes resolve by name and are
+	// themetest's Obsidian part: both themes resolve by name and are
 	// listed, every role is filled, the contrast rules the model holds Dark and
 	// Light to either pass or are one of Obsidian's documented exceptions (and an
 	// exception that starts passing is a FAIL too, so the list cannot go stale), and
@@ -3208,7 +3205,7 @@ when NEWTPAD_TESTS {
 			{"tab_detach(", "frame_tab_strip"},
 			{"palette_execute(", ""},
 			{"history_activate(", ""},
-			// Context menus (spec §7 test 5): a menu pick runs only through
+			// Context menus (spec test 5): a menu pick runs only through
 			// frame_menu_command, and the right button is read below the tab strip
 			// only by frame_context_press -- one reader, so no second branch can
 			// re-derive "is something painted over this point" for itself.
@@ -3289,7 +3286,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// --- `newtpad drivetest` -- the live driver's platform core (spec T1) ---
+	// --- `newtpad drivetest` -- the live driver's platform core ---
 	//
 	// A real window in drive mode, real messages through the real wnd_proc. What
 	// it has to prove is mostly SAFETY: that the owner's real input cannot reach a
@@ -3305,7 +3302,7 @@ when NEWTPAD_TESTS {
 		cls := plat.window_class_name()
 		li_chk(bad, cls != plat.WINDOW_CLASS, fmt.tprintf("the class is namespaced (%q), not the owner's %q", cls, plat.WINDOW_CLASS))
 
-		// At the owner's right-hand monitor, never his main one (spec, owner decisions).
+		// At the owner's right-hand monitor, never his main one.
 		w := plat.window_create("Newtpad drivetest", 640, 400, 2560, 32)
 		if w == nil || w.hwnd == nil {
 			li_chk(bad, false, "window_create made a window")
@@ -3532,7 +3529,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !r7, "a scratch directory under %TEMP% is allowed")
 	}
 
-	// The command line and the session-directory guard, pure (spec T2). The
+	// The command line and the session-directory guard, pure. The
 	// process-level halves -- exit code 2 with the reason, bare `drive` never
 	// reaching the GUI, a release exe exiting 3 -- are in tools/drive/selftest.py,
 	// because they need a process to watch.
@@ -3721,7 +3718,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The md_sel latch has to end with the held button however the button comes
-	// up. Two ways it did not (whole-branch review, 2026-12-09):
+	// up. Two ways it did not:
 	//
 	//   1. released ABOVE the content area -- frame_preview_select, the only
 	//      thing that cleared it, runs under `mouse_y >= CHROME_TOP` and mouse_y
@@ -3966,7 +3963,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// THE SELECTION IS VISIBLE ON EVERY BLOCK KIND (§6en, the owner's "copying a
+	// THE SELECTION IS VISIBLE ON EVERY BLOCK KIND (an earlier change, the owner's "copying a
 	// code block still does not work"). The copy had the code; the frame did not
 	// show it selected, because md_block_draw painted the selection FIRST and the
 	// fence body's opaque code_bg band went over it (so did the math and embed
@@ -4245,7 +4242,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 
-		// -- the latch never outlives the held button (whole-branch review) -------
+		// -- the latch never outlives the held button -------
 		md_sel_latch_part(&bad, &h, px, W, H)
 
 		// -- every block kind: presses on no glyph, and each construct's copy -------
@@ -4314,7 +4311,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad filterseamtest` -- the filter view, drawn vs hit-tested ---
 	//
-	// Spec 2026-12-09-filter-selection §9. The filter view is a read-only editor
+	// Spec 2026-12-09-filter-selection the design. The filter view is a read-only editor
 	// over a subset of lines, and every one of its passes -- the draw, the gutter,
 	// the hit-test, the caret, the selection -- has to come out of ONE row walk.
 	// This renders doc_draw on an offscreen device with a Draw_Trace, so the rows
@@ -4638,7 +4635,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad filterseldragtest` -- the filter selection, frame after frame ---
 	//
-	// Spec §9. One frame of the loop's filter-press handling, in the loop's
+	// Spec the design. One frame of the loop's filter-press handling, in the loop's
 	// order: frame_sel_settle unconditionally; under the content gate,
 	// frame_press_route with the latches built the way the loop builds them and
 	// frame_preview_select; then (outside the gate, as in main.odin)
@@ -4814,8 +4811,7 @@ when NEWTPAD_TESTS {
 		// frame_sel_settle is the ONLY thing that ends the latch on a frame the
 		// list does not own: frame_filter_select (which ends it on a release
 		// itself) is not even called then. Every release above happened on a
-		// frame the list owned, so none of them could tell whether the settle ran
-		// (review finding 4). These two release while the list is NOT drawn.
+		// frame the list owned, so none of them could tell whether the settle ran. These two release while the list is NOT drawn.
 		fmt.println("-- a release on a frame the list does not own --")
 		{
 			// (a) The rows emptied by a restart mid-drag: the query stops
@@ -4889,7 +4885,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad filterkeytest` -- the filter list's keyboard ---
 	//
-	// Spec §9. Every key goes through key_route and command_dispatch, the loop's
+	// Spec the design. Every key goes through key_route and command_dispatch, the loop's
 	// own two calls, so what is held here is the routing AND the movement.
 
 	// A document in its own App, found and filtered on `query`, list focused.
@@ -4975,8 +4971,7 @@ when NEWTPAD_TESTS {
 		first := ""
 		routes_ok := true
 		for k in keys {
-			// Under wrap Up/Down are compared with the editor too, since audit
-			// 07-06's fix (eff_next_row passes the line start, so the editor's
+			// Under wrap Up/Down are compared with the editor too, since audit's fix (eff_next_row passes the line start, so the editor's
 			// Down steps the rows its draw draws); the filter's are ALSO held to
 			// the drawn rows directly, below.
 			for shift in ([]bool{false, true}) {
@@ -5283,7 +5278,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, !d.find.active, "Esc from the list, then Esc again, closes the bar")
 	}
 
-	// --- `newtpad regexlinetest` -- regex is line-scoped (audit 09-01) ---
+	// --- `newtpad regexlinetest` -- regex is line-scoped ---
 
 	// A regex search over `src`, the way the find bar runs one. `filter` puts the
 	// result in the filter view too, so the list and the matches can be compared.
@@ -5519,7 +5514,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, got == nil, fmt.tprintf("with no primary window, the hand-off finds none rather than a torn-off one (%v)", got))
 		}
 
-		// HANDOFF 6es: a primary that is going away, or that is hung, never takes
+		// The project notes: a primary that is going away, or that is hung, never takes
 		// a hand-over. Its window is hidden, not destroyed, so only the mark and
 		// the timeout stand between a ghost process and every later launch.
 		fmt.println("-- the hand-off: not to a primary that is shutting down, not to one that is hung --")
@@ -5656,7 +5651,7 @@ when NEWTPAD_TESTS {
 		li_chk(&bad, strings.contains(rep, "open file (29 bytes)"), "...its size is")
 
 		fmt.println("-- CRASH-07: the crash journal ran, and the next start adopts it --")
-		// The filter writes the journal, not session.txt (spec C2.2); the next
+		// The filter writes the journal, not session.txt; the next
 		// start converts it into session.txt and the backups.
 		_, sess0 := os.read_entire_file(fmt.tprintf("%s%csession.txt", dir, '\\'), context.temp_allocator)
 		li_chk(&bad, sess0 != nil, "the crash handler did not run session_save (no session.txt before the next start)")
@@ -5676,7 +5671,7 @@ when NEWTPAD_TESTS {
 		mode_done("crashreporttest", bad)
 	}
 
-	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back (spec §5) ---
+	// --- `newtpad filterreturntest` -- Enter jumps, Ctrl+L comes back ---
 
 	// `n` lines, every third one matching "x"; `pad` widens each line so a big
 	// fixture crosses SEARCH_SYNC_MAX.
@@ -5735,7 +5730,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, d.filter && d.filter_top == 0, fmt.tprintf("a plain Ctrl+L, Ctrl+L with no jump starts at the top, as before (%d)", d.filter_top))
 		}
 
-		// HANDOFF 6dz: wheel to the bottom, Enter, Ctrl+L came back one row HIGHER
+		// The project notes: wheel to the bottom, Enter, Ctrl+L came back one row HIGHER
 		// (top 373, was 374) -- and v0.109.0 did the same. The filter view is a row
 		// shorter than the full document (its banner), and both halves of the return
 		// read the full document's row count: the restore's own clamp
@@ -5784,7 +5779,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, r2 < r0, fmt.tprintf("precondition: the filter view has fewer rows than the find view (%d vs %d)", r2, r0))
 			li_chk(&bad, r1 == r2 && d.view_rows == r2, fmt.tprintf("the frame re-takes its rows when Ctrl+L moves the top inset (rows %d, view_rows %d, want %d)", r1, d.view_rows, r2))
 		}
-		fmt.println("-- context lines on: Enter from a context row, then Ctrl+L, is the same place (HANDOFF §6dx) --")
+		fmt.println("-- context lines on: Enter from a context row, then Ctrl+L, is the same place --")
 		{
 			sb := strings.builder_make(context.temp_allocator)
 			for i in 0 ..< 400 {fmt.sbprintf(&sb, "row %d %s\n", i, "x hit" if i % 20 == 5 else "filler")}
@@ -5884,7 +5879,7 @@ when NEWTPAD_TESTS {
 		mode_done("filterreturntest", bad)
 	}
 
-	// --- `newtpad filtercopytest` -- Ctrl+C in the filter view (spec §4) ---
+	// --- `newtpad filtercopytest` -- Ctrl+C in the filter view ---
 
 	// The listed lines of `src` (containing "x"), each with its own terminator,
 	// computed the dumb way over the bytes.
@@ -6106,7 +6101,7 @@ when NEWTPAD_TESTS {
 			li_chk(&bad, n == filter_row_count(d) && strings.has_suffix(s, "row 53 x after ctrl+a"), fmt.tprintf("Ctrl+A covers rows appended after it (%d lines of %d)", n, filter_row_count(d)))
 		}
 
-		// THE STALE COPY (review finding 1). A file with no final newline whose
+		// THE STALE COPY. A file with no final newline whose
 		// last line matches; the user selects that row; the log appends to the
 		// SAME line, so it stops matching. find_extend trims the line and
 		// rescans it, the row disappears -- and the selection, still current by
@@ -6218,7 +6213,7 @@ when NEWTPAD_TESTS {
 		mode_done("filtercopytest", bad)
 	}
 
-	// THE STRUCTURAL GUARD (review finding 2): EVERY Command_Id, dispatched by name
+	// THE STRUCTURAL GUARD: EVERY Command_Id, dispatched by name
 	// with the list holding the keys, leaves the hidden document caret, the hidden
 	// selection and every byte exactly where they were -- except the commented
 	// allow-list. F2, Ctrl+G, Open Link and Ctrl+F were each found reading or
@@ -6270,7 +6265,7 @@ when NEWTPAD_TESTS {
 		// buffer ON PURPOSE from the filter view.
 		allowed :: proc(c: Command_Id) -> bool {
 			#partial switch c {
-			case .Filter_Jump, // Enter: leaves the filter AT the filter caret (spec §5)
+			case .Filter_Jump, // Enter: leaves the filter AT the filter caret
 			     .Find_Open, //    Ctrl+F: leaves the filter the same way, for the plain search
 			     .Find_Replace_All: // the bar's own verb over the query's matches
 				return true
@@ -6470,8 +6465,8 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// The status bar while the list owns the view (review finding 3b): Ln/Col are
-	// the FILTER caret's, and §13's selection count is the filter selection's
+	// The status bar while the list owns the view: Ln/Col are
+	// the FILTER caret's, and the design's selection count is the filter selection's
 	// visible size -- what Ctrl+C would copy. It reported the hidden document
 	// caret (Ln 3 with the list's caret on line 11) and the hidden selection.
 	@(private = "file")
@@ -6484,7 +6479,7 @@ when NEWTPAD_TESTS {
 		defer app_destroy(&k.app)
 		d := k.doc
 		cells :: proc(k: ^Fk_Doc, t: ^plat.Text) -> (lncol, count: string, accent: bool) {
-			// The footer (Hearth batch 5): the position cell, and the selection cell
+			// The footer: the position cell, and the selection cell
 			// -- or, with none, the filter's "N of M lines" cell.
 			F := doc_footer_layout(&k.app, k.doc, t, 1280, 900)
 			for c in F.cells {
@@ -6530,8 +6525,8 @@ when NEWTPAD_TESTS {
 		li_chk(bad, len(f) == 4 && f[1] == "3,", fmt.tprintf("leaving the filter, the bar is the document caret's again (%q)", ln))
 	}
 
-	// `selcounttest`: §13's `42 selected, 3 lines` counts CHARACTERS, a line break
-	// counting none (the owner's decision, 2026-12-19). It printed hi - lo, so
+	// `selcounttest`: the design's `42 selected, 3 lines` counts CHARACTERS, a line break
+	// counting none. It printed hi - lo, so
 	// `abc` + `de` across a CRLF read 7 where the user sees 5 letters.
 	@(private = "file")
 	sc_doc :: proc(s: string) -> Document {
@@ -6860,9 +6855,9 @@ when NEWTPAD_TESTS {
 		mode_done("filterseamtest", bad)
 	}
 
-	// --- field wrap (fields.odin, HANDOFF §6dy) ----------------------------------
+	// --- field wrap (fields.odin, the project notes) ----------------------------------
 	//
-	// The fixture is synthesized from invented names (spec §5): ordinary vendor
+	// The fixture is synthesized from invented names: ordinary vendor
 	// lines with mixed levels, three lines over 8 KiB (a 32-byte angle-field unit
 	// repeated, so a fake 8 KiB-back "line start" lands on a '<' and WOULD split
 	// if the real-line-start predicate were missing), two lines whose function
@@ -6954,7 +6949,7 @@ when NEWTPAD_TESTS {
 		return doc
 	}
 
-	// --- fieldsourcetest: which source a document's splits come from (spec §2.3) ---
+	// --- fieldsourcetest: which source a document's splits come from ---
 
 	@(private = "file")
 	FS_USER_FIELDS :: "format = 1\nid = \"my-vendor\"\nname = \"My Vendor\"\n[detect]\nsample_line = '^<\\d\\d\\d\\d-\\d\\d-\\d\\d[ T]'\nmin_matches = 3\n[fields]\npattern = '^(<[^>]*>),(<[^>]*>),(<[^>]*>),\\s*'\nnames = [\"time\", \"ids\", \"exe\"]\nheader = \"%s\"\n"
@@ -7013,10 +7008,10 @@ when NEWTPAD_TESTS {
 			} else {li_chk(&bad, false, "open vendor.log")}
 			fsrc_drop(d)
 		}
-		{ // 2. The same as .txt. Spec §5 said Plain; the generic-name resolver asks
+		{ // 2. The same as .txt. Spec the design said Plain; the generic-name resolver asks
 			// every definition's [detect] (built-ins included, filetype.odin step 4),
 			// so it is Angle-Field Log, SNIFFED -- never remembered (D7) -- and the
-			// split comes from step 1. Recorded as a deviation in HANDOFF §6dy.
+			// split comes from step 1. Recorded as a deviation in the project notes.
 			d := fsrc_open(dir, "vendor.txt", fx.content)
 			if d != nil {
 				li_chk(&bad, d.file_type == .Angle_Field_Log && d.type_src == .Sniffed && field_source_name(d) == "angle-field-log", fmt.tprintf("vendor.txt: Angle-Field Log (Sniffed), source Definition (%v/%v %q)", d.file_type, d.type_src, field_source_name(d)))
@@ -7064,7 +7059,7 @@ when NEWTPAD_TESTS {
 			} else {li_chk(&bad, false, "open pipe.log")}
 			fsrc_drop(d)
 		}
-		{ // 6b. The split cache is ONE process-wide table (g_field_cache, §6eb):
+		{ // 6b. The split cache is ONE process-wide table (g_field_cache, an earlier change):
 			// two documents asking about the same line start must each get their own
 			// split, through each other's evictions. Both are fresh, so both are at
 			// revision 0 -- only the source gen tells their entries apart.
@@ -7132,7 +7127,7 @@ when NEWTPAD_TESTS {
 		mode_done("fieldsourcetest", bad)
 	}
 
-	// --- fieldperftest: what field wrap costs a frame (spec §5.7) -------------------
+	// --- fieldperftest: what field wrap costs a frame -------------------
 
 	@(private = "file")
 	FP_ADVERSARY :: "format = 1\nid = \"fp-adversary\"\nname = \"FP Adversary\"\n[detect]\nsample_line = '^aaaa'\nmin_matches = 3\n[fields]\npattern = '^(%s)'\nnames = [\"x\"]\n"
@@ -7156,7 +7151,7 @@ when NEWTPAD_TESTS {
 		}
 		langs_load_all(nil)
 		t := &h.text
-		// The same measured headroom as langperftest's 8 KB-row frames (§6dq).
+		// The same measured headroom as langperftest's 8 KB-row frames.
 		DEBUG_MULT :: 12.0
 		gate := 1000.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
 		build := "debug" if NEWTPAD_DEBUG else "-o:speed"
@@ -7294,7 +7289,7 @@ when NEWTPAD_TESTS {
 		mode_done("fieldperftest", bad)
 	}
 
-	// --- fieldmemtest: field wrap remembered per named type (spec §4.4-4.5) --------
+	// --- fieldmemtest: field wrap remembered per named type --------
 
 	@(private = "file")
 	field_mem_test_run :: proc() {
@@ -7392,8 +7387,7 @@ when NEWTPAD_TESTS {
 		got_a, got_ps := false, false
 		for d in r.docs {
 			if d == nil {continue}
-			// The column has one value, so word wrap underneath comes back ON (spec
-			// §4.5: 2 = field wrap AND wrap) whatever it was.
+			// The column has one value, so word wrap underneath comes back ON (spec: 2 = field wrap AND wrap) whatever it was.
 			if d.path == pa {got_a = d.field_wrap && d.wrap}
 			if d.path == ps {got_ps = d.field_wrap}
 		}
@@ -7401,14 +7395,14 @@ when NEWTPAD_TESTS {
 		mode_done("fieldmemtest", bad)
 	}
 
-	// --- fieldfiltertest: Ctrl+L under field wrap, and the toggle (spec §4, §5.4) ---
+	// --- fieldfiltertest: Ctrl+L under field wrap, and the toggle ---
 
 	@(private = "file")
 	ff_toggle_part :: proc(bad: ^int) {
 		fmt.println("-- the toggle: radio with word wrap, refusals, the label --")
 		li_chk(bad, filter_cmd_class(.Toggle_Field_Wrap) == .Pass && command_table[.Toggle_Field_Wrap].title == "Field Wrap" && command_table[.Toggle_Field_Wrap].category == "View", "Toggle_Field_Wrap is a .Pass view command titled Field Wrap")
 		{
-			// Source guard (spec §4.5): the readers of `doc.wrap` that mean "is the
+			// Source guard: the readers of `doc.wrap` that mean "is the
 			// view wrapping" read doc_wraps or field_wrap. A new one that reads
 			// `wrap` alone would leave field wrap behaving as unwrapped there.
 			MAIN :: #load("main.odin", string)
@@ -7461,7 +7455,7 @@ when NEWTPAD_TESTS {
 		d.wrap = false
 		ref := block_extend(d, &t, 0, 1)
 		li_chk(bad, ref == .Field_Wrap_On && !d.block, fmt.tprintf("column selection is refused under field wrap, word wrap off underneath (%v, block %v)", ref, d.block))
-		// ...and the note names the key that leaves FIELD wrap (§6dy owed): Alt+Z
+		// ...and the note names the key that leaves FIELD wrap (an earlier change owed): Alt+Z
 		// from here switches to word wrap, which refuses again.
 		a.notice = ""
 		command_dispatch(.Block_Extend_Right, {}, &a, &dummy, &t, 10)
@@ -7596,7 +7590,7 @@ when NEWTPAD_TESTS {
 		mode_done("fieldfiltertest", bad)
 	}
 
-	// --- fieldcolortest: field roles in the lexer slot (spec §3) ------------------
+	// --- fieldcolortest: field roles in the lexer slot ------------------
 
 	@(private = "file")
 	fc_role_color :: proc(name: string) -> [4]f32 {
@@ -8040,9 +8034,9 @@ when NEWTPAD_TESTS {
 		mode_done("fieldnavtest", bad)
 	}
 
-	// --- `newtpad filterctxtest` -- context lines in the filter view (§6dx) ---
+	// --- `newtpad filterctxtest` -- context lines in the filter view ---
 	//
-	// Spec 2026-12-09-filter-context-lines §7. The source guard (X1), the
+	// Spec 2026-12-09-filter-context-lines the design. The source guard (X1), the
 	// arithmetic row model against a brute-force oracle (X2), and the consumers,
 	// the toggle and the draw over a real offscreen frame (X3-X5).
 
@@ -8547,7 +8541,7 @@ when NEWTPAD_TESTS {
 		g_theme = theme_dark()
 		defer g_theme = old_theme
 		lb := [?]string{filter_gap_label(.Hidden, 1), filter_gap_label(.Hidden, 13), filter_gap_label(.Hidden, 1203), filter_gap_label(.Hidden, 1234567), filter_gap_label(.Unread, 9)}
-		li_chk(bad, lb == [?]string{"1 line hidden", "13 lines hidden", "1,203 lines hidden", "1,234,567 lines hidden", "Line too long to show"}, fmt.tprintf("the gap labels (spec §12.2 since Hearth batch 6): %v", lb))
+		li_chk(bad, lb == [?]string{"1 line hidden", "13 lines hidden", "1,203 lines hidden", "1,234,567 lines hidden", "Line too long to show"}, fmt.tprintf("the gap labels: %v", lb))
 		u0 := fctx_find_row(doc, 0, .Gap, .Unread)
 		// Unread gaps unpanned; then panned, over the 3000-column line 128 (the
 		// pan clamps to the widest line on screen, so it must be there).
@@ -8573,7 +8567,7 @@ when NEWTPAD_TESTS {
 					e := min(tr.vis_end, tr.start + VISIBLE_COLS)
 					plat.text_draw(&h.gfx, &h.text, content[tr.start:e], tr.x0, y, fr.px, muted, .Doc)
 				case .Gap:
-					// The quiet style (Hearth batch 6): the label in the 12 px chrome
+					// The quiet style: the label in the 12 px chrome
 					// face centered on the row -- unpanned. (Its Bg_Sunk band is the
 					// selection pass's, filter_gap_rects, which doc_draw alone does
 					// not paint; findcardtest checks it in a real frame.)
@@ -9061,7 +9055,7 @@ when NEWTPAD_TESTS {
 	// (review finding 3a/3c):
 	//   - the banner sits in the band filter_banner_band names, BELOW the find bar:
 	//     the draw put it at CHROME_TOP, under the bar, and the inset reserved for
-	//     it showed as an empty strip, so §12's banner was never on screen;
+	//     it showed as an empty strip, so the design's banner was never on screen;
 	//   - one focus at a time: with the list holding the keys, the query field
 	//     draws neither its accent ring nor its caret.
 	@(private = "file")
@@ -9099,7 +9093,7 @@ when NEWTPAD_TESTS {
 		frame := gd_frame(g)
 		by, bh := filter_banner_band(d)
 		// Hearth batch 6: the find card floats and takes no row, so the band is
-		// the first thing under the chrome, 40 px tall (spec §12.2).
+		// the first thing under the chrome, 40 px tall.
 		li_chk(bad, bh == sx(40) && by == CHROME_TOP, fmt.tprintf("the band is directly below the chrome (y %.0f, want %.0f; h %.0f, want 40)", by, CHROME_TOP, bh))
 		li_chk(bad, TOP_INSET == bh + find_headroom(d), fmt.tprintf("...and TOP_INSET reserves exactly it (%.0f, want %.0f + headroom %.0f)", TOP_INSET, bh, find_headroom(d)))
 		mid := int(by + bh * 0.5)
@@ -9443,7 +9437,7 @@ when NEWTPAD_TESTS {
 			app_new_scratch(&app)
 			d := app_active(&app)
 			for !doc_index_done(d) {time.sleep(time.Millisecond)}
-			// Row 0 only: §15's empty-state hints sit bottom-left, from the margin.
+			// Row 0 only: the design's empty-state hints sit bottom-left, from the margin.
 			want := gd_check(&bad, g, d, "empty untitled", only_rows = 1)
 			gd_chk(&bad, len(want) == 1 && want[0].line == 1, "...whose expectation is exactly \"1\"")
 			doc_insert_text(d, transmute([]u8)string("abc\ndef\n"))
@@ -9480,7 +9474,7 @@ when NEWTPAD_TESTS {
 			gd_check(&bad, g, d, "filter, top row 0")
 			d.filter_top = 15
 			gd_check(&bad, g, d, "filter, top row 15")
-			// The filter view pans now (filter-selection spec §3), which is
+			// The filter view pans now, which is
 			// exactly 07-02's condition: panned text must not draw over the
 			// numbers here either.
 			d.h_scroll = 12
@@ -9670,7 +9664,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad diskmergetest` -- what an external change does to a document ---
 	//
-	// Audit 2026-12-09, 06-01 / 06-03 / 06-06 (block-read spec T2 + T3). Every
+	// Audit 2026-12-09, 06-01 / 06-03 / 06-06. Every
 	// external change below is made by a SECOND PROCESS -- this exe's `fsmutate`
 	// helper through plat.process_run_wait -- because a real other program is what
 	// a logger or another editor is, and then applied through the frame loop's own
@@ -9895,7 +9889,7 @@ when NEWTPAD_TESTS {
 		_ = os.remove(path)
 	}
 
-	// diskstamptest: a symlinked file is stamped as its TARGET (audit 06-05, the
+	// diskstamptest: a symlinked file is stamped as its TARGET (audit, the
 	// detection half). Needs symlink creation, which an unprivileged user has only
 	// with Developer Mode on; without it the case says so and does not pass.
 	@(private = "file")
@@ -10069,7 +10063,7 @@ when NEWTPAD_TESTS {
 	// to a copied document just under FILE_MMAP_THRESHOLD, absorbed through the
 	// real doc_absorb_append (identity, full prefix compare, read). The time is
 	// PRINTED, not gated -- a wall-clock threshold on a debug build reddens on
-	// machine load (HANDOFF §7) -- and HANDOFF §6dj records it. Warm cache: the
+	// machine load -- and the project notes records it. Warm cache: the
 	// file was just written, which is the case for a log that is growing.
 	@(private = "file")
 	dm_verify_cost_part :: proc(bad: ^int) {
@@ -10232,8 +10226,7 @@ when NEWTPAD_TESTS {
 		dm_chk(bad, d.appended == 0 && d.pt.length == int(plat.file_stamp(path).size), fmt.tprintf("refused and reloaded, not absorbed (appended %d)", d.appended))
 	}
 
-	// THE MAPPED CLASS'S HONEST LIMIT, CLOSED BY THE STRIDE HASHES (block-read spec
-	// T6; the T5 reviewer's repro). A mapped document, its index done, rewritten in
+	// THE MAPPED CLASS'S HONEST LIMIT, CLOSED BY THE STRIDE HASHES (block-read spec; the T5 reviewer's repro). A mapped document, its index done, rewritten in
 	// place by another program (same ID, so the identity gate is silent) with ONE
 	// byte changed BETWEEN samples 4 and 5 -- head, tail and every sample identical
 	// -- and ten lines appended. The open-time witness alone absorbed that as an
@@ -10286,7 +10279,7 @@ when NEWTPAD_TESTS {
 
 		// The cost: a plain append to the same 18 MB mapped document, absorbed
 		// through the real doc_absorb_append -- the samples, then one sweep of
-		// the stride hashes. Printed, not gated (HANDOFF §7: wall-clock gates on
+		// the stride hashes. Printed, not gated (the project notes: wall-clock gates on
 		// a debug build redden on load).
 		cpath := dm_path("mapped-cost.log")
 		plat.file_write_atomic(cpath, old)
@@ -10324,7 +10317,7 @@ when NEWTPAD_TESTS {
 	// names it; no later than `step` sweeps on), and the buffer must still end
 	// equal to the file.
 	//
-	// THE LOOP ENDS ON WHAT IT HAS SEEN, NOT ON A CLOCK (HANDOFF 6et). It used to
+	// THE LOOP ENDS ON WHAT IT HAS SEEN, NOT ON A CLOCK. It used to
 	// run 1.5 s whatever happened in them, and the poked run needs 16 growths:
 	// ten before the change, then the sweep's share reaches stride 16 on the
 	// sixth. Each growth costs one open of the file after another program wrote
@@ -10733,7 +10726,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad tailfollowtest` -- a view at the bottom of a growing file ---
 	//
-	// Known bug 5 (audit 2026-12-09). Every case drives the REAL growth path: bytes
+	// Known bug 5. Every case drives the REAL growth path: bytes
 	// appended to a real file on disk, a real stamp, then the frame loop's own
 	// sequence -- doc_take_disk_change (settle, detach, merge), and around find_merge
 	// the pin read and doc_tail_after_merge (tf_frame). Nothing calls
@@ -11089,7 +11082,7 @@ when NEWTPAD_TESTS {
 			tf_chk(&bad, d.top == doc_max_top(d, &t, d.view_rows), "the wrapped view followed to its new last row")
 		}
 
-		fmt.println("-- field wrap on: the bottom is the last FIELD row (HANDOFF §6dy) --")
+		fmt.println("-- field wrap on: the bottom is the last FIELD row --")
 		{
 			langs_load_all(nil)
 			fx := fw_fixture(140)
@@ -11158,7 +11151,7 @@ when NEWTPAD_TESTS {
 			menu_init(&a.menu)
 			W, H, cw := f32(1280), f32(900), f32(7)
 			d.top = doc_max_top(d, &t, d.view_rows)
-			// The footer (Hearth batch 5): Following is a LEFT cell now (spec §13.1).
+			// The footer: Following is a LEFT cell now.
 			find_cell :: proc(F: ^Footer) -> int {
 				for c, i in F.cells {if c.kind == .Following {return i}}
 				return -1
@@ -11185,7 +11178,7 @@ when NEWTPAD_TESTS {
 			}
 			tf_chk(&bad, same, "...and no other cell's rectangle changed between the two")
 
-			// §13 gives a color of its own to the selection count and Saved only.
+			// The design gives a color of its own to the selection count and Saved only.
 			tf_chk(&bad, fi >= 0 && L1.cells[fi].role == .Text_Muted, "the cell is drawn in the ordinary cells' role")
 
 			// A click on it is "stop following": one page up, which unpins, and
@@ -11378,7 +11371,7 @@ when NEWTPAD_TESTS {
 	// rather than a slice of a string literal.
 	//
 	// Every part below closes its Document before making the next one: one live
-	// Document per frame, per development-loop.md §6's stack-overflow rule.
+	// Document per frame, per the project notes stack-overflow rule.
 	@(private = "file")
 	sa_doc :: proc(s: string) -> Document {
 		c := make([]u8, len(s))
@@ -11546,7 +11539,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// development-loop.md §4 Shape A. The scan runs backward from the buffer end
+	// The project notes Shape A. The scan runs backward from the buffer end
 	// and nothing but the cap stops it, so a multi-GB log with a blank tail would
 	// walk the whole file inside a keystroke. Past SELECT_ALL_TRIM_CAP it gives up
 	// and says so, and Ctrl+A falls back to what it always did.
@@ -11955,7 +11948,7 @@ when NEWTPAD_TESTS {
 			{"p1\np2\n> quote\n", "a blockquote"},
 			{"p1\np2\n```\n", "a fence"},
 			// A table's header row: it has a delimiter row under it. A pipe line with
-			// none is paragraph text and joins (GFM; HANDOFF §6fb, mdconttest).
+			// none is paragraph text and joins (GFM; the project notes, mdconttest).
 			{"p1\np2\n| a | b |\n| --- | --- |\n", "a table row"},
 		}
 		for c in cases {
@@ -13632,10 +13625,10 @@ when NEWTPAD_TESTS {
 	// A list ENDS with a paragraph's worth of air under it, not an item's.
 	//
 	// "It does not look like this is the case, there isn't a slightly larger gap
-	// like the top of the list" (Wyatt, live use, v0.37.0 §3). He reported it under
+	// like the top of the list" (the owner, live use, v0.37.0 the design). He reported it under
 	// "a blank line still ends a list item", and the first half of that turned out
 	// to be fine -- the prose after a list really is its own .Para block and was
-	// never swallowed into the item. What was wrong was only the SPACE: §9.3 gives
+	// never swallowed into the item. What was wrong was only the SPACE: the design gives
 	// a list item "0.25 S between items", and the layout spent it below every item
 	// including the last, so leaving a list was four pixels where entering one was
 	// thirteen.
@@ -13690,7 +13683,7 @@ when NEWTPAD_TESTS {
 		// satisfied by a metric that made everything 0.25 S.
 		li_chk(bad, exit > g[3].gap + 0.01, fmt.tprintf("...and genuinely larger than the gap between two items (%.2f vs %.2f)", exit, g[3].gap))
 
-		// Entering the list is unchanged, which is the end Wyatt was comparing
+		// Entering the list is unchanged, which is the end the owner was comparing
 		// against: it was already a paragraph gap and must stay one.
 		enter := g[1].gap + g[1].h + g[2].gap
 		li_chk(bad, abs(enter - m.para_below) < 0.01, fmt.tprintf("entering a list still takes a paragraph's gap (%.2f, want %.2f)", enter, m.para_below))
@@ -13844,7 +13837,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// `newtpad mdparitytest` -- the preview parity dump (HANDOFF 6dr) and the seams
+	// `newtpad mdparitytest` -- the preview parity dump and the seams
 	// the comparison against Obsidian leans on. One-argument, sweepable.
 	@(private = "file")
 	md_parity_test_run :: proc() -> int {
@@ -14093,7 +14086,7 @@ when NEWTPAD_TESTS {
 	// `newtpad mdconttest` -- the preview's CONTAINER PATH (Obsidian parity batch 2,
 	// markdown_containers.odin): the line classifier with lazy continuation, the
 	// look-back bound, decoration continuity in real pixels, and the task toggle.
-	// `newtpad mdcontdump <file.md>` prints the placed blocks with their paths.
+	// `newtpad mdcontdump <the project notes>` prints the placed blocks with their paths.
 	@(private = "file")
 	mc_path_str :: proc(p: Md_Path) -> string {
 		if p.n == 0 {return "-"}
@@ -14165,7 +14158,7 @@ when NEWTPAD_TESTS {
 		return 0
 	}
 
-	// `mdcontshot <file.md> <out.bmp> [light]`: the preview of a file, drawn
+	// `mdcontshot <the project notes> <out.bmp> [light]`: the preview of a file, drawn
 	// headlessly at 16 px in a 700 px column, as a BMP -- the Newtpad half of a
 	// side-by-side against refresh.mjs's Obsidian PNGs.
 	mc_shot_run :: proc() -> int {
@@ -14427,7 +14420,7 @@ when NEWTPAD_TESTS {
 				ck(&bad, ok && probe >= 0 && lo >= 0 && hi > lo + 20 && gaps == 0, fmt.tprintf("%s at %.0f px: painted on every row %d..%d at x=%d (%d unpainted, first at y=%d)", name, px, lo, hi, probe, gaps, first_gap))
 			}
 		}
-		// HANDOFF §6fb. Found by htmlfuzztest (masked in hf_known until then).
+		// The project notes. Found by htmlfuzztest (masked in hf_known until then).
 		// (1) Inside a list item or a quote, any fence-like line closed an open fence:
 		// md_cont_apply used md_is_fence_line where CommonMark 4.5 (and Obsidian) ask
 		// for the opener's character, at least as long. Sabotage: md_is_fence_line back.
@@ -14836,8 +14829,7 @@ when NEWTPAD_TESTS {
 			tb5, _ := title(&dm5)
 			ck(&bad, tb5.folded, "a flip is dropped once offsets may have moved: the source's state again")
 
-			// ...but an EDIT shifts the flips rather than dropping them (2026-12-10
-			// review, finding 2): through the real write path (doc_replace_range ->
+			// ...but an EDIT shifts the flips rather than dropping them: through the real write path (doc_replace_range ->
 			// pt_edit_replace), the one the task toggle and typing both take.
 			{
 				ftext :: proc(d: ^Document) -> string {
@@ -15082,7 +15074,7 @@ when NEWTPAD_TESTS {
 	//
 	// So the fixtures are tiny and the expected orders are written out by hand as
 	// literals. Nothing here recomputes an expectation from the sort's own comparator
-	// or its own arrays: development-loop.md §4 warns that comparing two derivations
+	// or its own arrays: the project notes warns that comparing two derivations
 	// of the same expression passes with the bug present, and the five sabotages this
 	// mode was written against (drop every key past the first; walk the keys in
 	// reverse precedence; take a column's type from doc.table_align; drop the
@@ -15145,7 +15137,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad csvedittest` -- the grid's only write path ------------------
 	//
-	// One argument, exits non-zero, in HANDOFF §7's list. The 2026-12-09 audit's
+	// One argument, exits non-zero, in the project notes' list. The 2026-12-09 audit's
 	// data-loss findings on the cell editor (11-table-ui T-01, T-02, T-03, T-13),
 	// driven through a REAL Document opened from a file -- doc_open, so the tab
 	// starts unmodified and `modified` is observable, which the verifier's
@@ -15158,7 +15150,7 @@ when NEWTPAD_TESTS {
 	// span, and the span holds exactly the serialized value. A check on the cell's
 	// value alone passed with T-01 present -- the value was right, the range was not.
 	//
-	// One Document per proc, per development-loop §6's stack rule.
+	// One Document per proc, per the project notes stack rule.
 	@(private = "file")
 	ce_open :: proc(name, content: string, t: ^plat.Text, delim: u8 = ',') -> (d: ^Document, ok: bool) {
 		dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
@@ -15544,7 +15536,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, table_sorted(d) && table_filtered(d), "redo keeps them too")
 	}
 
-	// THE KEY PATH for the Undo predicate's `!table_editing` (review item 5). Ctrl+Z
+	// THE KEY PATH for the Undo predicate's `!table_editing`. Ctrl+Z
 	// with a cell open goes key_route -> command_dispatch exactly as the frame loop
 	// sends it, and must leave both the buffer and the open edit alone. table_undo
 	// has no guard of its own any more, so this is what fails when the predicate's
@@ -15814,8 +15806,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, strings.contains(table_cell_refusal_note(.Quote_Unknown), "cannot be checked"), "cap: Unknown has its own notice")
 	}
 
-	// The scan's cost, measured -- the number the step is chosen against (HANDOFF
-	// §6di). A ~32 MiB file, one cold ask for its last row with the step lifted.
+	// The scan's cost, measured -- the number the step is chosen against. A ~32 MiB file, one cold ask for its last row with the step lifted.
 	@(private = "file")
 	ce_case_quote_cost :: proc(bad: ^int, t: ^plat.Text) {
 		fmt.println("-- cost: the multi-line-record scan --")
@@ -15851,7 +15842,7 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  cost   a warm ask behind the front: %.3f ms", time.duration_milliseconds(time.tick_since(t1)))
 	}
 
-	// THE PENDING-EDIT RULE (review item 2): Ctrl+S, a tab close, a tab switch and the
+	// THE PENDING-EDIT RULE: Ctrl+S, a tab close, a tab switch and the
 	// exit path all commit an open cell first, so what is saved or asked about is
 	// what the user saw.
 	@(private = "file")
@@ -16041,7 +16032,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// THE CHECKPOINTS (review round 2). Every other fixture is under one stride, so
+	// THE CHECKPOINTS. Every other fixture is under one stride, so
 	// no Table_Quote_Scan checkpoint ever existed in a test and a stale one could not
 	// be seen. > 512 KiB here, so a click on the last row leaves checkpoints at 256K
 	// and 512K; then a quote is typed (in the text view) a little ABOVE the first one.
@@ -16098,10 +16089,10 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// THE RESTART'S INVALIDATION (review round 2): doc_index_start drops the quote
+	// THE RESTART'S INVALIDATION: doc_index_start drops the quote
 	// scan. Bytes that change WITHOUT going through pt_edit_replace's choke point
 	// used to arrive by doc_recover_from_fault, which zeroed a faulted page of a
-	// mapping in place. Since the block-read swap (HANDOFF §6ea) nothing maps, and
+	// mapping in place. Since the block-read swap nothing maps, and
 	// the only way the original changes under a document is a file source going
 	// hard: another program rewrote the CLOSING quote of a multi-line record in
 	// place (same ID, same size), a read of that block disagrees with its first
@@ -16183,7 +16174,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, r1 >= 0 && !ok1 && why == .Continuation, fmt.tprintf("after: ...and the click refuses it (row %d, ok %v, why %v, %q)", r1, ok1, why, val1))
 	}
 
-	// AN UNDO THAT REMOVES THE FILTER'S COLUMN (review round 2): the filter is
+	// AN UNDO THAT REMOVES THE FILTER'S COLUMN: the filter is
 	// dropped, the grid shows its rows, and the notice says why -- not "too large".
 	@(private = "file")
 	ce_case_undo_column_gone :: proc(bad: ^int, t: ^plat.Text) {
@@ -16269,7 +16260,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad jsontest` -- the Format JSON COMMAND -------------------------
 	//
-	// One argument, exits non-zero, in HANDOFF §7's list.
+	// One argument, exits non-zero, in the project notes' list.
 	//
 	// The FORMATTER is covered by unit tests in src/base (shapes, key order,
 	// escapes, idempotence, every refusal, the depth bound). What lives here is the
@@ -16557,9 +16548,9 @@ when NEWTPAD_TESTS {
 		mode_done("jsontest", bad)
 	}
 
-	// --- `newtpad surfacetest` -- UI spec §8, the editor surface --------------
+	// --- `newtpad surfacetest` -- the UI design, the editor surface --------------
 	//
-	// One argument, exits non-zero, in HANDOFF §7's list. The §8 behaviors that
+	// One argument, exits non-zero, in the project notes' list. The the design behaviors that
 	// are pure enough to assert without a window: the caret's blink phase and the
 	// current line's tint rect.
 	@(private = "file")
@@ -16570,7 +16561,7 @@ when NEWTPAD_TESTS {
 			if !ok {bad^ += 1}
 		}
 
-		// -- the caret blink (UI spec §8: 500ms, solid while typing) -------------
+		// -- the caret blink (the UI design: 500ms, solid while typing) -------------
 		//
 		// Pure arithmetic over "milliseconds since the last input", so the whole
 		// behavior is testable without a clock, a window or a frame.
@@ -16616,7 +16607,7 @@ when NEWTPAD_TESTS {
 		}
 		chk(&bad, agree, "the phase has always changed by the time the loop wakes")
 
-		// -- the current line's tint (UI spec §8: 3%, off by default) ------------
+		// -- the current line's tint (the UI design: 3%, off by default) ------------
 		fmt.println("-- the current-line tint --")
 		{
 			h: Headless_Gpu
@@ -16657,7 +16648,7 @@ when NEWTPAD_TESTS {
 		// -- the tab strip's context menu ---------------------------------------
 		//
 		// Requested by a user: *"if you could right click the tabs to open the
-		// folder it's located in."* Four rows, decided once with Wyatt rather than
+		// folder it's located in."* Four rows, decided once with the owner rather than
 		// grown a row at a time.
 		//
 		// THE TARGET IS THE POINT. Every row and every command resolves the tab
@@ -16689,8 +16680,7 @@ when NEWTPAD_TESTS {
 			// the first close -- an artifact of the fixture", and that "every real
 			// tab has been activated by the path that opened it". The second half was
 			// false: session restore activated only one tab, and the "artifact" was
-			// known bug #3, the untitled tab that respawned on every close (audit
-			// 2026-12-09, 08-01). app_close now falls back to a live slot whatever
+			// known bug #3, the untitled tab that respawned on every close. app_close now falls back to a live slot whatever
 			// the MRU holds, and restore seeds the MRU; `mruclosetest` pins both.
 			app_activate(&a, s_untitled)
 			app_activate(&a, s_saved) // the SAVED tab is in front
@@ -16699,7 +16689,7 @@ when NEWTPAD_TESTS {
 			chk(&bad, a.menu.ctx && a.menu.target.surface == .Tab && a.menu.target.doc_gen == untitled.gen, fmt.tprintf("the menu records the tab it was opened on, by gen (%v %d, want %d)", a.menu.target.surface, a.menu.target.doc_gen, untitled.gen))
 			tdoc, tslot, tok := menu_target_tab(&a)
 			chk(&bad, tok && tdoc == untitled && tslot == s_untitled, "...and the target resolves to that tab's document and slot, not the active one")
-			// The right-click gesture ALSO activates the tab (tabs_hit_test, Wyatt's
+			// The right-click gesture ALSO activates the tab (tabs_hit_test, the owner's
 			// request), which this cannot drive -- no mouse input here. What it can
 			// pin is that the rows are correct with the two DISAGREEING, which is the
 			// state that exists for the frame before activation lands and the reason
@@ -16769,7 +16759,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- context menus (the design notes (2026-12-09-context-menu-design.md)) --
+	// --- context menus --
 	//
 	// One App with a delimited document in a real Render_Ctx at `scale`, the shape
 	// gutterdrawtest builds: metrics_recompute is the one writer of MENU_ITEM_H,
@@ -16799,7 +16789,7 @@ when NEWTPAD_TESTS {
 		return d
 	}
 
-	// --- `newtpad submenutest` -- the submenu widget (UI spec §6.3, Hearth batch 4)
+	// --- `newtpad submenutest` -- the submenu widget
 	//
 	// The pointer rule with a synthetic clock (menu_pointer), the keyboard over the
 	// chain (menu_key), the placement and flip, ☰'s root, and THE SEAM: for every
@@ -17108,7 +17098,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad ctxmenuseamtest` -- one menu_layout, drawn == clickable ----------
 	//
-	// Spec §7 test 1. Every surface's row list, at three window sizes, four scales
+	// Spec the design test 1. Every surface's row list, at three window sizes, four scales
 	// and anchors at the corners, the window edges +-1px and the center:
 	//   - the rows the DRAW painted (Menu_Draw_Trace) are menu_layout's rows;
 	//   - each row hit-tests to itself at its center and not 1px outside it, and
@@ -17183,7 +17173,7 @@ when NEWTPAD_TESTS {
 					open(a, c, 0, 0)
 					L0 := menu_layout(&h.text, a, W, H)
 					mw := L0.w
-					// The panel's full height: rows + border + padding (spec §6.2).
+					// The panel's full height: rows + border + padding.
 					full := menu_items_h(menu_items(a)) + 2 * (hairline() + sx(6))
 					Anchor :: struct {x, y: f32}
 					anchors := [?]Anchor {
@@ -17248,7 +17238,7 @@ when NEWTPAD_TESTS {
 						}
 						// In the window; a context menu flips LEFT onto the anchor.
 						if mw <= W && L.x0 + L.w > W + 0.01 {fail(&ok, &fails, fmt.tprintf("%s: the box's right edge %.1f is past the window (%.0f)", here, L.x0 + L.w, W))}
-						// Spec §6.2: a panel stays 8 px inside the work area, flipping left
+						// Spec the design: a panel stays 8 px inside the work area, flipping left
 						// (its right edge on the anchor) when it would cross that margin.
 						if ax + L.w > W - sx(8) {
 							flips += 1
@@ -17316,7 +17306,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// The clipboard a test reads: drive mode's VIRTUAL one, so nothing here ever
-	// touches the owner's (the §6dg Owed). drive_enable is per process, and every
+	// touches the owner's (the an earlier change Owed). drive_enable is per process, and every
 	// mode is its own process.
 	@(private = "file")
 	cm_clip_on :: proc(label: string) -> bool {
@@ -17337,7 +17327,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad ctxmenutargettest` -- a menu acts on its TARGET, not the caret ---
 	//
-	// Spec §7 test 2. The target names its document by gen and the text by
+	// Spec the design test 2. The target names its document by gen and the text by
 	// offset_epoch; a tab switch closes the menu; a pick re-imposes the captured
 	// selection; a stale target refuses aloud and acts on nothing.
 	@(private = "file")
@@ -17807,7 +17797,7 @@ when NEWTPAD_TESTS {
 			app_destroy(&s.a)
 		}
 		// Show Context from the menu anchors on the PRESSED row, not on the filter
-		// caret (HANDOFF §6dx: "right-click and inspect the surrounding lines").
+		// caret.
 		// Long enough that neither anchor is clamped, with the caret moved away
 		// between the press and the pick, as above.
 		{
@@ -18054,7 +18044,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad ctxmenusurfacetest` -- every row, from a real right press ---------
 	//
-	// Spec §7 test 3, for the surfaces built so far (the editor and the gutter).
+	// Spec the design test 3, for the surfaces built so far (the editor and the gutter).
 	// Each case presses the right button through frame_context_press at a point,
 	// clicks the row at the center of its menu_layout rect through menu_hit_test,
 	// and runs it through frame_menu_command -- the main loop's own three calls.
@@ -18221,8 +18211,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad teartest` -- dragging a tab out into its own window ---------
 	//
-	// One argument, exits non-zero, and in HANDOFF §7's list: development-loop.md
-	// §6's rule for every mode added since the day nine of them were found printing
+	// One argument, exits non-zero, and in the project notes' list: the project notes rule for every mode added since the day nine of them were found printing
 	// FAIL and exiting 0.
 	//
 	// WHAT IT DELIBERATELY DOES NOT TEST is the success path. Detaching for real
@@ -18299,7 +18288,7 @@ when NEWTPAD_TESTS {
 
 		// -- who may be torn off --
 		//
-		// EVERY tab, as of the change Wyatt asked for after v0.40.0 -- *"i can only
+		// EVERY tab, as of the change the owner asked for after v0.40.0 -- *"i can only
 		// drag tabs that don't have edits, you should be able to drag all tabs"* --
 		// with two exceptions that are not about the gesture at all.
 		fmt.println("-- any tab, with two exceptions --")
@@ -18355,7 +18344,7 @@ when NEWTPAD_TESTS {
 		// -- THE ONLY TAB GOES NOWHERE ------------------------------------------
 		//
 		// "when you also only have one tab open and you drag it it spawns a new
-		// instance... this shouldn't be the case" (Wyatt, v0.41.0). Tearing the last
+		// instance... this shouldn't be the case". Tearing the last
 		// tab off spawned a second window and left an empty scratch behind, because
 		// the refusal asked about the DOCUMENT and never about the strip.
 		//
@@ -18446,7 +18435,7 @@ when NEWTPAD_TESTS {
 		// A torn-off window is a second process and does not own the shared session,
 		// so it keeps a store of its own under `windows\<pid>`. That is what lets an
 		// unsaved tab be dragged out at all -- the alternative was refusing the
-		// gesture, which is what Wyatt objected to. The store is only worth anything
+		// gesture, which is what the owner objected to. The store is only worth anything
 		// if somebody picks it up again, and that is this.
 		//
 		// Driven through the REAL writer, the real lock and the real adopter rather
@@ -18523,7 +18512,7 @@ when NEWTPAD_TESTS {
 	// only thing that reads it here is table_summary_text's column clause.
 	//
 	// Every case closes its Document before the next one is made: one live Document
-	// per frame, per development-loop.md §6's stack-overflow rule.
+	// per frame, per the project notes stack-overflow rule.
 	@(private = "file")
 	ts_doc :: proc(src: string, cols: int) -> Document {
 		c := make([]u8, len(src))
@@ -18861,7 +18850,7 @@ when NEWTPAD_TESTS {
 	//
 	// Asserted as a RATIO against the same file's single-key build rather than against
 	// a millisecond constant, because a constant drifts with the machine and this has
-	// to mean the same thing on Wyatt's desktop and in CI. Both builds run back to back
+	// to mean the same thing on the owner's desktop and in CI. Both builds run back to back
 	// over the same file in the same process, so machine noise is largely common-mode
 	// and the ratio is the stable quantity.
 	//
@@ -19055,7 +19044,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, us < 1000, fmt.tprintf("...without a pass over the file (%.0f us)", us))
 	}
 
-	// C8 (batch 19 Task 3): the key-vector operations -- table_sort_set,
+	// C8: the key-vector operations -- table_sort_set,
 	// table_sort_add, table_sort_drop, table_sort_can_add and table_sort_toggle --
 	// plus table_sort_cycle generalized to a column that is not the primary key.
 	//
@@ -19229,14 +19218,13 @@ when NEWTPAD_TESTS {
 		li_chk(bad, strings.contains(post, "b,2!") && !strings.contains(pre, "b,2!"), fmt.tprintf("...by COMMITTING it onto the row it was opened on, not dropping the keystroke (%q)", post))
 	}
 
-	// Finding 4 (batch 19 Task 3 review): ts_case_key_ops exercises toggle's
+	// Finding 4: ts_case_key_ops exercises toggle's
 	// three-state removal (descending -> removed) only where removing the key
 	// leaves the document unsorted, and covers "the primary survives" only
 	// through a direct table_sort_drop call, not through table_sort_toggle
 	// itself. Neither proves the GESTURE -- Ctrl+click, Ctrl+click, Ctrl+click on
 	// the SECONDARY key -- leaves the primary's precedence and direction alone.
-	// This case is that composition, on its own Document per development-loop.md
-	// §6's one-Document-per-proc rule.
+	// This case is that composition, on its own Document per the project notes one-Document-per-proc rule.
 	@(private = "file")
 	ts_case_toggle_secondary_cycle :: proc(bad: ^int) {
 		fmt.println("-- table_sort_toggle's three-state cycle on a SECONDARY key, primary left live --")
@@ -19433,7 +19421,7 @@ when NEWTPAD_TESTS {
 	// of a four-column fixture). A fixture that targeted column 0 cannot fail
 	// against that bug at all -- the wrong answer and the right one coincide.
 	@(private = "file")
-	// Live pass v0.36.0 §6: "on cycling through sorts, it will take you to the
+	// Live pass v0.36.0 the design: "on cycling through sorts, it will take you to the
 	// bottom of the table on reset sometimes, others it'll be the middle".
 	//
 	// Every sort transition lands the view on the first row of the order it just
@@ -19493,7 +19481,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// Live pass v0.36.0 §1: "The edit works, but it doesn't resort after the change,
+	// Live pass v0.36.0 the design: "The edit works, but it doesn't resort after the change,
 	// e.g. I'm sorting alphabetically, I swap G to F, it doesn't update the sort so
 	// that the row is moved up."
 	//
@@ -19579,7 +19567,7 @@ when NEWTPAD_TESTS {
 			perm_sound(bad, &d, "after the front insertion")
 		}
 
-		// -- TAB COMMITS WITHOUT REORDERING (Wyatt's call). Tab captures a VISIBLE
+		// -- TAB COMMITS WITHOUT REORDERING (the owner's call). Tab captures a VISIBLE
 		//    row index before the commit and uses it after, so a reorder here would
 		//    open the next cell on a different row entirely. --
 		{
@@ -19624,13 +19612,13 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// A CSV with no header row (Wyatt, live pass v0.36.0, "OTHER BUGS": "csv's with
+	// A CSV with no header row (the owner, live pass v0.36.0, "OTHER BUGS": "csv's with
 	// no header are automatically assumed to have a header... not sure how we'd
 	// differentiate this").
 	//
 	// Line 0 was unconditionally the header, so a headerless file showed its first
 	// row of REAL DATA in the sticky band, where it could not be edited, sorted,
-	// found or counted -- §10's "silently dropping data in a data viewer is the
+	// found or counted -- the design's "silently dropping data in a data viewer is the
 	// worst possible failure", happening to exactly one row.
 	//
 	// THE HEURISTIC IS TESTED IN BOTH DIRECTIONS, and the negatives are the half
@@ -19777,7 +19765,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// The column filter (batch 20). *"would also be nice to filter columns, and have
+	// The column filter. *"would also be nice to filter columns, and have
 	// a dropdown list of all items in the column to filter like powerbi/excel has."*
 	//
 	// `view` is what these cases are really about: the sort's `perm` with the hidden
@@ -19798,7 +19786,7 @@ when NEWTPAD_TESTS {
 			// ASCENDING, not first-seen. The fixture's column 0 is `b, a, b, c`, so
 			// first-seen order is `b, a, c` and this assertion fails against it --
 			// which is the point: it used to assert exactly that, on the argument that
-			// the list should be "a picture of the column". Wyatt overruled it from
+			// the list should be "a picture of the column". The owner overruled it from
 			// live use (2026-08-02).
 			li_chk(bad, len(f.values) == 3 && f.values[0] == "a" && f.values[1] == "b" && f.values[2] == "c", fmt.tprintf("...in ascending order, not first-seen (%v)", f.values))
 			all_on := true
@@ -19917,7 +19905,7 @@ when NEWTPAD_TESTS {
 		//
 		// Everything above drives command_dispatch directly, which proves the
 		// commands work and says NOTHING about whether clicking a row reaches them.
-		// Wyatt: *"when you click it the menu goes away and it doesn't look like it
+		// The owner: *"when you click it the menu goes away and it doesn't look like it
 		// actually filters anything"* -- so this drives the real hit-test at the
 		// real row coordinates and asserts both halves: the command AND the payload.
 		{
@@ -19967,8 +19955,7 @@ when NEWTPAD_TESTS {
 		// -- TYPING IN THE SEARCH BOX -----------------------------------------
 		//
 		// *"there should also be a search bar of sorts in this menu of the column
-		// choices... it's annoying to scroll to find the one you need"* (Wyatt,
-		// v0.49.0). Driven through menu_filter_query_rune, which is the same entry
+		// choices... it's annoying to scroll to find the one you need"*. Driven through menu_filter_query_rune, which is the same entry
 		// point main.odin's character drain uses.
 		{
 			st: plat.Text
@@ -20014,7 +20001,7 @@ when NEWTPAD_TESTS {
 
 		// -- AND THE CAP, which is what the generated list has that a hand-written
 		//    menu does not: *"it shouldn't be the full vertical height of the
-		//    window... something reasonable"* (Wyatt, v0.49.0). menutest owns the
+		//    window... something reasonable"*. menutest owns the
 		//    other half -- that a bar menu is NOT capped.
 		{
 			ct: plat.Text
@@ -20034,7 +20021,7 @@ when NEWTPAD_TESTS {
 				H := f32(2000) // a window with room for all sixty, so only the cap can shorten it
 				_, _, _, h := menu_dropdown_rect(&ct, &b, 1280, H)
 				li_chk(bad, len(menu_items(&b)) == 63, fmt.tprintf("precondition: sixty values in the dropdown (%d rows)", len(menu_items(&b))))
-				// The box's height counts its border and 6 px padding (spec §6.2).
+				// The box's height counts its border and 6 px padding.
 				capped := MENU_MAX_ROWS * MENU_ITEM_H + 2 * (hairline() + sx(6))
 				li_chk(bad, h <= capped, fmt.tprintf("a generated list is capped in rows, not by the window (%.0f, cap %.0f)", h, capped))
 				li_chk(bad, menu_visible_rows(&ct, &b, 1280, H) < len(menu_items(&b)), "...so there is something to scroll, which is what the scrollbar draws")
@@ -20042,7 +20029,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// EVERY DISTINCT VALUE GETS A CHECKBOX -- the defect Wyatt hit on a 1,000-row
+	// EVERY DISTINCT VALUE GETS A CHECKBOX -- the defect the owner hit on a 1,000-row
 	// CSV, 2026-08-02: *"when you filter, and deselect all it shows rows still"*.
 	//
 	// TABLE_FILTER_VALUES_MAX capped the distinct list at 512, and keep() KEPT any
@@ -20100,7 +20087,7 @@ when NEWTPAD_TESTS {
 	}
 
 	// THE ORDER OF THE VALUE LIST. *"i think the names/numbers in the modal should
-	// be alphabetical/numerical ascending"* (Wyatt, 2026-08-02).
+	// be alphabetical/numerical ascending"*.
 	ts_case_filter_order :: proc(bad: ^int) {
 		fmt.println("-- the value list ascends, and knows a number from a word --")
 		vals :: proc(d: ^Document) -> string {
@@ -20142,7 +20129,7 @@ when NEWTPAD_TESTS {
 
 	// THE DROPDOWN'S MOUSE, both halves of it: which way the wheel moves the list,
 	// and what a click that lands on nothing does. Its own proc with ONE App, per
-	// the stack-frame rule in development-loop.md §6.
+	// the stack-frame rule in the project notes.
 	ts_case_filter_mouse :: proc(bad: ^int) {
 		fmt.println("-- the wheel's direction, and a click that picks nothing --")
 		mt: plat.Text
@@ -20186,8 +20173,7 @@ when NEWTPAD_TESTS {
 
 		// -- A CLICK THAT PICKS NOTHING -------------------------------------------
 		//
-		// *"in the filter menu if you click in between options it closes the modal"*
-		// (Wyatt, 2026-08-02). menu_item_at returns -1 both for the separator and for
+		// *"in the filter menu if you click in between options it closes the modal"*. menu_item_at returns -1 both for the separator and for
 		// a point outside the menu, and menu_hit_test read the first as the second.
 		x0, y0, w, _ := menu_dropdown_rect(&mt, &a, W, H)
 		cx := i32(x0 + w * 0.5)
@@ -20232,7 +20218,7 @@ when NEWTPAD_TESTS {
 
 		// -- DRAGGING THE SCROLLBAR ---------------------------------------------
 		//
-		// *"scroll wheel works, scrollbar doesn't in that modal"* (Wyatt, v0.51.0).
+		// *"scroll wheel works, scrollbar doesn't in that modal"*.
 		// Driven through menu_scroll_mouse, which is the entry point main.odin calls.
 		{
 			a.menu.top = 0
@@ -20274,7 +20260,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, !a.menu.scroll_drag, "releasing the button ends the drag")
 
 			// A PRESS ON THE BARE TRACK JUMPS THERE rather than paging -- what the
-			// document's scrollbar does, which is what Wyatt asked this one to match.
+			// document's scrollbar does, which is what the owner asked this one to match.
 			a.menu.top = 0
 			b, _ = menu_vbar_at(&mt, &a, W, H)
 			d2.mouse_pressed, d2.mouse_down = true, true
@@ -20506,7 +20492,7 @@ when NEWTPAD_TESTS {
 
 	// A grid Document whose column widths are SET BY HAND rather than sampled.
 	//
-	// table_compute_widths needs loaded fonts and clamps every width to §10's
+	// table_compute_widths needs loaded fonts and clamps every width to the design's
 	// 8-40, and both of those are in the way here: this case is about the
 	// boundaries of the header's layout, and the interesting boundary (a column
 	// too narrow to hold the marks' run and a name) is BELOW the clamp's floor.
@@ -20525,10 +20511,10 @@ when NEWTPAD_TESTS {
 
 	// C15: the header's SEAM -- what is DRAWN against what is CLICKABLE.
 	//
-	// The header cell went from one hit region to two, which development-loop.md §4
+	// The header cell went from one hit region to two, which the project notes
 	// names as Shape B: a correct, tested function fed the wrong input, or its
 	// result read in the wrong space. So this case does NOT test table_header_layout
-	// against itself. Every rectangle it expects is written out by hand from §10's
+	// against itself. Every rectangle it expects is written out by hand0's
 	// metrics -- gutter 56, cell padding 10, header band 30, and a column's width as
 	// cells * char_w + 2 * padding -- and every hit-test assertion is at an EXACT
 	// boundary pixel of the rectangle the draw uses. A layout and a hit-test that
@@ -20552,8 +20538,8 @@ when NEWTPAD_TESTS {
 
 		// -- the metrics these literals are computed from --
 		li_chk(bad, UI_SCALE == 1, fmt.tprintf("UI_SCALE is 1, so sx() is the identity (%.2f)", UI_SCALE))
-		li_chk(bad, TABLE_CELL_PAD_X == 10 && table_gutter_w() == 56, fmt.tprintf("§10's padding is 10 and the gutter 56 (%.0f, %.0f)", TABLE_CELL_PAD_X, table_gutter_w()))
-		li_chk(bad, table_header_h(px) == 30, fmt.tprintf("§10's header band is 30px at px 16 (%.0f)", table_header_h(px)))
+		li_chk(bad, TABLE_CELL_PAD_X == 10 && table_gutter_w() == 56, fmt.tprintf("the design's padding is 10 and the gutter 56 (%.0f, %.0f)", TABLE_CELL_PAD_X, table_gutter_w()))
+		li_chk(bad, table_header_h(px) == 30, fmt.tprintf("the design's header band is 30px at px 16 (%.0f)", table_header_h(px)))
 		li_chk(bad, table_right(W) == 786, fmt.tprintf("the grid's right edge is 800 - 14 (%.0f)", table_right(W)))
 		li_chk(bad, table_chev_w() == 10 && table_chev_h() == 6, fmt.tprintf("the chevron is 10x6 (%.0fx%.0f)", table_chev_w(), table_chev_h()))
 		li_chk(bad, table_header_marks_w(px, cw, false) == 29, fmt.tprintf("the marks reserve 5+9+5+10 = 29px with no digit (%.0f)", table_header_marks_w(px, cw, false)))
@@ -20776,7 +20762,7 @@ when NEWTPAD_TESTS {
 		return d
 	}
 
-	// C16 (batch 19 Task 7): the summary row says the WHOLE sort, and every sorted
+	// C16: the summary row says the WHOLE sort, and every sorted
 	// column marks itself at its own key's direction.
 	//
 	// Three things this case has to be able to fail, because each has a plausible
@@ -20885,7 +20871,7 @@ when NEWTPAD_TESTS {
 
 			// -- the digit's slot, against the label's and the arrow's ----------
 			//
-			// Hand-derived from §10's metrics, the way ts_case_header_seam derives
+			// Hand-derived0's metrics, the way ts_case_header_seam derives
 			// its rectangles: column 0 is x 56..172 (gutter 56, 12 cells * 8 + 2 *
 			// 10), so marks_right is 162, the chevron takes 152..162, the arrow
 			// 138..147, and the digit is one cell ending a 5px gap before it: 125.
@@ -20911,11 +20897,11 @@ when NEWTPAD_TESTS {
 			// cannot drift: one predicate feeds both.
 			li_chk(bad, table_header_marks_w(px, cw, true) - table_header_marks_w(px, cw, false) == cw + table_mark_gap(), fmt.tprintf("the reserve grows by one cell plus a gap (%.0f vs %.0f)", table_header_marks_w(px, cw, true), table_header_marks_w(px, cw, false)))
 
-			// -- WHO PAYS FOR THE DIGIT (v0.36.0 regression, live pass §2) -----
+			// -- WHO PAYS FOR THE DIGIT (v0.36.0 regression, live pass the design) -----
 			//
 			// "The column headers truncate and don't show the rest of the text
 			// until you expand the columns, but the column doesn't change
-			// horizontal size" (Wyatt). The draw asked table_sort_digits_shown --
+			// horizontal size". The draw asked table_sort_digits_shown --
 			// a DOCUMENT-wide predicate -- once outside its loop and handed that
 			// one answer to every column's label reserve, so a second key took a
 			// cell plus a gap off every header name in the grid, including the
@@ -21056,7 +21042,7 @@ when NEWTPAD_TESTS {
 		if os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator) == "" {
 			// Exit 2, not a `return false` its caller turns into a normal return:
 			// that exited 0, so a sweep that forgot the variable got 20 green modes
-			// that had run nothing (audit TS-06).
+			// that had run nothing.
 			fmt.printfln("%s: FAIL -- refusing to run without NEWTPAD_SESSION_DIR", mode)
 			os.exit(2)
 		}
@@ -21076,7 +21062,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad filetypeseamtest` -- every consumer agrees on the type ---------
 	//
-	// Spec 2026-12-09-file-type-design.md §8. The type has ONE producer
+	// Spec the project notes. The type has ONE producer
 	// (filetype.odin) and many consumers: the lexer the draw uses, the grid gate,
 	// the markdown gate, the palette's offered rows, Format Document, the grid's
 	// delimiter, the status bar's language cell and the background lex index. This
@@ -21196,7 +21182,7 @@ when NEWTPAD_TESTS {
 			if dl := table_choose_delim(d); dl != info.delim {append(&why, fmt.tprintf("table_choose_delim %q, want %q", rune(dl), rune(info.delim)))}
 		}
 		// The language cell: the type's name, and the command it runs.
-		// The footer (Hearth batch 5): the type cell opens the type flyout.
+		// The footer: the type cell opens the type flyout.
 		F := doc_footer_layout(a, d, mt, 1600, 900)
 		tc := footer_cell_of(&F, .Type)
 		if tc == nil || tc.label != info.name {
@@ -21301,7 +21287,7 @@ when NEWTPAD_TESTS {
 			Ft_Corpus{"blank.txt", "\n\n\n\n", .Plain, ""},
 			Ft_Corpus{"binaryish.txt", "abc\x00def\x01\x02\x03\n", .Plain, ""},
 			Ft_Corpus{"one-line.txt", "a,b,c\n", .Plain, ""},
-			// Ordinary notes the first version mis-called (review round 1).
+			// Ordinary notes the first version mis-called.
 			Ft_Corpus{"amounts.txt", "1,234\n5,678\n12,345\n987,654\n1,000\n2,500\n", .Plain, ""},
 			Ft_Corpus{"md-table.txt", "a | b\n---|---\n1 | 2\n3 | 4\n5 | 6\n", .Plain, ""},
 			Ft_Corpus{"memo.txt", "<b>Note</b>: the office is closed on Friday.\nPlease send the reports by Thursday.\nThanks, and see you <i>Monday</i>.\n", .Plain, ""},
@@ -21497,7 +21483,7 @@ when NEWTPAD_TESTS {
 			}
 		}
 		{ // a sniffed CSV in the GRID survives a rewrite caught mid-write
-			// Reproduced live (review round 1): sales.txt in the grid; an editor
+			// Reproduced live: sales.txt in the grid; an editor
 			// rewrites it and the watcher catches the file half-written -- two
 			// lines -- then whole again. The half-written look is a whole file that
 			// says nothing; it must neither drop the type nor take the grid away.
@@ -21765,7 +21751,7 @@ when NEWTPAD_TESTS {
 
 	// --- `newtpad langtest` -- language definitions in the product ---------------
 	//
-	// HANDOFF §6dq. The built-ins load and pass their own samples (the golden
+	// the project notes. The built-ins load and pass their own samples (the golden
 	// spans); each claims its extensions, names and fences through the SAME
 	// resolver a file open uses; the user's folder loads, claims, replaces a
 	// built-in by id, keeps the last good version of a file that stops parsing,
@@ -21873,7 +21859,7 @@ when NEWTPAD_TESTS {
 				for w in warns {fmt.printfln("       docs example %d:%d: %s", blocks, w.line, w.msg)}
 				li_chk(&bad, ok && len(errs) == 0 && len(warns) == 0, fmt.tprintf("docs/languages.md example %d loads clean, its samples included", blocks))
 			}
-			// Two worked examples plus [fields]' own (field wrap, HANDOFF §6dy).
+			// Two worked examples plus [fields]' own (field wrap, the project notes).
 			li_chk(&bad, blocks == 3, fmt.tprintf("docs/languages.md has its three worked examples (%d)", blocks))
 		}
 		{
@@ -22023,7 +22009,7 @@ when NEWTPAD_TESTS {
 		}
 		langs_load_all(nil)
 		{
-			// Field wrap's vendor definition (HANDOFF §6dy): its [detect] is
+			// Field wrap's vendor definition: its [detect] is
 			// conservative -- an ISO stamp in angle brackets, three lines of it --
 			// and angle text that is not that (HTML-ish notes, a 2-line sample)
 			// is not claimed. Every built-in with [fields] split its own sample
@@ -22045,7 +22031,7 @@ when NEWTPAD_TESTS {
 		mode_done("langtest", bad)
 	}
 
-	// HANDOFF §6dq, review finding 2. Python's """ is a toggle, so the bounded
+	// The project notes, review finding 2. Python's """ is a toggle, so the bounded
 	// resync trusts no anchor: deep in a large file it can only hit its cap, and
 	// the .Normal it returns then colors a docstring as code and the code between
 	// docstrings as string. The draw must color NOTHING there until the index
@@ -22134,7 +22120,7 @@ when NEWTPAD_TESTS {
 		return false
 	}
 
-	// HANDOFF §6dq, the 24bf963 regression. A hand lexer's resync that finds no
+	// The project notes, the 24bf963 regression. A hand lexer's resync that finds no
 	// `*/` / `#>` in its 64 KB window used to color from .Normal -- right for
 	// almost all code -- and 24bf963 made every such row draw UNCOLORED, so one
 	// keystroke in a 150 KB C# or PowerShell file grayed out everything past
@@ -22241,7 +22227,7 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// HANDOFF §6dq: "unknown" is temporary for a toggle definition too. An edit
+	// The project notes: "unknown" is temporary for a toggle definition too. An edit
 	// makes the index stale; lex_index_frame rebuilds it LEX_REBUILD_DEBOUNCE_MS
 	// after the last edit, never per keystroke, and the rows past the window
 	// repaint correctly. Edits outside and inside the docstring.
@@ -22383,7 +22369,7 @@ when NEWTPAD_TESTS {
 		// the longest a frame ever lexes) built to make one uncharged loop expensive.
 		// The gate is the whole 60-row frame. DEBUG_MULT is measured, not guessed:
 		// these are tight byte loops under Odin's bounds checks, and the same shapes
-		// ran 8-10x slower in this debug build than at -o:speed (HANDOFF §6dq).
+		// ran 8-10x slower in this debug build than at -o:speed.
 		DEBUG_MULT :: 12.0
 		gate := 1000.0 * (DEBUG_MULT if NEWTPAD_DEBUG else 1.0)
 		frame_shape :: proc(bad: ^int, name, src: string, line: string, gate: f64) {
@@ -22515,7 +22501,7 @@ if __name__ == "__main__":
 
 	// --- `newtpad typememtest` -- the remembered-choice store ---------------------
 	//
-	// Spec 2026-12-09 §6: filetypes.txt under the session root. Set, forget,
+	// Spec 2026-12-09 the design: filetypes.txt under the session root. Set, forget,
 	// evict, merge with another writer, follow a Save As, lose a moved file, and
 	// survive a corrupt or newer file.
 	@(private = "file")
@@ -22713,7 +22699,7 @@ if __name__ == "__main__":
 	//
 	// `drawcount` and `atlasgrowtest` both used to call window_create purely to
 	// get a device, because gfx_init was the only way to make one — a visible
-	// window that nothing ever pumped. That is the trap development-loop.md §6
+	// window that nothing ever pumped. That is the trap the project notes
 	// records against `drawcount`, and it also made the reading environmental:
 	// the window landed on whatever monitor, so its DPI scaled every metric, and
 	// the physical mouse sitting over it changed how many hover quads the frame
@@ -22726,9 +22712,8 @@ if __name__ == "__main__":
 	// gives the same numbers on any machine.
 	//
 	// ~17 KB of Window buffers, so own it from a proc of your own rather than
-	// from test_mode_dispatch's already-large frame (§6, stack overflow).
-	// `newtpad mdimagetest` -- local images in the preview (HANDOFF 6dv, batch 4
-	// item 1): the decode refuses the UI thread, a corrupt file and an image over
+	// from test_mode_dispatch's already-large frame (the design, stack overflow).
+	// `newtpad mdimagetest` -- local images in the preview: the decode refuses the UI thread, a corrupt file and an image over
 	// the decoded-size cap become notices, the layout waits for the decode through
 	// md_layout_ensure's generation key, the size rules, eviction at the byte cap,
 	// and a closed tab taking its images with it.
@@ -22751,10 +22736,10 @@ if __name__ == "__main__":
 		dir := fmt.tprintf("%s\\newtpad-mdimagetest-%d", os.get_env("TEMP", context.temp_allocator), time.tick_now()._nsec % 1000000007)
 		os.make_directory(dir)
 		path :: proc(dir, name: string) -> string {return fmt.tprintf("%s\\%s", dir, name)}
-		// The worker opens nothing outside this folder for the whole mode (§6eu).
+		// The worker opens nothing outside this folder for the whole mode.
 		md_img_test_root = strings.concatenate({dir, "\\"})
 		defer {delete(md_img_test_root);md_img_test_root = ""}
-		// A PNG whose header claims 5120 x 5120 RGBA -- 100 MiB decoded -- in 70 bytes
+		// A PNG whose header claims 8193 x 8192 RGBA -- over 64 megapixels -- in 70 bytes
 		// of file (an empty IDAT): the cap must refuse it from the header, before any
 		// pixel is allocated or inflated.
 		huge := make([dynamic]u8, context.temp_allocator)
@@ -22767,7 +22752,7 @@ if __name__ == "__main__":
 			be32(b, hash.crc32(b[at:]))
 		}
 		append(&huge, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
-		ihdr := [13]u8{0, 0, 0x14, 0, 0, 0, 0x14, 0, 8, 6, 0, 0, 0} // 5120 x 5120, 8-bit RGBA
+		ihdr := [13]u8{0, 0, 0x20, 1, 0, 0, 0x20, 0, 8, 6, 0, 0, 0} // 8193 x 8192, 8-bit RGBA
 		chunk(&huge, "IHDR", ihdr[:])
 		idat := [11]u8{0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01}
 		chunk(&huge, "IDAT", idat[:])
@@ -22783,8 +22768,7 @@ if __name__ == "__main__":
 			os.remove(dir)
 		}
 
-		// Merge until every decode has landed (or 5 s). A server's zone answer first
-		// (§6ey): a picture on a share waits on it, with no job queued.
+		// Merge until every decode has landed (or 5 s). A server's zone answer first: a picture on a share waits on it, with no job queued.
 		settle :: proc(gfx: ^plat.Gfx) -> bool {
 			trust_settle_for_test()
 			start := time.tick_now()
@@ -22800,7 +22784,7 @@ if __name__ == "__main__":
 		fmt.println("-- the decode never runs on the UI thread --")
 		{
 			plat.image_set_main_thread()
-			img, e := plat.image_decode(PNG, MD_IMG_DECODE_CAP)
+			img, e := plat.image_decode(PNG, MD_IMG_DECODE_CAP, plat.IMAGE_FORMATS_MARKDOWN)
 			ck(&bad, e == .Main_Thread && img.pixels == nil, fmt.tprintf("a decode asked on the UI thread is refused (%v)", e))
 		}
 
@@ -22874,7 +22858,7 @@ if __name__ == "__main__":
 			ck(&bad, md_img_peek(path(dir, "photo.jpg")) == nil, "closing the tab forgets its images")
 		}
 
-		// HANDOFF §6eu. `![x](\\host\share\x.png)` made the worker open the UNC path
+		// The project notes. `![x](\\host\share\x.png)` made the worker open the UNC path
 		// when the note was only previewed: an SMB session to `host`, which answers
 		// its challenge with the user's NTLM credentials. No network is touched here,
 		// even with the door sabotaged: md_img_test_root (set above) makes the worker
@@ -22992,12 +22976,12 @@ if __name__ == "__main__":
 	}
 
 	// `newtpad splitrawtest` -- an UNTITLED buffer in Markdown Split, scrolled so the
-	// preview's walk starts inside a fenced code block (HANDOFF §6ec). Owner, live use
+	// preview's walk starts inside a fenced code block. Owner, live use
 	// 2026-12-10: "Certain scrolls in the preview split make the preview lose its
 	// formatting" -- a pasted 945-line test document whose preview drew the source,
 	// raw, from a code block's CLOSING fence to the end of the file.
 	//
-	// An untitled buffer's type is Plain Text (Markdown is never sniffed, §6dm), and
+	// An untitled buffer's type is Plain Text (Markdown is never sniffed, an earlier change), and
 	// every markdown view admits it (doc_is_markdownish). md_fence_seed asked the
 	// DOCUMENT's lexer for the fence state above the pane -- none, for Plain, so
 	// .Normal at every byte -- and the walk started inside a fence believing it was
@@ -23213,7 +23197,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		window: plat.Window,
 	}
 
-	// Not file-private: test_findcard.odin (Hearth batch 6) renders through it too.
+	// Not file-private: test_findcard.odin renders through it too.
 	headless_gpu_init :: proc(h: ^Headless_Gpu, width, height: i32, label: string) -> bool {
 		h.window.width, h.window.height = width, height
 		h.window.dpi = 96
@@ -23265,7 +23249,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return os.write_entire_file(path, buf) == nil
 	}
 
-	// CHROMEFIELDTEST (Hearth batch 2, UI spec §2.5): the chrome text fields' seam.
+	// CHROMEFIELDTEST: the chrome text fields' seam.
 	// A field's caret, selection and click all read ui.field_layout's stops; the
 	// draw puts glyphs at the platform walk's pen. They must be one set of numbers.
 	// Per string, per scale (100/125/150/200%), wide and narrow (scrolled):
@@ -23437,7 +23421,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			palette_input_rune(&a, 'X')
 			cf_chk(&bad, strings.has_prefix(string(a.palette.query[:]), "XWiii"), fmt.tprintf("palette query: typing after a click at the start inserts there (%q)", string(a.palette.query[:])))
 
-			// CTRL+A IN A FIELD SELECTS THE FIELD (Hearth batch 7), through key_route
+			// CTRL+A IN A FIELD SELECTS THE FIELD, through key_route
 			// -- the real router -- so a binding that falls through to the
 			// document's Select_All fails here. Each: the field holds all of its own
 			// text, the document's selection is untouched, and the next typed rune
@@ -23466,7 +23450,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// CHROMESEAMTEST (Hearth batch 2): what the chrome DRAWS against what it says
+	// CHROMESEAMTEST: what the chrome DRAWS against what it says
 	// is clickable, per widget, at 100/125/150/200% and at a narrow and a normal
 	// width, with tab names in CJK, emoji, RTL, a 300-character W run and an i run.
 	//
@@ -23534,7 +23518,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// under a dropdown or the palette is not the overlay's text, and
 					// its glyphs legitimately run under the overlay's edge. Those are
 					// subtracted below, as a multiset of identical instances.
-					// The find card (Hearth batch 6) is an overlay too: it floats
+					// The find card is an overlay too: it floats
 					// over the document's first rows, whose glyphs lie under it.
 					base := make(map[plat.Text_Instance]int, 256, context.temp_allocator)
 					if scene == .Menu || scene == .Palette || scene == .Find {
@@ -23619,7 +23603,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						}
 					case .Find:
 						sc := find_env(&app, doc)
-						// The card (Hearth batch 6): its icon buttons hold no text and
+						// The card: its icon buttons hold no text and
 						// no text may run into them; each labeled control's text stays
 						// in its box.
 						V := find_card(doc, &h.text, Wf, sc)
@@ -23843,7 +23827,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 									continue
 								}
 								// Inside the menu row's client strip but off a title: client
-								// with nothing painted, by design (spec §4.6).
+								// with nothing painted, by design.
 								if th.kind == .Menu_Row {continue}
 								painted := false
 								for r in drawn {if ui.rect_hit(r, x + 0.5, y + 0.5) {painted = true;break}}
@@ -24076,7 +24060,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		rc := Render_Ctx{window = &win, text = &t}
 		metrics_recompute(&rc)
 
-		// The 4 px reorder threshold (UI spec §4.4): a held tab that wobbles is a click.
+		// The 4 px reorder threshold: a held tab that wobbles is a click.
 		{
 			a: App
 			menu_init(&a.menu)
@@ -24116,7 +24100,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// LINEICONTEST (Hearth batch 2, UI spec §2.6). The icons are atlas entries under the
+	// LINEICONTEST. The icons are atlas entries under the
 	// reserved .Icon set, rasterized on the CPU by ui.icon_raster. What this checks
 	// is the seam between that raster and the atlas, on a real device:
 	//   - each of the 22 at 16/20/24/28 px is a miss once and a hit after;
@@ -24465,7 +24449,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	//   * The CALL COUNTS say whether batching the text pipeline achieved
 	//     anything. text_draw_spans does one heap allocation, two buffer maps and
 	//     one DrawInstanced per string across 74 call sites, several of them
-	//     inside per-row loops, and HANDOFF §6k's "does an always-on gutter double
+	//     inside per-row loops, and the project notes' "does an always-on gutter double
 	//     per-frame draw calls?" is stated in these numbers.
 	//   * The STREAM DIGESTS say whether the pixels moved. A call count is exactly
 	//     the kind of assertion that passes while the content is wrong — halving
@@ -24577,7 +24561,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// --menu opens the File menu, --palette the command palette: the chrome-heavy
-		// frames the Hearth draw list exists for (UI spec §19.3's budget is stated
+		// frames the Hearth draw list exists for (the UI design budget is stated
 		// for a frame with a menu open).
 		if menu {menu_open_at(&app, 0)}
 		if palette {palette_open(&app)}
@@ -24776,7 +24760,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// --- the big-file baseline (block-read spec §7, task T0) --------------------
+	// --- the big-file baseline --------------------
 	//
 	// `mkfixture` writes the files and `bigfileperf` measures the product on them.
 	// Both exist so the storage swap in that spec is judged against numbers taken
@@ -24912,7 +24896,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// Two refusals, both about not destroying something:
 	//   * the path must be under %TEMP%, unless --force -- a multi-GB write into
 	//     the wrong directory is the expensive mistake here, and fixtures are
-	//     never committed (spec §7);
+	//     never committed;
 	//   * an existing file is overwritten only if its first MKFIXTURE_HEAD bytes
 	//     are this kind's own stream, i.e. it IS an earlier fixture of this kind.
 	//     --force does not lift this one: nothing about measuring needs to
@@ -25088,7 +25072,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	}
 
 	// `newtpad bigfileperf <file> <out.txt> [--cold] [--purgeprobe]` -- the metrics
-	// table of the block-read spec §7, measured on the product's real open, index,
+	// table of the block-read spec, measured on the product's real open, index,
 	// draw, find and save. A MEASUREMENT: it always exits 0 and is swept by diffing
 	// its output, like `drawcount` and `jsonperf`.
 	//
@@ -25101,7 +25085,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// measures whether that purge does anything at all (bfp_purge_probe).
 	// --gpusync waits for the GPU after every frame (outside the clock): an
 	// offscreen run never presents, so without it the driver may queue frames
-	// without bound and the memory rows measure that queue (HANDOFF §6ea).
+	// without bound and the memory rows measure that queue.
 	@(private = "file")
 	bfp_gpusync: bool
 
@@ -25343,15 +25327,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		bfp_mem(&out, "end")
 	}
 
-	// --- the lock matrix (block-read spec §8 "Infrastructure", task T1) ---------
+	// --- the lock matrix (block-read spec "Infrastructure", task T1) ---------
 	//
 	// `lockprobe` holds a file in each way the product could, and has a SECOND
 	// PROCESS (this exe, `fsmutate`) do one thing to it per cell -- a real other
-	// process, because that is what a log rotator is. The audit
-	// (docs/audits/2026-12-09/06-platform.md) measured the mapping row; the
+	// process, because that is what a log rotator is. The audit measured the mapping row; the
 	// plain-handle row is the spec's proposal and had never been measured. The
-	// mapping row went with the mapping (block-read swap, HANDOFF §6ea): nothing
-	// in the product maps a file any more. HANDOFF §6dn keeps its numbers (1224
+	// mapping row went with the mapping (block-read swap, the project notes): nothing
+	// in the product maps a file any more. The project notes keeps its numbers (1224
 	// for every truncate and CREATE_ALWAYS).
 
 	// Above FILE_SOURCE_THRESHOLD, the size class the product reads by blocks.
@@ -25363,7 +25346,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		None,
 		Plain, // one share-read|write|delete handle, no mapping: the spec's proposal
 		Exclusive, // share mode 0 -- the control, which every operation must fail against
-		// plat.File_Source (block-read spec T5, Amendment 1): opened, read through
+		// plat.File_Source (block-read spec, Amendment 1): opened, read through
 		// its cache and by a stream read, then left for longer than its idle time,
 		// so it should hold NO handle when the operation runs...
 		Source_Idle,
@@ -25567,7 +25550,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// --- srctest: the file source (block-read spec T5, Amendment 1) --------------
+	// --- srctest: the file source (block-read spec, Amendment 1) --------------
 	//
 	// `newtpad srctest` drives plat.File_Source directly -- nothing in the product
 	// uses it yet -- against real files and a real second process (`fsmutate`).
@@ -26328,7 +26311,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		thread.join(t2)
 		thread.destroy(t2)
 		theirs := intrinsics.atomic_load(&st_wrong_thread)
-		st_chk(bad, mine == 0 && theirs == 1, fmt.tprintf("a cached read from another thread trips the debug check (owner %d, stranger %d)", mine, theirs - mine))
+		when NEWTPAD_DEBUG {
+			st_chk(bad, mine == 0 && theirs == 1, fmt.tprintf("a cached read from another thread trips the debug check (owner %d, stranger %d)", mine, theirs - mine))
+		} else {
+			// The check is not compiled into an optimized build, so nobody trips it.
+			st_chk(bad, mine == 0 && theirs == 0, fmt.tprintf("the thread check is only in a debug build (owner %d, stranger %d)", mine, theirs - mine))
+		}
 
 		// Closing leaves nothing open: another program can rename over the file at once.
 		// (A delete would not show a leak: a share-delete handle allows it.)
@@ -26366,8 +26354,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// --- extmutatetest: every outside operation on a file a tab shows (block-read
-	// spec §8, T8) ------------------------------------------------------------------
+	// --- extmutatetest: every outside operation on a file a tab shows ------------------------------------------------------------------
 	//
 	// THE RULE: Newtpad never locks the user's file, and a tab never shows a mix
 	// of two versions of it. Each row opens a 17 MB file through doc_open at the
@@ -26755,7 +26742,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
-	// --- pintest: the pin, end to end through a document (block-read spec T7, §8) ---
+	// --- pintest: the pin, end to end through a document ---
 	//
 	// THE RULE: a document with unsaved edits never depends on bytes another
 	// program can change. Every row opens a real document through the file source
@@ -27128,7 +27115,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	@(private = "file")
 	commit_inject: Commit_Inject
 
-	// --- `newtpad statuslinetest` -- the status bar's Ln past 4 MiB (HANDOFF §6ee) ---
+	// --- `newtpad statuslinetest` -- the status bar's Ln past 4 MiB ---
 	//
 	// The bar showed no `Ln` past STATUS_LINE_CAP even with the line index finished:
 	// doc_line_at counted newlines from byte 0 and gave up at 4 MiB. This drives a
@@ -27286,7 +27273,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		mode_done("statuslinetest", bad)
 	}
 
-	// --- `newtpad findalltest` -- Find in All Tabs (HANDOFF §6ee) ---
+	// --- `newtpad findalltest` -- Find in All Tabs ---
 	//
 	// Three tabs, one of them a 20 MB file on the file source: the counts, the
 	// count text, F3 across tabs both ways and wrapping, an edit in a background
@@ -27310,7 +27297,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			d := app_active(a)
 			find_merge(d)
 			find_all_tick(a)
-			if !find_all_running(a) && find_settled(d) && d.find.hop == 0 {break}
+			if !find_all_running(a) && find_settled(d) && d.find.aim == 0 {break}
 			time.sleep(time.Millisecond)
 		}
 		find_merge(app_active(a))
@@ -27550,7 +27537,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	}
 
 	// --- `newtpad pastemdtest` -- a paste into an empty, untitled, never-typed
-	// tab is typed Markdown on two distinct strong marks (HANDOFF §6ee) ---
+	// tab is typed Markdown on two distinct strong marks ---
 	//
 	// Through the real .Paste dispatch, on drive mode's VIRTUAL clipboard (the
 	// owner's is never opened). The corpus itself is base's unit test; this is
@@ -27638,6 +27625,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// so the next mode somebody writes cannot forget it.
 	test_mode_dispatch :: proc() -> (handled: bool) {
 		if len(os.args) < 2 {return false}
+		store_test_guard() // first of all: no mode may reach the user's own folders
 		// Before any arm: a mode with too few arguments, or a name no arm answers
 		// to, exits 2 here instead of falling through to the real window. It reads
 		// argv and the file's own text only -- no clipboard -- so the switch below
@@ -27645,7 +27633,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		mode_precheck_run()
 		g_mode_clip_virtual = os.args[1] != "clipboardrealtest"
 		plat.clipboard_set_virtual(g_mode_clip_virtual)
-		// THE ZONE SWITCH (§6ey), for the same reason: no mode asks Windows which
+		// THE ZONE SWITCH, for the same reason: no mode asks Windows which
 		// zone a name is in. mode_zone_guard proves it at the shared exit.
 		plat.g_zone_fake = test_zone_fake
 		handled = test_mode_dispatch_modes()
@@ -27653,6 +27641,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			g_mode_clip_virtual = false
 			plat.clipboard_set_virtual(false)
 			plat.g_zone_fake = nil
+			store_test_guard_off() // the real window, opened with a file name
 		}
 		return
 	}
@@ -27661,6 +27650,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 	// platform: a broken `clipboard_is_virtual` must not be able to excuse itself.
 	@(private = "file")
 	g_mode_clip_virtual: bool
+
+	// The store guard was needed: some lookup led to the user's own folders
+	// (store_test_refused, session.odin). Nothing was written; the mode is wrong.
+	@(private = "file")
+	mode_folder_guard :: proc(name: string) -> int {
+		if g_real_folder_hits == 0 {return 0}
+		fmt.printfln("  FAIL %s reached for the user's own folder %d time(s): the store guard refused", name, g_real_folder_hits)
+		return 1
+	}
 
 	// The zone switch held: no mode made a real MapUrlToZone call.
 	@(private = "file")
@@ -27847,9 +27845,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// The filter view's press, through the loop's own route and action: a
 		// SINGLE press places the filter caret, a DOUBLE press jumps to the line
-		// in the full document (filter-selection spec §8, owner decisions
-		// 2026-12-09). Rewritten from the single-click-jumps assertions (HANDOFF
-		// §6h item 2) as a BEHAVIOR CHANGE Wyatt chose, not a test fix: the old
+		// in the full document. Rewritten from the single-click-jumps assertions as a BEHAVIOR CHANGE the owner chose, not a test fix: the old
 		// "a single press jumps" and "a press past the last row does nothing"
 		// would both be wrong now. Its own proc, with its own Document and its own
 		// plat.Text: test_mode_dispatch is one enormous procedure.
@@ -27950,7 +27946,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// A press past the last matching row clamps to the last row, the
-			// editor's convention for a click on empty space (spec §3) -- it used
+			// editor's convention for a click on empty space -- it used
 			// to mean "none of these". Still no jump, still filtered, caret hidden.
 			find_set_filter(&doc, true)
 			filter_sel_clear(&doc)
@@ -28177,10 +28173,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- the budget is in BYTES SCANNED, even with no newline in reach --
 			//
-			// A regex block runs on to the next newline, and pt_line_end_cap
-			// returns pos+cap when it finds none — so on a file with no newline
-			// in its first 128 KB (minified JSON, a single-line dump) the pass
-			// used to read 131073 bytes for a 65536-byte budget. The timing table
+			// A regex scan once read on to the next newline, so on a file with no
+			// newline in its first 128 KB (minified JSON, a single-line dump) the
+			// pass read 131073 bytes for a 65536-byte budget. It stops inside a line
+			// now, and the worker goes on from there. The timing table
 			// below is the reason that matters; this is the part of it a stopwatch
 			// cannot state. A needle planted between the two numbers is in the
 			// first frame if and only if the pass overran, which is a fact about
@@ -28190,7 +28186,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				INSIDE :: 30 << 10 // inside the budget
 				OVER :: 70 << 10 // past it, inside the old overrun window
 				#assert(INSIDE < SEARCH_FIRST_PAINT)
-				#assert(OVER > SEARCH_FIRST_PAINT && OVER < SEARCH_FIRST_PAINT + REGEX_LINE_SLACK)
+				#assert(OVER > SEARCH_FIRST_PAINT && OVER < SEARCH_BLOCK)
 				content := make([]u8, (SIZE / len(FLAT)) * len(FLAT)) // heap: the doc takes it
 				for i in 0 ..< SIZE / len(FLAT) {copy(content[i * len(FLAT):], transmute([]u8)string(FLAT))}
 				copy(content[INSIDE:], transmute([]u8)string(NEEDLE))
@@ -28215,52 +28211,54 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- what the pass costs -------------------------------------------
 			//
-			// The number the budget was chosen from. Timed around find_recompute,
-			// which is the whole keystroke: reset, the bounded scan, the pt_view
-			// clone and the thread spawn. Each case joins its worker afterwards
-			// so the next reading is not taken against a busy core.
+			// Timed around find_recompute, which is the whole keystroke: reset, the
+			// bounded scan, the pt_view clone and the thread spawn. Each case joins
+			// its worker afterwards so the next reading is not taken against it.
 			//
-			// Two fixtures and two adversarial patterns, because a falsifier that
-			// only samples inputs its author picked is the "test that has never
-			// failed" one level up. The patterns the budget was originally chosen
-			// against were the author's own; a 30-second search beat the worst of
-			// them by 3.3x. And the SHAPE matters as much as the pattern: a buffer
+			// Two fixtures and two adversarial patterns. The SHAPE matters as much
+			// as the pattern: a buffer
 			// with no newline in it is the one where the block's run-on to a line
 			// end (pt_line_end_cap returns pos+cap when there is no '\n') decides
 			// how many bytes the "byte budget" actually spends.
 			{
-				// The LOWEST of three readings. Noise only ever adds — a stolen
-				// timeslice, a worker still winding down — so the minimum is the
-				// closest estimate of what the pass itself costs, and the number
-				// this gates on sits close enough to the frame budget on a
-				// backtracking pattern that a single noisy reading would other-
-				// wise fail the suite at random.
-				cost :: proc(doc: ^Document, q: string, rx: bool) -> f64 {
-					doc.find.regex = rx
-					clear(&doc.find.query)
-					append(&doc.find.query, ..transmute([]u8)q)
-					best := max(f64)
-					for _ in 0 ..< 3 {
+				// Two readings of one pattern, side by side: the bounded pass over
+				// `doc` (8 MB), and a document that IS one budget long, scanned
+				// whole. The LOWEST of five each -- noise only ever adds -- and
+				// interleaved, so a busy machine slows both the same.
+				cost :: proc(doc, one: ^Document, q: string, rx: bool) -> (pass, ref: f64) {
+					pass, ref = max(f64), max(f64)
+					set :: proc(d: ^Document, q: string, rx: bool) {
+						d.find.regex = rx
+						clear(&d.find.query)
+						append(&d.find.query, ..transmute([]u8)q)
+					}
+					set(doc, q, rx)
+					set(one, q, rx)
+					for _ in 0 ..< 5 {
 						t0 := time.tick_now()
+						find_recompute(one)
+						ref = min(ref, time.duration_milliseconds(time.tick_since(t0)))
+						find_invalidate(one)
+						t0 = time.tick_now()
 						find_recompute(doc)
-						best = min(best, time.duration_milliseconds(time.tick_since(t0)))
+						pass = min(pass, time.duration_milliseconds(time.tick_since(t0)))
 						find_invalidate(doc) // cancel + join before the next reading
 					}
-					return best
+					return
 				}
-				FRAME :: 16.7
-				// One frame is a claim about the SHIPPED build. The same table is
-				// ~1.4x slower under -debug (the worst case is 11.2 ms at -o:speed
-				// and 15.5-16.4 ms here), and -debug is what the suite runs by
-				// default -- so gating it at one literal frame means a red at
-				// random on a busy machine, asserting a property the product does
-				// not have to hold. The allowance is that measured ratio and
-				// nothing else, and it still fails everything this exists to
-				// catch: a 256 KB budget prints 63.47 ms in this build, the
-				// block's run-on escaping the budget 30.96 ms, and the bound
-				// removed altogether 639 ms.
-				gate := f64(FRAME)
-				when NEWTPAD_DEBUG {gate = FRAME * 1.4}
+				// THE VERDICT IS THE RATIO, not the milliseconds. A limit in
+				// milliseconds is a claim about how busy the machine is: at 23 ms
+				// this case failed one run in eight beside nine other processes,
+				// with nothing wrong. A pass that keeps its budget costs what the
+				// one-budget document costs; the slip it is here for (a budget of
+				// 256 KB, no budget) costs 4 and 40 times that. SLACK_MS is the
+				// worker's thread and tree clone, which only the pass pays.
+				RATIO :: 1.6
+				SLACK_MS :: 3.0
+				// ...and a wide limit in milliseconds, for a pattern engine that
+				// got many times slower on both sides of the ratio.
+				WIDE_MS :: 16.7 * 6
+				ONE :: 64 << 10 // the budget as it was chosen, not SEARCH_FIRST_PAINT itself
 				cases := []struct {
 					label: string,
 					q:     string,
@@ -28271,9 +28269,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{"regex, ordinary", "NEEDLE-[A-Z]+", true},
 					{"regex, scans every byte", "[A-Za-z]+@[a-z]+", true},
 					// Backtracks over the filler's own words. 3.3x the one above
-					// at the same budget, and the reason "the worst case is
-					// ~3.5 ms" was a claim about a pattern, not about the bound.
+					// at the same budget: the cost is a fact about the pattern, so
+					// the reference has to be measured per pattern.
 					{"regex, backtracks hard", "(the|fox|dog)+x", true},
+					// A match at every character, and a first alternative that
+					// looks to the line's end for each match of the second:
+					// what REGEX_WORK bounds. On the no-newline fixture the
+					// second one costs the square of 64 KB without it.
+					{"regex, empty alternative", "NEEDLE|", true},
+					{"regex, square of the line", "q.*#z|o", true},
 				}
 				worst := 0.0
 				// The same filler with '.' where the '\n' is: 8 MB, not one
@@ -28286,24 +28290,25 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return content
 				}
 				for shape in 0 ..< 2 {
-					doc := doc_from_content(build([]int{LINES - 1}) if shape == 0 else flat(), "", .UTF8)
+					body := build([]int{LINES - 1}) if shape == 0 else flat()
+					first := make([]u8, ONE)
+					copy(first, body)
+					doc := doc_from_content(body, "", .UTF8)
 					defer doc_close(&doc)
+					one := doc_from_content(first, "", .UTF8)
+					defer doc_close(&one)
 					find_open(&doc, false)
+					find_open(&one, false)
 					for c in cases {
-						ms := cost(&doc, c.q, c.rx)
+						ms, ref := cost(&doc, &one, c.q, c.rx)
 						worst = max(worst, ms)
-						fmt.printfln("  %-28s %6.2f ms   (%d KB budget, %s)", c.label, ms, SEARCH_FIRST_PAINT / 1024, "60 B lines" if shape == 0 else "no newlines")
+						fp_chk(&bad, ms <= ref * RATIO + SLACK_MS, fmt.tprintf("%-28s %.2f ms, one budget's worth %.2f ms (%s)", c.label, ms, ref, "60 B lines" if shape == 0 else "no newlines"))
 					}
-					doc.find.regex = false
+					doc.find.regex, one.find.regex = false, false
 					find_close(&doc)
+					find_close(&one)
 				}
-				// It passes, but the margin is the finding: the backtracking
-				// pattern on the no-newline fixture is ~11 ms of a 16.7 ms frame
-				// at -o:speed. 64 KB is 1% of a frame for the literal path and
-				// two thirds of one for the regex path -- so the single number is
-				// sized by regex, and cutting it for regex alone is the move if a
-				// keystroke ever feels heavy in live use.
-				fp_chk(&bad, worst < gate, fmt.tprintf("worst synchronous keystroke %.2f ms, budget %.1f ms (%s build, one frame is %.1f)", worst, gate, "debug" if NEWTPAD_DEBUG else "release", f64(FRAME)))
+				fp_chk(&bad, worst < WIDE_MS, fmt.tprintf("worst synchronous keystroke %.2f ms, under %.0f ms (%s build; one frame is 16.7)", worst, f64(WIDE_MS), "debug" if NEWTPAD_DEBUG else "release"))
 			}
 
 			fmt.printfln("first-paint pass: %d failures", bad)
@@ -28317,7 +28322,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// not change the answer. It did: with the caret at 100 KB and matches at
 		// 20 KB and 150 KB, the 64 KB pass made the 20 KB one the first thing
 		// merged, and the viewport was yanked to the top of the file and locked
-		// there (review of tasks 4/5, finding 1).
+		// there.
 		//
 		// The query is set in one go rather than typed: every keystroke restarts
 		// the search AND fires its own auto-select, so a typed query moves the very
@@ -28971,17 +28976,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sb_chk(&bad, ms < 3000, fmt.tprintf("...and the short-line shape stays inside the tripwire (%.0f ms)", ms))
 			}
 
-			// THE SAME CEILING ON ONE LONG LINE, WHICH IS THE SHAPE THIS DESIGN
-			// ACTUALLY COSTS. The fixture above is 4-byte lines, so its re-match
-			// window is 4 bytes and REGEX_SUBST_TAIL never binds -- it could not
-			// see a regression in the cap if one were introduced, and it did not
-			// see the one that was: rx_vm.run walks the WHOLE window per match
-			// (the injected opening keeps a thread alive to the last byte, and
-			// `case .Match` breaks the thread loop rather than returning), so on a
-			// single-line file every match pays the full cap. At the shipped 4096
-			// this fixture measured 1452 ms and PASSED the 3000 ms tripwire -- a
-			// second and a half of frozen UI that the guard could not see, on
-			// minified JSON and single-line log dumps, both named use cases.
+			// THE SAME ON ONE LONG LINE. Getting a match's groups must cost the length of
+			// the match and not of its line (machine_groups): with a cost of 4 KB a match
+			// this fixture took a second and a half of frozen window, on minified JSON and
+			// single-line log dumps, both named use cases.
 			//
 			// Same match count as above so the two numbers are directly
 			// comparable: the only variable is the line length.
@@ -28997,20 +28995,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sb_chk(&bad, matches == MAX_MATCHES && replaced == MAX_MATCHES, fmt.tprintf("one long line: the match list is saturated and all of it is replaced (%d/%d)", matches, replaced))
 				sb_chk(&bad, strings.count(got, "<a>") == MAX_MATCHES, fmt.tprintf("one long line: every one of them substituted the group (%d, want %d)", strings.count(got, "<a>"), MAX_MATCHES))
 				fmt.printfln("  ---   %d substituting replacements (scan included) on the main thread, ONE %d-BYTE LINE: %.0f ms", replaced, len(src), ms)
-				sb_chk(&bad, ms < 3000, fmt.tprintf("...and the LONG-LINE shape stays inside the tripwire too (%.0f ms) -- this is the one REGEX_SUBST_TAIL bounds", ms))
+				sb_chk(&bad, ms < 3000, fmt.tprintf("...and the LONG-LINE shape stays inside the tripwire too (%.0f ms)", ms))
 			}
 			return
 		}
 
 		// The replace row's buttons: what the DRAW emits is what the CLICK
 		// accepts, at every width including the narrowest one that still renders
-		// them. HANDOFF 6j: sixteen bugs in one session were all a correct
+		// them. The project notes: sixteen bugs in one session were all a correct
 		// function fed the wrong input, or its answer read in the wrong space --
 		// and this row moved from the bottom of the window to the top earlier in
 		// this very release.
 		// The find/replace/filter bar is a TEXT FIELD, and every modified editor
 		// chord used to fall through resolve_key into the document behind it. The
-		// report was Ctrl+V (Wyatt, 2026-07-29): the clipboard landed in the
+		// report was Ctrl+V: the clipboard landed in the
 		// viewport, which takes no keystrokes while the bar has focus, so it could
 		// not be taken back out without closing the bar first.
 		//
@@ -29186,7 +29184,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			d.modified = false
 
 			find_open(d, false)
-			d.filter = true // the surface Wyatt reported it on
+			d.filter = true // the surface the owner reported it on
 			for r in "beta" {find_input_rune(d, r)}
 			find_wait(d)
 			qlen0 := len(d.find.query)
@@ -29450,7 +29448,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			defer base.pt_destroy(&doc.pt)
 			defer find_close(&doc)
 
-			// COUNTED from the first line (audit TS-05): this prologue used to print
+			// COUNTED from the first line: this prologue used to print
 			// FAIL before `bad` existed, so a broken gutter round-trip exited 0.
 			bad := 0
 			find_open(&doc, false)
@@ -29528,7 +29526,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !ok {bad^ += 1}
 				fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", label)
 			}
-			// The styled body faces §9.3's weight column needs (batch 17 task 2a).
+			// The styled body faces the design's weight column needs.
 			// Its own proc, and its own plat.Text, for two reasons: the locals are
 			// large and test_mode_dispatch's frame has overflowed twice, and the
 			// checks below are about a FRESHLY loaded Text — the block above
@@ -29536,7 +29534,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// "the styled chains came from BODY_FAMILIES" against a Text somebody
 			// else has been rearranging proves less than it looks like it does.
 			fnt_styles :: proc(bad: ^int) {
-				fmt.println("--- styled body faces (§9.3 weight 700) ---")
+				fmt.println("--- styled body faces (the design weight 700) ---")
 
 				// 1. FONT_SETS is a bijection from (base, style) to member.
 				//    A copy-pasted row -- .Body_Italic left saying {.Body, .Bold}
@@ -29590,7 +29588,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 2b. WITH NO PREFERENCE SET, THE PREVIEW RESOLVES SEGOE UI -- the
 				//     SANS, not a serif. Decision C7: the preview is measured against
 				//     Obsidian, whose --font-default resolves to Segoe UI on Windows,
-				//     and §9.3's serif is overruled. Before C7 this order began with
+				//     and the design's serif is overruled. Before C7 this order began with
 				//     Georgia and the reorder is the whole of the change, so without
 				//     this assertion the task had no test at all -- every other font
 				//     check here passes identically under either order, because they
@@ -29672,7 +29670,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					fnt_chk(bad, !plat.text_has_style(&t, .Doc, st), fmt.tprintf("...and text_has_style(.Doc, %v) is false, so synthetic emphasis stays", st))
 				}
 				// .UI left the grid in Hearth batch 2: it is proportional, and its one
-				// styled member is the 600 weight (.UI_Semibold, spec §2.5). Bold and
+				// styled member is the 600 weight (.UI_Semibold, spec). Bold and
 				// Bold_Italic resolve to it; there is no chrome italic.
 				fnt_chk(bad, plat.text_styled_set(&t, .UI, .Bold) == .UI_Semibold, fmt.tprintf(".UI's Bold is its semibold member (got %v)", plat.text_styled_set(&t, .UI, .Bold)))
 				fnt_chk(bad, plat.text_styled_set(&t, .UI, .Bold_Italic) == .UI_Semibold, "...and Bold_Italic degrades to it")
@@ -29817,7 +29815,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// THE PREVIEW'S CODE SAMPLE IS ACTUALLY COLORED.
 			//
-			// UI spec 11.1's preview is a pangram, a glyph line AND a syntax-colored
+			// the UI design 11.1's preview is a pangram, a glyph line AND a syntax-colored
 			// code sample -- a pangram tells you what the letters look like and
 			// nothing about punctuation density, which is what you actually stare at.
 			//
@@ -30028,7 +30026,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// watcher_take. Same code, two fixtures, because one of them alone is
 			// the kind of assertion that reads as coverage and is not.
 			//
-			// Its own proc so test_mode_dispatch's frame never holds an App (§6's
+			// Its own proc so test_mode_dispatch's frame never holds an App (the design's
 			// STATUS_STACK_OVERFLOW note), and because the assertions need a name.
 			watch_publish_part :: proc(bad: ^int, dir: string, N, active: int) {
 				fmt.printfln("--- watcher_publish: %d documents, active in slot %d (cap %d) ---", N, active, WATCH_MAX)
@@ -30154,8 +30152,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// Exit code, not just a printed FAIL. Every assertion above used to
 			// print into a sweep that greps stdout and exits 0 regardless -- the
-			// "printing FAIL to nobody" trap that development-loop.md §6 names, and
-			// which HANDOFF §7 already lists as owed for this mode among others.
+			// "printing FAIL to nobody" trap that the project notes names, and
+			// which the project notes already lists as owed for this mode among others.
 			// The join assertion added below it is a timing check, so it is exactly
 			// the kind that has to be able to fail a build rather than a reader.
 			mode_done("watchtest", bad)
@@ -30425,7 +30423,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.printfln("blank family normalizes to %q  %s", blank.font_family, "OK" if bok else "FAIL")
 			if !bok {bad += 1}
 
-			// THE INTERFACE FONT SETTING IS GONE (Hearth batch 2, spec §2.5): an
+			// THE INTERFACE FONT SETTING IS GONE: an
 			// old file's `ui_font_family` line loads as though it were absent, and
 			// a save no longer writes the key.
 			{
@@ -30584,7 +30582,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// them apart.
 				//
 				// Nine 'a's rather than one, and that is not padding for its own
-				// sake: §10's floor moved TABLE_COL_MIN from 3 to 8 (see
+				// sake: the design's floor moved TABLE_COL_MIN from 3 to 8 (see
 				// table.odin's reconciliation note), so the old "a\tb" fixture
 				// measured 5 at width 4 and was clamped straight up to 8. Both
 				// numbers have to sit ABOVE the floor or the width-4 reading is the
@@ -30818,7 +30816,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// --- the flip-up, on a context menu anchored near the bottom -------
 			//
 			// "It does not scroll, there is no scroll bar in this instance, and the
-			// menu is behind the bottom of window menu items" (Wyatt, live use,
+			// menu is behind the bottom of window menu items" (the owner, live use,
 			// v0.36.0, shrinking the window until the header menu had no room). The
 			// rect used to cap height downward only and menu_dropdown_rect's comment
 			// argued the case was unreachable because column headers sit at the top
@@ -30895,7 +30893,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if got == .None {bad += 1}
 				fmt.printfln("  Ctrl+%v / Menu -> %-12v %s", k, got, "OK" if got != .None else "FAIL")
 			}
-			// The Shift chords (owner D13/D15) work from an open menu too, and are
+			// The Shift chords work from an open menu too, and are
 			// not their Shift-less neighbors.
 			{
 				ss, st := resolve_key(.S, true, false, .Menu, true), resolve_key(.T, true, false, .Menu, true)
@@ -30952,7 +30950,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// The Encoding menu. A fourth top-level menu is the first change to the
 			// bar's width since it was written, so the seam assertions above matter
 			// more here than the contents do.
-			// Hearth batch 4: Encoding is View > Encoding ▸ now (spec §6.4), its six
+			// Hearth batch 4: Encoding is View > Encoding ▸ now, its six
 			// commands under two headings.
 			enc_cmds := 0
 			for it in menu_sub_items(&a, .Encoding) {if it.cmd != .None {enc_cmds += 1}}
@@ -31102,7 +31100,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			{
 				mt: plat.Text
 				plat.text_load_faces(&mt)
-				// Every table's panel holds its widest row by spec §6.2's sum, restated
+				// Every table's panel holds its widest row by spec's sum, restated
 				// here: 6 + 8 + 16 + 10 + label + 28 + hint (+ 28 with a submenu) + 10 +
 				// 6, plus the border -- the hint being the wider of the chord and the
 				// disabled REASON, which replaces it and is longer ("Markdown files
@@ -31128,7 +31126,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if !ok {bad += 1}
 					fmt.printfln("  %-6s %s panel %.0f fits its widest row (%q needs %.0f)", "ok" if ok else "FAIL", m.name, w, worst, need)
 				}
-				// THE ICON COLUMN IS ON EVERY ROW (spec §6.2): labels start at one x in
+				// THE ICON COLUMN IS ON EVERY ROW: labels start at one x in
 				// every menu, iconed or not, so the column is not conditional the way
 				// the old check gutter was. Held at the draw's x via the layout.
 				{
@@ -31147,7 +31145,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if !okg {bad += 1}
 					fmt.printfln("  %-6s every menu's labels start %.0f in (File %.0f, Edit %.0f, View %.0f)", "ok" if okg else "FAIL", hairline() + sx(6) + sx(8) + sx(16) + sx(10), xs[0], xs[1], xs[2])
 				}
-				// HOVER AND THE KEYBOARD CURSOR ARE TWO FIELDS (UI spec 6's "two
+				// HOVER AND THE KEYBOARD CURSOR ARE TWO FIELDS (the UI design 6's "two
 				// selection colors, two states, two weights").
 				//
 				// menu_hover_item runs every frame off the LIVE cursor -- it has to,
@@ -31185,7 +31183,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					if !okc {bad += 1}
 					fmt.printfln("  %-6s closing clears both (item=%d hover=%d)", "ok" if okc else "FAIL", var.menu.item, var.menu.hover)
 				}
-				// NO RUN BETWEEN DIVIDERS IS LONGER THAN FOUR ROWS (UI spec 6.2).
+				// NO RUN BETWEEN DIVIDERS IS LONGER THAN FOUR ROWS.
 				//
 				// This is an assertion rather than a comment because the comment lost.
 				// The View menu was split into groups of four with a note above the
@@ -31216,8 +31214,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						fmt.printfln("  %-6s %s's longest run between dividers is %d rows (max 4)", "ok" if okr else "FAIL", m.name, worst)
 					}
 					// No menu taller than fifteen rows plus separators, and every bar
-					// menu and submenu opens WHOLE in a 720 px window -- no scrolling
-					// (spec §6.4). Opened for real, so the panel's own top is counted.
+					// menu and submenu opens WHOLE in a 720 px window -- no scrolling. Opened for real, so the panel's own top is counted.
 					ha: App
 					ha.settings = settings_default()
 					menu_init(&ha.menu)
@@ -31318,7 +31315,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// batch 3: the item is the title row's search button now, and
 			// captionseamtest holds every control of that row, drawn against clickable.)
 
-			// THE PREVIEW'S CONTEXT MENU (C7 / W6). Wyatt could not right-click the
+			// THE PREVIEW'S CONTEXT MENU (C7 / W6). The owner could not right-click the
 			// preview, and the reason was that nothing had been built to receive it.
 			{
 				pm_chk :: proc(bad: ^int, ok: bool, msg: string) {
@@ -31382,7 +31379,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 
-			// --- View > File type ▸ (spec §6.4) ----------------------------------
+			// --- View > File type ▸ ----------------------------------
 			// A submenu row in View, enabled for a text document; its rows tick the
 			// file's type, "More file types…" names a type that is not one of the
 			// six, and a pick sets the type through the palette's writer.
@@ -31444,7 +31441,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for it in menu_md_items {if it.checked(&ma, it) {ticks += 1}}
 					mv_chk(&bad, d.md_mode == want && ticks == 1, fmt.tprintf("Markdown view > %v sets the mode (%v) and ticks one row (%d)", want, d.md_mode, ticks))
 				}
-				// Write from the grid leaves the grid (§6en): the grid keeps md_mode
+				// Write from the grid leaves the grid: the grid keeps md_mode
 				// Off, and Write was a no-op there -- the footer's dead Write segment.
 				command_dispatch(.Toggle_Table, {}, &ma, &dw, &t, 10)
 				was_table := d.table
@@ -31469,7 +31466,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 
-			// --- REACHABILITY (spec §6.4): every command a user runs is a menu row
+			// --- REACHABILITY: every command a user runs is a menu row
 			// or a palette entry; every row of every table names a live command ---
 			{
 				rc_chk :: proc(bad: ^int, ok: bool, label: string) {
@@ -31519,7 +31516,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						     .Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Clear_Selection, .Find_Close, .Context_Menu:
 							continue
 						// The install offer's "Don't ask again": an answer to that notice
-						// only (HANDOFF §6ez). In the palette it would be a verb with no
+						// only. In the palette it would be a verb with no
 						// question in front of it.
 						case .Install_Decline:
 							continue
@@ -31549,13 +31546,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				absent := make([dynamic]Command_Id, context.temp_allocator)
 				for c in need {if !bar[c] {append(&absent, c)}}
-				rc_chk(&bad, len(absent) == 0, fmt.tprintf("every row spec §6.4 lists is in File, Edit or View (missing: %v)", absent[:]))
+				rc_chk(&bad, len(absent) == 0, fmt.tprintf("every row spec lists is in File, Edit or View (missing: %v)", absent[:]))
 			}
 
-			// BOTH MENU-BAR MODES (Hearth batch 3, UI spec §4.6): every menu is
+			// BOTH MENU-BAR MODES: every menu is
 			// reachable by keyboard and by mouse in the title bar AND in its own row,
 			// and with the titles folded into ☰ at a narrow width -- where ☰ opens
-			// the root list and each of its rows opens a whole menu (batch 4).
+			// the root list and each of its rows opens a whole menu.
 			{
 				fmt.println("--- both menu-bar modes ---")
 				bm_chk :: proc(bad: ^int, ok: bool, msg: string) {
@@ -31581,7 +31578,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							menu_open_at(&a, mi)
 							if a.menu.open != mi || !a.menu.mode {kb_ok = false}
 							L := menu_layout(&t, &a, W, 720)
-							// Spec §6.2: top = the title's (or ☰'s) bottom + 4.
+							// Spec the design: top = the title's (or ☰'s) bottom + 4.
 							anchor := B.titles[mi] if B.titles_on else B.menu_btn
 							if L.y0 != anchor.y + anchor.h + sx(4) {kb_ok = false;fmt.printfln("  FAIL %s %s: top %.0f, want %.0f", tag, m.title, L.y0, anchor.y + anchor.h + sx(4))}
 						}
@@ -31738,7 +31735,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Deliberately NOT mode_done, and the one mode `modeguardtest` exempts by
 			// name. menuseam is a falsifier: DIVERGES is its expected result, not a
 			// defect, so an exit code here would mean the opposite of what it does
-			// everywhere else. HANDOFF §7 says to sweep it by diffing its printed line.
+			// everywhere else. The project notes says to sweep it by diffing its printed line.
 			// `drawcount` and `jsonperf` are measurements and are exempt for the same
 			// reason -- they have no pass/fail to report.
 			return true
@@ -31795,7 +31792,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			x0, x1 := f32(40), f32(900)
 			ytop, ybot := f32(60), f32(650)
 			// The type scale and the content origin, from the SAME producers the
-			// draw reads (batch 17). Every sample window below is derived from
+			// draw reads. Every sample window below is derived from
 			// these rather than from `char_w` multiples: the preview is
 			// proportional now, so a cell count no longer names a pixel, and a
 			// window guessed in cells would drift onto the wrong glyph without any
@@ -31810,15 +31807,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// glyph's TRUE resolved color and not an antialiasing blend.
 			//
 			// TWO samples off the same readback, because the plain one alone
-			// cannot see the defect Wyatt actually reported ("the base color text
+			// cannot see the defect the owner actually reported ("the base color text
 			// gets muted but the theme colors don't"). Restore the original bug at
 			// markdown.odin's call site -- `task_col = Text_Muted` with task_mute
 			// left at 0 -- and the plain glyph draws at Text_Muted; but
 			// MD_DONE_MUTE is DERIVED so that mute(Text_Primary, 0.26) ~=
 			// Text_Muted, so `want` below and the bug's output are the same color
 			// and no tolerance can separate them. That assertion rejects "muted
-			// twice" and is blind to "not muted at all" (2026-07 whole-branch
-			// review).
+			// twice" and is blind to "not muted at all".
 			//
 			// A STYLED run can tell them apart: md_run_color overwrites the base
 			// color for a code/bold/link/italic run, so the base is irrelevant
@@ -32076,7 +32072,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// same near-white as bold body text and the six levels were told apart
 			// by size alone. Reverting `base_col = g_theme[.Md_Heading]` to
 			// `g_theme[.Text_Bright]` left mdtest, mdviewtest, blurtest and
-			// themetest green (2026-07-29 review, M3): nothing sampled a heading's
+			// themetest green: nothing sampled a heading's
 			// ink at all.
 			//
 			// "IIIIII" for the same reason the task-item fixture uses it: a stack of
@@ -32132,8 +32128,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						fmt.tprintf("h%d draws in Md_Heading, not Text_Bright (bgr %d,%d,%d; want #%02X%02X%02X)", lvl, b, g, r, u8(head[0] * 255), u8(head[1] * 255), u8(head[2] * 255)),
 					)
 				}
-				// ...and emphasis INSIDE a heading keeps the heading's color
-				// (2026-07-29 review, L7). md_run_color repaints a bold run
+				// ...and emphasis INSIDE a heading keeps the heading's color. md_run_color repaints a bold run
 				// Text_Bright, which is the exact override this section rejects,
 				// surviving in a sub-case: the heading already forces weight 700, so
 				// `**bold**` inside one has no face change left to make and the
@@ -32268,7 +32263,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// the same measure, so it states what the block actually costs rather
 				// than a ratio copied out of 9.3.
 				//
-				// `hh != bh`, NOT `hh > bh` (batch 17). The old form held at every level
+				// `hh != bh`, NOT `hh > bh`. The old form held at every level
 				// only because md_head_px sized h5/h6 at 1.03 * S. 9.3 puts them at
 				// 1.00 * S -- "h6 is the same size as body, distinguished by caps +
 				// tracking, not size" -- and gives a heading a heading's tighter leading
@@ -32284,7 +32279,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// --h6-line-height is --line-height-normal, the same 1.5 body prose
 				// gets, so an h6 block is EXACTLY a body block and differs only in
 				// weight (600 against 400 -- and even that collapses to our bold,
-				// spec §3.2). It was non-degenerate before only because body leading
+				// spec). It was non-degenerate before only because body leading
 				// was 1.65 against a heading's 1.5, and that gap was the thing C7
 				// removed. Excluding h6 silently would let head[6] or head_lead[6]
 				// drift unnoticed; asserting the equality is the same check pointed
@@ -32347,7 +32342,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			hchk(&bad, taller >= 1, fmt.tprintf("at least one heading level is taller than a body block (%d of 6)", taller))
 
-			// L10 (2026-07-29 review): `forced` (markdown.odin, in md_pass) exempts
+			// L10: `forced` (markdown.odin, in md_pass) exempts
 			// only the very first block from the md_block_fits test above, so a pane
 			// too short for even one block still shows a clipped one instead of
 			// nothing -- "no frame ever shows emptiness" outranks the trim. The
@@ -32377,13 +32372,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// PARTIAL BLOCKS: a block taller than the pane's remaining room draws the
 		// lines that FIT, not nothing.
 		//
-		// Wyatt's report from live use of v0.31.x, with screenshots: a heading
+		// the owner's report from live use of v0.31.x, with screenshots: a heading
 		// rendered, then roughly 200px of blank pane, and widening the window by ONE
 		// pixel brought the whole following paragraph in at once. The cause was
 		// whole-block admission -- md_block_fits against Md_Layout.h at md_pass's
 		// admit site -- which is defensible for a heading (one line, fits or does
 		// not) and wrong for a paragraph, which since batch 17 is an arbitrary
-		// number of shaped lines. the project rules's "Viewport-first: no frame ever shows
+		// number of shaped lines. The project rules "Viewport-first: no frame ever shows
 		// emptiness" is the rule it broke.
 		//
 		// HOW THIS IS MEASURED, and why it is not a second derivation of the draw:
@@ -32600,7 +32595,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// A one-line lead paragraph, then the tall one. The lead is load-bearing:
 			// under whole-block admission the last thing the pane paints IS the lead,
 			// so the distance from its bottom edge to ybot is exactly the hole in
-			// Wyatt's screenshot, and it gives the "unused pane" measurement below a
+			// the owner's screenshot, and it gives the "unused pane" measurement below a
 			// number to report instead of nothing at all.
 			b := strings.builder_make()
 			defer strings.builder_destroy(&b)
@@ -32655,7 +32650,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			worst_over, worst_over_yb := f32(0), -1
 			pix_hole_yb, pix_over_yb, pix_over_top := -1, -1, -1
 			seam_yb, ghost_yb := -1, -1
-			// F3 (2026-07-29 review): the forward-seam row above hit-tests RECT
+			// F3: the forward-seam row above hit-tests RECT
 			// MIDPOINTS, so it only touches a pixel near ybot on the heights where a
 			// line happens to land flush with the edge -- measured, 6 of 280. It is
 			// not a test of "the seam covers the pane's bottom edge" even though the
@@ -32735,7 +32730,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// paragraph (edge_wrong) -- once past the paragraph's own content a
 					// WHOLE block's trailing blank/EOF entry is a legitimate answer
 					// (the same "collapsed margin resolves to the zero-height Blank
-					// block" behavior §8.2 of this task's own report calls "arguably
+					// block" behavior the design of this task's own report calls "arguably
 					// correct"), so this only catches the genuinely wrong direction --
 					// and on the heights where the drawn content really is flush with
 					// ybot (within half a pixel -- "the seam sits at the pane's bottom
@@ -32842,7 +32837,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				c.pane = sybot - c.ytop
 				pchk(&bad, cok, "partial: the scroll context resolves for the short pane")
 				seen := make([]bool, 90, context.temp_allocator)
-				// THE THUMB (2026-07-29 review, F1). markdown_draw's `bottom` return
+				// THE THUMB. markdown_draw's `bottom` return
 				// stops at a partial block's START, so feeding it to md_vscrollbar_geo
 				// pins the thumb at its 24px floor for every step this loop takes while
 				// the paragraph is still partly drawn, then snaps to near-full the
@@ -33009,7 +33004,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// F2 (2026-07-29 review): the two `ad.h` band changes in md_block_draw --
+		// F2: the two `ad.h` band changes in md_block_draw --
 		// Fence_Body's background band and Quote's bars -- had NO fixture that
 		// could exercise them at all. md_partial_selftest's fixture is a bare
 		// paragraph, and a paragraph draws no band; every OTHER mdtest fixture
@@ -33136,7 +33131,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// A table column is fitted in CELLS and shaped in ADVANCES, and the two have
-		// to be the same pixel. This is the defect behind Wyatt's "it looks like it's
+		// to be the same pixel. This is the defect behind the owner's "it looks like it's
 		// not respecting the spaces all the time" (2026-07-29, with a screenshot of a
 		// markdown table): md_table_cols was handed plat.text_char_width, which ROUNDS
 		// the cell to a whole pixel for the editor's grid, while the cell text goes
@@ -33234,7 +33229,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// single px_=24 was in.
 			fchk(&bad, gap_sizes > 0, fmt.tprintf("fit: the sweep includes sizes where the rounded cell IS narrower than the real advance (%d of %d)", gap_sizes, len(sizes)))
 
-			// --- B. the effect, at the size Wyatt actually runs ---------------------
+			// --- B. the effect, at the size the owner actually runs ---------------------
 			//
 			// BASE_PX_96 is 16, which is the broken side of the rounding. Two ADJACENT
 			// body rows, each with a link in column 1: a link rect's y locates that
@@ -33320,7 +33315,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// The 2026-07-29 table task (design doc §2). Wyatt's screenshot: a wide
+		// The 2026-07-29 table task (design doc the design). The owner's screenshot: a wide
 		// markdown table in Preview with its rightmost column cut off by the pane
 		// edge, because md_layout_build's `case .Table` returned before the span
 		// section and so a table got no shaping, no measure and no idea the 72ch
@@ -33377,12 +33372,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ok := n == 3 && used <= 40 && out[0] == 3 && out[1] == 7 && out[2] < nat[2] && out[2] == 40 - 2 * MD_TABLE_PAD - 10
 					tchk(&bad, ok, fmt.tprintf("fit: the over-wide column absorbs the shortfall and the small ones are given their width back (%v, %d of 40)", out[:n], used))
 				}
-				// (c) §10's upper clamp, reused: one enormous cell cannot claim the
+				// (c) the design's upper clamp, reused: one enormous cell cannot claim the
 				// whole measure when its neighbor also wants room -- neither lands
 				// anywhere near its own natural width (40 and 300 cells).
 				//
 				// UNEQUAL naturals on purpose: {300, 300} used to sit here, and a
-				// test that gives both columns the identical want cannot tell §10's
+				// test that gives both columns the identical want cannot tell the design's
 				// "distribute proportionally" apart from splitting what's left
 				// evenly -- both rules land on the same [share, share] regardless of
 				// which one the code runs. {20, 300} keeps both columns competing
@@ -33490,7 +33485,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			trow := plat.shape_run(&h.gfx, &h.text, "x", m.table, 1e6, md_table_lead(&m), .Doc, context.temp_allocator).line_h
 			// Under .Full -- the default -- there is no readable-width cap, so the
 			// column is the whole pane less one margin at EACH side. That right margin
-			// is the part worth asserting: §9.3 gave the preview a left padding and
+			// is the part worth asserting: the design gave the preview a left padding and
 			// nothing else, so its text ran into the scrollbar, and Obsidian's
 			// --file-margins is symmetric.
 			//
@@ -33661,7 +33656,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- 4. column alignment holds across rows, on pixels ------------------
 			//
-			// The property §9.3 puts tables on the mono face for -- "always mono:
+			// The property the design puts tables on the mono face for -- "always mono:
 			// columns align" -- and the reason it is asserted on PIXELS rather than on
 			// the fitted widths is that the widths agreeing is not the claim. The claim
 			// is that a column AFTER a wrapping column sits at the same x whether or not
@@ -33761,7 +33756,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					//
 					// REPLACES an assertion that pinned the separator's own md_rule as
 					// vertically centered in a full-height separator row. That was right
-					// while a table had no card around it. §9.4 draws the header on
+					// while a table had no card around it. The design draws the header on
 					// bg_raised with the body plain beneath and NO line between them, so
 					// the rule became a second answer to one question and the row
 					// collapsed to a hairline.
@@ -33879,7 +33874,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// mdtest's TYPE-SCALE checks (UI spec 9.3).
+		// mdtest's TYPE-SCALE checks.
 		//
 		// Pure arithmetic, and it is pinned exactly rather than approximately for
 		// a reason that is not aesthetic. Glyph_Key.px is a u16 and glyph_get
@@ -33925,10 +33920,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						want: f32,
 						what: string,
 					} {
-						// OBSIDIAN'S SCALE, not §9.3's -- decision C7. Read from its
+						// OBSIDIAN'S SCALE, not the design's -- decision C7. Read from its
 						// own app.css (--h1-size: 1.618em and down), so these are the
 						// ratios the application we are measured against uses, not a
-						// house scale. §9.3's 1.85/1.50/1.25/1.10 was far more
+						// house scale. The design's 1.85/1.50/1.25/1.10 was far more
 						// contrasty and is the rejected one.
 						{m.head[1], max(1, s * 1.618), "h1 1.618 S, exact (6dr)"},
 						{m.head[2], max(1, s * 1.462), "h2 1.462 S, exact (6dr)"},
@@ -33941,7 +33936,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						{m.table, r(s, 1.00), "table 1.00 S (--table-text-size)"},
 						{m.caption, r(s, 0.88), "caption 0.88 S"},
 						{m.body_lead, r(s, 1.50), "body leading 1.50 S (--line-height-normal)"},
-						// PER-LEVEL heading leading, which §9.3 did not have at all --
+						// PER-LEVEL heading leading, which the design did not have at all --
 						// every heading used line_height(), the editor grid's flat 1.5.
 						// Derived from m.head, not from S, because Obsidian's
 						// --hN-line-height is a multiple of the HEADING's size.
@@ -33953,7 +33948,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						{m.head_lead[6], m.head[6] * 1.5, "h6 leading 1.5"},
 						// THE RHYTHM IS FLAT. Obsidian's `h1..h6 { margin-block: 1rem }`
 						// does not vary by level, and the graduated 1.6/1.4/1.2 and
-						// 0.6/0.5/0.4 ladders are gone with §9.3's scale. Every level
+						// 0.6/0.5/0.4 ladders are gone with the design's scale. Every level
 						// is asserted, not just a sample: the whole point is that they
 						// are equal, and a sample cannot see one drifting.
 						{m.head_above[1], r(s, 1.00), "h1 space above 1.0 S"},
@@ -33986,11 +33981,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mchk(&bad, wrong == 0, fmt.tprintf("scale %.1f S=%.0f: every row of C7's Obsidian table is as specified (%d wrong; %s)", scale, s, wrong, first))
 					// THE RHYTHM IS FLAT, asserted as a PROPERTY rather than as six
 					// more equalities -- the rows above already pin each value, and
-					// this says the thing those values are FOR. §9.3's graduated
+					// this says the thing those values are FOR. The design's graduated
 					// ladder passed every individual row and would fail this.
 					//
 					// h1 used to be the exception here ("h1 alone has no space
-					// above", §9.3's `0 /`). That exception moved: it was really
+					// above", the design's `0 /`). That exception moved: it was really
 					// about the document's FIRST BLOCK, whatever kind it is
 					// (Obsidian's `> :first-child { margin-top: 0 }`), and it is now
 					// the walk's rule -- asserted in the pair-rule case below, where
@@ -34026,7 +34021,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			mchk(&bad, m1.body == m2.body && m1.head[1] == m2.head[1], "type sizes are multiples of S, not of UI_SCALE")
 			mchk(&bad, m2.fence_pad > m1.fence_pad && m2.pad > m1.pad && m2.quote_inset > m1.quote_inset, "the fixed-pixel decorations DO scale with the UI")
 			// LIST INDENTATION CHANGED SIDES, and that is the fix rather than a
-			// regression. §9.2 item 5 said "24px per list level", so it was sx(24)
+			// regression. The design item 5 said "24px per list level", so it was sx(24)
 			// and moved with the MONITOR only: a reader who raised the preview font
 			// size got the same 24px under twice the text. Obsidian denominates it in
 			// text instead -- `3ch` for the first level, 2.25em below it -- so it now
@@ -34043,7 +34038,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// mdtest's SEAM checks: what is drawn against what is clickable.
 		//
 		// This is the whole risk of the block/span rewrite and the rule it is
-		// checking is the project rules's, unmodified -- the shaper is the single producer
+		// checking is the project rules, unmodified -- the shaper is the single producer
 		// of glyph positions, and the draw, the underline, the link hit-test and
 		// the hand cursor all consume its output. links_layout's preview path used
 		// cell arithmetic (row_at_y / cell_at_x) against a layout that is now
@@ -34275,7 +34270,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					first, last := -1, -1
 					for yy in max(0, int(probe.rect.pos.y) - 12) ..< min(H, int(probe.rect.pos.y + probe.rect.size.y) + 12) {
 						// The TEXT's columns (md_link_text_w): the rect also reaches over the
-						// external-link icon (batch 4), which the underline does not span.
+						// external-link icon, which the underline does not span.
 						xa, xb := max(0, int(probe.rect.pos.x) + 1), min(W, int(probe.rect.pos.x + md_link_text_w(probe)) - 1)
 						inked := 0
 						for xx in xa ..< xb {if link_ink(pix, W, xx, yy) {inked += 1}}
@@ -34369,7 +34364,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// mdtest's LAYOUT-CACHE checks (UI spec 9.1's "cache each block's
+		// mdtest's LAYOUT-CACHE checks (the UI design 9.1's "cache each block's
 		// laid-out glyph positions").
 		//
 		// "Did no work" is not observable from the result -- a correct cache and
@@ -34601,9 +34596,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- (1) C7's readable column, all four states (M2) ------------------
 			//
-			// §9.3's "measure 72ch max, left-aligned" is gone. It is now a reader
+			// the design's "measure 72ch max, left-aligned" is gone. It is now a reader
 			// CHOICE with four states, defaulting to .Full -- no column at all --
-			// because that is what Wyatt's Obsidian does (his app.json sets
+			// because that is what the owner's Obsidian does (his app.json sets
 			// readableLineLength false) and so is the thing our preview is measured
 			// against. .Left/.Center/.Right apply m.measure (43.75 S, Obsidian's
 			// 700px-at-16px expressed as a ratio) and place it.
@@ -34834,7 +34829,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// THE SAME PARAGRAPH UNDER .Full REACHES THE PANE, which is what makes
 			// the bound above an assertion about the column rather than about the
-			// fixture being short. Under §9.3's old always-on 72ch cap this case
+			// fixture being short. Under the design's old always-on 72ch cap this case
 			// could not have existed.
 			{
 				g_md_column = .Full
@@ -35269,8 +35264,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// mdtest's SPACE ABOVE / BELOW checks (UI spec 9.3's most easily skipped
-		// column, 2026-07-29 review M4).
+		// mdtest's SPACE ABOVE / BELOW checks (the UI design 9.3's most easily skipped
+		// column, 2026-07-29 review).
 		//
 		// md_metrics_selftest asserts the NUMBERS are round(k * S); nothing asserted
 		// that md_pass puts them between the blocks. Measured: zeroing a heading's
@@ -35466,7 +35461,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					)
 				}
 			}
-			// NO HEADING CARRIES A RULE UNDER IT (C7; Wyatt, 2026-09-03). Obsidian
+			// NO HEADING CARRIES A RULE UNDER IT. Obsidian
 			// draws no heading border, and 9.2 item 1 asked for one on h1 and h2.
 			//
 			// Asserted EXACTLY, and separately from the gap table above, for the same
@@ -35603,7 +35598,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// from 1.65 S to 1.50 S at the same moment the body face changed from
 			// Georgia (asc+desc 1.136 em) to Segoe UI, so BOTH sides of the clamp
 			// moved in the same commit. If Segoe UI's box exceeds 1.50 S the whole
-			// rhythm silently becomes something other than what §3 specifies, and
+			// rhythm silently becomes something other than what the design specifies, and
 			// every heading's tighter head_lead is clamped too.
 			//
 			// body_h is a ONE-LINE run, so it is exactly the line height the shaper
@@ -35690,7 +35685,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return
 		}
 
-		// Batch 17 task 2c: the preview's PIXEL scroll offset (UI spec 9.1 item 4),
+		// Batch 17 task 2c: the preview's PIXEL scroll offset,
 		// 9.1's layout budget, and 9.4's Split sync.
 		//
 		// Its own procedure, not more sections in md_draw_selftest, for the reason
@@ -36275,7 +36270,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// excludes the bar from the pane box, so this y is genuinely
 				// past ybot.
 				//
-				// RENAMED to say what refuses it (2026-07-29 review, F5). Deleting
+				// RENAMED to say what refuses it. Deleting
 				// BOTH pane-bound predicates -- md_split_click_gate's and
 				// md_block_at_y's -- leaves this row green: a y past ybot is also
 				// past the last block the walk laid out, so the fit test refuses it
@@ -36810,13 +36805,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// Split's click-to-sync-scroll is bound to a DOUBLE press, and the subject
-		// here is that BINDING -- Wyatt's report, 2026-07-29: "when you click in the
+		// here is that BINDING -- the owner's report, 2026-07-29: "when you click in the
 		// markdown preview on split mode it shifts the edit side up/down." The
 		// capability is spec'd (9.1, 9.4) and stays; what was wrong is that a plain
 		// single press moved the other half of the window.
 		//
 		// ASSERTED ON doc.top, not on the gate's return value. "The gate said no" and
-		// "the editor did not move" are different claims, and the one Wyatt made is
+		// "the editor did not move" are different claims, and the one the owner made is
 		// the second -- which is why md_split_click_sync exists as a callable proc
 		// (main.odin) rather than four lines inside main()'s unreachable WM_* loop.
 		//
@@ -36881,7 +36876,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bchk(&bad, ro, "bind: precondition -- the preview half of a Split swallows the press (ro_surface_swallows)")
 
 			// 1. A SINGLE press. window.mouse_count is 1 for a lone press, so this is
-			// what Wyatt's stray click is.
+			// what the owner's stray click is.
 			doc.top, doc.md_sync_top = 0, 0
 			single := md_split_click_sync(&doc, &h.text, &c, ro, 1, ed_right, mx, my, rows)
 			top_single, sync_single := doc.top, doc.md_sync_top
@@ -36948,7 +36943,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad += md_wheel_selftest()
 			bad += md_prop_selftest()
 			// The same guard palettetest carries, and for the same reason
-			// (development-loop.md's "printing FAIL and exiting 0" bullet): without
+			// (the project notes "printing FAIL and exiting 0" bullet): without
 			// it this mode printed 20 FAILs and exited 0, so a sweep reading exit
 			// codes saw a green branch. That is exactly what happened here -- mdtest
 			// went from 0 failures to 20 between 6fd48d3 and 4f1a3b9 and nothing
@@ -36992,7 +36987,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			mf_walk :: proc(doc: ^Document, start_line: int, out: []bool) {
 				p := mf_line_offset(doc, start_line)
 				in_fence, _ := md_fence_seed(doc, p)
-				// Finding 5 (2026-07 review): must match markdown_draw's own
+				// Finding 5: must match markdown_draw's own
 				// [RENDER_LINE_CAP]u8 line buffer, not an independent [1024]u8 --
 				// the "same walk" this test's own header comment claims only
 				// holds if a line longer than 1024 bytes (shorter than
@@ -37026,7 +37021,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// three bytes close the block. Run for both marker characters: the
 			// preview toggles on either, so base.lex_markdown -- which is what the
 			// seed reads -- has to recognize both or the tilde case stays broken in
-			// exactly the way Wyatt reported.
+			// exactly the way the owner reported.
 			mf_run :: proc(bad: ^int, open: string, label: string) {
 				// Lines: 0 "# Heading", 1 "", 2 open, 3..102 json,
 				// 103 close, 104 "", 105 "After the block.", 106 "" (post-EOL).
@@ -37083,7 +37078,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mf_chk(bad, seed_in.n > 0, "seeding at a scrolled top says: inside a fence")
 				mf_chk(bad, seed_lex != nil, "the recovered fence line still yields its tag's lexer")
 
-				// The symptom Wyatt reported, both halves: with the bit lost, lines
+				// The symptom the owner reported, both halves: with the bit lost, lines
 				// 60..102 draw as prose and everything from the CLOSING fence on
 				// draws as code. Compared against the from-byte-0 walk, so a seed
 				// that is wrong in either direction fails here.
@@ -37112,7 +37107,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			mf_run(&bad, "```json", "backtick fence")
 			mf_run(&bad, "~~~yaml", "tilde fence")
 
-			// Finding 2 (2026-07 review): md_is_fence_line used to
+			// Finding 2: md_is_fence_line used to
 			// `strings.trim_left(line, " \t")` unconditionally before checking
 			// the "```"/"~~~" prefix -- LOOSER than base.lex_markdown's
 			// mk_leading_spaces/mk_match_fence, which caps the indent at 3
@@ -37159,7 +37154,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			{
 				// 1. ```powershell resolves a lexer. EXT_LEXERS has carried a real
 				//    PowerShell lexer at .ps1 the whole time and md_fence_lexer had no
-				//    alias for it, so the language most of Wyatt's notes are written in
+				//    alias for it, so the language most of the owner's notes are written in
 				//    got neither the mono face nor the colors that already existed.
 				//
 				//    `sh` is the control: it proves the alias table is reached at all,
@@ -37288,7 +37283,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			// NO LANGUAGE LABEL IS DRAWN, and that is a decision rather than an
 			// omission. The 2026-08-04 sweep filed "no language label on the fence"
-			// as the third fence defect, on §9's authority. C7 makes Obsidian the
+			// as the third fence defect, on the design's authority. C7 makes Obsidian the
 			// authority where the two conflict, and Obsidian's READING view has no
 			// label: `.code-block-flair` exists only under
 			// `.markdown-source-view.mod-cm6`, its editor. What its reading view puts
@@ -37403,14 +37398,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("tablereadonlytest", bad)
 		}
 
-		// `newtpad tablegridtest` covers UI spec §10 group A's geometry, and it is
+		// `newtpad tablegridtest` covers the UI design group A's geometry, and it is
 		// a DATA-LOSS test rather than a cosmetic one.
 		//
 		// table_cell_at maps a pixel to a field's byte range and table_edit_commit
 		// writes that range through the piece tree, so the grid is an editing
 		// surface whose pixel -> row mapping decides which line gets overwritten.
 		// Group A moves that mapping twice over: rows go from the editor's
-		// line_height to §10's 26px, and a sticky 30px header appears above them
+		// line_height to the design's 26px, and a sticky 30px header appears above them
 		// which means line 0 is no longer a scrolling row at all. Either change
 		// alone shifts every row by a different amount.
 		//
@@ -37437,10 +37432,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", msg)
 				}
 
-				// --- §10's metrics, as declared -----------------------------
-				chk(&bad, TABLE_HEADER_H_96 == 30, fmt.tprintf("header is %.0fpx at 96 DPI (§10: 30)", TABLE_HEADER_H_96))
-				chk(&bad, TABLE_ROW_H_96 == 26, fmt.tprintf("rows are %.0fpx at 96 DPI (§10: 26)", TABLE_ROW_H_96))
-				chk(&bad, TABLE_CELL_PAD_X_96 == 10, fmt.tprintf("cell padding is 0 %.0f at 96 DPI (§10: 0 10)", TABLE_CELL_PAD_X_96))
+				// --- the design's metrics, as declared -----------------------------
+				chk(&bad, TABLE_HEADER_H_96 == 30, fmt.tprintf("header is %.0fpx at 96 DPI", TABLE_HEADER_H_96))
+				chk(&bad, TABLE_ROW_H_96 == 26, fmt.tprintf("rows are %.0fpx at 96 DPI", TABLE_ROW_H_96))
+				chk(&bad, TABLE_CELL_PAD_X_96 == 10, fmt.tprintf("cell padding is 0 %.0f at 96 DPI", TABLE_CELL_PAD_X_96))
 
 				// The column rules are GONE, replaced by the band. A quad that is
 				// no longer emitted cannot be observed from outside the draw, so
@@ -37471,7 +37466,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// --- the fixture, and the expectation, built independently ---
 				//
 				// Line 0 is the header. Line 5 carries an EMPTY middle field and
-				// line 8 is SHORT (two fields where the table has three) -- §10
+				// line 8 is SHORT (two fields where the table has three) -- the design
 				// treats those as different things, and the pair is here so the
 				// distinction is exercised rather than assumed.
 				lines := [?]string {
@@ -37708,7 +37703,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				cols := table_cols_layout(&doc, cw, W)
 				chk(&bad, trows == TG_ROWS && trows < len(lines) - 1, fmt.tprintf("precondition -- %d rows fit (want %d), %d data rows exist", trows, TG_ROWS, len(lines) - 1))
 
-				// 6. EMPTY is not MISSING. §10 gives an em dash to one and a
+				// 6. EMPTY is not MISSING. The design gives an em dash to one and a
 				//    warning bar to the other (group C), so the two have to be
 				//    distinguishable at the seam, not just in the draw.
 				{
@@ -37857,7 +37852,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					chk(&bad, table_row_h(BASE_PX_96) == TABLE_ROW_H, fmt.tprintf("at the default size the SPEC's number governs (%.0f)", table_row_h(BASE_PX_96)))
 				}
 
-				// 11. The row-number gutter's SEAM (§10, group B). The gutter is
+				// 11. The row-number gutter's SEAM (the design, group B). The gutter is
 				//     56px taken from x = 0, and it is added inside
 				//     table_cols_layout -- the one x-axis producer -- so that the
 				//     draw, the cell hit-test, the link layout, the edit box and the
@@ -37872,7 +37867,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//     column 0's own.
 				{
 					gw := table_gutter_w()
-					chk(&bad, gw == TABLE_GUTTER_W_96, fmt.tprintf("the gutter is %.0fpx at 96 DPI (§10: 56)", gw))
+					chk(&bad, gw == TABLE_GUTTER_W_96, fmt.tprintf("the gutter is %.0fpx at 96 DPI", gw))
 					chk(&bad, cols[0].x == gw, fmt.tprintf("the first cell starts AT the gutter's edge: x=%.1f (want %.1f)", cols[0].x, gw))
 					my := table_row_baseline_y(px, 0)
 					misses := 0
@@ -37920,7 +37915,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// out when its x is strictly left of table_right, so column 1
 					// appears at one pixel past `gutter + column 0 + scrollbar`
 					// and not before. Both probes use the NATURAL width, which is
-					// the laid-out width at every window size now that §10's
+					// the laid-out width at every window size now that the design's
 					// leftover distribution is gone (2026-07-31); it was already
 					// true here, because the probe window is far too narrow for the
 					// distribution to have fired.
@@ -37960,7 +37955,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the right thing with it. Its own proc, sibling to tg(): a fixture
 			// Document (tg's) and an App (this one's) alive in the same frame at
 			// once is the exact shape that has hit STATUS_STACK_OVERFLOW twice
-			// before (see docs/development-loop.md), so this does not nest inside
+			// before, so this does not nest inside
 			// tg() itself.
 			tg_page :: proc() -> (bad: int) {
 				chk :: proc(bad: ^int, ok: bool, msg: string) {
@@ -38399,7 +38394,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F3: §10's appearance -- the header fill, the rule's color AND
+			// F3: the design's appearance -- the header fill, the rule's color AND
 			// thickness, and the zebra's parity -- asserted on PIXELS from a real
 			// device, not a source count. A source count can only prove a color
 			// role's NAME appears somewhere in table.odin; it cannot say which
@@ -38474,7 +38469,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, ok, "the readback succeeded")
 				if !ok {return}
 
-				// x=2: left of the grid's own left inset (§10's cell padding
+				// x=2: left of the grid's own left inset (the design's cell padding
 				// starts the TEXT at x=10; the band itself tiles from x=0), so
 				// every sample below is a pixel no glyph in this draw ever
 				// touches, whatever the row's content is.
@@ -38505,7 +38500,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    UNBANDED -- it reads the page background, Bg_Base -- and
 				//    row 1 is banded, Table_Zebra. table.odin's own comment
 				//    names the reason (row 0 sits directly under the header
-				//    rule), so this is the specific parity §10 asks for, not
+				//    rule), so this is the specific parity the design asks for, not
 				//    just "alternating".
 				y0 := int(table_row_rect_y(px, 0) + table_row_h(px) * 0.3)
 				y1 := int(table_row_rect_y(px, 1) + table_row_h(px) * 0.3)
@@ -38514,7 +38509,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, near(bg_s, b0, g0, r0, TOL), fmt.tprintf("row 0 is unbanded (reads Bg_Base) at (%d,%d): got bgr=(%d,%d,%d)", sx, y0, b0, g0, r0))
 				chk(&bad, near(zeb_s, b1, g1, r1, TOL), fmt.tprintf("row 1 is banded (reads Table_Zebra) at (%d,%d): got bgr=(%d,%d,%d)", sx, y1, b1, g1, r1))
 
-				// 3b. THE TABLE HAS A RIGHT EDGE (Wyatt, live use, v0.34.1: *"this
+				// 3b. THE TABLE HAS A RIGHT EDGE (the owner, live use, v0.34.1: *"this
 				//     looks wrong... table doesn't end on the right"*). This fixture
 				//     is two 8-cell columns in a 1000px window, so roughly 730px of
 				//     the row is past the last column, and the bands used to be drawn
@@ -38814,7 +38809,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// screen with a run -- ln - 1 + i, on a comment asserting that "visible
 			// rows are consecutive lines by construction" -- and the split makes that
 			// false, so every row below such a line was numbered one too high per
-			// split, with exact = true. development-loop.md §4 Shape A, in the
+			// split, with exact = true. The project notes Shape A, in the
 			// procedure whose second result exists to prevent it, and nothing in this
 			// suite constructed a line past the cap before.
 			//
@@ -38885,9 +38880,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// F6: the gutter's REFUSAL path, on pixels. The seam checks in tg()
 			// prove where the gutter is; nothing there can say whether a number was
-			// actually painted into it, and the one rule §10's gutter has that is
+			// actually painted into it, and the one rule the design's gutter has that is
 			// not geometry is "a row the file's numbering cannot answer draws NO
-			// number" (development-loop.md §4, Shape A).
+			// number" (the project notes, Shape A).
 			//
 			// A source count cannot see this and neither can the hit-test: the same
 			// code path runs either way and only the glyphs differ. So this draws
@@ -39000,14 +38995,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F7: §10's "numeric and date columns right-align", both halves --
+			// F7: the design's "numeric and date columns right-align", both halves --
 			// the CLASSIFICATION (which columns) and the GEOMETRY (where the
 			// glyphs land, and what truncation does to a right-aligned value).
 			//
 			// The vacuous case is first on purpose. "Every non-empty sampled cell
 			// parses as a number" is trivially true of a column with no non-empty
 			// cells at all, and a bounded sample that saw no evidence returning a
-			// confident answer is development-loop.md §4 Shape A exactly. It is
+			// confident answer is the project notes Shape A exactly. It is
 			// also the case a happy-path test never reaches, so it goes at the top
 			// where it cannot be dropped for running long.
 			tg_align :: proc() -> (bad: int) {
@@ -39123,14 +39118,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					chk(&bad, table_cell_align_dx(rc, rc.cells, cw) == 0, "a value that fills its cell sits on the left inner edge")
 					chk(&bad, table_cell_align_dx(rc, rc.cells + 5, cw) == 0, "...and so does one too wide for it, so the cut stays left-anchored")
 					// The nudge is exactly the slack, so the value's right edge
-					// lands on the cell's right inner edge -- the thing §10 asks
+					// lands on the cell's right inner edge -- the thing the design asks
 					// for, stated as the equation rather than as "greater than 0".
 					want_dx := rc.w - TABLE_CELL_PAD_X * 2 - 3 * cw
 					chk(&bad, table_cell_align_dx(rc, 3, cw) == want_dx, fmt.tprintf("a 3-cell value ends on the right inner edge (dx %.1f, want %.1f)", table_cell_align_dx(rc, 3, cw), want_dx))
 				}
 
-				// §10's "distribute leftover width proportionally" IS DELIBERATELY
-				// NOT DONE (Wyatt, 2026-07-31, on live evidence: three narrow
+				// The design's "distribute leftover width proportionally" IS DELIBERATELY
+				// NOT DONE (the owner, 2026-07-31, on live evidence: three narrow
 				// columns on a wide display gave a 10-character date column
 				// ~400px). A column is laid out at its CONTENT width and the spare
 				// width is left empty on the right.
@@ -39138,7 +39133,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// The check is the WINDOW-INDEPENDENCE of the layout, not "the
 				// numbers are equal at 2400px". A distribution that fires only past
 				// some threshold, or that hands out a single cell, would satisfy an
-				// equality at one width and still stretch the column Wyatt
+				// equality at one width and still stretch the column the owner
 				// complained about -- so the assertion sweeps a range of widths from
 				// snug to enormous and demands the SAME layout out of all of them.
 				{
@@ -39152,7 +39147,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						}
 					}
 					chk(&bad, drifted == 0, fmt.tprintf("a column is laid out at its CONTENT width at every window size (%d of the laid-out columns differed from their sample)", drifted))
-					chk(&bad, widest <= TABLE_COL_MAX, fmt.tprintf("...so nothing is ever laid out past §10's automatic 40 (widest %d)", widest))
+					chk(&bad, widest <= TABLE_COL_MAX, fmt.tprintf("...so nothing is ever laid out past the design's automatic 40 (widest %d)", widest))
 					// The spare width is LEFT EMPTY, which is the visible half of
 					// the decision: on a very wide window the columns must stop well
 					// short of the right edge rather than filling it.
@@ -39171,7 +39166,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F8: §10's "drag a header edge to resize; double-click to fit
+			// F8: the design's "drag a header edge to resize; double-click to fit
 			// content" (3d).
 			//
 			// The non-obvious failure is not the drag, it is what OUTLIVES it.
@@ -39234,7 +39229,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				c0, on0 := table_edge_at(&d, cw, W, edge, hy, px)
 				chk(&bad, on0 && c0 == 0, fmt.tprintf("column 0's right edge is a grab zone (on=%v, col=%d)", on0, c0))
 				_, oni := table_edge_at(&d, cw, W, edge - tol, hy, px)
-				chk(&bad, oni, fmt.tprintf("...%.0fpx to its left too (§10's +/-4)", tol))
+				chk(&bad, oni, fmt.tprintf("...%.0fpx to its left too (the design's +/-4)", tol))
 				_, ono := table_edge_at(&d, cw, W, edge - tol - 2, hy, px)
 				chk(&bad, !ono, "...and not beyond the tolerance")
 				_, onrow := table_edge_at(&d, cw, W, edge, table_row_baseline_y(px, 0), px)
@@ -39246,10 +39241,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    column.
 				//
 				//    The laid-out width and the sampled width are the SAME number
-				//    since §10's leftover distribution was removed (2026-07-31), so
+				//    since the design's leftover distribution was removed (2026-07-31), so
 				//    this no longer distinguishes the two origins the way it did.
 				//    Asserted as an equality rather than deleted, because that
-				//    equality is now the property Wyatt asked for -- a wide window
+				//    equality is now the property the owner asked for -- a wide window
 				//    must not stretch a column -- observed on the same layout the
 				//    drag below measures against.
 				nat0 := d.table_widths[0]
@@ -39258,13 +39253,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, d.table_widths[0] == cols[0].cells + 5, fmt.tprintf("dragging the drawn edge right by 5 cells widens by 5 (%d -> %d)", cols[0].cells, d.table_widths[0]))
 				table_col_resize(&d, 0, edge - 4000 * cw, cw, W)
 				chk(&bad, d.table_widths[0] == TABLE_COL_MIN, fmt.tprintf("dragging far left clamps to TABLE_COL_MIN (%d, want %d)", d.table_widths[0], TABLE_COL_MIN))
-				// Past §10's automatic 40, deliberately: a manual drag overrides
+				// Past the design's automatic 40, deliberately: a manual drag overrides
 				// the bound that exists to stop ONE wide cell claiming the window
 				// before anybody asked. It is the only route past 40 now that the
 				// leftover distribution is gone, which makes it matter more, not
 				// less.
 				table_col_resize(&d, 0, edge + 60 * cw, cw, W)
-				chk(&bad, d.table_widths[0] > TABLE_COL_MAX, fmt.tprintf("a drag may pass §10's automatic 40 (%d)", d.table_widths[0]))
+				chk(&bad, d.table_widths[0] > TABLE_COL_MAX, fmt.tprintf("a drag may pass the design's automatic 40 (%d)", d.table_widths[0]))
 				table_col_resize(&d, 0, edge + 4000 * cw, cw, W)
 				chk(&bad, d.table_widths[0] == TABLE_COL_DRAG_MAX, fmt.tprintf("...but not TABLE_COL_DRAG_MAX (%d, want %d)", d.table_widths[0], TABLE_COL_DRAG_MAX))
 
@@ -39310,7 +39305,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// 5. A WIDE WINDOW STRETCHES NOTHING -- the user's dragged column
 				//    and the automatic ones alike. This case used to assert the
 				//    opposite half ("the others still absorb the leftover"), which
-				//    is the behavior Wyatt reported as a defect on 2026-07-31; it
+				//    is the behavior the owner reported as a defect on 2026-07-31; it
 				//    now asserts the decision that replaced it, on the same fixture
 				//    and through the same drag, so the reversal is visible in the
 				//    test rather than only in a comment.
@@ -39326,7 +39321,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F6: §10 group C's malformed-row mark -- "a row with the wrong field
+			// F6: the design group C's malformed-row mark -- "a row with the wrong field
 			// count gets a 2px warning bar on its left edge and stays in place.
 			// Silently dropping data in a data viewer is the worst possible failure."
 			//
@@ -39337,14 +39332,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// matters is not "this row is marked" but "no row can have a hole inside
 			// the header's columns and go unmarked". The BAR is asserted on pixels
 			// from a real device, because a rule nothing draws is worth nothing and
-			// §6aw's finding was precisely that this file's appearance was unasserted.
+			// an earlier change's finding was precisely that this file's appearance was unasserted.
 			tg_malformed :: proc() -> (bad: int) {
 				chk :: proc(bad: ^int, ok: bool, msg: string) {
 					if !ok {bad^ += 1}
 					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", msg)
 				}
 				// Line 0 is the header (3 fields). Row 2 is SHORT, row 4 is LONG, row 1
-				// has an EMPTY middle cell and is well-formed -- §10 makes empty and
+				// has an EMPTY middle cell and is well-formed -- the design makes empty and
 				// missing different things and the pair is here so the mark cannot
 				// quietly cover both.
 				lines := [?]string {
@@ -39451,7 +39446,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					got := near(warn_s, b0, g0, r0, TOL)
 					chk(&bad, got == want_marked[r + 1], fmt.tprintf("row %d (%q): warning bar drawn=%v (want %v) bgr=(%d,%d,%d)", r, lines[r + 1], got, want_marked[r + 1], b0, g0, r0))
 				}
-				// ...and it is §10's 2px, measured by walking right off the row's edge
+				// ...and it is the design's 2px, measured by walking right off the row's edge
 				// rather than by recomputing the constant.
 				{
 					y := int(table_row_rect_y(px, 2) + table_row_h(px) * 0.5) // the short row
@@ -39461,7 +39456,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if !near(warn_s, b0, g0, r0, TOL) {break}
 						w += 1
 					}
-					chk(&bad, w == int(sx(TABLE_WARN_W_96)), fmt.tprintf("the bar is %dpx wide at 100%% (§10: 2)", w))
+					chk(&bad, w == int(sx(TABLE_WARN_W_96)), fmt.tprintf("the bar is %dpx wide at 100%%", w))
 				}
 				// The mark is at the ROW's left edge, which is the gutter's origin --
 				// asserted so "left of the numbers" cannot silently become "between the
@@ -39522,7 +39517,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// File order deliberately unlike sorted order in BOTH columns tested,
 				// and row 4 is MALFORMED -- the plan's "with a malformed row in the
 				// set", so the sort has to carry a short row through without dropping
-				// it (§10) and without it desynchronizing the offsets after it.
+				// it and without it desynchronizing the offsets after it.
 				lines := [?]string {
 					"id,name,qty",
 					"3,delta,10",
@@ -39634,7 +39629,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					chk(&bad, pok && p == noff[want[r] + 1], fmt.tprintf("after the edit, visible row %d is still line %d: got %d, want %d", r, want[r] + 1, p, noff[want[r] + 1]))
 				}
 
-				// --- KEYSTROKES ARE NOT DROPPED WHEN THE USER REORDERS. HANDOFF §6aw
+				// --- KEYSTROKES ARE NOT DROPPED WHEN THE USER REORDERS. The project notes
 				//     left "keystrokes are dropped on a reorder" as an inherited
 				//     constraint nothing enforced; the decision taken here is that the
 				//     click COMMITS the open edit first, while the anchor is still
@@ -39707,7 +39702,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// C2: HANDOFF §6aw's fixture, sorted for real. Every data line the same
+			// C2: the project notes' fixture, sorted for real. Every data line the same
 			// byte length -- zero-padded ids, ISO dates, fixed status codes, which is
 			// what an export looks like -- so a table_row_start that ignored the
 			// permutation would return an offset that is a REAL row start, the edit
@@ -39795,7 +39790,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// C3: §10's summary row -- and specifically that an unfinished index reads
+			// C3: the design's summary row -- and specifically that an unfinished index reads
 			// as APPROXIMATE. A settled-looking count that changes on the next frame is
 			// the failure this is here to prevent, and it is invisible without an
 			// exact-string comparison because both forms look like a row count.
@@ -39839,7 +39834,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, got2 == "4,200,000 rows  ·  2 columns", fmt.tprintf("...and reads as settled: %q", got2))
 				chk(&bad, got != got2, "the two forms are actually different strings")
 
-				// 3. The real count, off the real worker, so §10's number is the file's
+				// 3. The real count, off the real worker, so the design's number is the file's
 				//    and not this test's atomics.
 				doc_index_start(d)
 				for !doc_index_done(d) {}
@@ -39860,7 +39855,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						chk(&bad, absn[r] == want[r], fmt.tprintf("with the index finished, visible row %d numbers as data row %d (want %d)", r, absn[r], want[r]))
 					}
 				}
-				// The sort clause NAMES ITS OWN UNDO, in words. Wyatt rejected three
+				// The sort clause NAMES ITS OWN UNDO, in words. The owner rejected three
 				// affordances that added another unlabeled target -- "how will the
 				// person know what to click and where to reset" -- so the sentence
 				// itself is the answer, and it is asserted as a literal because the
@@ -40009,7 +40004,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// F7: §10 group C's VIEW-ONLY SORT. A DATA-LOSS TEST.
+			// F7: the design group C's VIEW-ONLY SORT. A DATA-LOSS TEST.
 			//
 			// table_cell_at maps a pixel through table_row_start to a field's byte
 			// range and table_edit_commit splices that range. Under a sort the r-th
@@ -40146,7 +40141,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// The four defects Wyatt reported from the first live pass on v0.34.0,
+			// The four defects the owner reported from the first live pass on v0.34.0,
 			// as SEAM checks: what is drawn against what is clickable, at more than
 			// one DPI scale. Every one of them was a second producer -- two bands
 			// laid out from the same edge, a label truncated to a width the arrow
@@ -40171,7 +40166,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// `dateiso` is exactly as wide as its own column (7 cells clamps up
 				// to TABLE_COL_MIN = 8, and the dates below are 10), so there is a
 				// header that FILLS its cell -- which is the only case where the
-				// arrow could be drawn through the label, and the case Wyatt
+				// arrow could be drawn through the label, and the case the owner
 				// screenshotted. `quantity_measured` is the same at the other end:
 				// long enough to be truncated whatever happens.
 				src := strings.join(
@@ -40491,7 +40486,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return 1
 				}
 				// DELIBERATELY UNEVEN COLUMNS -- 8, 12, 24, 8, 15 and 8 cells after
-				// §10's 8-40 clamp. That is what discriminates: with uniform columns a
+				// the design's 8-40 clamp. That is what discriminates: with uniform columns a
 				// column index and a pixel offset are the same number scaled, so a
 				// snapping model and a pixel model agree everywhere and none of the
 				// assertions below could fail. Every field also carries its row's
@@ -40582,7 +40577,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 							if maxs == 0 {
 								// The whole table fits, so the band must stop where the
 								// data does and leave the rest of the window plain.
-								// This is Wyatt's v0.34.1 report as a number: with the
+								// This is the owner's v0.34.1 report as a number: with the
 								// bands drawn to table_right it is `right`, 200px
 								// further out, with nothing in between.
 								chk(
@@ -40808,7 +40803,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return
 			}
 
-			// Two defects seen in the file-type branch's walk (review round 1), both
+			// Two defects seen in the file-type branch's walk, both
 			// older than it: a header cut short ("price" drawn "pric") and a 6-row
 			// CSV drawing a 7th, numbered row of dashes for its final newline.
 			tg_header_fit :: proc() -> (bad: int) {
@@ -40952,7 +40947,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad += tg_hscroll()
 			bad += tg_gutter_cover()
 			// Exit non-zero, like keytest / palettetest / lineidxtest / resavetest.
-			// HANDOFF §6aw listed this mode as the notable omission: it asserts a
+			// The project notes listed this mode as the notable omission: it asserts a
 			// hundred things about a data-loss seam and used to only print them, so a
 			// sweep that greps case-insensitively for FAIL matched "0 failures" and
 			// saw nothing. Group C makes that worse -- the seam now decides which line
@@ -41066,7 +41061,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			case "null":
 				// Volatile: a plain store through null is undefined behavior, and under
 				// -o:speed LLVM replaced it with ud2, so the optimized build died of an
-				// ILLEGAL_INSTRUCTION and crashreporttest failed there (HANDOFF 6fa).
+				// ILLEGAL_INSTRUCTION and crashreporttest failed there.
 				p := cast(^int)(uintptr(0))
 				intrinsics.volatile_store(p, 42) // access violation -> SEH filter
 			case "oob":
@@ -41131,7 +41126,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad taborder` pins the tab-order INVARIANT rather than one symptom:
 		// the rail's display order is the order tabs were added, and the only thing
 		// that ever reorders it is an explicit user drag. Not closing a tab, not
-		// opening one, not restoring a session. Wyatt: "sometimes tabs get added in
+		// opening one, not restoring a session. The owner: "sometimes tabs get added in
 		// the middle of the tab list... it should always appear at the end", and on
 		// being shown the diagnosis, "I don't want random order tabs, unacceptable."
 		//
@@ -41818,7 +41813,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `&& len(os.args) > 2`: with that guard a bare `newtpad drawcount` fell
 		// through to argv's "open this path" handling and opened the real GUI
 		// window on a file called "drawcount", which is half of the trap
-		// development-loop.md §6 records. Every file-argument mode has this shape;
+		// the project notes records. Every file-argument mode has this shape;
 		// this one now refuses instead.
 		if os.args[1] == "drawcount" {
 			if len(os.args) < 3 {
@@ -41901,7 +41896,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// `newtpad srctest` -- the file source (block-read spec T5), see
+		// `newtpad srctest` -- the file source, see
 		// src_test_run. One argument; fixtures and the second process's targets
 		// live in a directory under %TEMP% that it removes. ~6 s.
 		if os.args[1] == "srctest" {
@@ -41909,7 +41904,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// `newtpad extmutatetest` -- every outside operation on a 17 MB file a tab
-		// shows, clean / dirty-pinned / dirty-unpinned (block-read spec §8, T8):
+		// shows, clean / dirty-pinned / dirty-unpinned:
 		// ext_mutate_test_run. Needs NEWTPAD_SESSION_DIR (spool, backups).
 		if os.args[1] == "extmutatetest" {
 			if !require_scratch_session("extmutatetest") {return true}
@@ -41922,7 +41917,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("srcidletest", src_idle_test_run())
 		}
 
-		// `newtpad pintest` -- the pin through a document (block-read spec T7):
+		// `newtpad pintest` -- the pin through a document:
 		// pin_test_run. Needs NEWTPAD_SESSION_DIR (the spool lives under it). ~10 s.
 		if os.args[1] == "pintest" {
 			if !require_scratch_session("pintest") {return true}
@@ -42011,7 +42006,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 			fmt.printfln("single-scaling: %d failures", sq_bad)
 
-			// --- THE CHROME TYPE SIZES (Hearth batch 2, spec §2.5) -------------------
+			// --- THE CHROME TYPE SIZES -------------------
 			//
 			// Every chrome size is round(size * scale) at 100-200%: 12 caption, 13
 			// body, 14 row label, 15 query, 16 sheet title, 18 section title. Read
@@ -42157,7 +42152,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// `newtpad shapetest` exercises src/platform/shape.odin, the proportional
-		// text shaper the markdown preview lays out with (UI spec §9.1). The one
+		// text shaper the markdown preview lays out with. The one
 		// property everything else hangs off is that the shaper is NOT the cell
 		// grid: text_char_width deliberately ROUNDS each advance to a whole pixel
 		// so column n's left edge is exactly n*cell_w, and the shaper must
@@ -42229,7 +42224,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				if fam == "" {fam = plat.FONT_FAMILIES[0].name}
 				fmt.printfln("  body face: %q  proportional=%v", fam, prop)
-				sh_chk(bad, prop, "a proportional body face loaded (§9.3 names Georgia)")
+				sh_chk(bad, prop, "a proportional body face loaded (the design names Georgia)")
 
 				// --- per-glyph fractional advances: the anti-grid property -----
 				fmt.println("--- advances are per-glyph and fractional ---")
@@ -42449,7 +42444,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sh_height_ok(bad, sh_shape(&t, "a\n", WIDE, 0, px), "trailing newline")
 				sh_height_ok(bad, sh_shape(&t, "a\nb", WIDE, 0, px), "hard break")
 				sh_height_ok(bad, sh_shape(&t, "", WIDE, 0, px), "empty")
-				// §9.3 asks for a 1.65 line on body text, so the requested leading
+				// The design asks for a 1.65 line on body text, so the requested leading
 				// has to reach the height; a leading below the face's own ink has to
 				// be clamped up rather than letting glyphs escape the box.
 				sl := sh_shape(&t, "alpha beta gamma", WIDE, 1.65 * px, px)
@@ -42560,7 +42555,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					"a proportional family named for .Doc still falls back to mono",
 				)
 			}
-			// `shape_spans` (batch 17 task 2a): one line, several faces and sizes.
+			// `shape_spans`: one line, several faces and sizes.
 			// Its own proc and its own plat.Text — sh_run's last act is to reload
 			// the .Doc chain onto Georgia, and half of what follows compares the
 			// body face against the mono one.
@@ -42571,13 +42566,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return
 				}
 				WIDE := f32(100000)
-				// §9.3's own rounding rule: "compute every size as round(k * S)".
+				// The design's own rounding rule: "compute every size as round(k * S)".
 				// Integral sizes are not cosmetic here — Glyph_Key.px is a u16 and
 				// glyph_get truncates into it, so 14.72 and 14.0 would share a
 				// cache entry while rasterizing at different sizes.
 				S := f32(16) // base document size
-				S_CODE := f32(15) // round(0.92 * S), §9.3 inline code
-				S_H1 := f32(30) // round(1.85 * S), §9.3 h1
+				S_CODE := f32(15) // round(0.92 * S), the design inline code
+				S_H1 := f32(30) // round(1.85 * S), the design h1
 
 				// --- a word straddling a span boundary ------------------------
 				//
@@ -42771,7 +42766,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sh_chk(bad, g3ok, "an empty span in the middle changes nothing about the layout")
 				sh_chk(bad, abs(g3.height - ref.height) < 0.001, "...and does not drag the line box to its own (unused) size")
 			}
-			// F6 (2026-07-29 review): shaped_draw's `lines` default (-1, draw
+			// F6: shaped_draw's `lines` default (-1, draw
 			// everything) and its `lines == 0` early return have no caller -- both
 			// product call sites (markdown.odin's md_block_draw) always pass
 			// `ad.lines` explicitly, and md_place_next never hands md_block_draw a
@@ -42841,7 +42836,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// A TAB EMITS NO GLYPH BUT KEEPS ITS ADVANCE.
 			//
 			// "A Tab character puts an empty rectangle in the code block in it's
-			// stead" (Wyatt, live use, v0.37.0 §7). No font has a glyph for U+0009,
+			// stead" (the owner, live use, v0.37.0 the design). No font has a glyph for U+0009,
 			// so queueing one resolves through rune_face to index 0 and rasterizes
 			// .notdef -- a hollow box. text_advance always had the width right; the
 			// shaper appended the glyph anyway.
@@ -42950,7 +42945,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad emojitest` -- basic (monochrome) emoji: do they resolve to a real
 		// glyph, do they get ink, and does the cell grid reserve the right width?
 		//
-		// Wyatt's call 2026-08-02: "basic ones supported", monochrome, correct
+		// the owner's call 2026-08-02: "basic ones supported", monochrome, correct
 		// width. NOT a color-glyph path -- COLR/CPAL layer compositing is a
 		// separate renderer feature and is explicitly out.
 		if os.args[1] == "emojitest" {
@@ -42978,7 +42973,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// An emoji is full-width, so the grid must give it two cells or the
 			// glyph overlaps its neighbor and every column after it on the row is
 			// off by one -- which is the caret/selection misalignment recorded in
-			// requested-features.md §4.
+			// the project notes.
 			for r in ([]rune{'\U0001F600', '\U0001F44D'}) {
 				cells := plat.text_cell_width_at(&t, r, 0, .Doc)
 				ec(&bad, cells == 2, fmt.tprintf("U+%04X occupies %d cells (want 2, full-width)", u32(r), cells))
@@ -44515,7 +44510,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// delete (this measures the real delete cost, not the all-short skip
 			// path Q covers).
 			//
-			// THRESHOLD, retightened (whole-branch review LOW 5). This bound was
+			// THRESHOLD, retightened. This bound was
 			// 60ms, sized when the cap was 10,000 rows and then left alone through
 			// two cap reductions -- so at the current 300-row cap it had stopped
 			// being able to fail. A cost test that cannot fail is exactly what
@@ -45026,7 +45021,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// BLOCK_EDIT_MAX_LINES was chosen against the DELETE's numbers, so this
 			// is the case that has to justify it for the edit.
 			//
-			// THRESHOLD, retightened (whole-branch review LOW 5) for the same
+			// THRESHOLD, retightened for the same
 			// reason R's was: 80ms was sized against a 10,000-row cap and left
 			// stranded by two cap reductions, so a regression back to 2,000 rows
 			// slipped straight through it. Re-measured, DEBUG build:
@@ -45355,7 +45350,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// plat.clipboard_set_text writes the REAL Windows clipboard; there is
 				// no test-double seam for it. Left unguarded, every blocktest run
 				// silently replaced whatever the user had copied with "PP" (a
-				// live-pass finding: Wyatt hit Ctrl+V afterward and got this
+				// live-pass finding: the owner hit Ctrl+V afterward and got this
 				// fixture's text back instead of his own). Save it now and restore
 				// on every exit path, including a failing assertion below -- the
 				// defer runs regardless of how this proc returns. If the clipboard
@@ -45794,7 +45789,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			delete(wrap_note)
 			delete(split_note)
 
-			// AQ: FEATURE (Wyatt's call) -- Tab now acts across a live rectangle
+			// AQ: FEATURE (the owner's call) -- Tab now acts across a live rectangle
 			// exactly like a typed character does (routes through block_replace),
 			// rather than clearing it first the way Enter still deliberately does.
 			// A ragged rectangle (rows of different lengths, some shorter than the
@@ -45986,7 +45981,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				// The file becomes the buffer's bytes plus a line, rewritten in
 				// place (same file ID). doc_absorb_append now verifies that the
-				// disk's prefix IS the buffer (audit 06-01) -- appending "delta\n"
+				// disk's prefix IS the buffer -- appending "delta\n"
 				// to the unedited file would fail that, rightly, and this case is
 				// about the undo run, not about a splice.
 				_ = os.write_entire_file(tmpf, transmute([]u8)fmt.tprintf("%sdelta\n", doc_debug_string(&doc)))
@@ -46249,7 +46244,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{"log smb://server/share/a.txt:7 there", "smb://server/share/a.txt", 7, .Line_Ref},
 			}
 
-			// M4 (2026-07-29 review): '"' being a delimiter is not just a path-
+			// M4: '"' being a delimiter is not just a path-
 			// detection nicety (the "Quoted paths end at the quote" case above) --
 			// it is the only thing standing between link_follow's bare-reveal
 			// branch and argument injection into explorer.exe, since
@@ -46537,7 +46532,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// --- a bare separator is not evidence of a path ---
-			// Wyatt: "it captures a LOT more than it should. For example this gets
+			// the owner: "it captures a LOT more than it should. For example this gets
 			// caught: hello/world ... also the click to goto link/explorer doesn't
 			// work." One defect, two faces: looks_like_path took any '/' or '\' as
 			// proof, so tokens that could never resolve got underlined, and the
@@ -46803,7 +46798,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d.wrap = false
 				d.view_cols = 400
 				d.view_rows = 10
-				// §6ey: a network target is decorated by its SHAPE (Ctrl+click asks or
+				// a network target is decorated by its SHAPE (Ctrl+click asks or
 				// reveals), never stat'd; an unmapped letter is not a network path and
 				// stays text. Only the local target is stat'd.
 				link_stat_count = 0
@@ -46890,7 +46885,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				d.wrap = false
 				d.view_cols = 200
 				d.view_rows = 10
-				// §6ey: the relative link lands on the share, so it is a network target:
+				// the relative link lands on the share, so it is a network target:
 				// decorated by shape, never stat'd.
 				link_stat_count = 0
 				n := len(links_layout(&d, &tt, 10))
@@ -46919,7 +46914,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Now it skips resolution and routes straight to link_bare_reveal_target
 			// -> plat.shell_reveal, without a stat.
 			//
-			// H1 (2026-07-29 review): assertions 1-3 below only ever exercised
+			// H1: assertions 1-3 below only ever exercised
 			// link_bare_reveal_target, the pure DECISION helper -- not link_follow,
 			// the consumer that is supposed to act on it. A reviewer deleted the
 			// entire bare-reveal branch from link_follow, rebuilt, and this whole
@@ -46953,7 +46948,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !dok {return}
 				defer doc_close(&d)
 
-				// 1. A UNC target is not bare reveal's any more (§6ey): it goes through
+				// 1. A UNC target is not bare reveal's any more: it goes through
 				//    link_net_route (allowed: reveal; else the question). No stat.
 				unc := "\\\\localhost\\newtpad_no_such_share_zz\\out.log"
 				ul := links_scan(unc)
@@ -47009,7 +47004,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				defer app_destroy(&a)
 
 				// 4. link_follow on the UNC target of a server that is not allowed
-				//    (`localhost` is Internet in the test zone map) asks first (§6ey):
+				//    (`localhost` is Internet in the test zone map) asks first:
 				//    no reveal, no stat, one Open_Network question naming the server.
 				//    trusttest covers the allowed side and the answers.
 				if len(ul) == 1 {
@@ -47333,7 +47328,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// reconstructed that baseline directly (md_para_run returning immediately,
 			// no paragraph machinery at all) at 1.767 ms against 1.604 ms measured.
 			// A ~7% gap is inside run-to-run variance, so "restored to" is the
-			// defensible claim and "below" is not (2026-08-01 review).
+			// defensible claim and "below" is not.
 			//
 			// The cost the join added there was never the joining -- that run is capped
 			// and nothing joins in it -- it was asking md_para_bounds the same question
@@ -47373,7 +47368,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				perf_bad += md_perf_measure(&h, one_para_names[k], strings.to_string(b), n, W, H)
 			}
 
-			// FIXTURE 5 -- CONTAINERS, ~50k blocks (batch 2 review, 2026-12-10). Every
+			// FIXTURE 5 -- CONTAINERS, ~50k blocks. Every
 			// walk entry needs md_ctx_seed's look-back, and a '>' line is never a reset,
 			// so the 24-line quote in each unit makes the scan long. Uncached, the seed
 			// cost 2.34 -> 3.87 ms on hardwrap 20x100 and the absolute gates above did
@@ -47408,7 +47403,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad hscrolltest` guards the horizontal-scroll seam: with the viewport
 		// panned right by H_SCROLL cells, the drawn column (col_x) and the hit-tested
-		// column (cell_at_x / doc_pos_at) must agree — the §6j "right function, wrong
+		// column (cell_at_x / doc_pos_at) must agree — the an earlier change "right function, wrong
 		// space" class, here the space being the horizontal offset. Checks the left
 		// edge, middle and right edge of the viewport at several pan offsets.
 		if os.args[1] == "hscrolltest" {
@@ -47510,7 +47505,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the bar took its range from doc_max_hscroll unconditionally and wrote
 			// doc.h_scroll on drag, so in both views it appeared (source lines are
 			// long), dragged, and moved nothing: table_draw and markdown_draw never
-			// read H_SCROLL. Wyatt reported it from live use, 2026-07-27.
+			// read H_SCROLL. The owner reported it from live use, 2026-07-27.
 			grid_bad := 0
 			{
 				// A grid wide enough that not every column fits. Built with the
@@ -47520,7 +47515,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//
 				// COLUMNS 7 AND 20 ARE MUCH WIDER than the rest, and that is load
 				// bearing as of 2026-07-31: `r%dc%d` alone clamps every column to
-				// §10's 8-cell floor, and with uniform columns a column-count span
+				// the design's 8-cell floor, and with uniform columns a column-count span
 				// and a pixel span are the same number scaled -- so the thumb-size
 				// check below could not fail however wrong the model was.
 				sb := strings.builder_make()
@@ -47565,7 +47560,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					bad += 1;grid_bad += 1
 				}
 				// The thumb's SIZE must not depend on where it is. That is the
-				// literal second half of Wyatt's v0.34.1 report ("trying to snap to
+				// literal second half of the owner's v0.34.1 report ("trying to snap to
 				// two different things"): with a column-count span against a
 				// column-index pos, thumb_w changed at every scroll position because
 				// the columns are not all the same width. Measured on the real
@@ -47708,10 +47703,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//
 				// `md_sel` is the seventh, and it is the same story a third time:
 				// doc.md_sel_drag latched a preview selection from v0.62.0 without
-				// being a field, so the swallow killed every preview drag on frame 2
-				// (audit 2026-12-09, MD-01). `mdseldragtest` drives it across frames.
+				// being a field, so the swallow killed every preview drag on frame 2. `mdseldragtest` drives it across frames.
 				//
-				// `filter_sel` is the eighth (filter-selection spec §8): a selection
+				// `filter_sel` is the eighth: a selection
 				// dragged in the filter view across Split's divider. It was added
 				// here in the same change as the latch, and `filterseldragtest`
 				// drives it across frames.
@@ -47836,7 +47830,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// The horizontal range is a HIGH-WATER MARK (Document.max_cells_seen), not
 			// a re-derivation from whatever is on screen right now. Before this fix,
 			// doc_max_hscroll walked only the visible rows, so scrolling the widest
-			// line off the top collapsed the range and the bar vanished -- Wyatt, live
+			// line off the top collapsed the range and the bar vanished -- the owner, live
 			// use: "the horizontal scroll bar only allows for expanding left/right if
 			// the large row is on screen." Body in its own proc: test_mode_dispatch's
 			// frame is already large enough to have hit STATUS_STACK_OVERFLOW twice,
@@ -48095,8 +48089,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// The store records no ID (format 6, unchanged), so restore reads it live
 			// and adopts it because the file is unchanged -- what doc_absorb_append's
-			// identity gate needs to refuse a different file renamed over this one
-			// (audit 06-01) before the file's first change.
+			// identity gate needs to refuse a different file renamed over this one before the file's first change.
 			live := plat.file_stamp_id(tmpf)
 			id_kept := plat.file_stamp_has_id(live) && d.disk_stamp.vol == live.vol && d.disk_stamp.id == live.id
 			fmt.printfln("  the restored stamp adopted the unchanged file's volume and ID: %v %s", id_kept, "OK" if id_kept else "FAIL")
@@ -48718,7 +48711,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "palettetest" {
 			// One counter for the WHOLE mode, and a non-zero exit off it. This mode
 			// printed FAIL from four places and exited 0 from all of them, which is
-			// the keytest hole (development-loop.md 6aw) one mode over: a summary a
+			// the keytest hole one mode over: a summary a
 			// sweep has to remember to grep is a summary that eventually is not
 			// grepped. The pseudo-tab block keeps its own local count and folds into
 			// this one, so its line still reads as its own section.
@@ -48767,14 +48760,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// right-aligned into fixed columns sized from the WIDEST value in the
 			// table -- and nothing checked that they fit the box together.
 			//
-			// It also answers the open question from the ui-spec gap list: 7 asks for
+			// It also answers the open question from the UI design gap list: 7 asks for
 			// 560 and the code has 720, and until the three sentence-length command
 			// titles came down on 2026-08-04 nobody could say which was right. This
 			// prints the number, so the next person does not have to guess either.
 			{
 				pt: plat.Text
 				if plat.text_load_faces(&pt) {
-					// MEASURED in the chrome face (Hearth batch 2): label, category
+					// MEASURED in the chrome face: label, category
 					// and chord widths in pixels, not character counts.
 					widest_label := f32(0)
 					wname := ""
@@ -48782,7 +48775,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if !command_in_palette(c) {continue}
 						if n := plat.text_measure(&pt, command_table[c].title, UI_PX); n > widest_label {widest_label, wname = n, command_table[c].title}
 					}
-					// Spec §7.1's row: border, list padding, 10, icon 16, 10, label, 16,
+					// Spec the design's row: border, list padding, 10, icon 16, 10, label, 16,
 					// category (the sub text), 28, key hint, 10.
 					need := 2 * hairline() + 2 * sx(6) + sx(10) + sx(16) + sx(10) + widest_label + sx(16) + palette_widest_category(&pt) + sx(28) + palette_widest_chord(&pt) + sx(10)
 					l := palette_layout(&a, 1920, 1080)
@@ -48845,7 +48838,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			tc := a.palette.results[0].cmd if len(a.palette.results) > 0 else Command_Id.None
 			fmt.printfln("cmd  '>wrap'  -> %d results, top=%q (mode=%v)", len(a.palette.results), command_table[tc].title, a.palette.mode)
 
-			// The titles are American English since v0.142.0 (HANDOFF §6fd); the
+			// The titles are American English since v0.142.0; the
 			// old spelling a user's fingers remember still finds them. "colour rules"
 			// is a subsequence of no title, so without the alias it finds nothing.
 			{
@@ -48942,7 +48935,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// than by dispatching Save_As: that command opens a file
 					// dialog, which is modal, and a modal in a headless mode is a
 					// hang with no output -- exactly the fall-through trap
-					// development-loop.md warns about, reached from a different
+					// the project notes warns about, reached from a different
 					// direction. What is under test is the ordering, not the
 					// bookkeeping, and command_dispatch's one-line bump is
 					// verified by the fact that it is the only writer.
@@ -48980,7 +48973,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Asserts on the RECTANGLE, not on a return value -- palette_execute
 			// returns nothing, and "did anything happen" is a fact about
 			// doc.block_cursor_cell. Its own proc holding one App, per
-			// development-loop.md 6 (test_mode_dispatch's frame has overflowed twice).
+			// the project notes (test_mode_dispatch's frame has overflowed twice).
 			palette_block_case :: proc(cmd: Command_Id, want_cell: int) -> (bad: int) {
 				a: App
 				wv: plat.Window
@@ -49123,7 +49116,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				ps_chk(&bad, l2.top == 0, fmt.tprintf("a narrowed result set scrolls back to the top (top=%d)", l2.top))
 			}
 
-			// HEARTH BATCH 4 (spec §7.1): sections with headings, the empty and the
+			// HEARTH BATCH 4: sections with headings, the empty and the
 			// no-result states, tabs and commands in one typed search, and the
 			// recently used three.
 			{
@@ -49212,7 +49205,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// ITS OWN App. The outer `a` is destroyed ~300 lines above this, and
 				// reaching for it here was an access violation the first time this ran --
 				// a use-after-free in a test, which is the same shape the frame loop's
-				// own one had (§6cz) and just as invisible from the verdict: the mode
+				// own one had and just as invisible from the verdict: the mode
 				// exited 0xC0000005 with every earlier line still reading `ok`.
 				pf: App
 				menu_init(&pf.menu)
@@ -49236,7 +49229,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				pf_chk(&bad, strings.contains(PALETTE_LEGEND, "go to a line"), fmt.tprintf("the resting legend still lists the prefixes (%q)", PALETTE_LEGEND))
 			}
 
-			// --- the File Type picker (spec 2026-12-09 §5) ---------------------
+			// --- the File Type picker ---------------------
 			//
 			// Pick mode: every type plus Detect; name AND extension matching; Enter
 			// sets the user's type on the document the picker was opened FOR; Esc
@@ -49272,7 +49265,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				pp := &pk.palette
 				pk_chk(&bad, pp.active && pp.mode == .Pick && pp.pick == .File_Type, fmt.tprintf("File Type… opens the palette as a pick list (%v %v)", pp.mode, pp.pick))
 				// Every NAMED type: the 32 user-definition slots are rows only while
-				// a languages\*.lang file fills them (§6dq), and an empty one is never listed.
+				// a languages\*.lang file fills them, and an empty one is never listed.
 				named := 0
 				for t in File_Type {if FILE_TYPES[t].name != "" {named += 1}}
 				pk_chk(&bad, len(pp.results) == named + 1 && pp.results[0].item == PICK_DETECT, fmt.tprintf("it lists Detect then every named type (%d rows, want %d)", len(pp.results), named + 1))
@@ -49301,7 +49294,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					g, ph = palette_prompt(pp)
 					pp.pick = .File_Type
 					pp.mode = saved
-					// Hearth batch 4 (spec §7): the `>` prompt is gone; the search icon
+					// Hearth batch 4: the `>` prompt is gone; the search icon
 					// and a placeholder say what typing does.
 					pk_chk(&bad, g == "" && ph == "Search commands and tabs", fmt.tprintf("...and the ordinary palette shows no `>` either, only its placeholder (%q, %q)", g, ph))
 				}
@@ -49657,9 +49650,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// it is no longer pixel-identical to the old literals -- the old "every
 		// value equals the one literal it replaces" guard doesn't apply anymore.
 		// What replaces it: each role may hold any one of the several literals
-		// the spec's merge table says that role absorbs (see
-		// the design notes (2026-07-25-theme-model-design.md), "The role
-		// table"). The absorbed-set lists below are retyped from that spec table,
+		// the spec's merge table says that role absorbs. The absorbed-set lists below are retyped from that spec table,
 		// not copied out of theme_dark -- copying from the theme would make this
 		// test agree with a transposed digit instead of catching one.
 		if os.args[1] == "themetest" {
@@ -49726,7 +49717,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// Two role pairs sit next to each other on screen and must not read as
-			// the same color. Both are lifted from HANDOFF 6w's "what only Wyatt
+			// the same color. Both are lifted from the project notes' "what only the owner
 			// can check" list, so they stop depending on someone noticing:
 			//
 			//   Syn_Comment vs Text_Muted -- the gutter line numbers are Text_Muted
@@ -49736,7 +49727,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//
 			// The bar is max absolute per-channel difference >= 0.10 (~26/255). That
 			// is a floor against the two being set equal or near-equal, NOT a claim
-			// that 0.10 is perceptually sufficient -- only Wyatt's eye settles that.
+			// that 0.10 is perceptually sufficient -- only the owner's eye settles that.
 			{
 				max_chan_diff :: proc(a, b: [4]f32) -> f32 {
 					m: f32 = 0
@@ -49760,7 +49751,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// on the reasoning that "Light deliberately placed those two close
 				// together" -- but the gutter numbers are Text_Muted in BOTH themes and
 				// sit beside comment text in both, so the argument never actually
-				// turned on which theme was active. The UI spec setting syn_comment and
+				// turned on which theme was active. The the UI design setting syn_comment and
 				// text_muted to one value in both of its files is what surfaced it.
 				lt := theme_light()
 				for p in pairs {
@@ -49773,7 +49764,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// Colorblind separation, simulated.
 			//
-			// Wyatt is orange/green colorblind and the first version of this
+			// the owner is orange/green colorblind and the first version of this
 			// palette was unusable for him: "it's like there's not enough of a
 			// difference between the text and comments and strings". Measured,
 			// body text and strings sat at dE 6.4 under simulation and strings
@@ -49789,7 +49780,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Only pairs that actually sit next to each other in code are checked.
 			// "Every pair must differ" is unachievable under a deficiency that
 			// flattens the palette onto two dimensions, and chasing it produces
-			// exactly the garish result Wyatt asked to avoid.
+			// exactly the garish result the owner asked to avoid.
 			{
 				cvd_lin :: proc(v: f32) -> f64 {
 					x := f64(v)
@@ -49902,7 +49893,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					{.Text_Muted, .Bg_Base, 4.5, "hints and accelerators"},
 					{.Text_Primary, .Selection_Doc, 4.5, "body inside a selection"},
 					{.Text_Primary, .Find_Match_Bg, 4.5, "body inside a find match"},
-					// The filter band folded into Accent_Wash (batch 15), so the pair
+					// The filter band folded into Accent_Wash, so the pair
 					// is now the band's text on that wash rather than two roles
 					// that existed for one banner. Still one of the six places UI
 					// spec 17 names where text sits on a themeable fill.
@@ -49914,7 +49905,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// are not on Bg_Base.
 					{.Text_Primary, .Table_Zebra, 4.5, "body on a table zebra band"},
 					{.Scrollbar_Thumb, .Bg_Base, 3.0, "scrollbar thumb (non-text, 1.4.11)"},
-					// Hearth (UI spec 1.1, 1.2, 17): every pair the spec measures, on
+					// Hearth: every pair the spec measures, on
 					// the surface it really sits on. The quiet gray is held on all
 					// four surfaces it appears on -- that is the S1 lock, and the row
 					// the prototype's #8F877B fails.
@@ -49960,13 +49951,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// readable on it); what follows is the other side, and it is the
 				// only bound in this file that runs that direction.
 				//
-				// §10 deleted the per-column vertical rules because "it makes the
+				// the design deleted the per-column vertical rules because "it makes the
 				// grid louder than the data" and put this band in their place, so
 				// the band is now the ONLY thing separating one row from the next.
 				// Both failure modes are therefore live and neither is caught by
 				// any assertion above: a band equal to the page is the feature
 				// silently absent, and a band tuned like a chrome tier is the
-				// loudness §10 removed, moved from every column to every other row.
+				// loudness the design removed, moved from every column to every other row.
 				//
 				// NO absolute ceiling on the ratio. That was tried and it is very
 				// nearly vacuous: WCAG ratios compress hard at both ends of a warm
@@ -50028,7 +50019,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// 1.067, both under Bg_Hover's 1.172 -- and identity is the
 						// right instrument anyway: their whole job is to read as a
 						// separate plane. Bg_Raised is also the table HEADER fill in
-						// this very view (§10), so a band equal to it makes every
+						// this very view, so a band equal to it makes every
 						// other data row look like a header.
 						for cand in ([]Color_Role{.Bg_Panel, .Bg_Raised}) {
 							ok3 := th[.Table_Zebra] != th[cand]
@@ -50103,7 +50094,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// the consolidation history is not lost -- only the assertion is.
 
 			// Light is the theme that can actually fail (see theme.odin's
-			// theme_light comment and task-4-report.md): every one of Dark's
+			// theme_light comment and the project notes): every one of Dark's
 			// values was chosen against a dark background, so nothing here
 			// checks Light against an absorbed-literal list the way Dark is
 			// checked above -- there is no pre-migration light UI to derive one
@@ -50132,7 +50123,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// is the seam the "every role differs" rule below is expressed through,
 			// and a future deliberately-shared role needs somewhere to say so.
 			is_shared_role :: proc(role: Color_Role) -> (shared: bool, reason: string) {
-				// The callout families (batch 2): a callout type's color is its
+				// The callout families: a callout type's color is its
 				// IDENTITY (a warning is orange), drawn on a 10% wash of itself, so
 				// Dark and Light keep the one value batch 2 drew under both. Only the
 				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
@@ -50239,8 +50230,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					os.remove(path)
 				}
 
-				// A theme file written before v0.142.0 says `md_callout_grey`
-				// (HANDOFF §6fd): the value still lands on Md_Callout_Gray, both in
+				// A theme file written before v0.142.0 says `md_callout_grey`: the value still lands on Md_Callout_Gray, both in
 				// the old and in any mix of case, and an export writes the new key.
 				// The value is one no built-in uses, so a skipped line cannot pass.
 				{
@@ -50530,7 +50520,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// with NO intervening theme_resolve call in this test: calling
 				// theme_resolve a second time here would make this pass even with
 				// that line deleted from the real procedure (verified by deleting
-				// it and rerunning this mode -- see task-4-report.md).
+				// it and rerunning this mode -- see the project notes).
 				//
 				// app_open_path is headless-safe -- it maps and activates a tab
 				// like any other open, no window required -- so the opened tab is
@@ -50682,7 +50672,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// It has been drawn as LIVE text three separate times -- inactive tab
 			// labels, the menu and palette accelerator chords, and the whole
 			// status bar -- each time at 2.9:1 in Dark and 2.8:1 in Light, below
-			// the AA floor by design. Wyatt reported the second and third as
+			// the AA floor by design. The owner reported the second and third as
 			// "hard to see". theme.odin has said "DISABLED ONLY -- never live
 			// text" on that role the entire time.
 			//
@@ -50705,15 +50695,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				} {
 					{"main.odin", #load("main.odin", string), 0, ""},
 					{"ui_tabs.odin", #load("ui_tabs.odin", string), 0, ""},
-					// A disabled menu label (UI spec 6.2, Hearth batch 1): disabled is
+					// A disabled menu label: disabled is
 					// the one tier WCAG exempts. Its REASON stays Text_Muted, readable.
-					{"menu.odin", #load("menu.odin", string), 4, "a disabled row's label, icon, check and chevron (spec §6.2)"},
-					{"palette.odin", #load("palette.odin", string), 1, "a recent file that is gone (spec §7.2)"},
+					{"menu.odin", #load("menu.odin", string), 4, "a disabled row's label, icon, check and chevron"},
+					{"palette.odin", #load("palette.odin", string), 1, "a recent file that is gone"},
 					{"markdown.odin", #load("markdown.odin", string), 0, ""},
 					{"doc.odin", #load("doc.odin", string), 0, ""},
 					// table.odin used to carry an allowlist entry here for the
-					// em-dash placeholder in an EMPTY cell. Reverted (batch 18
-					// review, F5, see HANDOFF.md §5): the dash is not redundant
+					// em-dash placeholder in an EMPTY cell. Reverted: the dash is not redundant
 					// with a disabled control not responding -- its entire job is
 					// to distinguish "empty, and we parsed it" from "missing /
 					// short row", which is live information, not chrome. It now
@@ -50728,7 +50717,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// batch 8), a control that genuinely cannot be stepped further --
 					// dim BECAUSE it is disabled, which is the exemption WCAG
 					// actually grants and table.odin's dash (above) never qualified
-					// for. UI spec 11.1 asks for exactly this -- "dim the arrow at
+					// for. The UI design 11.1 asks for exactly this -- "dim the arrow at
 					// the range end".
 					{"settings_sheet.odin", #load("settings_sheet.odin", string), 2, "a stepper's − and + at the range end"},
 					{"settings.odin", #load("settings.odin", string), 0, ""},
@@ -51265,7 +51254,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done_flag("mdtabletest", fail)
 		}
 
-		// `newtpad viewmemtest` proves the per-family view memory (Wyatt's complaint:
+		// `newtpad viewmemtest` proves the per-family view memory (the owner's complaint:
 		// switching a .md to Split, then opening another .md, used to come up plain
 		// again). Checks, in order:
 		//   - a fresh open of a markdown/tabular file adopts the remembered family
@@ -51434,7 +51423,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_destroy(&a)
 			}
 
-			// Spec 2026-12-09 §5: a guess never changes the view by itself. A .txt
+			// Spec 2026-12-09 the design: a guess never changes the view by itself. A .txt
 			// whose content is CSV is typed CSV (color, the Ctrl+T gate) but opens
 			// as text under table_default, and toggling its grid teaches nothing --
 			// the default it would teach is applied to files NAMED .csv.
@@ -51677,7 +51666,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// split_frac_at is the exact proc main.odin's drag handler calls -- not
 			// a second copy of clamp(mx/winw, SPLIT_MIN, SPLIT_MAX), which would
 			// test Odin's clamp builtin rather than this code (report finding 6).
-			// UI spec §9.4's 320px MINIMUM PANE, not the old 0.15/0.85 fraction. The
+			// The UI design 320px MINIMUM PANE, not the old 0.15/0.85 fraction. The
 			// assertions are written in pixels for the reason the rule is: a
 			// fraction cannot express "320px", and at 1000px wide 0.15 would leave a
 			// 150px preview -- a column two words across. SPLIT_MIN/MAX survive as a
@@ -51739,7 +51728,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- C9: the sync interpolates INSIDE a block --------------------------
 			//
-			// Wyatt, 2026-09-03: "the scroll is weird, it's blocky… it should be
+			// the owner, 2026-09-03: "the scroll is weird, it's blocky… it should be
 			// smooth". md_anchor_top_byte threw the anchor's sub-block pixels away and
 			// returned the block's own first line, so scrolling the preview left the
 			// editor still until the anchor crossed into the next block, then jumped
@@ -51782,7 +51771,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						chk(fmt.tprintf("sync: at the block's top the editor is at its first line (%d)", top0), top0 == base.pt_line_start(&sdoc.pt, first.block), &fail)
 						chk(fmt.tprintf("sync: HALF WAY DOWN it is NOT -- the editor moved inside the block (%d vs %d)", mid, top0), mid > top0, &fail)
 						chk(fmt.tprintf("sync: ...and further down it moves further still (%d > %d)", end, mid), end > mid, &fail)
-						// ...while never leaving the block, which is what keeps §9.4's
+						// ...while never leaving the block, which is what keeps the design's
 						// drift argument intact: the identity is still the block.
 						chk(fmt.tprintf("sync: ...but never past the block's own end (%d < %d)", end, bnext), end < bnext, &fail)
 						// And it is a LINE start, not an arbitrary interior byte --
@@ -51797,8 +51786,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done_flag("splittest", fail)
 		}
 
-		// `newtpad metricstest` covers the two DPI rounding rules the UI spec calls
-		// hard (§3 items 4 and 6), at the five scales its §3.8 test matrix names.
+		// `newtpad metricstest` covers the two DPI rounding rules the UI design calls
+		// hard, at the five scales its the design test matrix names.
 		//
 		// It exists because neither rule is checkable by looking at a frame in this
 		// environment, and both fail in a way that reads as "the renderer is a bit
@@ -51812,8 +51801,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// doc_drawn_rows answers "how many rows does the draw emit" -- which
 		// includes a partial last row, and is therefore also the HIT-TEST's
 		// question, because a half-visible line is on screen and must be
-		// clickable. Putting a consumer on the wrong side of that split is the
-		// HANDOFF §6j shape exactly, so nothing here compares either procedure
+		// clickable. Putting a consumer on the wrong side of that split is the project notes shape exactly, so nothing here compares either procedure
 		// against a restatement of itself: the counts are hardcoded from a
 		// viewport built to hold exactly twenty rows, and the seam assertions
 		// compare DRAWN ROWS against CLICKABLE PIXELS.
@@ -51942,10 +51930,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// The markdown pane shares the same content box but stacks
 					// BLOCKS, so it gets its own bound. Two properties: the run
 					// of blocks md_block_fits admits never crosses cbot (the
-					// overlap Wyatt reported), and it is maximal (no gratuitous
+					// overlap the owner reported), and it is maximal (no gratuitous
 					// whitespace).
 					//
-					// RESTATED for the block model (batch 17): the predicate was
+					// RESTATED for the block model: the predicate was
 					// md_row_fits(y, px, line_h, cbot) walking BASELINES, whose
 					// `- px` term turned a baseline back into a row top. The
 					// preview no longer has baselines at the block level -- it
@@ -52119,7 +52107,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// NOT asserted, and now permanently rather than pending.
 			//
-			// UI spec 3.8 lists "the active tab's left edge against the editor's
+			// the UI design 3.8 lists "the active tab's left edge against the editor's
 			// left padding" as one of four checks that catch nearly everything.
 			// It does not apply to this layout: the rail opens with the >_ button
 			// at MENU_W, which is a deliberate choice from spec 7.1, so the tab
@@ -52158,7 +52146,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			}
 
 			// The two search modes that did not exist. Case-folding was
-			// unconditional and there was no whole-word mode at all, so UI spec
+			// unconditional and there was no whole-word mode at all, so the UI design
 			// 12's "three toggles, always visible" was showing one.
 			{
 				fix := "Cat cat concat CATALOG cat_x x_cat cat\n"
@@ -52356,7 +52344,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				mt_chk(&bad, find_control_at(&od, &mt, W, SC, V.prev.x + V.prev.w * 0.5, V.card.y + V.card.h + 4) == .None, "a click below the card is not a control")
 				// Controls must not overlap the field they sit beside.
 				mt_chk(&bad, V.prev.x >= V.field.x + V.field.w, fmt.tprintf("the first button clears the query field (%.0f >= %.0f)", V.prev.x, V.field.x + V.field.w))
-				// The card keeps its right margin whatever the width (spec §12.1: 24
+				// The card keeps its right margin whatever the width (spec: 24
 				// from the editor's right edge; the card shrinks, it does not slide).
 				for wpx in ([]f32{1280, 1000, 820, 700, 620, 540, 480, 400, 360}) {
 					cv := find_card(&od, &mt, wpx, SC)
@@ -52366,14 +52354,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				od.find.case_sens, od.find.whole_word, od.find.regex = false, false, false
 				od.find.replace_mode = false
 
-				// 1b. Menu bar: In title bar / Own row (Hearth batch 3, UI spec §4.6).
+				// 1b. Menu bar: In title bar / Own row.
 				//
 				// The own row is the one setting that can move EVERY y in the program
 				// at once, so what is pinned here is not "the flag works" but that
 				// exactly one formula produces the coordinate and that nothing keeps
 				// claiming the row after it is gone. A row that vanished from the draw
 				// while menu_hit_test still owned its 30px would swallow the first row
-				// of clicks in the document -- HANDOFF §6j with the window as its subject.
+				// of clicks in the document -- the project notes with the window as its subject.
 				{
 					fmt.println("--- menu bar: in title bar / own row ---")
 					was := MENU_ROW_SHOWN
@@ -52429,8 +52417,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					mt_chk(&bad, Bm.mode == .Merged && Bm.titles_on && fm.y + fm.h <= TAB_STRIP_H, fmt.tprintf("in the title bar: File is in the title row (y %.0f..%.0f)", fm.y, fm.y + fm.h))
 					merged_open := press(&a2, &mt2, &w2, fm.x + 2, fm.y + fm.h * 0.5) && a2.menu.open == 0
 					mt_chk(&bad, merged_open, "in the title bar: a click on File opens it")
-					// The dropdown hangs 4 px under its title, 2 px left of it (spec §6.2,
-					// Hearth batch 4) -- into the title area, which is why the open
+					// The dropdown hangs 4 px under its title, 2 px left of it -- into the title area, which is why the open
 					// panel is published as a client box (menu_publish).
 					Lm := menu_layout(&mt2, &a2, W2, f32(w2.height))
 					ox, oy := Lm.x0, Lm.y0
@@ -52446,10 +52433,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					menu_bar_apply(&a2, 1600)
 					alt_no_row := !MENU_ROW_SHOWN
 					a2.menu.mode = false
-					mt_chk(&bad, narrow_own, "own row: kept at any width (it never folds; UI spec §5)")
+					mt_chk(&bad, narrow_own, "own row: kept at any width (it never folds; the UI design)")
 					mt_chk(&bad, alt_no_row, "in the title bar: Alt never adds a row (the v1 reveal is gone)")
 
-					// Migration (UI spec §11.3): the v1 `show_menu_bar` -- either value --
+					// Migration: the v1 `show_menu_bar` -- either value --
 					// lands on In title bar; `menu_bar_row 1` is Own row; a save writes the
 					// new key and not the old one.
 					{
@@ -52528,7 +52515,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("metricstest", bad)
 		}
 
-		// `newtpad statusbartest` -- UI spec 13's footer (Hearth batch 5), end to end:
+		// `newtpad statusbartest` -- the UI design 13's footer, end to end:
 		// the quiet set, the hover reveal that moves no rest cell, the unusual rule,
 		// the selection cell, `Saved`, an error taking the whole bar, the seam at four
 		// scales, the narrow rule, the flyouts' anchors and actions, F6, and where
@@ -52536,7 +52523,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		//
 		// Moved out of metricstest 2026-08-05, when the left group became cells and
 		// the producer grew to own the whole bar. One argument and non-zero on
-		// failure, per the keytest/resavetest rule, and in HANDOFF §7's list.
+		// failure, per the keytest/resavetest rule, and in the project notes' list.
 		if os.args[1] == "statusbartest" {
 			sb_run :: proc() -> int {
 				bad := 0
@@ -52569,7 +52556,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return s
 				}
 
-				// -- 0. the slot padding is one digit wide (Hearth batch 2) -----------
+				// -- 0. the slot padding is one digit wide -----------
 				{
 					d0 := chrome_text_w(&mt, "0", UI_SMALL_PX)
 					fw := chrome_text_w(&mt, STATUS_FIGURE_SPACE, UI_SMALL_PX)
@@ -52685,7 +52672,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					a.footer.over = true
 					S := doc_footer_layout(&a, &sd, &mt, 360, 240)
 					a.footer.over = false
-					sb_chk(&bad, kinds_of(&S) & {.Enc, .Eol, .Tab, .Info} == {}, "below 300 px tall the hover cells stay hidden even on hover (spec §5)")
+					sb_chk(&bad, kinds_of(&S) & {.Enc, .Eol, .Tab, .Info} == {}, "below 300 px tall the hover cells stay hidden even on hover")
 					// The 1 s linger: just left, still revealed; 1 s later, not.
 					a.footer.over, a.footer.left_ok, a.footer.left_at = false, true, app_now()
 					sb_chk(&bad, footer_revealed(&a, H), "the hover cells linger after the pointer leaves")
@@ -52694,7 +52681,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					a.footer.left_ok = false
 				}
 
-				// -- 3. UNUSUAL facts show at rest (the owner's rule) -------------------
+				// -- 3. UNUSUAL facts show at rest -------------------
 				{
 					sd.enc = .CP1252
 					U := doc_footer_layout(&a, &sd, &mt, W, H)
@@ -52761,7 +52748,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				a.saved_started = {}
 				app_note(&a, "", .Info)
 
-				// -- 6. an error is the NOTICE CARD's since Hearth batch 7 (spec §11.6):
+				// -- 6. an error is the NOTICE CARD's since Hearth batch 7:
 				// the bar keeps its cells under it, and it stays until closed.
 				app_error(&a, "Could not save: file is read-only")
 				Le := doc_footer_layout(&a, &sd, &mt, W, H)
@@ -52771,7 +52758,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sb_chk(&bad, app_error_dismiss(&a) && !app_error_active(&a) && !app_error_dismiss(&a), "dismissing it works once, then is a no-op")
 
 				// -- 7. the frame loop no longer dismisses an error on a keystroke ----
-				// (spec §11.6: it stays until closed or acted on), and a question takes
+				// (spec: it stays until closed or acted on), and a question takes
 				// the frame's input before anything drains it.
 				{
 					msrc := #load("main.odin", string)
@@ -52839,7 +52826,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sb_chk(&bad, !strings.contains(fsrc, "Border_Subtle") && !strings.contains(fsrc, "color = g_theme[.Danger]"), "the footer draws no fill and no border (and no error bar: the notice card's)")
 				}
 
-				// -- 10. the narrow rule (spec §5) ------------------------------------
+				// -- 10. the narrow rule ------------------------------------
 				//
 				// Position and type never drop down to the 360 minimum; nothing drops
 				// and comes back as the window narrows; the Markdown switch keeps its
@@ -52875,7 +52862,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 
-				// -- 10b. WHICH TABS SHOW THE VIEW SWITCHES (owner decision D09) -------
+				// -- 10b. WHICH TABS SHOW THE VIEW SWITCHES -------
 				//
 				// Write | Split | Read only on a type with a reader (Markdown, HTML);
 				// Text | Table only on delimited data; an untitled or plain tab shows
@@ -53103,7 +53090,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					sb_chk(&bad, info != nil && strings.contains(info.label, "6 lines") && strings.contains(info.label, " B"), fmt.tprintf("line count and size: one hover (%q)", info.label if info != nil else ""))
 					sb_chk(&bad, footer_cell_of(&R, .Enc) != nil && footer_cell_of(&R, .Eol) != nil && footer_cell_of(&R, .Tab) != nil, "encoding, line endings, tab width: one hover")
 					tsrc := #load("ui_tabs.odin", string)
-					sb_chk(&bad, strings.contains(tsrc, "} else if d.modified {") && strings.contains(tsrc, "g_theme[.Accent]), dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
+					sb_chk(&bad, strings.contains(tsrc, "} else if doc_unsaved(d) {") && strings.contains(tsrc, "g_theme[.Accent]), dot.w * 0.5)"), "the dirty marker: the tab's Accent dot (it was ` *` on the count)")
 					sd.modified = false
 					wrap, fwrap := false, false
 					for m in menus {
@@ -53173,40 +53160,50 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// index and the count. The default run is the regression test and does not
 		// crash -- see rt_run.
 		if os.args[1] == "resizetemptest" {
-			// THE document from the minidumps, and the position in it, both read out
-			// of the crash rather than chosen. Both dumps had ASCII in the integer
-			// registers -- rax "d-merge.", rcx " For an ", rdx "editor t", r8
-			// "ens, ext", r9 "ernal-ch", r10 "ange det", r11 "ction w" -- which is
-			// one contiguous stretch of research/newtpad-research-report.md at byte
-			// ~14000: "...reload-and-merge. For an editor this is table stakes:
-			// share-everything opens, external-change detection without pinning the
-			// file...". So the shaper was partway through THAT paragraph.
-			//
-			// It matters that it is that document and not a fixture. The blocks there
-			// are long wrapped paragraphs carrying inline bold and code, so one block
-			// drafts dozens of spans, and spans are what shape_spans' per-span
-			// Span_Metrics array is sized from. A short fixture never gets near the
-			// budget and the test would pass against the shipped bug.
-			RT_PATH :: "research/newtpad-research-report.md"
-			RT_BYTE :: 13950 // inside the paragraph the dumps died in
+			require_scratch_session("resizetemptest") // its fixture goes there
+			// A made document, the same on every machine and in every copy of the
+			// source: long wrapped paragraphs that carry a bold run and a code run
+			// in every few words. One block then drafts dozens of spans, and spans
+			// are what shape_spans' per-span Span_Metrics array is sized from. Short
+			// paragraphs never get near the budget, and the test would pass against
+			// the bug; assertion 2 below is what says they were long enough.
+			rt_path :: proc() -> string {
+				root, _ := session_dir()
+				return fmt.tprintf("%s\\resizetemp.md", root)
+			}
+			rt_write :: proc() -> (path: string, ok: bool) {
+				PARA :: "An editor that shares every open file has to notice **every outside change** by itself, so `watcher_poll` reads one stamp per tab and compares it with **the last one it kept**; a file that another program `renamed over` is a **new file with an old name**, and only the `volume id` and the `file id` say so. "
+				b := strings.builder_make(context.temp_allocator)
+				for i in 0 ..< 40 {
+					fmt.sbprintf(&b, "## Section %d\n\n", i + 1)
+					for _ in 0 ..< 3 {
+						for _ in 0 ..< 5 {strings.write_string(&b, PARA)}
+						strings.write_string(&b, "\n\n")
+					}
+				}
+				path = rt_path()
+				ok = plat.file_write_atomic(path, transmute([]u8)strings.to_string(b))
+				return
+			}
 			rt_doc :: proc(doc: ^Document) -> bool {
-				ok: bool
-				if doc^, ok = doc_open(RT_PATH); !ok {
-					fmt.eprintfln("  (skipped: could not open %s; run from the repo root)", RT_PATH)
+				path, ok := rt_write()
+				if ok {doc^, ok = doc_open(path)}
+				if !ok {
+					fmt.eprintfln("  (could not write or open the fixture %s)", path)
 					return false
 				}
 				doc.kind = .Text
 				doc.md_mode = .Split
 				return true
 			}
-			// Md_Anchor.block is a BLOCK start, so snap to the line start at or before
-			// the byte the dumps point at rather than handing md_pass a mid-line offset.
+			// Md_Anchor.block is a BLOCK start: the first line start at or after the
+			// middle of the document.
 			rt_anchor :: proc() -> int {
-				src, err := os.read_entire_file_from_path(RT_PATH, context.allocator)
+				src, err := os.read_entire_file_from_path(rt_path(), context.allocator)
 				if err != nil {return 0}
 				defer delete(src)
-				i := min(RT_BYTE, len(src))
-				for i > 0 && src[i - 1] != '\n' {i -= 1}
+				i := len(src) / 2
+				for i < len(src) && src[i - 1] != '\n' {i += 1}
 				return i
 			}
 			// One repaint of the preview pane at one window width, on whatever
@@ -53285,8 +53282,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			//   2. One repaint's demand exceeds 64 KB. Measured and printed. This is
 			//      what keeps 1 honest -- with a document too small to pass 64 KB,
 			//      assertion 1 would go green against the shipped bug and prove
-			//      nothing. It is also why this test opens HANDOFF.md instead of a
-			//      string literal.
+			//      nothing. It is also why the fixture is long paragraphs.
 			//
 			// What it deliberately does NOT assert: any particular arena size. A test
 			// pinned to 256 KB would pass the moment someone traded the growing arena
@@ -53302,7 +53298,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// A skip is not a pass. This mode's whole job is to guard a shipped
 					// crash, so a machine with no D3D device (RDP, a headless CI runner)
 					// reporting "0 failures" would read as VERIFIED when nothing ran --
-					// same class as development-loop.md §3's fixture-below-
+					// same class as the project notes fixture-below-
 					// SEARCH_SYNC_MAX incident, where a test that could never fail was
 					// mistaken for one that had passed. Route the skip through rchk so
 					// it prints FAIL and counts against `bad`: a case-sensitive
@@ -53316,7 +53312,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				if !rt_doc(&doc) {
 					// Same reasoning as above: rt_doc already explained itself on
 					// stderr, but the pass/fail line has to say UNVERIFIED, not nothing.
-					rchk(&bad, false, "could not open fixture -- resize regression UNVERIFIED (run from the repo root)")
+					rchk(&bad, false, "could not make the fixture -- resize regression UNVERIFIED on this run")
 					return
 				}
 				defer doc_close(&doc)
@@ -53325,7 +53321,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				defer {g_theme, UI_SCALE = saved_theme, saved_scale}
 
 				at := rt_anchor()
-				fmt.printfln("  %s, anchor=%d", RT_PATH, at)
+				fmt.printfln("  %s, anchor=%d", rt_path(), at)
 				meter := Rt_Meter{backing = context.allocator}
 				defer rt_meter_destroy(&meter)
 				widths := 0
@@ -53408,7 +53404,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// Both bars mapped the raw pointer position onto the track on EVERY frame of
 		// a drag, so a press-and-hold re-ran the rail-click jump continuously --
 		// pressing the thumb near an edge snapped it under the cursor and then
-		// refused to be dragged from where it was grabbed. Wyatt, live use,
+		// refused to be dragged from where it was grabbed. The owner, live use,
 		// 2026-07-28: "it shoots to make the cursor center, rather than staying in
 		// place and waiting for the user to move".
 		//
@@ -53469,7 +53465,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				// 3. A press on the bare RAIL still jumps -- thumb top to the cursor.
-				// Wyatt confirmed that behavior is wanted, so it is pinned here
+				// The owner confirmed that behavior is wanted, so it is pinned here
 				// rather than left to be "fixed" by someone reading only case 1.
 				{
 					doc.top = top0
@@ -53483,7 +53479,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return bad
 			}
 			// sg_run above covers the grab-and-hold seam mid-track. It does not
-			// cover the complaint that sent Wyatt looking in the first place --
+			// cover the complaint that sent the owner looking in the first place --
 			// "the thumb doesn't go to the bottom of the screen anymore, only
 			// about 80% of the way" -- which only shows up AT doc_max_top, and
 			// only if the forward map (vscrollbar_geo) is checked against the
@@ -53703,7 +53699,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					}
 				}
 
-				// 6. THE STROKE (Hearth batch 1, UI spec §19.1): a rounded rect with
+				// 6. THE STROKE: a rounded rect with
 				// Quad.stroke > 0 is a ring, drawn by one instance. Checked against
 				// the distance field itself at the four scales the owner runs, on a
 				// real device: a 1px border is ONE pixel column (fully covered, its
@@ -53784,7 +53780,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// 128 a naive midpoint suggests. This check used to demand
 					// 100..155 and passed at 128, which was the WRONG answer
 					// faithfully asserted: blending gamma-encoded values is
-					// precisely what UI spec 19 says makes light text on a dark
+					// precisely what the UI design 19 says makes light text on a dark
 					// ground go thin. The window is wide because the two quads
 					// blend against each other, not against a known constant.
 					qs_chk(&bad, r > 160 && r < 215 && b > 160 && b < 215, fmt.tprintf("a 50%% quad blends in linear light (r=%d b=%d, sRGB blending would give ~128)", r, b))
@@ -53897,7 +53893,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					),
 				)
 
-				// (b) the consequence, which is what Wyatt actually reported. A press
+				// (b) the consequence, which is what the owner actually reported. A press
 				// is replayed exactly as main.odin's frame runs it: doc_pos_at for the
 				// offset, then doc_ensure_cursor_visible because the cursor moved.
 				// Column 10 -- well inside the text, never past a row's end -- so a
@@ -54015,7 +54011,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			mv_seam(&bad, true)
 			// Alt+Z in a view that ignores it must REFUSE and say why, not flip a
 			// flag nothing reads. This environment cannot press Alt+Z, so the
-			// symptom Wyatt reported -- "it wasn't toggling in the viewport" --
+			// symptom the owner reported -- "it wasn't toggling in the viewport" --
 			// is invisible to every test here; what IS checkable is that the
 			// command leaves doc.wrap alone and posts a reason.
 			mv_wrap_refusal :: proc(bad: ^int) {
@@ -54361,7 +54357,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// mode exists to inspect only opens on the LAST replace, when zero
 			// matches genuinely remain, which is not the state that was ever in
 			// question. The needles used to sit in the first 72 bytes for exactly
-			// the opposite reason, and the first-paint pass (§6ad) turned seven of
+			// the opposite reason, and the first-paint pass turned seven of
 			// these eight iterations into ones that observe nothing. The guard
 			// below is what would have caught that, so the placement is now
 			// checked rather than described.
@@ -54639,7 +54635,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				return true
 			}
 
-			// --- markdown marks draw DIMMER than what they mark (UI spec §9.2) ---
+			// --- markdown marks draw DIMMER than what they mark ---
 			//
 			// The lexer's token shape is unit-tested (lex_markdown_test.odin); this
 			// is the seam below it: a token kind only matters if it reaches the draw
@@ -55002,7 +54998,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					for s in out {
 						if s.start == url_start && s.len == url_len && s.color == LINK {found_link = true}
 						if s.start == 0 && s.len == ts_len && s.color == g_theme[.Syn_Number] {found_ts = true}
-						// Danger since Hearth batch 9c: an ERROR level word in a Log (UI spec §8).
+						// Danger since Hearth batch 9c: an ERROR level word in a Log.
 						if s.start == kw_start && s.len == len("ERROR") && s.color == g_theme[.Danger] {found_kw = true}
 					}
 					// The quoted-string token must be dropped WHOLE: no span anywhere
@@ -55772,7 +55768,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				)
 			}
 
-			// HANDOFF §6dq: a hand lexer's cap hit colors from .Normal (main's
+			// The project notes: a hand lexer's cap hit colors from .Normal (main's
 			// behavior), and a toggle definition's "unknown" lasts only until
 			// the debounced rebuild lands.
 			{
@@ -55793,7 +55789,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// DELIBERATELY_PLAIN_EXTS (filetype.odin). This is the check that
 		// outlives this task: adding a 35th extension to text_exts.txt without
 		// giving it a lexer OR adding it to the plain list fails HERE, on the
-		// next run of this mode, rather than being noticed by Wyatt on screen
+		// next run of this mode, rather than being noticed by the owner on screen
 		// months later. It is also what caught .py — already present in
 		// text_exts.txt, matching the design doc's own "34 extensions" count,
 		// but never assigned a lexer by any of this batch's four tasks — before
@@ -55876,7 +55872,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// the scratch guard.
 		if os.args[1] == "keymaptest" {
 			if !require_scratch_session("keymaptest") {return true}
-			// Its own proc: test_mode_dispatch's frame is already large (§6,
+			// Its own proc: test_mode_dispatch's frame is already large (the design,
 			// STATUS_STACK_OVERFLOW twice).
 			keymaptest :: proc() -> int {
 				bad := 0
@@ -55906,7 +55902,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.K, true, false, .Editor) == .Move_Line_Up, "case and padding are ignored")
 
 				// --- Zoom In shows "Ctrl+=" but keys.txt still spells it "+" ------
-				// The UI spec's §6 mockup renders Zoom In as Ctrl+=, and that is a
+				// The the UI design the design mockup renders Zoom In as Ctrl+=, and that is a
 				// DISPLAY substitution in command_chord, not a rename of the key.
 				// Both halves are asserted here because the tempting change -- name
 				// the key "=" in key_names -- breaks two things at once and neither
@@ -55950,7 +55946,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.T, true, false, .Editor) == .Undo, fmt.tprintf("`ctrl + t` -> %v (want Undo)", resolve_key(.T, true, false, .Editor)))
 				chk(&bad, resolve_key(.Plus, true, false, .Editor) == .Redo, fmt.tprintf("...including when the key IS '+': `ctrl + +` -> %v (want Redo; the default is Zoom_In)", resolve_key(.Plus, true, false, .Editor)))
 
-				// --- a shift+ chord binds exactly that chord (owner D14) -------------
+				// --- a shift+ chord binds exactly that chord -------------
 				// It was refused until 2026-12-13. Now it binds the Shift chord and
 				// NOTHING else: binding ctrl+k from a `ctrl+shift+k` line would give
 				// the user a chord they never asked for on a key they still use.
@@ -56068,7 +56064,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				chk(&bad, dup_pairs == 0, fmt.tprintf("no two default_bindings rows share a chord (%d duplicate pair(s) in %d rows)", dup_pairs, len(default_bindings)))
 
-				// --- the Shift bit (Hearth batch 9b) ----------------------------------
+				// --- the Shift bit ----------------------------------
 				// A row with the bit answers only with Shift and wins there; a row
 				// without it answers with or without Shift, as every row always did.
 				// Which commands are on a Shift chord is the owner's decision: exactly
@@ -56170,7 +56166,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.Escape, false, false, .Find) == .Find_Close, fmt.tprintf("Esc still closes find -> %v", resolve_key(.Escape, false, false, .Find)))
 				chk(&bad, resolve_key(.Escape, false, false, .Menu) == .Menu_Close, fmt.tprintf("Esc still closes the menu -> %v", resolve_key(.Escape, false, false, .Menu)))
 				chk(&bad, resolve_key(.Escape, false, false, .History) == .History_Close, fmt.tprintf("Esc still closes the history panel -> %v", resolve_key(.Escape, false, false, .History)))
-				// The §6f fallbacks still work, and now carry the overlay's answer:
+				// The an earlier change fallbacks still work, and now carry the overlay's answer:
 				// a modified chord in find/menu/history resolves through .Editor.
 				//
 				// A NON-mutating command, and that is the point rather than a
@@ -56196,7 +56192,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				chk(&bad, resolve_key(.J, false, true, .Find) == .None, fmt.tprintf("...nor can an overlaid Paste -> %v (want None)", resolve_key(.J, false, true, .Find)))
 
 				// --- find-bar toggles are unified on Alt, matching VS Code -------------------
-				// Wyatt: "Alt+C/W work, I'm not sure about having some be Alt and some be
+				// the owner: "Alt+C/W work, I'm not sure about having some be Alt and some be
 				// Ctrl. Need to have some sort of standard..." The standard is all-Alt, and
 				// Ctrl+R is retired outright -- not left as a second way to reach the same
 				// command. Both halves are asserted: a claim that only checks Alt+R now
@@ -57035,7 +57031,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// A hand-written format 4 line still loads -- the tolerant ladder.
 				// Written by hand because session_save can only produce the CURRENT
 				// format, so nothing else in this mode can prove an older one still
-				// reads (the shape §6z's viewmemtest fix used).
+				// reads (the shape an earlier change's viewmemtest fix used).
 				//
 				// The path deliberately CONTAINS A SPACE, and that is what makes
 				// this case able to fail. The field count is the argument to
@@ -57127,7 +57123,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// Exits non-zero, added 2026-08-01. It printed FAIL and returned 0 for
 			// its whole life, so a sweep that read exit codes -- which is every
-			// sweep -- called it green while it was red. development-loop.md §6 has
+			// sweep -- called it green while it was red. The project notes has
 			// counted nine of these in one day; this is the tenth, and it was found
 			// the same way all nine were, by looking rather than by the last fix
 			// generalizing.
@@ -57145,12 +57141,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// selection. A length check cannot see any of those.
 		//
 		// Each case is its own local proc holding one Document at a time
-		// (development-loop.md §6: test_mode_dispatch's frame is already large and
+		// (the project notes: test_mode_dispatch's frame is already large and
 		// blocktest has hit a real stack overflow twice this way).
-		// `newtpad reflowtest` -- UI spec 7's two missing palette commands: Unwrap
+		// `newtpad reflowtest` -- the UI design 7's two missing palette commands: Unwrap
 		// Selected Lines and Reflow Paragraph at Wrap Column.
 		//
-		// One argument, non-zero on failure, in HANDOFF §7's list. These REWRITE THE
+		// One argument, non-zero on failure, in the project notes' list. These REWRITE THE
 		// BUFFER, so the cases that matter are the ones about what they must NOT
 		// touch: the block boundaries, the bytes outside the region, and the undo
 		// entry count.
@@ -57655,7 +57651,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// their POSITIONS instead -- doc_move_lines' rule -- so a mixed region
 			// comes back with the same terminator bytes in the same places rather
 			// than normalized to one kind. It matters because detect_line_ending
-			// only sniffs the head of the file (§6ab), so doc.eol can genuinely
+			// only sniffs the head of the file, so doc.eol can genuinely
 			// disagree with the region being sorted, and normalizing there would be
 			// a silent rewrite of bytes the user did not ask to touch.
 			sl_mixed :: proc(bad: ^int) {
@@ -57750,7 +57746,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// Inside the sorted region: DROPPED. Outside: kept, and still naming its
 			// own line. A sort reorders lines, so no shift rule can say where a
 			// bookmark went -- leaving one pointing at whatever line landed on its
-			// offset is §6ad's Alt+Down bug, which shipped.
+			// offset is an earlier change's Alt+Down bug, which shipped.
 			//
 			// Read the text AT each surviving bookmark rather than at the offset it
 			// is expected to hold: an offset that is arithmetically right but names
@@ -57940,7 +57936,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// missing row means an unreachable feature; and every one of them
 			// rewrites the buffer, so command_mutates_doc has to know -- that is
 			// what makes table view block them and what drops a live column
-			// rectangle first. §6ad's Eol_LF was missed in exactly that list.
+			// rectangle first. An earlier change's Eol_LF was missed in exactly that list.
 			sl_commands :: proc(bad: ^int) {
 				fmt.println("--- the commands ---")
 				for cmd in ([]Command_Id{.Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines}) {
@@ -57954,11 +57950,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// This check used to require the words "selection" and "exact" inside
 				// the titles themselves, and it was right to: the palette showed the
 				// title and nothing else, and these three had no other route. Both
-				// premises changed on 2026-08-04 -- they have menu rows now (ui-spec 7,
+				// premises changed on 2026-08-04 -- they have menu rows now (the UI design 7,
 				// "every command in it is also in a menu"), and the menu row's label is
 				// generated by menu_item_label, which appends "(Selection)" when there
 				// is one. The static titles came down from 37-53 characters to 10-22,
-				// which is what let the palette meet ui-spec 7's 560px width at all.
+				// which is what let the palette meet the UI design 7's 560px width at all.
 				//
 				// So the assertion moved rather than weakened: it now checks the thing
 				// the user actually reads, and it checks BOTH states, which the old
@@ -58218,7 +58214,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					ru_chk(bad, len(r3.list) == 0 && rules_reject_total(r3) == 3, fmt.tprintf("a file of pure garbage yields no rules and no crash: %d rules, %d refused", len(r3.list), rules_reject_total(r3)))
 				}
 				// A rules.txt written before v0.142.0 can name the role in its old
-				// spelling (HANDOFF §6fd): both of its spellings still land.
+				// spelling: both of its spellings still land.
 				{
 					r4 := rules_parse("QUIET = Md_Callout_Grey\nHUSH = md_callout_grey\n")
 					defer rules_destroy(&r4)
@@ -58465,7 +58461,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// --- the row token cap -------------------------------------------------------
 			//
 			// A row that saturates must DEGRADE (coloring stops) and never
-			// overflow. §5 already records cur_buf saturating as a live visual
+			// overflow. The design already records cur_buf saturating as a live visual
 			// bug on dense wrapped lines; rules must not make it worse, which
 			// means they must respect the same budget rather than add to it.
 			ru_cap_row :: proc(bad: ^int) {
@@ -58519,7 +58515,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// bounds-checks every index in it: measured 13.87 ms debug
 				// against 1.63 ms release on the identical fixture, 8.5x. So the
 				// RELEASE gate is the only real one and the debug gate is a
-				// smoke test at a MEASURED multiplier -- §6ad's shape, where the
+				// smoke test at a MEASURED multiplier -- an earlier change's shape, where the
 				// same honesty was owed about a frame budget.
 				//
 				// The SAME multiplier applies to case (2). It measures 0.71 ms
@@ -58742,7 +58738,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				ru_chk(bad, command_table[.Rules_Edit].title == "Edit Color Rules…" && command_table[.Rules_Edit].category == "View", fmt.tprintf("titled and filed under View: %q / %q", command_table[.Rules_Edit].title, command_table[.Rules_Edit].category))
 				ru_chk(bad, !command_mutates_doc(.Rules_Edit), "it is not a document mutation")
 				// In the View menu, beside the two rows it mirrors. The palette
-				// is not enough on its own: §6x and §6ad both shipped their file
+				// is not enough on its own: an earlier change and an earlier change both shipped their file
 				// as a menu row because that is where someone looks for it.
 				found := false
 				for m in menus {
@@ -58751,9 +58747,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if it.cmd == .Rules_Edit {found = true}
 					}
 				}
-				// Hearth batch 4 (spec §6.4): the editor-config rows left the menus for
+				// Hearth batch 4: the editor-config rows left the menus for
 				// the palette, which the line above holds.
-				ru_chk(bad, !found, "and it is no longer a View menu row (spec §6.4: palette only)")
+				ru_chk(bad, !found, "and it is no longer a View menu row (spec: palette only)")
 			}
 
 			bad := 0
@@ -59210,7 +59206,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			cu_cases :: proc(bad: ^int, chk: proc(_: ^int, _: bool, _: string)) {
 				// A path with the shape of a real one: a user name and a document
 				// name that must never appear in the output.
-				SECRET_DIR :: "C:\\Users\\Wyatt\\AppData\\Roaming\\Newtpad\\crashes"
+				SECRET_DIR :: "C:\\Users\\JaneDoe\\AppData\\Roaming\\Newtpad\\crashes"
 				plat.crash_install(SECRET_DIR, "0.19.0", nil)
 
 				buf: [1024]u8
@@ -59234,7 +59230,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// the closest thing the filter has to user data, and it is not an
 				// argument to crash_issue_url at all.
 				chk(bad, !strings.contains(url, SECRET_DIR), "the crash directory is absent")
-				chk(bad, !strings.contains(url, "Wyatt"), "the account name is absent")
+				chk(bad, !strings.contains(url, "JaneDoe"), "the account name is absent")
 				chk(bad, !strings.contains(url, "AppData"), "no part of the path leaked")
 				chk(bad, !strings.contains(url, ".txt") && !strings.contains(url, ".dmp"), "neither report file is named")
 				chk(bad, !strings.contains(url, "\\"), "no backslash anywhere")
@@ -59325,7 +59321,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					"0.19.0-rc1", // pre-release suffix: no precedence rules here
 					"0.19.0+build", // build metadata
 					"0.19.0 ", // trailing space
-					"V1.2.3", // not canonical: the URL is rebuilt as v1.2.3 (red-team 12)
+					"V1.2.3", // not canonical: the URL is rebuilt as v1.2.3
 					"01.02.03", // leading zeros: the URL would not be the tag
 					"v0.0139.0", // the same, in one component
 					" 0.19.0", // leading space
@@ -59507,8 +59503,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						if it.cmd == .Check_For_Updates {in_help = true}
 					}
 				}
-				// Hearth batch 4 (spec §6.4): Help folded away; the palette row is the way in.
-				chk(bad, !in_help, "there is no Help menu to hold it (spec §6.4: palette only)")
+				// Hearth batch 4: Help folded away; the palette row is the way in.
+				chk(bad, !in_help, "there is no Help menu to hold it (spec: palette only)")
 				// No query string, no identifiers: the URL is a bare path.
 				chk(bad, !strings.contains(UPDATE_PATH, "?") && !strings.contains(UPDATE_PATH, "&"), fmt.tprintf("no query parameters: %q", UPDATE_PATH))
 				chk(bad, plat.HTTP_USER_AGENT == "Newtpad", fmt.tprintf("the User-Agent names the product and nothing else: %q", plat.HTTP_USER_AGENT))
@@ -59546,8 +59542,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			up_surface_cases(&bad, up_chk)
 			{
 				// A newer release is a NOTICE with two actions, never a question: it
-				// only informs (spec §11.5), and it arrives from a worker while the
-				// user may be typing (Hearth batch 7 review round, HANDOFF §6el).
+				// only informs, and it arrives from a worker while the
+				// user may be typing.
 				fmt.println("--- a newer release: a notice, not a modal ---")
 				app: App
 				menu_init(&app.menu)
@@ -59574,7 +59570,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_destroy(&app)
 			}
 			{
-				// The check at start (installer/updater spec §6.1): once a day, the
+				// The check at start: once a day, the
 				// setting obeyed, a clock that went back counts as due.
 				fmt.println("--- the check at start ---")
 				D :: i64(UPDATE_AUTO_SECONDS)
@@ -59930,7 +59926,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				blob := ICO[e.image_off:e.image_off + e.bytes_in_res]
 				is_png := len(blob) >= 4 && blob[0] == 0x89 && blob[1] == 0x50 && blob[2] == 0x4E && blob[3] == 0x47
-				// CORRECTED, not relaxed (2026-07-29 review, F8). This asserted
+				// CORRECTED, not relaxed. This asserted
 				// `e.w == 256`, i.e. that 16/20/24/32/48/64 were all raw BGRA -- and
 				// they were, which is why 36 KB of a 39 KB resource was uncompressed
 				// bitmap in a file made entirely of flat color. The 48 and 64 entries
@@ -59953,7 +59949,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				append(&decoded, Decoded{dw, dh, rgba, ok})
 			}
 
-			// THE DRAWING (spec §16a, §4.5): each entry against ui.app_mark_layout
+			// THE DRAWING: each entry against ui.app_mark_layout
 			// at its size, and the 16 px entry against the mark the title row draws
 			// (test_icon.odin). Until the Hearth owed-items batch this sampled the
 			// paper at the right edge and counted three bars: the old drawing, which
@@ -59995,7 +59991,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad keytest` with no path, so the mode is sweepable. The two-argument
 		// spelling `newtpad <path> keytest` still works (it falls through to the
-		// switch below) because development-loop.md documents it and old scripts use
+		// switch below) because the project notes documents it and old scripts use
 		// it -- both reach keytest_run.
 		if os.args[1] == "keytest" {
 			keytest_run(os.args[2] if len(os.args) > 2 else "")
@@ -60019,7 +60015,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad selalltest` -- one-argument, no path, sweepable. Ctrl+A's
 		// trailing-blank-row trim and everything downstream of it.
-		// HANDOFF §6ed: line commands, word highlight + Select Next, Reopen Closed
+		// The project notes: line commands, word highlight + Select Next, Reopen Closed
 		// Tab + Recent Files. The bodies are in test_editcmd.odin.
 		if os.args[1] == "linecmdtest" {
 			return mode_done("linecmdtest", linecmd_test_run())
@@ -60035,30 +60031,34 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			select_all_test_run()
 			return true
 		}
-		// `newtpad questiontest` -- one-argument, sweepable (Hearth batch 7,
-		// HANDOFF §6el): the in-app question dialog and the notice card. The body
+		// `newtpad questiontest` -- one-argument, sweepable: the in-app question dialog and the notice card. The body
 		// is in test_question.odin.
 		if os.args[1] == "questiontest" {
 			require_scratch_session("questiontest")
 			return mode_done("questiontest", question_test())
 		}
-		// `newtpad savechangedtest` -- one-argument, sweepable (HANDOFF §6fe): Save
+		// `newtpad savechangedtest` -- one-argument, sweepable: Save
 		// asks before it overwrites a file another program changed on disk. The
 		// body is in test_savechanged.odin.
 		if os.args[1] == "savechangedtest" {
 			require_scratch_session("savechangedtest")
 			return mode_done("savechangedtest", save_changed_test())
 		}
-		// `newtpad samefiletest` -- one-argument, sweepable (data safety batch 1,
-		// spec A1): Save As onto the tab's own file under another spelling is the
+		// `newtpad samefiletest` -- one-argument, sweepable: Save As onto the tab's own file under another spelling is the
 		// same file, by identity. The body is in test_samefile.odin.
 		if os.args[1] == "samefiletest" {
 			require_scratch_session("samefiletest")
 			bad, note := same_file_test()
 			return mode_done("samefiletest", bad, note)
 		}
-		// `newtpad scanfaulttest` -- one-argument, sweepable (crash and start-up
-		// batch, spec C4): line commands, caret moves and view re-anchors over a
+		// `newtpad regexlinestest` -- one-argument, sweepable (data safety 2, R6): a
+		// regex over many lines, in whole characters, and Replace by it. The body is
+		// in test_regexlines.odin.
+		if os.args[1] == "regexlinestest" {
+			require_scratch_session("regexlinestest")
+			return mode_done("regexlinestest", regex_lines_test())
+		}
+		// `newtpad scanfaulttest` -- one-argument, sweepable: line commands, caret moves and view re-anchors over a
 		// refused read. The body is in test_scanfault.odin.
 		if os.args[1] == "scanfaulttest" {
 			require_scratch_session("scanfaulttest")
@@ -60070,6 +60070,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("bomtest")
 			return mode_done("bomtest", bom_test())
 		}
+		// `newtpad gapstest` -- one-argument, sweepable: the active tab, the redo list,
+		// the line count, whole word at a block border and the journal hash. The body is
+		// in test_gaps.odin.
+		if os.args[1] == "gapstest" {
+			require_scratch_session("gapstest")
+			return mode_done("gapstest", gaps_test())
+		}
+		// `newtpad storeguardtest` -- one-argument, sweepable: a process that was given its
+		// own folder never saves into the default one, and no test reaches the user's own
+		// folders. The body is in test_storeguard.odin.
+		if os.args[1] == "storeguardtest" {
+			require_scratch_session("storeguardtest")
+			return mode_done("storeguardtest", store_guard_test())
+		}
 		// `newtpad clipnultest` -- one-argument, sweepable (data safety 1, A6): Copy
 		// and Cut carry every character, NULs included. Virtual clipboard only. The
 		// body is in test_clipnul.odin.
@@ -60077,23 +60091,49 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("clipnultest")
 			return mode_done("clipnultest", clip_nul_test())
 		}
-		// `newtpad backupfailtest` -- one-argument, sweepable (data safety batch 1,
-		// A2): a failed backup write is said, keeps the last good backup and is
+		// `newtpad backupfailtest` -- one-argument, sweepable: a failed backup write is said, keeps the last good backup and is
 		// retried. The body is in test_backupfail.odin.
 		if os.args[1] == "backupfailtest" {
 			require_scratch_session("backupfailtest")
 			return mode_done("backupfailtest", backup_fail_test())
 		}
-		// `newtpad orphanbackuptest` -- one-argument, sweepable (data safety batch
-		// 1, A4): an unsaved text that cannot be restored at a start is moved to
+		// `newtpad savedstatetest` -- one-argument, sweepable (data safety 2, R1 to
+		// R3): a tab is marked clean only when its file holds its text, over random
+		// sequences; undo keeps lines another program appended; a deleted file. The
+		// body is in test_savedstate.odin.
+		if os.args[1] == "savedstatetest" {
+			require_scratch_session("savedstatetest")
+			return mode_done("savedstatetest", saved_state_test(.Rows))
+		}
+		// Its random runs, in parts of about the same length.
+		if os.args[1] == "savedtruthtest" {
+			require_scratch_session("savedtruthtest")
+			return mode_done("savedtruthtest", saved_state_test(.Truth))
+		}
+		if os.args[1] == "savedtruthmoretest" {
+			require_scratch_session("savedtruthmoretest")
+			return mode_done("savedtruthmoretest", saved_state_test(.Truth_More))
+		}
+		if os.args[1] == "savedapptest" {
+			require_scratch_session("savedapptest")
+			return mode_done("savedapptest", saved_state_test(.App))
+		}
+		// `newtpad windowclosetest` -- one-argument, sweepable (data safety 2, R4 and
+		// R5): a window closes, and a sign-out goes on, only when every unsaved text
+		// is where the next start shows it, or the user has answered for it. The body
+		// is in test_windowclose.odin.
+		if os.args[1] == "windowclosetest" {
+			if !require_scratch_session("windowclosetest") {return true}
+			return mode_done("windowclosetest", window_close_test())
+		}
+		// `newtpad orphanbackuptest` -- one-argument, sweepable: an unsaved text that cannot be restored at a start is moved to
 		// the Recovered folder and comes back, never deleted. The body is in
 		// test_orphanbackup.odin.
 		if os.args[1] == "orphanbackuptest" {
 			require_scratch_session("orphanbackuptest")
 			return mode_done("orphanbackuptest", orphan_backup_test())
 		}
-		// `newtpad gfxwarptest` -- one-argument, sweepable (crash and start-up batch,
-		// G1): the device ladder's two rungs draw the same frame; the adapter says
+		// `newtpad gfxwarptest` -- one-argument, sweepable: the device ladder's two rungs draw the same frame; the adapter says
 		// software; the swap chain comes from the device's own factory. The body is
 		// in test_gfx.odin.
 		if os.args[1] == "gfxwarptest" {
@@ -60114,8 +60154,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("gfxframeperf")
 			return mode_done("gfxframeperf", gfx_frame_perf())
 		}
-		// `newtpad crashsavetest` -- one-argument, sweepable (crash and start-up
-		// batch, spec C2): the crash filter saves the work with our own locks held,
+		// `newtpad crashsavetest` -- one-argument, sweepable: the crash filter saves the work with our own locks held,
 		// the heap locked, on a worker, and with two faults at once; crash CHILDREN
 		// on scratch stores. The body is in test_crashsave.odin.
 		if os.args[1] == "emergencyencodetest" {
@@ -60126,20 +60165,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !require_scratch_session("crashsavetest") {return true}
 			return mode_done("crashsavetest", crash_save_test())
 		}
-		// `newtpad cmdlinetest` -- one-argument, sweepable (Hearth batch 8, part 0):
+		// `newtpad cmdlinetest` -- one-argument, sweepable:
 		// the command line arrives in UTF-8, in-process and through a real child
 		// (`cmdlinechild`, below). The body is in test_cmdline.odin.
 		if os.args[1] == "cmdlinetest" {
 			require_scratch_session("cmdlinetest")
 			return mode_done("cmdlinetest", cmdline_test())
 		}
-		// `newtpad journalmatrixtest` -- one-argument, sweepable (review of K2/K3):
+		// `newtpad journalmatrixtest` -- one-argument, sweepable:
 		// the crash journal restores what session_save would have, per tab state.
 		if os.args[1] == "journalmatrixtest" {
 			if !require_scratch_session("journalmatrixtest") {return true}
 			return mode_done("journalmatrixtest", journal_matrix_test())
 		}
-		// `newtpad storeclaimtest` -- one-argument, sweepable (spec C5, M1): two
+		// `newtpad storeclaimtest` -- one-argument, sweepable: two
 		// live processes never write one session store. test_storeclaim.odin.
 		if os.args[1] == "storeclaimtest" {
 			if !require_scratch_session("storeclaimtest") {return true}
@@ -60157,7 +60196,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("cmdlinechild")
 			return mode_done_code("cmdlinechild", cmdline_child(os.args[2], os.args[3]))
 		}
-		// `newtpad sheettest` -- one-argument, sweepable (Hearth batch 8): the
+		// `newtpad sheettest` -- one-argument, sweepable: the
 		// Settings sheet's seam (drawn == clickable at 4 DPIs x 3 sizes, every
 		// section, every scroll), a real click on every control moves its key, the
 		// keyboard, Esc / scrim / x, Follow Windows live, a question over it. The
@@ -60196,7 +60235,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// Language definitions (HANDOFF §6dq).
+		// Language definitions.
 		if os.args[1] == "langtest" {
 			lang_test_run()
 			return true
@@ -60298,7 +60337,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// Field wrap (HANDOFF §6dy). `fieldseamtest` -- one-argument, sweepable:
+		// Field wrap. `fieldseamtest` -- one-argument, sweepable:
 		// drawn rows == hit-tested rows == selection rects == gutter numbers ==
 		// eff_* steps at boundary measures. `fieldnavtest` -- the keys and the copy.
 		if os.args[1] == "fieldseamtest" {
@@ -60407,7 +60446,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// `newtpad entereoltest` -- one-argument, counted (audit TS-02).
+		// `newtpad entereoltest` -- one-argument, counted.
 		if os.args[1] == "entereoltest" {
 			enter_eol_test_run()
 			return true
@@ -60437,7 +60476,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// batch and do not exist yet.
 		// `newtpad mdhittest` -- CAN THE MOUSE REACH THE PREVIEW AT ALL?
 		//
-		// Wyatt, live use 2026-08-06: *"i can't drag, right-click, etc, copy,
+		// the owner, live use 2026-08-06: *"i can't drag, right-click, etc, copy,
 		// anything on the preview"*. The preview is inert to the mouse, which is one
 		// bug and not three: main.odin's read-only block SWALLOWS every press over a
 		// preview (it zeroes mouse_pressed, mouse_middle_pressed and mouse_down so
@@ -60643,7 +60682,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// loop's own decision. mdseltest drives md_preview_sel_text_for_test, which
 		// never touches the pixel->position mapping; mdhittest drives that mapping,
 		// which is not the routing. Both pass. The routing was never reachable at
-		// all until press_route was lifted out (HANDOFF §6cz did the same for the
+		// all until press_route was lifted out (the project notes did the same for the
 		// keyboard, and keyboard bugs stopped hiding).
 		//
 		// So this is a TRUTH TABLE, not a scenario: every gate crossed with every
@@ -60664,7 +60703,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 
 				fmt.println("-- the surface is live at all --")
-				// THE ONE THAT MATTERS. Wyatt, 2026-08-06: "i can't drag,
+				// THE ONE THAT MATTERS. The owner, 2026-08-06: "i can't drag,
 				// right-click, etc, copy, anything on the preview". If a plain press
 				// over a preview does not route to Sel_Start, the surface is dead to
 				// everything -- the swallow below consumes the press either way, so
@@ -60694,7 +60733,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				fmt.println("-- the drag continues across frames --")
 				// The press is over by now (pressed=false) but the button is still
-				// down and a drag is live. This is the case §6bu's bug killed one
+				// down and a drag is live. This is the case an earlier change's bug killed one
 				// surface over: the swallow zeroes mouse_down every frame, so the
 				// extend has to be decided here or the drag dies the frame after it
 				// starts.
@@ -60708,7 +60747,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.println("-- every drag latch stands the surface down --")
 				// Each latch owns the pointer across frames, so the read-only swallow
 				// must not consume its events. ro=false is what keeps the drag alive;
-				// the §6bu bug was one missing member of this struct.
+				// the an earlier change bug was one missing member of this struct.
 				latches := []struct {
 					what: string,
 					d:    Drag_Latches,
@@ -60733,7 +60772,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				r = press(.Off, 300, 200, table = true)
 				pr_chk(&bad, r.ro && r.action == .None, "a table grid swallows its press and starts no selection")
 
-				// filter_press_route's whole truth table (filter-selection spec §8).
+				// filter_press_route's whole truth table.
 				fmt.println("-- the filter view's press --")
 				RT :: f32(120) // the first filter row's top
 				fp :: proc(owns := true, in_ed := true, my := f32(300), pressed := true, down := true, shift := false, ctrl := false, clicks := 1, sel_drag := false) -> Filter_Press {
@@ -60768,7 +60807,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				r = press(.Split, ED + 40, 200, pressed = false, d = Drag_Latches{filter_sel = true})
 				pr_chk(&bad, !r.ro, "while a filter selection is dragging, Split's preview half stands down")
 
-				// ctx_press_route's truth table (context-menu spec §5). Every right
+				// ctx_press_route's truth table. Every right
 				// press below the tab strip goes through it, so a surface it routes
 				// wrongly is a menu on the wrong thing.
 				fmt.println("-- the right press --")
@@ -60833,7 +60872,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// `newtpad surfacetest` -- one-argument, no path, sweepable. UI spec §8's
+		// `newtpad surfacetest` -- one-argument, no path, sweepable. The UI design
 		// editor surface: the caret blink and the current-line tint.
 		if os.args[1] == "surfacetest" {
 			surface_test_run()
@@ -60873,9 +60912,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad jsonperf <file>` -- a MEASUREMENT, not a regression test. It
 		// prints what a format of that file costs and always exits 0, the same way
 		// `menuseam` and `drawcount` are falsifiers rather than pass/fail modes
-		// (development-loop §6 says to sweep those by diffing their printed line).
+		// (the project notes says to sweep those by diffing their printed line).
 		//
-		// It exists because FORMAT_MAX was picked by reasoning and Wyatt then
+		// It exists because FORMAT_MAX was picked by reasoning and the owner then
 		// said the reasoning was wrong for his files: *"how realistic is the 64MB
 		// limit... i feel like we often have double that size as average"*. A
 		// ceiling argued from first principles is worth exactly what the numbers
@@ -60925,14 +60964,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// `newtpad mdzebratest` -- zebra rows in the preview's tables (§9.2 item 6).
-		// `newtpad mdparitytest` -- the parity dump and the seams it exposes
-		// (HANDOFF 6dr). One-argument, sweepable.
+		// `newtpad mdzebratest` -- zebra rows in the preview's tables.
+		// `newtpad mdparitytest` -- the parity dump and the seams it exposes. One-argument, sweepable.
 		if os.args[1] == "mdparitytest" {
 			return mode_done("mdparitytest", md_parity_test_run())
 		}
 
-		// `newtpad mdconttest` -- the container path (Obsidian parity batch 2).
+		// `newtpad mdconttest` -- the container path.
 		if os.args[1] == "mdconttest" {
 			return mode_done("mdconttest", mc_test_run())
 		}
@@ -60940,14 +60978,41 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "splitrawtest" {
 			return mode_done("splitrawtest", split_raw_test())
 		}
-		// `newtpad mdimagetest` -- local images in the preview (batch 4 item 1).
+		// `newtpad mdimagetest` -- local images in the preview.
 		if os.args[1] == "mdimagetest" {
 			return mode_done("mdimagetest", md_image_test_run())
 		}
-		// §6ey: trusted servers -- the producer, the list, network pictures on their
+		// A Markdown link from the text to what it opens: titles, `<a the project notes>`, wikilinks.
+		if os.args[1] == "mdlinktest" {
+			require_scratch_session("mdlinktest")
+			return mode_done("mdlinktest", md_link_open_test_run())
+		}
+		// The temp file of a save is always a new one; symbols come from the exe's folder.
+		if os.args[1] == "tempnametest" {
+			require_scratch_session("tempnametest")
+			return mode_done("tempnametest", temp_name_test_run())
+		}
+		// Format Document over its output limit, and with no memory.
+		if os.args[1] == "formatlimittest" {
+			require_scratch_session("formatlimittest")
+			return mode_done("formatlimittest", format_limit_test_run())
+		}
+		// The limits on a picture: its sides, its bytes, its format, and all of them
+		// together.
+		if os.args[1] == "imagelimittest" {
+			require_scratch_session("imagelimittest")
+			return mode_done("imagelimittest", image_limit_test_run())
+		}
+		// trusted servers -- the producer, the list, network pictures on their
 		// own worker, links by shape, the link question's answers. No network.
 		if os.args[1] == "trusttest" {
 			return mode_done("trusttest", trust_test_run())
+		}
+		// What is handed to Windows' shell: programs, paths and addresses. Recorded,
+		// never opened.
+		if os.args[1] == "handofftest" {
+			require_scratch_session("handofftest") // notices and settings
+			return mode_done("handofftest", handoff_test_run())
 		}
 		if os.args[1] == "mdcontdump" {
 			if mc_dump_run() != 0 {os.exit(1)}
@@ -60983,7 +61048,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			fmt.println("-- the stripe pattern: header and separator never, data alternates --")
 			// Index 0 is the header, 1 the separator, 2 the first data row. The
 			// first data row reads against the page and the band is what separates
-			// it from the NEXT one, which is §10's rule for the grid.
+			// it from the NEXT one, which is the design's rule for the grid.
 			zc(&bad, !md_zebra_row_for_test(0), "row 0 (header) is not striped")
 			zc(&bad, !md_zebra_row_for_test(1), "row 1 (separator) is not striped")
 			zc(&bad, !md_zebra_row_for_test(2), "row 2 (first data row) is not striped")
@@ -61100,12 +61165,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("mdzebratest", bad)
 		}
 
-		// `newtpad wrapindenttest` -- §8's hanging indent, tested at the seam.
+		// `newtpad wrapindenttest` -- the design's hanging indent, tested at the seam.
 		//
 		// "A wrapped line continues at the original indent + 2 columns." That moves
 		// a continuation row's glyphs right, which means the wrap decision, the
 		// draw and the CLICK all have to agree about the same offset -- the
-		// drawn-column-vs-byte-column seam §6j records sixteen bugs against. So
+		// drawn-column-vs-byte-column seam an earlier change records sixteen bugs against. So
 		// this drives doc_pos_at, the real hit-test, rather than re-deriving a
 		// formula that would agree with itself.
 		if os.args[1] == "wrapindenttest" {
@@ -61132,7 +61197,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc.view_cols = 40
 			cw := plat.text_char_width(&t, 16)
 
-			fmt.println("-- the indent is the line's own, plus 2 (spec §8) --")
+			fmt.println("-- the indent is the line's own, plus 2 --")
 			ind := wrap_indent_cells(&doc, &t, 0, doc.view_cols)
 			// 8 spaces + 2 = 10, and 10 is under the quarter-of-measure cap at 40.
 			wi(&bad, ind == 10, fmt.tprintf("8 spaces of indent -> %d cells of hang (want 10)", ind))
@@ -61336,7 +61401,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("wrapindenttest", bad)
 		}
 
-		// `newtpad mdseltest` -- the preview's selection and copy (UI spec §9.4).
+		// `newtpad mdseltest` -- the preview's selection and copy.
 		//
 		// The seam is that a selection has THREE producers which must agree: the
 		// hit-test that turns a pixel into an Md_Pos, the draw that highlights
@@ -61378,7 +61443,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			lo, hi, r1 := md_sel_range(&doc)
 			ms(&bad, r1 && md_pos_eq(lo, a) && md_pos_eq(hi, b), "a backwards drag still yields lo < hi")
 
-			fmt.println("-- copy yields the RENDERED text, not the markdown (§9.4) --")
+			fmt.println("-- copy yields the RENDERED text, not the markdown --")
 			// The whole document, which is what Ctrl+A asks for.
 			md_preview_select_all(&doc)
 			got, cok := md_preview_sel_text_for_test(&doc, &t, px, MEAS)
@@ -61432,9 +61497,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad gridlinktest` -- what the grid DRAWS as a link against what the
 		// grid treats as CLICKABLE.
 		//
-		// Wyatt, 2026-08-01: *"web links highlight on click but dont open the default
+		// the owner, 2026-08-01: *"web links highlight on click but dont open the default
 		// broswer tab on click"*, then corrected -- *"it works in a regular text/json
-		// but not in table view"*. reported-bugs.md names this exact comparison as
+		// but not in table view"*. The project notes names this exact comparison as
 		// owed and says nothing performs it, which is why the report has sat
 		// unresolved: the underline is drawn by render_frame and the hit-test lives
 		// in table.odin, and no test had ever put the two side by side.
@@ -61560,7 +61625,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// `newtpad gutterseamtest` -- the line-number gutter, tested at the SEAM
 		// rather than at the unit.
 		//
-		// the project rules's one-layout rule exists because of the sixteen bugs in §6j, and
+		// the project rules one-layout rule exists because of the sixteen bugs, and
 		// every one of them was a correct function fed the wrong input or read in the
 		// wrong space. GUTTER.w is exactly that hazard: col_x (what is DRAWN) and
 		// col_at_x (what is CLICKED) both add it, and nothing but agreement between
@@ -61595,11 +61660,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			on_w := GUTTER.w
 			gs(&bad, on_w > 0, fmt.tprintf("on: the gutter reserves %.1f px", on_w))
 
-			fmt.println("-- 44px minimum, growing only when the digits need it (spec §8 + §14) --")
+			fmt.println("-- 44px minimum, growing only when the digits need it --")
 			box := gutter_box_w(&d, cw)
 			gs(&bad, box == max(sx(GUTTER_MIN_W), 4 * cw), fmt.tprintf("1200 lines -> 4 digits, box is the 44px floor (%.1f)", box))
-			gs(&bad, on_w == box + sx(GUTTER_GAP), "GUTTER.w is the box plus §8's 12px gap, exactly")
-			// A 10 GB log is §14's own case: nine digits do not fit in 44px, and a
+			gs(&bad, on_w == box + sx(GUTTER_GAP), "GUTTER.w is the box plus the design's 12px gap, exactly")
+			// A 10 GB log is the design's own case: nine digits do not fit in 44px, and a
 			// truncated line number is worse than a wider gutter.
 			huge := doc_from_content(transmute([]u8)strings.clone("x\n"), "C:\\h.txt", .UTF8)
 			defer doc_close(&huge)
@@ -61643,8 +61708,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			gs(&bad, cols_off > cols_on, fmt.tprintf("wrap width shrinks when the gutter is on (%d -> %d cells)", cols_off, cols_on))
 			gs(&bad, f32(cols_off - cols_on) * cw >= on_w - cw, "...by the gutter's own width, not by some other amount")
 
-			fmt.println("-- wrap follows the window width (§8's cap REMOVED) --")
-			// §8 capped the wrapped column at 100 characters. Wyatt overruled it in
+			fmt.println("-- wrap follows the window width (the design's cap REMOVED) --")
+			// The design capped the wrapped column at 100 characters. The owner overruled it in
 			// live use on 2026-08-05 -- on a ~120-column pane the text stopped at 100
 			// and left a band of dead space that reads as broken layout. The cap's
 			// argument (a maximized 1440p window handing back 200-character lines) is
@@ -61676,7 +61741,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 
 		// `newtpad fontscantest` -- one argument, per the rule in
-		// development-loop.md 6: a mode that needs two and gets one falls through
+		// the project notes: a mode that needs two and gets one falls through
 		// to the real GUI and hangs.
 		//
 		// This one is a MEASUREMENT as much as a test. What it can assert without
@@ -61822,7 +61887,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad statuslinetest` -- one-argument, sweepable (needs
 		// NEWTPAD_SESSION_DIR; writes and deletes a 200 MB fixture under %TEMP%).
-		// The status bar's Ln past 4 MiB, Go To Line and the gutter (HANDOFF §6ee).
+		// The status bar's Ln past 4 MiB, Go To Line and the gutter.
 		if os.args[1] == "statuslinetest" {
 			status_line_test_run()
 			return true
@@ -61830,14 +61895,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 		// `newtpad findalltest` -- one-argument, sweepable (needs
 		// NEWTPAD_SESSION_DIR; writes and deletes a 20 MB file under %TEMP%).
-		// Find in All Tabs (HANDOFF §6ee).
+		// Find in All Tabs.
 		if os.args[1] == "findalltest" {
 			find_all_test_run()
 			return true
 		}
 
 		// `newtpad pastemdtest` -- one-argument, sweepable (drive mode's virtual
-		// clipboard; needs NEWTPAD_SESSION_DIR). Markdown on paste (HANDOFF §6ee).
+		// clipboard; needs NEWTPAD_SESSION_DIR). Markdown on paste.
 		if os.args[1] == "pastemdtest" {
 			paste_md_test_run()
 			return true
@@ -61863,7 +61928,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_close(&doc)
 
 		case mode == "keytest":
-			// The path-first spelling documented in development-loop.md; the
+			// The path-first spelling documented in the project notes; the
 			// one-argument form is handled above so a sweep can run it.
 			keytest_run(path)
 
@@ -61888,7 +61953,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			doc_close(&doc)
 
 			// The Enter/EOL checks that lived here moved to the counted one-argument
-			// mode `entereoltest` (audit TS-02): this arm has no verdict, so they
+			// mode `entereoltest`: this arm has no verdict, so they
 			// printed FAIL and exited 0.
 
 		case mode == "savetest" && len(os.args) > 3:

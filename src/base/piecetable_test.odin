@@ -422,7 +422,7 @@ test_pt_content_end_cap_terminators :: proc(t: ^testing.T) {
 	testing.expect(t, exact, "exact")
 
 	// Exactly one trailing newline -- an ordinary POSIX-tidy file. The row's
-	// terminator is INCLUDED (Wyatt's decision), which is what keeps a copy of a
+	// terminator is INCLUDED, which is what keeps a copy of a
 	// file like this byte-identical to what it was before the trim existed.
 	end, exact = ce("alpha\nbeta\n")
 	testing.expect_value(t, end, 11)
@@ -535,7 +535,7 @@ test_pt_content_end_cap_chunk_boundary :: proc(t: ^testing.T) {
 
 @(test)
 test_pt_content_end_cap_bounded :: proc(t: ^testing.T) {
-	// development-loop.md §4 Shape A: the scan is backward and unbounded by
+	// The project notes Shape A: the scan is backward and unbounded by
 	// nature, so on a multi-GB log with a huge blank tail it would freeze the
 	// input thread. It stops at `cap` and SAYS SO -- `exact` false -- rather than
 	// returning a confident wrong answer.
@@ -586,3 +586,46 @@ test_pt_content_end_cap_bounded :: proc(t: ^testing.T) {
 	testing.expect_value(t, end, len(big))
 }
 
+
+// A span put back after the tree that held it is gone: the same bytes, at the
+// place asked for, with no copy (the arena's use does not grow), across a chunk
+// boundary and with other pieces over the same bytes still live in a snapshot.
+@(test)
+test_pt_insert_span :: proc(t: ^testing.T) {
+	pt := pt_init(transmute([]u8)string("abc"))
+	defer pt_destroy(&pt)
+	before := pt_snapshot(&pt)
+	s1 := pt_insert(&pt, 3, transmute([]u8)string("ONE\n"))
+	testing.expect_value(t, string(pt_span_bytes(&pt, s1)), "ONE\n")
+	big := make([]u8, ADD_CHUNK_MIN * 2);defer delete(big) // does not fit the first chunk
+	for i in 0 ..< len(big) {big[i] = 'a' + u8(i % 26)}
+	s2 := pt_insert(&pt, pt_len(&pt), big)
+	testing.expect(t, s2.chunk != s1.chunk, "the second insert must be in another chunk")
+	with := pt_snapshot(&pt)
+
+	pt_restore(&pt, before, 3)
+	testing.expect_value(t, str(&pt), "abc")
+	used, chunks := pt.add_used, len(pt.add_chunks)
+	pt_insert_span(&pt, 3, s1)
+	pt_insert_span(&pt, pt_len(&pt), s2)
+	testing.expect_value(t, pt_len(&pt), 3 + 4 + len(big))
+	got := str(&pt)
+	testing.expect_value(t, got[:7], "abcONE\n")
+	testing.expect_value(t, got[7:], string(big))
+	testing.expect_value(t, pt.add_used, used)
+	testing.expect_value(t, len(pt.add_chunks), chunks)
+
+	// In the middle, over a piece the split cuts.
+	pt_insert_span(&pt, 1, s1)
+	testing.expect_value(t, str(&pt)[:11], "aONE\nbcONE\n")
+	// A later insert never lands on a span's bytes.
+	ins(&pt, 0, "zz")
+	testing.expect_value(t, string(pt_span_bytes(&pt, s2)), string(big))
+	pt_restore(&pt, with, 3 + 4 + len(big))
+	testing.expect_value(t, str(&pt)[:7], "abcONE\n")
+
+	// A span outside the arena changes nothing.
+	n := pt_len(&pt)
+	for bad in ([]Span{{}, {99, 0, 1}, {-1, 0, 1}, {0, ADD_CHUNK_MIN - 1, 2}, {0, -1, 2}}) {pt_insert_span(&pt, 0, bad)}
+	testing.expect_value(t, pt_len(&pt), n)
+}

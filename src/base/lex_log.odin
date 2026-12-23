@@ -3,8 +3,7 @@
 // A log line has no grammar: coloring one means recognizing *patterns* — a
 // timestamp, a level word, a quoted string, a bare number — not tokens of a
 // language. That makes it entirely line-local: nothing here carries state
-// from one line to the next, which is exactly why the log lexer ships first
-// (see the task notes) — it proves the span pipeline
+// from one line to the next, which is exactly why the log lexer ships first — it proves the span pipeline
 // without needing the multi-line state index later lexers require.
 package base
 
@@ -84,7 +83,7 @@ lg_scan_bracketed :: proc(line: []u8) -> int {
 @(private = "file")
 LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE", "FATAL", "CRITICAL"}
 
-// The level words that make a line an ERROR line (UI spec §8: the line gets a
+// The level words that make a line an ERROR line (the UI design: the line gets a
 // tint and the word is drawn in the danger color).
 @(private = "file")
 ERROR_WORDS :: []string{"ERROR", "FATAL", "CRITICAL"}

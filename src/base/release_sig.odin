@@ -1,5 +1,4 @@
-// Layer: base -- THE TRUST CHECK for a downloaded release (installer/updater spec
-// §3, §4; HANDOFF §6ez). Pure: bytes in, a verdict out. No disk, no network.
+// Layer: base -- THE TRUST CHECK for a downloaded release. Pure: bytes in, a verdict out. No disk, no network.
 //
 // A release on GitHub carries two assets: `newtpad.exe` and `newtpad.exe.sig`.
 // The .sig is six ASCII lines, LF only:

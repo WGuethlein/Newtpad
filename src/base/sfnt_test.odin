@@ -124,7 +124,7 @@ no_family_record_is_a_failure_not_an_empty_string :: proc(t: ^testing.T) {
 	testing.expect(t, !ok, "a font with no family name is refused, not reported as \"\"")
 }
 
-// SHAPE A (HANDOFF §4): every read is bounds-checked, so a truncated file has to
+// SHAPE A: every read is bounds-checked, so a truncated file has to
 // come back `false` rather than a confident wrong answer. Truncating at EVERY
 // length rather than one arbitrary one -- the interesting failures are at the
 // table directory, the record array and the string storage, and a single sample
@@ -178,7 +178,7 @@ a_collection_reports_its_face_count :: proc(t: ^testing.T) {
 //
 // Not skipped when a font is missing: the whole point is reading files this
 // project did not write, and a test that quietly passes on a machine with no
-// fonts would be exactly the vacuous green HANDOFF §3 is about. Consolas ships
+// fonts would be exactly the vacuous green the project notes is about. Consolas ships
 // with Windows and the suite already assumes Windows.
 @(test)
 reads_a_real_font_off_this_machine :: proc(t: ^testing.T) {

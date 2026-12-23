@@ -1,5 +1,4 @@
-// Layer: program -- the built-in installer (installer/updater spec §7, HANDOFF
-// §6ez). newtpad.exe is its own installer: started from outside the install
+// Layer: program -- the built-in installer. newtpad.exe is its own installer: started from outside the install
 // folder it offers to install; `newtpad.exe --uninstall` (the Apps entry) removes
 // what the install made.
 //
@@ -184,7 +183,7 @@ install_apply :: proc(p: Install_Paths, self_bytes: []u8, version: string) -> (o
 	// The user PATH, its type kept (REG_EXPAND_SZ stays expandable). Written
 	// only from a value that was READ, or that does not exist: a value that
 	// exists and could not be read (another type, a race, bad text) is left
-	// exactly as it is, and the user is told (red-team REVISE 1).
+	// exactly as it is, and the user is told.
 	cur, expand, res := plat.reg_read_sz(INSTALL_ENV_KEY, "Path")
 	switch res {
 	case .Ok, .Missing:
@@ -213,7 +212,7 @@ install_apply :: proc(p: Install_Paths, self_bytes: []u8, version: string) -> (o
 // runs). `delete_data`: also send p.data to the Recycle Bin. Never a recursive
 // delete of the install folder: only the files Newtpad put there.
 //
-// The exe goes FIRST (red-team recommendation 8): if it cannot be moved or
+// The exe goes FIRST: if it cannot be moved or
 // deleted, nothing else is touched and the install still works. The moved exe
 // in %TEMP% is not deleted here (it is this process); Windows' temp clean-up
 // removes it, and so does the next start of any Newtpad (update_cleanup).
@@ -342,7 +341,7 @@ install_run :: proc(app: ^App) {
 		app_note(app, "This copy of Newtpad is the installed one.")
 		return
 	}
-	// Never a downgrade by hand either (red-team recommendation 11).
+	// Never a downgrade by hand either.
 	installed, _, _ := plat.reg_get_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
 	if install_would_downgrade(installed, NEWTPAD_VERSION) {
 		notice_error(app, fmt.tprintf("Could not install: Newtpad %s is installed, and it is newer than this copy (%s).", installed, NEWTPAD_VERSION), .Install_Done)
@@ -425,7 +424,7 @@ install_cli_main :: proc() -> int {
 // --- the uninstall mode -------------------------------------------------------------
 
 // `newtpad.exe --uninstall`, from Settings > Apps. Runs before the instance
-// claim, with no window: message boxes only (spec §7.4). Returns the exit code.
+// claim, with no window: message boxes only. Returns the exit code.
 uninstall_main :: proc() -> int {
 	when NEWTPAD_TESTS {
 		fmt.eprintln("newtpad: --uninstall is not available in a test build")
@@ -438,7 +437,7 @@ uninstall_main :: proc() -> int {
 		return 1
 	}
 	// The mutex is held by the primary only; a torn-off window lives in its own
-	// process without it (red-team recommendation 7). Any Newtpad window counts.
+	// process without it. Any Newtpad window counts.
 	if plat.instance_running() || plat.instance_window_open() {
 		plat.message_info(TITLE, "Close every Newtpad window first, then remove it again.")
 		return 1

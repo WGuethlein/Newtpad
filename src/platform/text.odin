@@ -12,8 +12,8 @@
 // Atlas sizing: starts at ATLAS_START, doubles on demand to ATLAS_MAX, then
 // recycles wholesale at a frame boundary (atlas_relieve / text_frame_begin).
 // This comment used to say "grow-only for now; eviction is required before
-// ship" — it outlived the §6j fix by seven months and, being a claim of
-// ABSENCE, was never re-tested, so it propagated into HANDOFF §5, the project rules's
+// ship" — it outlived the an earlier change fix by seven months and, being a claim of
+// ABSENCE, was never re-tested, so it propagated into the project notes, the project rules
 // roadmap and the 2026-07-25 feature audit, which ranked it a ship blocker
 // whose failure mode was "your text silently vanishes." Measured 2026-07-26
 // (`newtpad atlastest`, `newtpad atlasgrowtest`): at 4096² the atlas holds
@@ -21,7 +21,7 @@
 // observed against a real device and `atlas_full` does not latch. One screen
 // of text is far fewer distinct glyphs than that, so exhaustion is not
 // reachable by a real document. LRU/generational eviction was consequently
-// dropped from batch 7 — see HANDOFF §6ab.
+// dropped from batch 7.
 package platform
 
 import "core:fmt"
@@ -47,7 +47,7 @@ MAX_FACES :: 8
 // choice; the chrome's is fixed, so choosing a document font cannot make the
 // menus unreadable.
 //
-// .Body is the markdown preview's proportional face (UI spec §9.3: "Serif over
+// .Body is the markdown preview's proportional face (the UI design: "Serif over
 // sans, deliberately -- it is what separates 'document' from 'UI'"). It is a
 // third chain rather than a mode on .Doc because the preview and the editor are
 // on screen at the same time in split view, and because every cached glyph is
@@ -57,7 +57,7 @@ MAX_FACES :: 8
 // STYLE IS A MEMBER, NOT A PARAMETER. Every heading row is drawn at weight 700,
 // so the preview needs a real BOLD FACE rather than the synthetic
 // hairline-offset double-draw (at a heading size that is a smear, not weight
-// 700). Named Georgia Bold and §9.3's 1.85 S when this was written; C7 moved the
+// 700). Named Georgia Bold and the design's 1.85 S when this was written; C7 moved the
 // body face to Segoe UI and the scale to Obsidian's 1.618, and the argument is
 // unchanged -- it was never about which family. The
 // two shapes considered were (a) a `style` parameter alongside every existing
@@ -73,7 +73,7 @@ MAX_FACES :: 8
 // atlas key (Glyph_Key.set) already separates the faces, and nothing else moves.
 //
 // It also makes the NEXT face cheap, which was the deciding argument: Monaspace
-// Neon (batch 20) is four members and four rows of FONT_SETS below, with no
+// Neon is four members and four rows of FONT_SETS below, with no
 // signature touched anywhere. The cost is that (role x style) is enumerated by
 // hand -- which is why FONT_SETS is a single table and `fonttest` asserts its
 // (base, style) pairs are unique, so a copy-pasted row cannot go unnoticed.
@@ -84,7 +84,7 @@ Font_Set :: enum u8 {
 	Body_Bold,
 	Body_Italic,
 	Body_Bold_Italic,
-	// The markdown preview's own faces (HANDOFF 6dr), standalone like .UI/.Doc:
+	// The markdown preview's own faces, standalone like .UI/.Doc:
 	// .Heading is the body family at its HEAVY bold, for h1-h3 (Obsidian asks for
 	// 700/680/660, which Chromium resolves to Segoe UI Bold) now that .Body_Bold is
 	// Segoe UI SEMIBOLD, Obsidian's 600 for <strong> and h4-h6. .Code is Cascadia
@@ -92,13 +92,12 @@ Font_Set :: enum u8 {
 	// the editor's font setting.
 	Heading,
 	Code,
-	// The chrome's emphasis face (UI spec §2.5): Segoe UI Variable Text at 600, or
+	// The chrome's emphasis face: Segoe UI Variable Text at 600, or
 	// Segoe UI Semibold where the variable font is absent (Windows 10). Appended,
 	// not placed beside .UI, so no existing member's value -- which Glyph_Key.set
 	// stores -- moves.
 	UI_Semibold,
-	// NOT A FONT. The reserved Glyph_Key.set under which the line icons (UI spec
-	// §2.6) live in the shared atlas: `index` is the icon's id and `px` its size,
+	// NOT A FONT. The reserved Glyph_Key.set under which the line icons live in the shared atlas: `index` is the icon's id and `px` its size,
 	// so an icon at 16 px and at 20 px are two entries and a DPI change drops both
 	// with every glyph (text_reset_atlas). Its chain stays empty for life; every
 	// entry that indexes chains guards an empty one already (loaded_set).
@@ -106,8 +105,7 @@ Font_Set :: enum u8 {
 }
 
 // Whether `set` is drawn PROPORTIONALLY -- each glyph advancing by its own
-// measured width -- rather than on the cell grid. The chrome since Hearth batch 2
-// (UI spec §2.5); the grid stays for the document (.Doc), whose caret, column
+// measured width -- rather than on the cell grid. The chrome since Hearth batch 2; the grid stays for the document (.Doc), whose caret, column
 // selection and hit-test are O(1) arithmetic on one advance. The preview's faces
 // are proportional too, but they are laid out by shape_spans and never walk here.
 text_set_proportional :: proc(set: Font_Set) -> bool {
@@ -171,7 +169,7 @@ Face_Chain :: struct {
 	// is bold.
 	style:       Font_Style,
 	// The family the primary face came from, as its table named it. Read by the
-	// preview parity dump (HANDOFF 6dr) to compare against Chromium's resolved
+	// preview parity dump to compare against Chromium's resolved
 	// platform font; nothing draws with it.
 	family:      string,
 }
@@ -262,20 +260,20 @@ FONT_FAMILIES := [?]Font_Family {
 // it would appear as a choice for the editor grid, where its varying advances
 // would wreck column arithmetic. Same struct, same loader, different menu.
 //
-// SEGOE UI FIRST, AND THAT OVERRULES §9.3's SERIF. Decision C7
-// (docs/ui-spec-gaps/README.md): the preview is measured against Obsidian, and
-// Obsidian wins where it and §9 conflict, with §9.3's serif named explicitly in
+// SEGOE UI FIRST, AND THAT OVERRULES the design's SERIF. Decision C7
+// (the project notes): the preview is measured against Obsidian, and
+// Obsidian wins where it and the design conflict, with the design's serif named explicitly in
 // scope. This is the largest single reason a screenshot of ours did not look
 // like a screenshot of theirs.
 //
 // Not "a sans" chosen for being sans. Obsidian's --font-default is
 // `ui-sans-serif, -apple-system, …, "Segoe UI", …`, and on Windows that
-// resolves to Segoe UI -- so this is literally the face Wyatt's Obsidian is
+// resolves to Segoe UI -- so this is literally the face the owner's Obsidian is
 // drawing the document he compared us against. His vault sets no font override
 // (.obsidian/appearance.json names only a theme), so the default is what he saw.
 //
 // The serifs stay, in order, as the fallbacks: Settings > Preview font still
-// offers them, and §9.3's argument for Georgia -- "on every Windows install" --
+// offers them, and the design's argument for Georgia -- "on every Windows install" --
 // is exactly why it remains the first fallback rather than being deleted.
 // Newtpad embeds no fonts until batch 20, so everything here has to already be
 // on the machine.
@@ -377,7 +375,7 @@ Text_Instance :: struct {
 }
 
 Text :: struct {
-	// The preferred .Body family (the Preview font setting, §9.3). Empty means
+	// The preferred .Body family (the Preview font setting, the design). Empty means
 	// "no preference": text_load_body_face then walks BODY_FAMILIES in its
 	// curated order exactly as it always has. Held here rather than passed to
 	// text_load_body_face because text_load_faces is the single door every Text
@@ -391,10 +389,10 @@ Text :: struct {
 	// The chrome family to ask the system collection for. Empty means
 	// UI_FAMILY_VARIABLE. Exists so a test can request a family that is NOT
 	// installed and watch the Segoe UI fallback take over -- which is the only way
-	// to exercise Windows 10's path on a Windows 11 machine (UI spec §2.5 marks
+	// to exercise Windows 10's path on a Windows 11 machine (the UI design marks
 	// the lookup unverified there). Not a setting: the chrome face is not a choice.
 	ui_pref:    string,
-	// What the chrome chains resolved to, for the tests and the HANDOFF record:
+	// What the chrome chains resolved to, for the tests and the project notes record:
 	// the family the .UI / .UI_Semibold primaries came from and whether it came
 	// through the system collection (a named instance) or the fallback FILE.
 	ui_family:  string,
@@ -560,7 +558,7 @@ text_load_faces :: proc(t: ^Text) -> (ok: bool) {
 	// because it is the floor: the chrome falls back to it when neither Segoe UI
 	// face loads, and a machine with no Consolas has no starting point at all.
 	if !text_load_family(t, "Consolas", .Regular, .Doc) {return false}
-	// The chrome's typeface (UI spec §2.5): fixed, proportional, not a setting.
+	// The chrome's typeface: fixed, proportional, not a setting.
 	text_load_ui_faces(t)
 	// The preview's code face. Consolas is already loaded above, so the fallback
 	// cannot fail on a machine that started at all.
@@ -617,7 +615,7 @@ text_load_body_face :: proc(t: ^Text) -> (family: string, ok: bool) {
 		}
 		if !text_load_family_def(t, fam, .Bold, .Heading) {text_load_family_def(t, fam, .Regular, .Heading)}
 	}
-	// A named preference first (the Preview font setting, §9.3). Empty means "no
+	// A named preference first (the Preview font setting, the design). Empty means "no
 	// preference", which falls through to the curated order below -- so a fresh
 	// install and a settings.txt written before this existed behave identically.
 	// A name that is not installed also falls through rather than failing: a
@@ -656,7 +654,7 @@ text_load_body_face :: proc(t: ^Text) -> (family: string, ok: bool) {
 // character; letting a settings.txt that says `font_family Georgia` actually
 // load Georgia there would put proportional glyphs on a monospace grid. It has
 // always fallen back to Consolas and it still does. The reverse direction is
-// allowed, because §9.3 asks for a "Preview font" setting offering the editor's
+// allowed, because the design asks for a "Preview font" setting offering the editor's
 // face "for people who want the preview to match the source".
 @(private = "file")
 find_family :: proc(name: string, set: Font_Set) -> (fam: Font_Family, found: bool) {
@@ -839,7 +837,7 @@ text_load_family :: proc(t: ^Text, family: string, style: Font_Style, set := Fon
 
 // text_load_family with the family already resolved -- for the preview's own
 // faces (.Heading, .Code), which name families that are not in the Settings
-// lists and must not be offered there (HANDOFF 6dr).
+// lists and must not be offered there.
 text_load_family_def :: proc(t: ^Text, chosen: Font_Family, style: Font_Style, set: Font_Set) -> bool {
 	if t.factory == nil {
 		if hr := DWriteCreateFactory(.SHARED, &IID_IFactory, &t.factory); !win.SUCCEEDED(hr) {
@@ -897,7 +895,7 @@ chain_adopt :: proc(t: ^Text, fresh: ^Face_Chain, set: Font_Set) {
 	text_reset_atlas(t)
 }
 
-// The chrome family (UI spec §2.5). Windows 11 ships it; Windows 10 does not.
+// The chrome family. Windows 11 ships it; Windows 10 does not.
 UI_FAMILY_VARIABLE :: "Segoe UI Variable Text"
 // Its named fallback, by FILE like every other family here: Segoe UI and Segoe
 // UI Semibold, on every Windows since Vista.
@@ -1022,7 +1020,7 @@ prop_advance :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
 	return advance_get(t, fset, face, gi, px)
 }
 
-// TABULAR FIGURES, emulated. UI spec §2.5 assumed Segoe UI's default figures are
+// TABULAR FIGURES, emulated. The UI design assumed Segoe UI's default figures are
 // tabular ("Ln 9 -> Ln 10 does not shift the row") and said to request `tnum` if
 // a face proved otherwise. Segoe UI Variable Text's are PROPORTIONAL -- measured
 // in Hearth batch 2: '1' is narrower than '0' -- and `tnum` is a GSUB feature,
@@ -1054,7 +1052,7 @@ fig_offset :: proc(t: ^Text, r: rune, px: f32, set: Font_Set) -> f32 {
 
 // The width of `s` drawn proportionally at `px` in `set`: the sum of the advances
 // text_walk_glyphs steps by, in the same order, so a label measured here and the
-// same label drawn end at the same x. No rounding along the way (UI spec §2.5:
+// same label drawn end at the same x. No rounding along the way (the UI design:
 // "glyphs inside a run keep fractional advances"); the caller rounds the run's
 // ORIGIN, not its width.
 text_measure :: proc(t: ^Text, s: string, px: f32, set := Font_Set.UI) -> f32 {
@@ -1067,7 +1065,7 @@ text_measure :: proc(t: ^Text, s: string, px: f32, set := Font_Set.UI) -> f32 {
 // The pen x at every rune boundary of `s`, relative to its start: out[0] = 0 and
 // out[k] is the x after the k-th rune, so a string of n runes has n + 1 stops.
 // Returns how many were written (at most len(out)). THE source for a caret, a
-// selection and a click inside a chrome text field (UI spec §2.5's "glyph
+// selection and a click inside a chrome text field (the UI design "glyph
 // x-stops"), and the same walk text_measure sums, so the last stop is the width.
 text_x_stops :: proc(t: ^Text, s: string, px: f32, set: Font_Set, out: []f32) -> int {
 	if len(out) == 0 {return 0}
@@ -1522,7 +1520,7 @@ text_walk_glyphs :: proc(
 	set: Font_Set,
 	instances: ^[dynamic]Text_Instance,
 ) {
-	// THE CHROME IS NOT ON THE GRID (UI spec §2.5, Hearth batch 2). A proportional
+	// THE CHROME IS NOT ON THE GRID. A proportional
 	// set advances by each glyph's own measured width -- prop_advance, the walk
 	// text_measure sums and text_x_stops records -- fractional along the run, and
 	// every glyph is snapped once at emit below, exactly as the grid's are. `x` is
@@ -1604,7 +1602,7 @@ text_walk_glyphs :: proc(
 			glyph_x := pen - cell_w if cells == 0 else pen
 			// Snap to whole pixels. An integer-sized glyph quad at a fractional
 			// position is resampled across texel boundaries, which puts a vertical
-			// seam through every glyph -- Wyatt, live use: "all characters/glyphs
+			// seam through every glyph -- the owner, live use: "all characters/glyphs
 			// in the tabs and menus are split vertically".
 			//
 			// Fixed HERE and not in the callers, of which there are dozens.
@@ -1858,7 +1856,7 @@ glyph_get :: proc(gfx: ^Gfx, t: ^Text, set: Font_Set, face: int, index: u16, px:
 	return g
 }
 
-// An icon's atlas entry (UI spec §2.6, §19.2), if it is cached: key
+// An icon's atlas entry, if it is cached: key
 // {Font_Set.Icon, 0, id, px}. The raster itself is computed above platform (it is
 // pure geometry, in `ui`), so a miss is the caller's to fill with text_icon_put.
 text_icon_cached :: proc(t: ^Text, id: u16, px: f32) -> (Glyph, bool) {

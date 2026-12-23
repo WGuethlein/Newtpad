@@ -1,4 +1,4 @@
-// newtpad-sign's license commands (license spec §7). See main.odin's header.
+// newtpad-sign's license commands. See main.odin's header.
 package main
 
 import "core:crypto"

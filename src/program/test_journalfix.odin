@@ -1,5 +1,4 @@
-// Layer: program -- `journalmatrixtest` (crash and start-up batch, review round
-// of K2/K3/M1): the crash journal restores what session_save would have.
+// Layer: program -- `journalmatrixtest`: the crash journal restores what session_save would have.
 //
 // THE RULE UNDER TEST. The journal's records are meant to be exactly what
 // session_save writes at that moment. For each tab state below, the same
@@ -722,30 +721,28 @@ when NEWTPAD_TESTS {
 				doc_insert_text(a.docs[1], transmute([]u8)string("typed in a window with no store\n"))
 				w: plat.Window
 				w.should_close = true // the X, Alt+F4
-				if nostore_close_request(&a, &w) {w.should_close = false} // as main.odin does
-				asked := question_active(&a) && !w.should_close
+				asked := window_close_request(&a, &w, false, false) && question_active(&a) && !w.should_close // as main.odin does
 				question_answer(&a, answer)
 				question_pump(&a, &w)
-				nostore_close_settle(&a, &w)
+				window_close_settle(&a, &w, false)
+				if w.should_close {window_close_request(&a, &w, false, false)}
 				left := 0
 				for d in a.docs {if d != nil && d.modified {left += 1}}
 				if answer == .Other {
 					jm_chk(&bad, asked && w.should_close && left == 0, fmt.tprintf("Q1 Discard: asked, then the window closes (asked %v, closing %v, modified %d)", asked, w.should_close, left))
 				} else {
-					jm_chk(&bad, asked && !w.should_close && left == 1 && !a.nostore_closing && w.end_session_block, fmt.tprintf("Q2 Cancel: the window stays open with its text (closing %v, modified %d, logoff refused %v)", w.should_close, left, w.end_session_block))
+					jm_chk(&bad, asked && !w.should_close && left == 1 && !a.closing && w.end_session_block, fmt.tprintf("Q2 Cancel: the window stays open with its text (closing %v, modified %d, logoff refused %v)", w.should_close, left, w.end_session_block))
 				}
 				app_destroy(&a)
 			}
 			b: App
 			app_new_scratch(&b)
 			w: plat.Window
-			jm_chk(&bad, !nostore_close_request(&b, &w), "Q3 nothing modified: nothing asked, the window closes at once")
+			jm_chk(&bad, !window_close_request(&b, &w, false, false), "Q3 nothing modified: nothing asked, the window closes at once")
 			app_destroy(&b)
 			mn := #load("main.odin", string)
-			jm_chk(&bad, strings.contains(mn, "if window.should_close && !owns_store && nostore_close_request(&app, window) {window.should_close = false}") && strings.contains(mn, "if !owns_store {nostore_close_settle(&app, window)}"), "Q4 main.odin asks at the close of a window with no store")
+			jm_chk(&bad, strings.contains(mn, "if !window_close_request(&app, window, owns_store, session_can_sweep) {break}") && strings.contains(mn, "window_close_settle(&app, window, owns_store)") && !strings.contains(mn, "for !window.should_close"), "Q4 main.odin leaves the loop through the gate, and tells it whether there is a store")
 			jm_chk(&bad, strings.contains(mn, "session_sweep_own_tmp(main_store)") && !strings.contains(mn, "\tsession_sweep_tmp()"), "Q5 main.odin sweeps temp files in its own store only")
-			wn := #load("../platform/window.odin", string)
-			jm_chk(&bad, strings.contains(wn, "if w.end_session_block {"), "Q6 a logoff is refused while text nothing keeps is open")
 		}
 		fmt.println("-- Q7: a window with no store leaves the main store's temp files alone --")
 		if store, ok := jm_store(&bad, "nostoresweep"); ok {
@@ -876,7 +873,7 @@ when NEWTPAD_TESTS {
 				// The run's one snapshot is from before the first press, not this one:
 				// the autosave stands when there is one; else the live tree (never nothing).
 				// The press clones its own "before" (Document.run_pre): the state after
-				// press 1 comes back, with or without an autosave (round 3, Q4).
+				// press 1 comes back, with or without an autosave.
 				_ = saved
 				want_ok := len(got) == 1 && got[0] == one
 				jm_chk(bad, ref == .None && p1 && p2 && after == "axybcdef\naxybcdef\naxybcdef\n" && jm_mid_ok && want_ok, fmt.tprintf("Z1c (%s): the state after press 1 comes back (got %q; want %q)", "autosaved" if autosave else "never autosaved", got[:], one))

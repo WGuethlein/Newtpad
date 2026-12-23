@@ -1,6 +1,6 @@
 package base
 
-// Prism overlays (HANDOFF 6du).
+// Prism overlays.
 //
 // Obsidian colors a code fence with Prism, whose classes are finer than the
 // kinds the editor's lexers had: a CSS selector, a YAML key, an XML attribute
@@ -732,7 +732,7 @@ lex_bash_prism :: proc(line: []u8, old: []Token, sp: []Prism_Span) -> int {
 				k := i
 				for k < e {
 					if line[k] == '\\' && !(k + 1 < e && line[k + 1] == '$') {
-						// (Prism reads `\C:\Users\Wyatt` as the variable too)
+						// (Prism reads `\C:\Users\name owner` as the variable too)
 						k += 2
 						continue
 					}

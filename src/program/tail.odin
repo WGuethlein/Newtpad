@@ -1,7 +1,7 @@
 // Layer: program -- tail-follow: a view scrolled to the bottom of a growing file
 // stays at the bottom, like `tail -f`.
 //
-// THE RULE IS THE VIEW'S, NOT THE CARET'S (Wyatt's known bug 5, audit
+// THE RULE IS THE VIEW'S, NOT THE CARET'S (the owner's known bug 5, audit
 // 2026-12-09). It used to be "the caret is at EOF", decided inside
 // doc_absorb_append, which got both halves wrong: a user scrolled to the bottom
 // with the caret left at the top (where a freshly opened file puts it) never
@@ -13,6 +13,7 @@
 // and in the filter view without a case of its own.
 package main
 
+import "core:fmt"
 import base "src:base"
 import plat "src:platform"
 
@@ -91,12 +92,31 @@ doc_tail_after_merge :: proc(doc: ^Document, t: ^plat.Text, pinned_before: bool)
 // verbatim: a modified buffer is never touched, a pure append is absorbed, and
 // anything else is a full reload. Only the pin is new -- read before, applied
 // after, whichever branch changed the bytes (both bump `revision`).
-doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text) {
+//
+// WHAT IS NEVER DISCARDED WITHOUT A CHOICE. A reload throws away the tab's text and
+// its history, so it is only for a tab with nothing in it that is not in the file:
+//   - unsaved edits (d.modified);
+//   - the redo list, which can hold text the user typed and undid a moment ago;
+//   - the last copy of a file that was deleted (`last_copy`; doc_take_disk_report).
+//     Another file at that path is not that file, and only one that is provably the
+//     same file, grown, is taken as an append.
+// Those tabs are marked. All of it only while the text is Newtpad's to keep
+// (doc_text_here): the text of a large file that is not went with the file.
+doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text, last_copy := false) {
 	pinned, rev, old_len := doc_tail_pinned(d, t), d.revision, d.pt.length
-	if d.modified {
-		// Never discard the user's edits silently. Mark and let them choose.
+	mark :: proc(d: ^Document, stamp: plat.File_Stamp) {
 		d.disk_changed = true
 		d.disk_stamp = stamp
+		doc_modified_settle(d)
+	}
+	same_file := plat.file_stamp_has_id(stamp) && plat.file_stamp_has_id(d.disk_stamp) && plat.file_stamp_same_file(stamp, d.disk_stamp)
+	if doc_disk_same(d, stamp, last_copy) {
+		// The bytes the tab knows, or the text it shows, under a new time.
+	} else if d.modified {
+		// Never discard the user's edits silently. Mark and let them choose.
+		mark(d, stamp)
+	} else if last_copy {
+		if !same_file || !doc_absorb_append(d, stamp) {mark(d, stamp)}
 	} else if doc_hashes_pending(d) && stamp.ok && stamp.size > d.disk_stamp.size {
 		// A file source whose stride hashes are still being published (the
 		// index's hash pass): a growth cannot be verified yet, and a reload would
@@ -107,6 +127,8 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 	} else if doc_absorb_append(d, stamp) {
 		// Absorbed, and only after proving it was an append (06-01). It set
 		// disk_stamp itself, to the bytes it actually took.
+	} else if len(d.redo) > 0 && doc_text_here(d) {
+		mark(d, stamp)
 	} else if !doc_reload(d) {
 		d.disk_changed = true
 		d.disk_stamp = stamp
@@ -128,7 +150,7 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 //     sampled above that, and a 2.5 MB file whose one changed byte fell between
 //     two samples was absorbed as an append: the tab kept the old byte, was not
 //     marked modified, and the next edit and save wrote it back over the other
-//     program's change. Cost, measured (HANDOFF §6dj): a full verify of 16 MB
+//     program's change. Cost, measured: a full verify of 16 MB
 //     from a warm cache is the figure recorded there, paid only when the file
 //     GREW and at most once per watcher poll (WATCH_INTERVAL_MS), however fast
 //     the file grows -- the poll coalesces growth. Above FILE_SOURCE_THRESHOLD a
@@ -236,7 +258,7 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s.regs[1] = {L - e, e}
 }
 
-// THE STRIDE HASHES (block-read spec T6) are the file source's witness. The
+// THE STRIDE HASHES are the file source's witness. The
 // index worker's hash pass hashes every 64 KB stride of the original after the
 // line count (doc.shash), each held to the first read anyone made of it, so
 // they are a witness that is not the file. A growth checks VERIFY_HASH_SAMPLES of the published
@@ -252,7 +274,7 @@ verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 // prefix re-read and re-hashed, once a second for as long as the log grows),
 // against ~0.1 ms for the witness before the hashes existed. A sweep is ~2 MB
 // of reads and hashes per growth at any size: a merge measured ~0.5 ms in
-// release at 20 MB, 63 MB and 1 GB (HANDOFF §6do has the numbers; 64 samples
+// release at 20 MB, 63 MB and 1 GB (the project notes has the numbers; 64 samples
 // measured 0.9-1.0 ms, at the budget, so it is 32).
 //
 // HONEST LIMIT, above VERIFY_HASH_SAMPLES strides (2 MB): a same-ID rewrite
@@ -399,10 +421,175 @@ verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Veri
 //  2. Modified / wait / append / reload, and the tail-follow pin
 //     (doc_merge_disk_change). There used to be a step between: off the mapping
 //     (doc_detach_mapping), while it still held the file against truncation.
-//     Nothing maps a file since the block-read swap (HANDOFF §6ea).
-doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text) {
+//     Nothing maps a file since the block-read swap.
+doc_take_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text, last_copy := false) {
 	table_edit_settle(d)
-	doc_merge_disk_change(d, stamp, t)
+	// Writing the cell can have read the file again already (doc_source_fresh).
+	if !d.disk_changed && plat.file_stamp_same(stamp, d.disk_stamp) {return}
+	doc_merge_disk_change(d, stamp, t, last_copy)
+}
+
+// One report of the watcher about `d`'s file: what the frame loop does with it.
+// Returns whether the session must be written again.
+//
+// A FILE THAT IS GONE is reported once, not once a second: from then on the watcher
+// is told that the tab knows (watch_stamp_of). "Gone" is also what a network share
+// says when it drops for a moment. So a file that is there again with the stamp the
+// tab last saw is the same file, and nothing happened to it: no merge -- which would
+// reload the tab and drop its undo history, or mark an edited one as changed on
+// disk -- and a text that an undo could not call saved while the file was away is
+// judged again.
+//
+// ANOTHER file at that path is another matter: this tab was the last copy of the old
+// one, so the new one does not replace it (doc_merge_disk_change, disk_remade_notice).
+doc_take_disk_report :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Text) -> (changed: bool) {
+	if !stamp.ok {
+		changed = !d.disk_gone
+		d.disk_gone = true
+		return
+	}
+	was_gone := d.disk_gone
+	last_copy := was_gone && doc_unsaved(d) // asked before the flag goes
+	d.disk_gone = false
+	if plat.file_stamp_same(stamp, d.disk_stamp) {
+		if was_gone && d.modified {
+			doc_modified_settle(d)
+			if d.modified {doc_disk_same(d, stamp, true)} // a tab built from a backup
+		}
+		return was_gone
+	}
+	doc_take_disk_change(d, stamp, t, last_copy)
+	return true
+}
+
+// Does the file hold bytes that this tab knows? True for two answers, and then the
+// tab has the new stamp, is not marked, and keeps its history:
+//
+//   - the bytes Newtpad last read from it or wrote to it: a touch, a sync program, a
+//     deleted file that was put back. Nothing changed; an edited tab stays edited;
+//   - bytes that read as exactly the text of the tab: that text is saved now, whoever
+//     wrote it.
+//
+// The size decides first wherever it can, so a log that grows is not read here. `keep`
+// says that the tab has something to lose (as unsaved edits and a redo list do by
+// themselves): only then is a file of FILE_SOURCE_THRESHOLD or more compared, because
+// the alternative for it is a reload, which costs nothing.
+doc_disk_same :: proc(d: ^Document, now: plat.File_Stamp, keep := false) -> bool {
+	if !now.ok || d.path == "" || d.recovered || d.src_damaged {return false}
+	// A text that is still read from the file needs that very file, not its twin.
+	if !doc_text_here(d) {
+		if !plat.file_stamp_has_id(now) || !plat.file_stamp_has_id(d.disk_stamp) || !plat.file_stamp_same_file(now, d.disk_stamp) {return false}
+	}
+	known := d.disk_hash_ok && now.size == d.disk_hash_size
+	if !d.modified && !keep && now.size != d.disk_stamp.size {return false}
+	if d.enc == .UTF8 && !known && now.size != i64(d.pt.length + (3 if d.had_bom else 0)) {return false}
+
+	same_text := false
+	hash: u64
+	if now.size >= plat.FILE_SOURCE_THRESHOLD {
+		if !(keep || d.modified || len(d.redo) > 0) || !doc_disk_is_text_large(d, now) {return false}
+		same_text = true
+	} else {
+		raw, text, ok := doc_disk_text(d, now)
+		if !ok {return false}
+		hash = base.disk_hash_bytes(raw)
+		same_text = doc_text_equal(d, 0, text) && len(text) == d.pt.length
+		if !same_text && !(known && hash == d.disk_hash) {return false}
+	}
+	if same_text {
+		if doc_text_here(d) {
+			// What the open saw of the file is no witness for this one (doc_save_err).
+			verify_snap_free(&d.vsnap)
+			d.shash = nil
+		}
+		doc_saved_mark(d)
+		d.disk_hash, d.disk_hash_size = hash, now.size
+		d.disk_hash_ok = now.size < plat.FILE_SOURCE_THRESHOLD
+	}
+	d.disk_stamp = now
+	d.disk_changed, d.disk_gone = false, false
+	doc_modified_settle(d)
+	return true
+}
+
+// The file as this tab reads it: `raw` its first now.size bytes, `text` the same
+// without the byte order mark and decoded. Both temp-allocated. Not ok when it cannot
+// be read, is shorter than that, has no mark where the tab has one, or is large.
+doc_disk_text :: proc(d: ^Document, now: plat.File_Stamp) -> (raw, text: []u8, ok: bool) {
+	if !now.ok || now.size >= plat.FILE_SOURCE_THRESHOLD {return}
+	b, rok := plat.file_read_all(d.path, context.temp_allocator)
+	if !rok || i64(len(b)) < now.size {return}
+	raw = b[:now.size]
+	bom: [3]u8
+	n := base.encoding_bom(bom[:], d.enc, d.had_bom)
+	if len(raw) < n || string(raw[:n]) != string(bom[:n]) {return}
+	text, _ = base.decode_to_utf8(raw, d.enc, n, context.temp_allocator)
+	return raw, text, true
+}
+
+// Is `text` what the tab holds at `at`? False when a read of the original failed.
+doc_text_equal :: proc(d: ^Document, at: int, text: []u8) -> bool {
+	if at + len(text) > d.pt.length {return false}
+	buf := make([]u8, min(len(text), SAVE_CHUNK), context.temp_allocator)
+	for i := 0; i < len(text); {
+		n := base.pt_read(&d.pt, at + i, buf[:min(len(buf), len(text) - i)])
+		if n <= 0 || string(buf[:n]) != string(text[i:][:n]) {return false}
+		i += n
+	}
+	return !base.pt_faulted(&d.pt)
+}
+
+// The same question for a large UTF-8 file, through a reader. Up to what a backup can
+// hold: more is not worth the wait on this thread.
+@(private = "file")
+doc_disk_is_text_large :: proc(d: ^Document, now: plat.File_Stamp) -> bool {
+	skip := 3 if d.had_bom else 0
+	if d.enc != .UTF8 || now.size != i64(d.pt.length + skip) || now.size > BACKUP_MAX {return false}
+	r, s, ok := plat.file_reader_open(d.path)
+	if !ok {return false}
+	defer plat.file_reader_close(&r)
+	if s.size < now.size {return false}
+	buf := make([]u8, SAVE_CHUNK, context.temp_allocator)
+	if skip > 0 && (plat.file_reader_read(&r, 0, buf[:3]) != 3 || string(buf[:3]) != "\xef\xbb\xbf") {return false}
+	for at := 0; at < d.pt.length; {
+		n := plat.file_reader_read(&r, i64(at + skip), buf[:min(len(buf), d.pt.length - at)])
+		if n <= 0 || !doc_text_equal(d, at, buf[:n]) {return false}
+		at += n
+	}
+	return true
+}
+
+// A file that was gone is there again, and it is another one: say so, with both ways
+// on. After doc_take_disk_report. Not for a tab the user edited -- the footer says that
+// its file changed, and "the old text" would be wrong. An Error, because an Info goes
+// after seconds and the file can come back while nobody looks (a log that rotates at
+// night). "Keep the old text" only closes the card: the tab is marked, its backup
+// stays, and a save asks before it writes over the new file.
+disk_remade_notice :: proc(a: ^App, d: ^Document) {
+	if !d.disk_changed || doc_edited(d) {return}
+	msg := fmt.tprintf("%s was deleted and made again. This tab shows the old text.", doc_display_name(d))
+	notice_clear_for(a, .File_Remade, d.gen)
+	notice_error(a, msg, .File_Remade, {{"Show the new file", .Reload, ""}, {"Keep the old text", .None, ""}}, d.gen)
+}
+
+// Every frame: a card whose tab was read again, saved or found equal, or whose file is
+// gone again, says nothing true any more. No I/O.
+//
+// It also ends the frame for edit_may_begin: the next one shows the new text.
+disk_remade_settle :: proc(a: ^App) {
+	a.edits_dropped = false
+	stale :: proc(a: ^App, gen: u64) -> bool {
+		for d in a.docs {if d != nil && d.gen == gen {return !d.disk_changed || d.disk_gone}}
+		return true
+	}
+	for i := len(a.notice_wait) - 1; i >= 0; i -= 1 {
+		w := a.notice_wait[i]
+		if w.id == .File_Remade && stale(a, w.gen) {
+			delete(w.text)
+			ordered_remove(&a.notice_wait, i)
+		}
+	}
+	if a.notice != "" && a.notice_id == .File_Remade && stale(a, a.notice_gen) {notice_next(a)}
 }
 
 // --- what a reload keeps ---------------------------------------------------
@@ -450,9 +637,15 @@ Reload_Carry :: struct {
 	view_rows:  int,
 	snap_cols:  int,
 	gen:        u64,
+	// The tab's backup number: it is the TAB's for as long as it is open. A tab that
+	// was unsaved and then reloaded may still have a backup file on disk; without
+	// its number nothing could tell that the file is this tab's, and stale, and
+	// after a crash it came back as a second, Recovered tab. The number only:
+	// `backup_good` starts false, so nothing names the old text as this tab's.
+	backup_slot: int,
 	tail_grown: bool,
 	// The HTML reader's consent for this tab's images from the internet: per tab
-	// for the session, and a reload of the file keeps it (spec §6.1).
+	// for the session, and a reload of the file keeps it.
 	remote_ok:  bool,
 }
 
@@ -463,7 +656,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 	if f.current >= 0 && f.current < len(f.matches) {c.current_at = f.matches[f.current]}
 	// The settings, not the results: matches/merged/current belong to a search
 	// over bytes that are about to be freed, and keeping them would be the
-	// stale-index shape development-loop §4 calls Shape B.
+	// stale-index shape the project notes calls Shape B.
 	c.find = Find {
 		active       = f.active,
 		replace_mode = f.replace_mode,
@@ -500,6 +693,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 	c.h_scroll = doc.h_scroll
 	c.view_cols, c.view_rows, c.snap_cols = doc.view_cols, doc.view_rows, doc.snap_cols
 	c.gen = doc.gen
+	c.backup_slot = doc.backup_slot
 	c.tail_grown = doc.tail_grown
 	c.remote_ok = doc.html != nil && doc.html.remote_ok
 	return
@@ -507,6 +701,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 
 doc_reload_carry_put :: proc(doc: ^Document, c: ^Reload_Carry) {
 	doc.gen = c.gen
+	doc.backup_slot = c.backup_slot
 	doc.tail_grown = c.tail_grown
 	if c.remote_ok && doc_reader(doc) == .Html {html_view_ensure(doc).remote_ok = true}
 	doc.h_scroll = c.h_scroll

@@ -1,5 +1,4 @@
-// Layer: program -- updateapplytest, the updater's trust path end to end
-// (installer/updater spec §9; HANDOFF §6ez).
+// Layer: program -- updateapplytest, the updater's trust path end to end.
 //
 // THE RULE: no traffic leaves this machine. The API's answer comes from
 // g_update_api_fake; every download goes through the REAL plat.http_fetch policy
@@ -334,7 +333,7 @@ when NEWTPAD_TESTS {
 		ua_chk(bad, got == .Ok && ua_file_is(target, neu) && ua_only_target(dir), fmt.tprintf("no exe there yet: created (got %v)", got))
 	}
 
-	// --- the roll back itself fails (red-team REVISE 5) ---------------------------
+	// --- the roll back itself fails ---------------------------
 	//
 	// The trip tests above fail a step BEFORE its real operation, so the roll back
 	// always runs on an unlocked folder. These hold a real file open, without
@@ -528,7 +527,7 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
-	// No license rule in the updater (license spec §6, amended 2026-12-19): a key
+	// No license rule in the updater: a key
 	// whose window ended before the release still installs it. Through the App,
 	// so the whole path (update_start, the worker, the poll) is the one that runs.
 	@(private = "file")

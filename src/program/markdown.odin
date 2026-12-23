@@ -31,7 +31,7 @@ md_selftest :: proc() -> (bad: int) {
 		fmt.printfln("  %-40s %s", msg, "OK" if ok else "FAIL")
 		if !ok {bad^ += 1}
 	}
-	// --- fenced code picks a lexer from its tag (batch 16) ---
+	// --- fenced code picks a lexer from its tag ---
 	//
 	// The mapping goes through file_type_for_ext, so this also asserts the
 	// fence and the file extension share one table rather than drifting.
@@ -50,7 +50,7 @@ md_selftest :: proc() -> (bad: int) {
 		chk(&bad, md_fence_lexer("```notalanguage") == nil, "an unknown tag has no lexer")
 	}
 
-	// --- nested blockquotes, front matter (batch 16) ---
+	// --- nested blockquotes, front matter ---
 	{
 		q1, c1, d1 := md_quote_depth("> one")
 		q2, c2, d2 := md_quote_depth(">> two")
@@ -63,7 +63,7 @@ md_selftest :: proc() -> (bad: int) {
 		chk(&bad, !q4 && d4 == 0, "plain -> not a quote")
 	}
 
-	// --- GFM strikethrough, escapes, task lists (batch 16) ---
+	// --- GFM strikethrough, escapes, task lists ---
 	//
 	// Each of these is a construct md_inline silently mis-parsed rather than
 	// ignored, which is the worse failure: an unescaped asterisk did not render
@@ -103,7 +103,7 @@ md_selftest :: proc() -> (bad: int) {
 	}
 
 	// --- `_` cannot open/close emphasis intraword; `*` still can (found
-	// 2026-07-30 in research/newtpad-research-report.md itself: the source's
+	// 2026-07-30 in the project notes itself: the source's
 	// "(stb_sprintf aside)" drew as "(stbsprintf aside)" with everything after
 	// it italicized, because md_inline treated every `_` as a toggle). These
 	// assert on the RENDERED RUNS (Md_Run, what markdown_draw actually draws),
@@ -312,15 +312,14 @@ md_selftest :: proc() -> (bad: int) {
 	// (a) MD_DONE_MUTE reproduces each theme's own muted tier -- roughly. This is
 	// what makes 0.26 a derived placeholder rather than a number picked by eye,
 	// but it is explicitly marked PLACEHOLDER in its own comment (see
-	// MD_DONE_MUTE) precisely because it is Wyatt's to eye-tune on the next live
+	// MD_DONE_MUTE) precisely because it is the owner's to eye-tune on the next live
 	// pass. A prior version of this test bound the miss to 0.05 per channel,
 	// which is tight enough that the two built-ins' own disagreement (Dark wants
 	// ~0.298, Light ~0.220) leaves an intersection of roughly [0.232, 0.264] --
-	// 0.003 from the shipped 0.26, not the "[0.19, 0.33]" that comment claimed
-	// (2026-07 review, Finding 3). A plausible eye-tune (0.30) already fails it.
+	// 0.003 from the shipped 0.26, not the "[0.19, 0.33]" that comment claimed. A plausible eye-tune (0.30) already fails it.
 	//
 	// So this asserts DIRECTION AND ORDERING instead of pinning a tier -- the
-	// property that has to hold whatever Wyatt retunes MD_DONE_MUTE to, not just
+	// property that has to hold whatever the owner retunes MD_DONE_MUTE to, not just
 	// at today's 0.26: muting must move STRICTLY toward the page (rules out
 	// k <= 0, "no mute happened") and must not overshoot past Bg_Base (rules out
 	// k >= 1, "muted all the way to invisible"). The "lands near Text_Muted"
@@ -379,7 +378,7 @@ md_selftest :: proc() -> (bad: int) {
 		}
 		chk(&bad, styled == 4, fmt.tprintf("...and the fixture really produced 4 themed runs (%d)", styled))
 		// The DEFAULT run -- plain prose carrying no role of its own -- is what
-		// Finding 1 (2026-07 review) got wrong and the block above cannot catch,
+		// Finding 1 got wrong and the block above cannot catch,
 		// since it only walks STYLED runs. Driven through md_task_prose_style,
 		// the exact procedure markdown_draw's task branch calls: the bug was
 		// task_col = Text_Muted (an already-muted base), so a plain run muted
@@ -400,7 +399,7 @@ md_selftest :: proc() -> (bad: int) {
 
 	// --- the ticked checkbox's tick is centered on the BOX (live pass 0.27) ---
 	//
-	// Wyatt: "the X is at the bottom right of the box, not in the center". The
+	// the owner: "the X is at the bottom right of the box, not in the center". The
 	// tick is now geometry, so its placement is measurable without a device:
 	// take the union bounding box of the quads md_tick_quads emits and compare
 	// its center against the box's. Run at three UI scales, because the
@@ -437,8 +436,7 @@ md_selftest :: proc() -> (bad: int) {
 			// a tick that overhangs symmetrically.
 			chk(&bad, lo.x >= bx && lo.y >= by && hi.x <= bx + bs && hi.y <= by + bs, fmt.tprintf("scale %.1f: tick stays inside the box", scale))
 		}
-		// --- the degenerate case: a box smaller than 4*st (Finding 5, 2026-07
-		// review) ---
+		// --- the degenerate case: a box smaller than 4*st ---
 		//
 		// Every case above uses `bs = 11.2*scale`, which never gets close to
 		// `st*2` (the OTHER side of `arm`'s max), so the clamp this exercises was
@@ -558,16 +556,16 @@ MD_TABLE_PAD :: 2 // cells of gap between columns
 // MD_TABLE_PAD is the gap BETWEEN columns, with the rule down its middle -- so it
 // already keeps text off the rules. It does nothing at the two ends, because
 // column 0 started at x=0 and the last column's right edge WAS the card's border:
-// the first and last cells in every row sat flush against it. Wyatt, live use
+// the first and last cells in every row sat flush against it. The owner, live use
 // 2026-08-05: "we need a little in each direction just to make it a little
 // readable and separate from the edges".
 //
-// One cell, not §9.4's 10px: the measure is denominated in cells here and a pixel
+// One cell, not the design's 10px: the measure is denominated in cells here and a pixel
 // constant would stop being one cell at another zoom or font size.
 MD_TABLE_INSET :: 1
 
 // Extra leading on a table row, so a cell's text is not flush against the card's
-// top and bottom borders. Wyatt asked for "a little in each direction"; this is
+// top and bottom borders. The owner asked for "a little in each direction"; this is
 // the vertical half, and MD_TABLE_INSET is the horizontal one.
 MD_TABLE_LEAD_96 :: f32(4)
 
@@ -633,7 +631,7 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 			for cell, i in cells {
 				if i >= MD_TABLE_MAX_COLS {break}
 				w := f32(0)
-				for run in md_inline(cell) {
+				for run in md_inline(cell, doc.html_out != nil) {
 					px, set := md_table_face(t, m, run, row == 0)
 					for r in run.text {w += plat.text_advance(gfx, t, r, px, set)}
 					if len(run.text) > 0 {
@@ -651,24 +649,24 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 }
 
 // The clamps md_table_fit_cells fits a table's natural columns to the measure
-// with. UI spec §10 gives the TABLE VIEW's rule -- "measure the first 200 rows,
+// with. The UI design gives the TABLE VIEW's rule -- "measure the first 200 rows,
 // clamp each column to 8-40 characters, distribute leftover width proportionally"
-// -- and the shape of it applies here even though §10 governs a different surface:
+// -- and the shape of it applies here even though the design governs a different surface:
 // the natural widths are already measured per block (md_table_measure), the upper
 // clamp is reused verbatim, and the leftover distribution is the same
 // water-filling.
 //
-// The LOWER clamp is where this deliberately diverges from §10's 8. A CSV grid's
+// The LOWER clamp is where this deliberately diverges0's 8. A CSV grid's
 // columns are all data, so eight characters is a sensible floor; a markdown table
 // routinely has a one-character column (`| x |`, a tick, an index) and clamping
 // that up to eight would spend a third of a 3-column measure on it and take the
 // width from the prose column that needed it. The floor here is only what keeps a
 // column from collapsing to nothing under pressure, and it is SOFT: md_table_fit_
 // cells lowers it toward 1 rather than dropping a column, because a dropped column
-// is lost data and §10's own "malformed rows are marked, not hidden" is the same
+// is lost data and the design's own "malformed rows are marked, not hidden" is the same
 // instinct.
 MD_TABLE_MIN_CELLS :: 4
-MD_TABLE_MAX_CELLS :: 40 // §10's upper clamp, reused
+MD_TABLE_MAX_CELLS :: 40 // The design's upper clamp, reused
 
 // The byte budget alone does not bound the WORK of finding a block's edges: a
 // renamed CSV with 20-byte rows and the 1 MB budget is ~50k short rows in each
@@ -837,7 +835,7 @@ md_pipe_is_table :: proc(doc: ^Document, p: int, memo: ^Md_Pipe_Memo) -> bool {
 	return memo.table
 }
 
-// md_line_sig with GFM's table rule (HANDOFF §6fb): a line whose text md_classify
+// md_line_sig with GFM's table rule: a line whose text md_classify
 // calls a table row (two unescaped pipes) is paragraph text unless its pipe run is
 // a table. Before this, `two `a|b|c` three` was a block of its own and split the
 // paragraph around it -- found by htmlfuzztest, whose shadow writes code spans
@@ -1177,7 +1175,7 @@ md_is_continuable :: proc(line: string) -> bool {
 // one from below). The overshoot costs run-up, never correctness.
 //
 // What DID move inside a fence, MEASURED against the parent commit with a
-// md_block_start_at probe rather than reasoned about (2026-08-01 review) -- this
+// md_block_start_at probe rather than reasoned about -- this
 // comment's first draft named the wrong character and the wrong mechanism:
 //
 //	```\nTitle\n---\n```           the `---` (byte 10):  10 -> 4
@@ -1430,7 +1428,7 @@ md_para_bounds_for_test :: proc(doc: ^Document, p: int) -> (start, end: int, cap
 // MD_PARA_SLOTS :: 1, every mdperftest fixture is unchanged within noise
 // (4.450 / 5.155 / 1.606 / 1.654 ms against 4.402 / 5.124 / 1.584 / 1.604) and
 // mdjointest stays green, so on every document that exists today one slot is
-// indistinguishable from four (2026-08-01 review).
+// indistinguishable from four.
 //
 // Four is kept anyway because the reasoning it was chosen for is sound and the
 // cost is four structs on Document: a scroll frame asks about several blocks, and
@@ -1610,7 +1608,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 				// col0 = 0: a table cell's rendered text is measured from its own start,
 				// matching where the shaper starts it.
 				rb := strings.builder_make(context.temp_allocator)
-				for run in md_inline(cell) {
+				for run in md_inline(cell, doc.html_out != nil) {
 					strings.write_string(&rb, run.text)
 				}
 				w := plat.text_cells(t, transmute([]u8)strings.to_string(rb), 0, .Doc)
@@ -1678,13 +1676,13 @@ Md_Table_Col :: struct {
 // Pure integer arithmetic on purpose: it is the whole of the measure-fit decision,
 // it needs no device and no font, and a test can drive every branch of it directly.
 // Cells rather than pixels because the mono face is what makes a table's columns
-// line up (§9.3, "always mono: columns align") -- a column boundary on a whole
+// line up (the design, "always mono: columns align") -- a column boundary on a whole
 // character cell keeps that true, where a proportional fraction of the measure
 // would not.
 //
-// The rule, which is §10's with the divergence documented at MD_TABLE_MIN_CELLS:
+// The rule, which is the design's with the divergence documented at MD_TABLE_MIN_CELLS:
 //
-//  1. Clamp each natural width to [1, MD_TABLE_MAX_CELLS]. §10's upper clamp,
+//  1. Clamp each natural width to [1, MD_TABLE_MAX_CELLS]. The design's upper clamp,
 //     reused: one 300-character cell must not claim the entire measure.
 //  2. If the clamped widths plus the gutters already fit, use them. A table
 //     narrower than the measure is therefore laid out exactly as it was before
@@ -1694,7 +1692,7 @@ Md_Table_Col :: struct {
 //     into the pool for the columns that did. Repeat until no column is under the
 //     share, then give every remaining column the soft floor and split what's
 //     left of the budget PROPORTIONALLY to how much each still wants beyond that
-//     floor -- §10's rule, reused: two greedy columns wanting 50 and 300 cells do
+//     floor -- the design's rule, reused: two greedy columns wanting 50 and 300 cells do
 //     not end up the same width. The integer remainder is handed out one cell at
 //     a time so the fitted widths sum to the budget EXACTLY and no rounding
 //     drift leaks past the measure.
@@ -1743,7 +1741,7 @@ md_table_fit_cells :: proc(natural: []int, avail: int, out: []int) -> (ncols: in
 	if free > 0 {
 		// Every remaining column gets the floor first, then the rest of the
 		// budget splits PROPORTIONALLY to how much each still wants beyond that
-		// floor -- §10's rule ("distribute leftover width proportionally"),
+		// floor -- the design's rule ("distribute leftover width proportionally"),
 		// reused rather than diverged from. Basing the weight on want[i]-minc
 		// rather than want[i] itself is what keeps out[i] >= minc by
 		// construction: a column whose want IS the floor gets none of the
@@ -1796,7 +1794,7 @@ md_table_fit_cells :: proc(natural: []int, avail: int, out: []int) -> (ncols: in
 // than the measure is fitted at its NATURAL widths, so a 6-cell column came out
 // 48.0px while its 6-character cell shapes to 49.48px -- the shaper's greedy break
 // then fired on the cell's last glyph and every such cell dropped its last word
-// (or, with no space in it, its last character) onto a second line. That is Wyatt's
+// (or, with no space in it, its last character) onto a second line. That is the owner's
 // "it looks like it's not respecting the spaces all the time" on a table
 // (2026-07-29): the break lands on the space, so the space is what appears to go
 // missing. The sign flips with the size -- at 24px the rounded 13.0000 exceeds the
@@ -1903,7 +1901,7 @@ Md_Run :: struct {
 	strike:                  bool, // ~~text~~ (GFM)
 	url:                     string,
 	mark, tag, sup, wiki:    bool, // Obsidian ==x==, #tag, [^n], [[x]] (md_cont_inline)
-	// Batch 4 (P1, P8, P10): an [[x]] with no x.md beside the file; the inline-HTML
+	// Batch 4 (P1, P8, P10): an [[x]] with no the project notes beside the file; the inline-HTML
 	// whitelist's <u> <kbd> <sub>; a tag outside the whitelist, drawn as muted
 	// source; an inline $math$ chip (labeled source, P10: a renderer may replace
 	// it later, so it stays a kind of its own rather than becoming code).
@@ -1912,7 +1910,7 @@ Md_Run :: struct {
 	hsup:                    bool, // <sup> (raised, in the text's own color; `sup` is a footnote ref)
 }
 
-// --- UI spec 9.3, the preview type scale ------------------------------------
+// --- the UI design 9.3, the preview type scale ------------------------------------
 //
 // Every size is a multiple of the base document size S, so Ctrl+= scales the
 // whole preview for free, and every one of them is `round(k * S)` computed ONCE
@@ -1930,7 +1928,7 @@ Md_Run :: struct {
 //
 // CENTER IS THE DEFAULT since 6dr, because it is OBSIDIAN'S default
 // (readableLineLength: true, a 700px column centered in the pane) and the preview
-// now matches Obsidian as it ships. It used to be .Full, because Wyatt's own vault
+// now matches Obsidian as it ships. It used to be .Full, because the owner's own vault
 // turns readable line length off; the setting is persisted, so an existing
 // settings.txt keeps whatever it says and only a fresh install sees the change.
 //
@@ -2011,7 +2009,7 @@ Md_Metrics :: struct {
 	fence_below:  f32, // 1.0 S
 	// Fixed pixel quantities, DPI-scaled rather than S-scaled: they are
 	// decorations, not type. Values from Obsidian's own tokens under C7, with
-	// what §9.2/9.3 asked for noted where the two differ.
+	// what the design asked for noted where the two differ.
 	rule_gap:     f32, // 32px above and below a thematic break (Obsidian; 9.2 item 10 said 24)
 	rule_h:       f32, // 2px -- --hr-thickness. Was a bare hairline() at the draw.
 	fence_pad:    f32, // 12px VERTICAL inside a fenced block -- --size-4-3
@@ -2031,19 +2029,19 @@ Md_Metrics :: struct {
 	// spelled at the draw, which is the same number with no name.
 	task_box:     f32, // 14px checkbox (9.2 item 9)
 	// 20px HORIZONTALLY, both sides -- Obsidian's --file-margins (--size-4-5).
-	// §9.3's measure line gave 40px on the left and nothing on the right, so the
+	// The design's measure line gave 40px on the left and nothing on the right, so the
 	// preview's text ran into the scrollbar.
 	//
 	// The vertical margins are NOT this and are not owed: `ytop` comes from
 	// doc_content_box, which already insets by TEXT_MARGIN_Y. This field's first
 	// comment claimed "every side" and gave the top margin as its motivation, which
 	// was wrong twice over -- three readers, all horizontal, and a top inset that
-	// already existed. Fixed after the whole-branch review; the project rules's standing
+	// already existed. Fixed after the whole-branch review; the project rules standing
 	// complaint is that audits cite comments as though they describe the code, and
 	// this was a fresh instance of exactly that.
 	pad:          f32,
 	// LIST INDENTATION IS S-DERIVED, NOT DPI-DERIVED, and that is a fix rather
-	// than a port. §9.2 item 5 said "24px per list level" and sx(24) scales with
+	// than a port. The design item 5 said "24px per list level" and sx(24) scales with
 	// the MONITOR, so a reader who raised the preview font size got the same 24px
 	// indent under twice the text -- the marker crowded the prose it belongs to.
 	// Obsidian denominates both in text: `ul > li { margin-inline-start: 3ch }`
@@ -2064,7 +2062,7 @@ Md_Metrics :: struct {
 	// font size. A hardcoded 700px would be a narrower column in characters at
 	// every size but 16.
 	//
-	// It replaces §9.3's "72ch". Two reasons, and the second is the real one: 72ch
+	// It replaces the design's "72ch". Two reasons, and the second is the real one: 72ch
 	// is 72 advances of `0` in a PROPORTIONAL face, which is not 72 characters of
 	// anything anyone reads; and C7 measures this preview against Obsidian, whose
 	// own answer is this one.
@@ -2074,7 +2072,7 @@ Md_Metrics :: struct {
 	// Where the readable column sits in the pane, and whether there is one.
 	//
 	// .Full is the default and means NO column: the text runs the whole pane, which
-	// is what Wyatt's Obsidian does (his app.json has readableLineLength false) and
+	// is what the owner's Obsidian does (his app.json has readableLineLength false) and
 	// so is the thing the preview is being compared against. The other three apply
 	// `measure` and place it.
 	//
@@ -2108,7 +2106,7 @@ Md_Metrics :: struct {
 // site. The global is assigned from main.odin's startup, the Settings theme
 // cycle, theme_edit_current, theme_reapply_if_active and a dozen test modes, and
 // "every future assignment remembers to bump the counter" is exactly the promise
-// the project rules's one-producer rule exists to stop making -- a missed site is a
+// the project rules one-producer rule exists to stop making -- a missed site is a
 // silent stale-color bug, not a compile error.
 //
 // It also makes the test honest. A probe switches themes by assigning g_theme,
@@ -2144,8 +2142,8 @@ md_scale :: #force_inline proc(s, k: f32) -> f32 {return max(1, f32(int(s * k + 
 md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	m.s = s
 	// THE SCALE IS OBSIDIAN'S, and that is decision C7 rather than a tweak: the
-	// preview is measured against Obsidian and Obsidian wins where it and §9
-	// conflict (docs/ui-spec-gaps/README.md). Read out of its own app.css --
+	// preview is measured against Obsidian and Obsidian wins where it and the design
+	// conflict (the project notes). Read out of its own app.css --
 	// --h1-size: 1.618em and so down -- not eyeballed from a screenshot. Ours was
 	// far more contrasty: 1.85 at the top and 1.00 by h5, against a near-geometric
 	// ladder where each step is about 1.10x the next.
@@ -2211,11 +2209,11 @@ md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	return
 }
 
-// NO HEADING CARRIES A RULE UNDER IT. C7 (docs/ui-spec-gaps/README.md) measures
+// NO HEADING CARRIES A RULE UNDER IT. C7 (the project notes) measures
 // the preview against Obsidian, and Obsidian's reading view draws no heading
 // border at all -- `.code-block-flair` aside, there is no border-bottom on any
 // h1..h6 rule in its app.css. 9.2 item 1 and 9.3's "+ md_rule" asked for one on
-// h1 and h2; Obsidian wins where they conflict, and Wyatt chose it directly
+// h1 and h2; Obsidian wins where they conflict, and the owner chose it directly
 // (2026-09-03) with the two put side by side.
 //
 // The PROCEDURE stays, returning false, rather than the two call sites losing
@@ -2247,8 +2245,7 @@ md_is_ascii_punct :: proc(b: u8) -> bool {
 }
 
 // Whether the delimiter run s[start:end] (a run of `_` or `__`) can open
-// and/or can close emphasis, per CommonMark's left-/right-flanking rules
-// (spec 6.2). String boundaries count as whitespace. This is a single test,
+// and/or can close emphasis, per CommonMark's left-/right-flanking rules. String boundaries count as whitespace. This is a single test,
 // not the full delimiter-stack algorithm -- see md_inline's `_` cases for
 // what that means in practice.
 @(private = "file")
@@ -2270,11 +2267,18 @@ md_delim_flanks :: proc(s: string, start, end: int) -> (can_open, can_close: boo
 }
 
 // Parse a line's inline content into styled runs. Small state machine: ** / __
-// bold, * / _ italic, ` code, [text](url) links. Non-nested (a link's label is
-// plain), which is enough for a preview.
+// bold, * / _ italic, ` code, [text](url) links (base.md_link_read). Non-nested (a
+// link's label is plain), which is enough for a preview.
+//
+// `plain_links`: the text is the HTML reader's shadow (doc.html_out != nil). Its
+// converter writes a label as it is, `[`, `\` and all, and an address that needs
+// no reading; both end at their first closing mark. The four callers pass it, so
+// a table's columns are measured by the reading they are drawn by.
 @(private = "file")
-md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
+md_inline :: proc(s: string, plain_links := false, allocator := context.temp_allocator) -> []Md_Run {
 	out := make([dynamic]Md_Run, 0, 8, allocator)
+	ends: base.Md_Link_Ends
+	ends_known := false
 	bold, ital, strike := false, false, false
 	// The inline-HTML whitelist's own toggles (P8): <u>, <mark>, <kbd>, <sub>, <sup>.
 	// Bold, italic and strike are shared with the markdown delimiters, as in HTML.
@@ -2288,7 +2292,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 		append(out, r)
 		strings.builder_reset(sb)
 	}
-	// MD-10 (audit 2026-12-09): every delimiter OPENS only when a closer exists
+	// MD-10: every delimiter OPENS only when a closer exists
 	// later on the line, so an unclosed ` or ~~ or * is a literal character rather
 	// than a style for the rest of the line. Still not the full delimiter stack --
 	// a lookahead per opener, line-local and cheap.
@@ -2378,7 +2382,7 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 				i += 1
 			}
 		case c == '<':
-			// Autolinks, HTML comments and the inline-HTML whitelist (batch 4).
+			// Autolinks, HTML comments and the inline-HTML whitelist.
 			if k, ok := md_html_comment_end(s, i); ok {
 				i = k // <!-- ... --> is hidden, as Obsidian hides it
 				continue
@@ -2430,8 +2434,19 @@ md_inline :: proc(s: string, allocator := context.temp_allocator) -> []Md_Run {
 			// ![alt](src) INSIDE a line of text: the image is drawn only as a block of
 			// its own (md_embed_of); here it is its alt text as a link to its source.
 			i += 1
+		case c == '[' && !plain_links:
+			// [label](address "title")
+			if !ends_known {ends, ends_known = base.md_link_ends(s), true}
+			if l, ok := base.md_link_read(s, i, &ends); ok {
+				flush(&out, &sb, bold, ital, false, strike, hs)
+				append(&out, Md_Run{text = base.md_link_label(s, l), bold = bold, ital = ital, strike = strike, link = true, url = base.md_link_address(s, l)})
+				i = l.next
+				continue
+			}
+			strings.write_byte(&sb, c)
+			i += 1
 		case c == '[':
-			// [label](url)
+			// The shadow's [label](nwt:N)
 			rb := strings.index_byte(s[i:], ']')
 			if rb > 0 && i + rb + 1 < n && s[i + rb + 1] == '(' {
 				us := i + rb + 2
@@ -2528,7 +2543,7 @@ md_block_label_span :: proc(sb: ^strings.Builder, label: string, m: ^Md_Metrics)
 	return {off = off, len = len(label) + 1, style = {.Label}, color = g_theme[.Md_Muted], px = md_label_px(m), set = .Body}
 }
 
-// --- inline HTML, autolinks and math (batch 4: P8, P10) -----------------------------
+// --- inline HTML, autolinks and math -----------------------------
 
 // `<!-- ... -->` starting at s[i]: the byte after it, when it closes on this line.
 @(private = "file")
@@ -2670,7 +2685,7 @@ md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	// carried a real PowerShell lexer at .ps1 (lex_shell_ps1_adapt, stateful, `#>`
 	// resync) the whole time, and with no alias here every ```powershell fence
 	// resolved nothing -- so it got neither the mono face nor the colors that were
-	// already implemented and already tested. Most of Wyatt's deploy notes are
+	// already implemented and already tested. Most of the owner's deploy notes are
 	// PowerShell, which is why his screenshots of our preview looked worst exactly
 	// where ours should have looked best.
 	case "powershell", "pwsh", "posh":
@@ -2712,7 +2727,7 @@ MD_TICK_STEPS :: 32
 // The tick inside a ticked task checkbox, as geometry, CENTERED on the box.
 //
 // Two things were wrong with drawing it as `text_draw(.., "x", bx + bs*0.28,
-// y, ..)`. The one Wyatt saw -- "the X is at the bottom right of the box, not
+// y, ..)`. The one the owner saw -- "the X is at the bottom right of the box, not
 // in the center" -- is that a glyph's ink box is not its layout box: that x is
 // a pen origin and that y is a BASELINE, so an "x" placed from the box's
 // ORIGIN lands wherever the face's advance and x-height happen to put its ink,
@@ -2731,13 +2746,13 @@ MD_TICK_STEPS :: 32
 md_tick_quads :: proc(bx, by, bs: f32, col: [4]f32, out: []plat.Quad) -> (n: int) {
 	st := max(1, hairline())
 	// Half the box, so the tick clears the border on every side instead of
-	// touching it. Clamped to bs itself (Finding 5, 2026-07 review): at a small
+	// touching it. Clamped to bs itself: at a small
 	// enough box (bs < 4*st) the unclamped `bs*0.5` still loses to `st*2`, so arm
 	// could exceed bs and the origin went negative -- the tick escaped the box it
 	// is supposed to sit inside.
 	arm := min(bs, max(st * 2, bs * 0.5))
 
-	// A CHECK, not an X. UI spec 9.2 item 9 and §9.4's mockup both show an
+	// A CHECK, not an X. The UI design 9.2 item 9 and the design's mockup both show an
 	// accent-FILLED box with a dark tick; this drew an accent-outlined box with an
 	// X in it, which reads as "rejected" rather than "done".
 	//
@@ -2793,7 +2808,7 @@ MD_FM_MAX_LINES :: 64
 
 md_front_matter_end :: proc(doc: ^Document) -> (end: int, inner: int) {
 	if doc == nil || doc.pt.length < 4 {return 0, 0}
-	// RENDER_LINE_CAP, not a smaller local cap (Finding 7, 2026-07 review): this
+	// RENDER_LINE_CAP, not a smaller local cap: this
 	// scan and markdown_draw's own closing-fence check (`buf: [RENDER_LINE_CAP]u8`
 	// there) must agree on what a line's TEXT is, or a line that trims to `---`
 	// within a shorter buffer but not in full is a fence to one and a plain row
@@ -3111,7 +3126,7 @@ md_fm_layout :: proc(e: ^Md_Layout, gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Documen
 // md_draw_inline as `base_col`, but every run that carries its own role --
 // code, links, emphasis, bold -- resolves that role and ignores the base
 // entirely. So the prose muted and nothing else did, which is exactly what
-// Wyatt reported: "the base color text gets muted but the theme colors don't,
+// the owner reported: "the base color text gets muted but the theme colors don't,
 // maybe we just add a filter over all colors dropping them the same percent".
 // This is that filter.
 //
@@ -3123,7 +3138,7 @@ md_mute :: proc(c: [4]f32, k: f32) -> [4]f32 {
 	return {c.r + k * (bg.r - c.r), c.g + k * (bg.g - c.g), c.b + k * (bg.b - c.b), c.a}
 }
 
-// PLACEHOLDER -- Wyatt, on this batch: "I don't know about the colour shades...
+// PLACEHOLDER -- the owner, on this batch: "I don't know about the colour shades...
 // just put in a placeholder that would be close to the final anyways." Tune it
 // on the next live pass.
 //
@@ -3135,7 +3150,7 @@ md_mute :: proc(c: [4]f32, k: f32) -> [4]f32 {
 // both, and 0.26 sits between them. Worst per-channel miss is 0.033 in Dark
 // and 0.047 in Light (Light's blue, whose two tiers are furthest apart), which
 // is why mdtest's bound below is 0.05 rather than the 0.02 the task brief
-// assumed. The point of the derivation is that 0.26 lands on a tier Wyatt
+// assumed. The point of the derivation is that 0.26 lands on a tier the owner
 // already accepts rather than being picked by eye.
 MD_DONE_MUTE :: f32(0.26)
 
@@ -3152,8 +3167,7 @@ MD_DONE_MUTE :: f32(0.26)
 // The base is ALWAYS Text_Primary, done or not: md_run_color's own mute step
 // (not a pre-muted base) is what drops a done item's prose to the muted tier.
 // Passing Text_Muted here would drop it TWICE -- once by starting from an
-// already-muted base, once more by lerping that base toward the page (Finding
-// 1, 2026-07 review): mute(Text_Muted, 0.26) measures 3.58:1 against Bg_Base in
+// already-muted base, once more by lerping that base toward the page: mute(Text_Muted, 0.26) measures 3.58:1 against Bg_Base in
 // Dark and 3.28:1 in Light, both under the 4.5:1 every text role in theme.odin
 // is annotated against, versus mute(Text_Primary, 0.26) at ~5.4:1 / ~6.0:1 --
 // which is Text_Muted's OWN contrast, restored rather than halved again.
@@ -3180,7 +3194,7 @@ md_run_color :: proc(run: Md_Run, base_col: [4]f32, mute: f32) -> [4]f32 {
 	if run.ital {col = g_theme[.Md_Italic]}
 	if run.link {col = g_theme[.Link]}
 	if run.bold && !run.code && !run.link {col = g_theme[.Md_Bold]}
-	// Struck text drops to muted as well as getting its line. UI spec 18's
+	// Struck text drops to muted as well as getting its line. The UI design 18's
 	// "never color alone" runs both ways: the LINE is the primary cue, so a
 	// reader who cannot see the tone still gets it, and the tone stops struck
 	// text competing with live text for attention.
@@ -3224,7 +3238,7 @@ Md_Palette :: struct {
 	mark_bg:     [4]f32, // --text-highlight-bg (==highlight==)
 	tag_bg:      [4]f32, // --tag-background (#tag pill)
 	callout:     [Color_Role][4]f32, // --callout-* by family: index with MD_CALLOUT_ROLE
-	link_icon:   [4]f32, // the external-link icon (batch 4)
+	link_icon:   [4]f32, // the external-link icon
 }
 
 md_palette :: proc() -> Md_Palette {
@@ -3259,7 +3273,7 @@ md_palette :: proc() -> Md_Palette {
 // (clipping is the cover strip main.odin paints afterwards), so the only way
 // GLYPHS are not cut through the middle is for them not to be ADMITTED.
 //
-// 2026-07-29, Wyatt's report: this used to be asked once per BLOCK, with `h` the
+// 2026-07-29, the owner's report: this used to be asked once per BLOCK, with `h` the
 // block's own height, and the admit site refused the whole block. That is right
 // for a heading -- one line, fits or does not -- and wrong for a paragraph,
 // which since batch 17 is an arbitrary number of shaped lines: a pane with room
@@ -3358,8 +3372,8 @@ Md_Admit :: struct {
 
 // THE per-line admit rule, and its only expression.
 //
-// One producer, because a per-line draw with a per-block hit-test is the project rules's
-// "a correct function fed the wrong input" by construction -- HANDOFF 6j counts
+// One producer, because a per-line draw with a per-block hit-test is the project rules
+// "a correct function fed the wrong input" by construction -- the project notes counts
 // sixteen instances of that shape. md_place_next is the only caller, and
 // md_pass's draw and md_block_at_y's click map both consume md_place_next, so
 // the ink and the click cannot be answering two different questions.
@@ -3383,7 +3397,7 @@ md_block_admit :: proc(lay: ^Md_Layout, y, ybot: f32, forced: bool) -> (a: Md_Ad
 	return
 }
 
-// --- UI spec 9.1, the block/span model --------------------------------------
+// --- the UI design 9.1, the block/span model --------------------------------------
 //
 //	Block :: struct { kind, level, spans: []Span, indent }
 //	Span  :: struct { text, style_flags, color_role }
@@ -3434,7 +3448,7 @@ Md_Style :: enum u8 {
 	HSup, // <sup>: raised as a footnote reference is, in the text's own color
 	Label, // a source block's "math"/"mermaid" label (P10): drawn, never selected or copied
 	Pill, // a list item in the properties panel (P7): an outlined pill, as Obsidian's multi-select
-	Allow, // the HTML reader's placeholder action (spec §6.5): "Show all images…", "Try again"
+	Allow, // the HTML reader's placeholder action: "Show all images…", "Try again"
 }
 Md_Styles :: bit_set[Md_Style;u32]
 
@@ -3513,7 +3527,7 @@ Md_Class :: struct {
 	task:      bool,
 	task_done: bool,
 	is_sep:    bool, // a table separator row draws as a rule, not as cells
-	// Is this row the FIRST or LAST of its table? §9.4 draws a table as one
+	// Is this row the FIRST or LAST of its table? The design draws a table as one
 	// bordered card, but a table reaches the draw as one block PER ROW, each
 	// admitted independently by the viewport -- so the card's top edge, bottom
 	// edge and rounded corners have to be attributed to a row, and only the
@@ -3643,7 +3657,7 @@ Md_Link_Hit :: struct {
 	url:    string, // the raw target text, as written in the document
 	text:   string, // the text `link`'s offsets index into
 	link:   Link, // for link_resolve / link_follow
-	// A wikilink or embed whose x.md is not beside the file (P1): following it notes
+	// A wikilink or embed whose the project notes is not beside the file (P1): following it notes
 	// "no note named x" instead of opening anything. Empty for everything else.
 	missing: string,
 	// The TEXT's width, when the rect is wider than it: an external link's rect
@@ -3654,7 +3668,7 @@ Md_Link_Hit :: struct {
 	// scrolls the preview to it (html_anchor_scroll); nothing is opened. Empty for
 	// every other link, and for every Markdown link.
 	anchor:  string,
-	// The HTML reader's placeholder action (spec §6.5): a plain click (press and
+	// The HTML reader's placeholder action: a plain click (press and
 	// release on it) or a Ctrl+click does it; it is never followed as a link
 	// (`link` is zero). .None for every link.
 	action:  Html_Action,
@@ -3700,7 +3714,7 @@ md_link_at :: proc(hits: []Md_Link_Hit, mx, my: f32) -> (Md_Link_Hit, bool) {
 // One predicate, used by markdown_draw's toggle AND by mdfencetest's walk, so
 // the test cannot pass while agreeing with a rule the draw doesn't apply.
 //
-// CORRECTED (2026-07 review, Finding 2): this used to take an already
+// CORRECTED: this used to take an already
 // `strings.trim_left(line, " \t")`-ed string and check only the prefix, which
 // made it LOOSER than base.lex_markdown's mk_leading_spaces/mk_match_fence in
 // a way that mattered once the drawer's toggle started SEEDING from the
@@ -3723,9 +3737,9 @@ md_is_fence_line :: proc(line: string) -> bool {
 }
 
 // The fence a block is inside: the opener's marker character and run length.
-// Zero is "not in a fence" (the project rules's zero-is-initialization).
+// Zero is "not in a fence" (the project rules zero-is-initialization).
 //
-// MD-06 (audit 2026-12-09): the preview used to carry a bool, so ANY fence-shaped
+// MD-06: the preview used to carry a bool, so ANY fence-shaped
 // line closed ANY fence. A ```` block quoting a ``` block -- the way every
 // markdown README documents markdown -- ended at the inner ``` and drew the rest
 // as prose, and a ~~~ line closed a ``` fence. CommonMark 4.5: the closer is the
@@ -3767,7 +3781,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // began scanning at top_byte, so scrolling past an opening fence lost the bit.
 // The block's contents then drew as ordinary markdown AND the CLOSING fence
 // toggled in_fence ON -- turning the whole rest of the file into a code block.
-// Wyatt reported both halves separately ("when the code block start goes off
+// The owner reported both halves separately ("when the code block start goes off
 // screen, the viewport stops rendering the whole codeblock" and "it just makes
 // the rest of the file a codeblock"); they are the same lost bit, seen before
 // and after the closing fence.
@@ -3791,7 +3805,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 //     md_fence_lexing reads it with Markdown's grammar. Until 2026-12-10 it
 //     asked the document's own lexer, which for Plain Text is none, so EVERY
 //     byte said .Normal: the owner's "certain scrolls make the preview lose its
-//     formatting" (HANDOFF §6ec).
+//     formatting".
 //   - the opening fence is indented 4+ spaces or led by a tab, which
 //     base.lex_markdown deliberately does not treat as a fence-opener
 //     (CommonMark: 4+ columns is an indented code block instead) and
@@ -3807,7 +3821,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 //
 // Fine for DRAWING (the seed's contract above); not for WRITING: md_task_box_at
 // refuses a toggle whose fence state is a guess, because "not in a fence" guessed
-// wrong puts the write inside a code block (2026-12-10 review, finding 1).
+// wrong puts the write inside a code block.
 // Costs one resync, so it is asked only where a decision depends on it -- the
 // cached container seed (once per revision) and a click -- never per frame.
 md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
@@ -3828,7 +3842,7 @@ md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 // is Plain Text until the user says otherwise (doc_is_markdownish) -- and its own
 // lexer (none) answers .Normal at every byte. md_fence_seed asked it anyway, so a
 // walk that began inside a fence in a pasted buffer believed it was outside, and
-// the CLOSING fence opened one that ran to the end of the file (HANDOFF §6ec).
+// the CLOSING fence opened one that ran to the end of the file.
 // With an empty anchor lex_resync_state answers .Normal without reading anything,
 // which is why the anchor comes from here and not from the document's row.
 md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, validate: Resync_Validate_Proc, own: bool) {
@@ -3840,7 +3854,7 @@ md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, v
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
 	if doc.html_out != nil {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
-	// Finding 4 (2026-07 review): in .Preview mode markdown_draw REPLACES the
+	// Finding 4: in .Preview mode markdown_draw REPLACES the
 	// text pass (main.odin's .Preview branch), so doc_draw's bootstrap resync
 	// never runs and this doc_lex_state_at call is net-new per-frame work.
 	// base.lex_markdown_resync_valid ALWAYS rejects (see its own comment --
@@ -3866,12 +3880,12 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	// return a genuine non-.Normal answer. That is exactly the case this
 	// task's fix exists for on a large (file-backed, >= plat.FILE_SOURCE_THRESHOLD)
 	// file scrolled only partway in -- an unconditional file-backed skip would
-	// silently reintroduce Wyatt's original bug for it, so the guard checks
+	// silently reintroduce the owner's original bug for it, so the guard checks
 	// top_byte against the window too, not "file-backed" alone.
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return {}, nil}
 	// Markdown's grammar whatever the document's TYPE is (md_fence_lexing): an
 	// untitled Plain Text buffer in Split has no lexer of its own, and asking it
-	// (doc_lex_state_at) answered .Normal inside every fence (HANDOFF §6ec).
+	// (doc_lex_state_at) answered .Normal inside every fence.
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	st: base.Lex_State
 	if own {
@@ -3897,7 +3911,7 @@ md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fen
 	return
 }
 
-// --- the layout cache (UI spec 9.1) -----------------------------------------
+// --- the layout cache -----------------------------------------
 //
 // "Cache each block's laid-out glyph positions, keyed by (block index, pane
 // width). Invalidate a block on edit; invalidate all on resize or zoom."
@@ -4032,7 +4046,7 @@ Md_Layout :: struct {
 	// number as `measure`.
 	//
 	// `measure` is the layout CACHE KEY and has to be the pane width, or a table's
-	// layout would not invalidate when the pane grew past the prose cap. But §9.3's
+	// layout would not invalidate when the pane grew past the prose cap. But the design's
 	// 72ch applies to PROSE only, so a paragraph is shaped to min(pane, m.measure)
 	// while a table gets the whole pane. Anything reasoning about how wide THIS
 	// block's content was allowed to be wants this field; anything asking "has the
@@ -4122,7 +4136,7 @@ Md_Layout :: struct {
 	img_w, img_h: f32,
 	img_wait:    bool,
 	img_gen:     u64,
-	// The HTML reader's tiny image (spec §4.2: 2x2 px or less, a lazy-load spacer):
+	// The HTML reader's tiny image (spec: 2x2 px or less, a lazy-load spacer):
 	// a hairline's height, nothing drawn. Never set for a Markdown document.
 	img_drop:    bool,
 }
@@ -4153,8 +4167,7 @@ md_layout_extern_dep :: #force_inline proc(e: ^Md_Layout) -> bool {
 // The kinds whose EXTENT can depend on bytes below their own first line, whether
 // or not this particular block currently joins anything.
 //
-// `e.multiline` alone is not enough, and the difference is a live-editing bug
-// (2026-08-01 review). A block cached as single-line has multiline = false, so
+// `e.multiline` alone is not enough, and the difference is a live-editing bug. A block cached as single-line has multiline = false, so
 // keying on that flag leaves it keyed on `e.src != line || e.end != line_end` --
 // and NEITHER of those changes when a line is appended BELOW it. Typing a
 // continuation under a bullet in Split view therefore hit the stale slot: the
@@ -4276,7 +4289,7 @@ md_task_box_dy :: #force_inline proc(ltop, lh, bs: f32) -> f32 {return ltop + ma
 // The size the list bullet glyph is drawn at -- md_block_draw and the dump.
 md_bullet_px :: proc(m: ^Md_Metrics) -> f32 {return m.body}
 
-// An inline box's horizontal padding, from its styles (batch 4). Obsidian lays
+// An inline box's horizontal padding, from its styles. Obsidian lays
 // these out and the text around them moves: inline code `padding: 0.15em 0.3em`
 // (4.2 px at 14), kbd 0.25 em (3.5 px), and an external link's `padding-right:
 // 0.9em` that holds its icon (md_link_icon_rect). THE producer: the shaper
@@ -4331,7 +4344,7 @@ md_link_icon_rect :: proc(b: Md_Span_Box, px: f32) -> (x, y, s: f32) {
 // The icon's strokes as quads: an open box (left, bottom, the top up to the arrow,
 // the right side below it) and an arrow from its middle to the top-right corner
 // (a staircase of squares, md_tick_quads' method) with a two-stroke head. Pixel-
-// close to Obsidian's SVG at 100%, not path-exact (HANDOFF 6dt's design).
+// close to Obsidian's SVG at 100%, not path-exact (the project notes' design).
 md_link_icon_quads :: proc(x, y, s: f32, col: [4]f32, out: []plat.Quad) -> (n: int) {
 	w := max(1, s / 8) // 1.5 px at a 12 px icon
 	put :: proc(out: []plat.Quad, n: ^int, x, y, w, h: f32, col: [4]f32) {
@@ -4393,7 +4406,8 @@ md_run_styles :: proc(r: Md_Run) -> (s: Md_Styles) {
 @(private = "file")
 md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text: string, bare := true) {
 	// `bare` false is H2: the HTML reader's shadow links only what the page linked.
-	if !bare || d.style & {.Code, .Link, .Kbd, .Math} != {} || d.raw || d.len <= 0 {
+	// A wikilink's label is not scanned: its target is what it links.
+	if !bare || d.style & {.Code, .Link, .Kbd, .Math, .Wiki} != {} || d.raw || d.len <= 0 {
 		append(out, d)
 		return
 	}
@@ -4478,7 +4492,7 @@ md_split_bare_links :: proc(out: ^[dynamic]Md_Draft_Span, d: Md_Draft_Span, text
 // about the lines below it. A block cached while single-line therefore survived
 // the append that should have joined it -- typing a continuation under a bullet in
 // Split view redrew the item unjoined and dropped the new line out as a stray
-// .Para at indent 0 (2026-08-01 review).
+// .Para at indent 0.
 //
 // The first fix tried was making every joining kind revision-keyed. That is
 // correct and too coarse: mdtest's "a one-byte edit rebuilds exactly ONE block,
@@ -4510,7 +4524,7 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 	// The same lines with their trailing backslash KEPT. A `$$` math block shows
 	// its source as written (md_math_block), and in TeX a line-final `\\` is a row
 	// break: stripping one `\` as a hard-break marker showed the owner's
-	// `f(x) &= (x + 1)^2 \\` as `... \` (HANDOFF §6ec).
+	// `f(x) &= (x + 1)^2 \\` as `... \`.
 	raw_sb := strings.builder_make(context.temp_allocator)
 	q := ps
 	head := true
@@ -4539,7 +4553,7 @@ md_join_run :: proc(doc: ^Document, e: ^Md_Layout, p, line_end: int, buf: []u8) 
 		if strings.builder_len(raw_sb) > 0 {strings.write_byte(&raw_sb, '\n')}
 		strings.write_string(&raw_sb, text)
 		if strings.has_suffix(text, "\\") {text = text[:len(text) - 1]}
-		// EVERY line break is a break now, soft or hard (HANDOFF 6dr). This used to
+		// EVERY line break is a break now, soft or hard. This used to
 		// join soft breaks with a space, which is CommonMark; Obsidian's default
 		// (strictLineBreaks off) renders each source line break as a <br>, and the
 		// preview matches Obsidian -- the reference dumps show soft, two-space and
@@ -4602,10 +4616,10 @@ md_layout_build :: proc(
 	// reader's chosen column (md_content_span). There is no per-kind cap here any
 	// more.
 	//
-	// There used to be: §9.3's "measure 72ch max" is a PROSE rule, so this switch
+	// There used to be: the design's "measure 72ch max" is a PROSE rule, so this switch
 	// exempted tables and fenced code, because squeezing a four-column table into
 	// 72ch makes every cell wrap MORE, which is the opposite of what a measure is
-	// for (Wyatt, live use 2026-08-05). C7 dissolves the problem rather than
+	// for (the owner, live use 2026-08-05). C7 dissolves the problem rather than
 	// solving it again: under .Full there is no column, so a table gets the whole
 	// pane exactly as that fix intended, and under .Left/.Center/.Right the reader
 	// asked for a column and everything in it belongs inside it -- which is what a
@@ -4725,7 +4739,7 @@ md_layout_build :: proc(
 		// 9.3 keeps a table on the mono face at 0.95 S -- "always mono: columns
 		// align" -- and its column widths stay a property of the whole BLOCK, which
 		// is what md_table_ensure measures. Two things changed 2026-07-29, both from
-		// Wyatt's screenshot of a wide table with its last column cut off by the pane
+		// the owner's screenshot of a wide table with its last column cut off by the pane
 		// edge:
 		//
 		//   * the natural widths are FITTED to the measure (md_table_cols), so the
@@ -4734,7 +4748,7 @@ md_layout_build :: proc(
 		//     clipping;
 		//   * each cell's text WRAPS inside its own column (plat.shape_columns), and
 		//     a row is as tall as its tallest cell. That is what GitHub, Obsidian and
-		//     VS Code do, and it is Wyatt's choice. Mono is about the FACE, not about
+		//     VS Code do, and it is the owner's choice. Mono is about the FACE, not about
 		//     refusing to wrap.
 		//
 		// This case no longer returns, and that is load-bearing: the cells go through
@@ -4847,7 +4861,7 @@ md_layout_build :: proc(
 			e.indent = m.list_indent * 2 + f32(e.cls.level - 1) * m.list_step
 		}
 		// Both come out of here, so md_block_draw has no expression of its own to
-		// keep in step (2026-07-29 review, L2). No `below`: an item's air is its own
+		// keep in step. No `below`: an item's air is its own
 		// padding (m.list_pad, applied after shaping), and items touch.
 		if e.cls.task {
 			// The checkbox is wider than a bullet glyph, so it hangs by its own
@@ -4912,7 +4926,7 @@ md_layout_build :: proc(
 				// every row must offer the same number of them or the spans and the
 				// geometry would index differently.
 				cell := cells[ci] if ci < len(cells) else ""
-				for run in md_inline(cell) {
+				for run in md_inline(cell, doc.html_out != nil) {
 					if len(run.text) == 0 {continue}
 					st := md_run_styles(run)
 					off := strings.builder_len(sb)
@@ -5016,26 +5030,25 @@ md_layout_build :: proc(
 		append(&draft, Md_Draft_Span{off = off, len = len(inner), color = g_theme[.Md_Code], px = m.code, set = md_code_set(t)})
 	} else {
 		content := e.cls.content
-		// No h6 CAPS (MD-05, 2026-12-09). §9.3 asked for it to tell h6 from h5, but
+		// No h6 CAPS (MD-05, 2026-12-09). The design asked for it to tell h6 from h5, but
 		// it uppercased the source BEFORE md_inline, so a link's URL and an inline
 		// code span inside an h6 were uppercased too -- Ctrl+click opened the wrong
-		// page. And Obsidian, which the preview now matches (HANDOFF 6dr), keeps an
+		// page. And Obsidian, which the preview now matches, keeps an
 		// h6's case: it is told from h5 by size and weight (620 vs 600), which T6's
 		// type scale carries.
-		for run in md_cont_inline(md_inline(content), doc) {
+		for run in md_cont_inline(md_inline(content, doc.html_out != nil), doc) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
 			if e.cls.kind == .Heading || e.cls.ctitle {st += {.Bold}} // a heading (or callout title) is never regular weight
 			col := md_run_color(run, base_col, mute)
-			// A heading keeps its OWN color through emphasis (2026-07-29 review,
-			// L7). md_run_color repaints a bold run Text_Bright and an italic run
+			// A heading keeps its OWN color through emphasis. md_run_color repaints a bold run Text_Bright and an italic run
 			// Md_Italic, which is the exact base-color override batch 17 removed
 			// from headings -- it survived in this sub-case because the run is
 			// handed to md_run_color unmodified, so `run.bold` still wins over the
 			// Md_Heading base. Deliberate, not incidental: a heading is already at
 			// weight 700 at every level, so `**bold**` inside one has no face
 			// change left to make and the color was carrying emphasis on its own,
-			// which is the "color alone" the UI spec's item 18 rejects. Browsers
+			// which is the "color alone" the UI design item 18 rejects. Browsers
 			// do the same -- <strong> inside <h1> inherits the heading's color and
 			// its weight. Code, links and strikethrough still override, because
 			// each of those is saying something a heading is not: a code face, an
@@ -5054,7 +5067,8 @@ md_layout_build :: proc(
 			d.raw = run.html_src
 			md_inline_box(&d, m) // inline padding: code, kbd, math chips, the external-link icon
 			md_cont_span(&d, run, m) // Obsidian highlight / tag / footnote ref
-			if .Link in st {
+			if .Link in st || run.wiki {
+				// What a click opens: a link's address, a wikilink's target.
 				d.url_off = strings.builder_len(sb)
 				d.url_len = len(run.url)
 				strings.write_string(&sb, run.url)
@@ -5173,7 +5187,7 @@ md_layout_build :: proc(
 	//
 	// It drafts no text, so it fell to the empty-block fallback and took a whole
 	// mono line -- an empty band between the header and the body wide enough to
-	// read as a missing row. §9.4's card has no separator row at all: the body
+	// read as a missing row. The design's card has no separator row at all: the body
 	// starts directly under the header band, and the band's own color change is
 	// the boundary.
 	//
@@ -5309,7 +5323,7 @@ md_layout_ensure :: proc(
 		if e.in_ctx != in_ctx {continue} // the same line reads differently in other containers
 		// An image block waits on its decode, and a decoded one on its texture staying cached.
 		if e.img_wait && e.img_gen != g_md_img_gen {continue}
-		if e.img_key != "" && md_img_peek(e.img_key) == nil {continue}
+		if e.img_key != "" && md_img_lay_again(e.img_key) {continue}
 		if md_layout_extern_dep(&e) {
 			if e.revision != doc.revision {continue}
 		} else {
@@ -5371,8 +5385,7 @@ md_layout_ensure_for_test :: proc(gfx: ^plat.Gfx, t: ^plat.Text, doc: ^Document,
 // build, so a live entry holds the MAXIMUM `used` in the table and is chosen only
 // when every entry is live -- in which case the guard skips them all and the
 // `max(best, 0)` fallback returns slot 0, which is exactly where the unguarded
-// scan lands too. It was dead code crediting itself with the fix (2026-07-29
-// review, L1).
+// scan lands too. It was dead code crediting itself with the fix.
 //
 // If every slot was used by this pass -- a viewport with more than
 // MD_LAYOUT_SLOTS blocks in it -- there is nothing evictable that is not also
@@ -5444,8 +5457,8 @@ md_pane_owns :: proc(doc: ^Document, winw, winh, split_frac, mx: f32) -> bool {
 // C7 changed both halves of what this returns.
 //
 // THE WIDTH IS NOW THE COLUMN, NOT THE PANE, and the per-kind 72ch cap that used
-// to live in md_layout_build is gone with it. That cap existed because §9.3's
-// measure was a PROSE rule that could not be applied to tables -- Wyatt, live use
+// to live in md_layout_build is gone with it. That cap existed because the design's
+// measure was a PROSE rule that could not be applied to tables -- the owner, live use
 // 2026-08-05: squeezing a four-column table into 72ch makes every cell wrap more,
 // which is the opposite of what a measure is for. Under .Full there is no cap at
 // all, so a table gets the whole pane exactly as that fix intended; under the
@@ -5468,7 +5481,7 @@ md_pane_owns :: proc(doc: ^Document, winw, winh, split_frac, mx: f32) -> bool {
 // and different origins -- also the same layout, since an origin cannot change
 // where text wraps, and the origin is not baked into one.
 // THE COLUMN CONTROL'S GEOMETRY -- one producer, read by the draw, the hover and
-// the click (the project rules's one-layout rule).
+// the click (the project rules one-layout rule).
 //
 // Four square cells in the pane's top-right corner. Obsidian puts its own
 // in-content controls there, and it is the corner that does not move when the
@@ -5484,7 +5497,7 @@ md_pane_owns :: proc(doc: ^Document, winw, winh, split_frac, mx: f32) -> bool {
 MD_COL_CELL_96 :: f32(20)
 MD_COL_GAP_96 :: f32(2)
 MD_COL_INSET_96 :: f32(6) // from the pane's top-right corner
-// Hearth batch 9c (UI spec §9.5): the control is §2.2's segmented control on a
+// Hearth batch 9c: the control is the design's segmented control on a
 // floating card. The cells sit in a Bg_Sunk track (padding 2) on a Bg_Raised
 // card (padding 4): 6 px between the cells' strip and the card's edge, on every
 // side. The CARD is what lines up with the content's right margin now.
@@ -5534,7 +5547,7 @@ md_column_control :: proc(m: ^Md_Metrics, text: ^plat.Text, x0, x1, ytop: f32, o
 md_content_span :: proc(m: ^Md_Metrics, x0, x1: f32) -> (cx, pane: f32) {
 	// THE CONTENT BOX NEVER LEAVES [x0, x1], and that bound is not cosmetic:
 	// md_preview_pos_at refuses any press with `mx < x0` (its own first line), so
-	// content drawn left of x0 is drawn and NOT clickable. §9.3's 40px left padding
+	// content drawn left of x0 is drawn and NOT clickable. The design's 40px left padding
 	// hid this -- 40 > TEXT_MARGIN_X's 24, so the origin was always right of x0
 	// anyway. Obsidian's margin is 20px, which is less, and taking it from the
 	// pane's true edge put the first 4px of every line outside the hit region.
@@ -5564,7 +5577,7 @@ md_content_span :: proc(m: ^Md_Metrics, x0, x1: f32) -> (cx, pane: f32) {
 	return cx, column
 }
 
-// UI spec 9.1 item 4: "a scroll offset in PIXELS, not lines".
+// The UI design 9.1 item 4: "a scroll offset in PIXELS, not lines".
 //
 // The preview's position is a BLOCK plus a pixel offset into it -- the start
 // byte of the block at the top of the pane, and how many pixels of that block's
@@ -5624,7 +5637,7 @@ Md_Max_Key :: struct {
 // markdown_draw's 1.660 -- the thumb's position costing twice the content it
 // describes, because md_scroll_frac calls md_scroll_scalar twice and each one
 // ran an md_slot_at -> md_anchor_walk with a 24-line run-up and a 256-entry
-// Md_Walk_Block array. the project rules: "scroll resolution must not happen inside the
+// Md_Walk_Block array. The project rules: "scroll resolution must not happen inside the
 // draw".
 Md_Slot_Key :: struct {
 	block:    int,
@@ -5651,7 +5664,7 @@ Md_Slot_Key :: struct {
 // bound (`n < len(out)` in md_walk) and can take no further slot, so the stale
 // pointer it hands back is never written through. Bounded and, short of
 // raising one constant without the other, unreachable in practice.
-// One end of a preview selection (UI spec §9.4: "Preview is selectable and
+// One end of a preview selection (the UI design: "Preview is selectable and
 // copyable. Read-only does not mean inert").
 //
 // `block` is the block's START BYTE in the source, which is what every other
@@ -5917,14 +5930,14 @@ md_walk :: proc(
 		// (the walk starts at the scroll anchor, not at byte 0), so "is this the
 		// first block" is a fact about the DOCUMENT and only byte 0 answers it.
 		if lay.start <= 0 {gap = 0}
-		// THE GAP AFTER A LIST RUN IS A PARAGRAPH'S, NOT AN ITEM'S. §9.3 gives a
+		// THE GAP AFTER A LIST RUN IS A PARAGRAPH'S, NOT AN ITEM'S. The design gives a
 		// list item "0.25 S between items" -- between ITEMS -- and the layout
 		// applied it as the `below` of every item including the last, so the prose
 		// after a list sat as close to it as one bullet sits to the next. Entering
 		// a list already gets the full 0.8 S (the preceding paragraph's own below),
 		// so the asymmetry was visible in one screenful: "it does not look like
 		// this is the case, there isn't a slightly larger gap like the top of the
-		// list" (Wyatt, live use, v0.37.0 §3).
+		// list" (the owner, live use, v0.37.0 the design).
 		//
 		// A LOOK BACK, not a look ahead, which is why it lives here and not in
 		// md_layout_ensure: a block cannot know whether the list it belongs to has
@@ -6089,7 +6102,7 @@ md_placer :: proc(blocks: []Md_Walk_Block, idx, n: int, y0, ytop, ybot: f32) -> 
 // existed to "mirror md_pass's own fit test". That mirror was survivable only
 // while admission was per-BLOCK and both copies read one number; with per-line
 // admission a drifted copy means a click naming a block whose lines the pane
-// never painted, which is the project rules's one-layout-per-widget rule ("no procedure
+// never painted, which is the project rules one-layout-per-widget rule ("no procedure
 // may both compute a coordinate and consume it") stated for the preview's
 // blocks. So the loop itself is the shared thing, not just the predicate.
 //
@@ -6153,7 +6166,7 @@ md_pass :: proc(
 	// reason md_preview_link_at's header gives about links -- a second walk is a
 	// second chance to place a block somewhere the draw did not.
 	sel_at: ^Md_Sel_Probe = nil,
-	// Optional parity dump (HANDOFF 6dr): every placed block's geometry, copied out
+	// Optional parity dump: every placed block's geometry, copied out
 	// of THIS walk -- the same placement the draw paints -- so the driver's
 	// `preview` command never re-derives a coordinate (Shape B).
 	dump: ^Md_Dump = nil,
@@ -6163,7 +6176,7 @@ md_pass :: proc(
 ) {
 	bottom = at.block
 	shown = at.block
-	// An HTML tab whose shadow has not landed draws as an empty pane (spec §5.4).
+	// An HTML tab whose shadow has not landed draws as an empty pane.
 	if doc == nil || html_unready(doc) {return}
 	md_layout_pass += 1 // see md_layout_slot: this pass's entries are not evictable
 	m := md_metrics(text, px)
@@ -6181,7 +6194,7 @@ md_pass :: proc(
 	// height limit that cannot affect any block at or before `idx`. Publishing it
 	// here is what stops the scrollbar's fraction from resolving the scroll
 	// position a second time inside render_frame, three lines after this pass
-	// produced it (the project rules's one-producer rule, and its "scroll resolution must
+	// produced it (the project rules one-producer rule, and its "scroll resolution must
 	// not happen inside the draw").
 	if n > 0 {md_slot_store(&c, at.block, blocks[idx])}
 	if links != nil {link_cache_begin(doc)}
@@ -6205,7 +6218,7 @@ md_pass :: proc(
 			shown = p.blk.end
 			continue
 		}
-		// Zebra parity for a table row (§9.2 item 6). Tracked by the WALK, not
+		// Zebra parity for a table row. Tracked by the WALK, not
 		// baked into the block's cached layout: the preview caches one row per
 		// Md_Layout entry keyed on that row's own line, so an insert at the top of
 		// a table flips every following row's parity while those entries stay
@@ -6274,7 +6287,7 @@ md_pass :: proc(
 		// left it), because lines of it the reader has never seen are not behind
 		// them. The preview scrolls in PIXELS (Md_Anchor{block, px}), so the pixel
 		// anchor is what advances into a partial block. `bottom` has no consumer
-		// left in the product (2026-07-29 review, F1) -- it is kept because it is
+		// left in the product -- it is kept because it is
 		// still the honest "last FINISHED block" answer and something may want that
 		// again -- but it is no longer what sizes the thumb.
 		//
@@ -6341,7 +6354,7 @@ md_column_control_shown :: proc(doc: ^Document, winw, winh, split_frac, mx, my: 
 
 // Draw it. Appearance only -- every coordinate comes from md_column_control, the
 // same call the click reads, so what is painted and what is clickable cannot
-// disagree (the project rules's one-layout rule).
+// disagree (the project rules one-layout rule).
 md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) {
 	if !md_column_control_shown(doc, winw, winh, split_frac, mx, my) {return}
 	x0, x1, ytop, _, ok := md_pane_box(doc, winw, winh, split_frac)
@@ -6349,8 +6362,8 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 	m := md_metrics(text, px)
 	cells: [4]ui.Button
 	seg := md_column_control(&m, text, x0, x1, ytop, cells[:])
-	// A floating card (spec §9.5, §19.1): the flat Lift, Bg_Raised, a 1 px
-	// Border_Strong ring, radius 12. On it the segmented control of §2.2: a
+	// A floating card: the flat Lift, Bg_Raised, a 1 px
+	// Border_Strong ring, radius 12. On it the segmented control: a
 	// Bg_Sunk track (radius 8), the selected segment Segment_On with a 1 px
 	// Border_Subtle ring (radius 6), a hovered one Bg_Hover.
 	track, card := md_column_card(seg)
@@ -6385,7 +6398,7 @@ md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^p
 		// broke that guard -- the role is "DISABLED ONLY" and measures 2.9:1 in Dark,
 		// under the AA floor. An idle cell here is live information, not a disabled
 		// control, so it does not qualify for the one exemption that exists.
-		// §11.2's segmented colors: the selected label Text_Primary, the others
+		// The design's segmented colors: the selected label Text_Primary, the others
 		// Text_Secondary, Text_Primary under the pointer (HighlightText on the
 		// Highlight fill in high contrast).
 		col := g_theme[.Text_Primary] if on else (on_hover(true, g_theme[.Text_Primary]) if hot else g_theme[.Text_Secondary])
@@ -6481,12 +6494,12 @@ Md_Sel_Probe :: struct {
 //
 // 4 MB is far past any hand-written document and well inside what one frame can
 // absorb; the number is a starting point rather than a measurement, which is
-// stated because §6bl records a ceiling that was argued rather than measured.
+// stated because an earlier change records a ceiling that was argued rather than measured.
 MD_COPY_MAX :: 4 * 1024 * 1024
 
 // The rendered text of the current preview selection, in document order.
 //
-// "Copy yields the rendered text, not the markdown" (UI spec §9.4), and Wyatt's
+// "Copy yields the rendered text, not the markdown", and the owner's
 // call for the details was "like Obsidian" -- whose reading view is HTML, so a
 // PLAIN-TEXT copy out of it keeps list bullets, tab-separates table cells (which
 // is what makes a pasted table land in a spreadsheet's columns) and copies a link
@@ -6495,7 +6508,7 @@ MD_COPY_MAX :: 4 * 1024 * 1024
 // What it deliberately does NOT do, and Obsidian does: put a RICH-TEXT flavor on
 // the clipboard as well, so pasting into Word keeps the bold and the headings.
 // That is a second clipboard format (CF_HTML) and a second serializer; recorded
-// in requested-features.md rather than half-done here.
+// in the project notes rather than half-done here.
 md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measure: f32, allocator := context.temp_allocator) -> (out: string, ok: bool) {
 	lo, hi, on := md_sel_range(doc)
 	if !on {return "", false}
@@ -6520,8 +6533,7 @@ md_sel_text :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, measur
 		// loop walked repeatedly under ONE stamp, so after the first walk every
 		// slot looked live, md_layout_slot fell through to slot 0 for every new
 		// block, and the walk's blk.lay pointers aliased one slot: a Ctrl+A copy
-		// past ~256 blocks silently returned whichever layout was built last
-		// (audit 2026-12-09, MD-02). The previous walk's pointers are dead by now
+		// past ~256 blocks silently returned whichever layout was built last. The previous walk's pointers are dead by now
 		// -- its blocks were all emitted above -- so letting them be evicted is
 		// exactly right.
 		md_layout_pass += 1
@@ -6761,9 +6773,9 @@ md_table_row_index :: proc(doc: ^Document, table_start, row: int) -> int {
 // against the page and the band is what separates it from the next, rather than
 // the whole table sitting on a tint.
 //
-// §10 made the same call for the grid ("column rules are gone, table_zebra
+// the design made the same call for the grid ("column rules are gone, table_zebra
 // carries the eye instead") and this is that rule in the preview, which is what
-// §9.2 item 6 asks for. Package-visible: the container dump reports the band too.
+// the design item 6 asks for. Package-visible: the container dump reports the band too.
 md_zebra_row :: proc(trow: int) -> bool {
 	if trow < 2 {return false} // 0 header, 1 separator
 	return (trow - 2) % 2 == 1
@@ -6922,7 +6934,7 @@ md_preview_clip :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, doc: ^Document,
 	plat.quads_draw(gfx, qp, []plat.Quad{{pos = {l, 0}, size = {x1 + SCROLLBAR_W - l, ytop}, color = doc_canvas_clear()}})
 }
 
-// --- the pixel scroll model (UI spec 9.1 item 4, 9.4) ------------------------
+// --- the pixel scroll model ------------------------
 //
 // Everything below moves an Md_Anchor. It is deliberately ALL in this file and
 // all built on md_walk: main.odin owns the gestures (wheel, drag, keys) and this
@@ -6948,7 +6960,7 @@ Md_Scroll_Ctx :: struct {
 }
 
 md_scroll_ctx :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32) -> (c: Md_Scroll_Ctx, ok: bool) {
-	if html_unready(doc) {return} // nothing to scroll or sync yet (spec §5.4)
+	if html_unready(doc) {return} // nothing to scroll or sync yet
 	x0, x1, ytop, ybot, box_ok := md_pane_box(doc, winw, winh, split_frac)
 	if !box_ok {return}
 	c = {gfx = gfx, text = text, doc = doc, m = md_metrics(text, px), ytop = ytop, pane = max(1, ybot - ytop)}
@@ -7405,14 +7417,14 @@ md_anchor_from_top :: proc(c: ^Md_Scroll_Ctx, top: int) -> Md_Anchor {
 // The other direction of 9.4's sync: the source line the editor should put at
 // its top when the preview is at `a`.
 //
-// THE MAPPING IS STILL BY BLOCK, AND NOW IT INTERPOLATES INSIDE ONE. Wyatt, live
+// THE MAPPING IS STILL BY BLOCK, AND NOW IT INTERPOLATES INSIDE ONE. The owner, live
 // use 2026-09-03: *"the scroll is weird, it's blocky… it should be smooth"*. This
 // returned the block's own first line and threw `a.px` away, so scrolling the
 // preview left the editor STILL until the anchor crossed into the next block and
 // then jumped it a whole paragraph or fence at once. The preview moved smoothly
 // and the pane beside it lurched, which is what "blocky" describes.
 //
-// §9.4's rule survives intact, because it is a rule about IDENTITY: *"scroll sync
+// the design's rule survives intact, because it is a rule about IDENTITY: *"scroll sync
 // by block, not by line. Line-based sync drifts the moment a heading or a code
 // fence changes height."* The anchor is still a block -- nothing here counts
 // lines from the top of the document, so nothing can drift -- and the pixels are
@@ -7543,12 +7555,14 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 		if b.span < 0 || b.span >= len(lay.spans) {continue}
 		sp := lay.spans[b.span]
 		if .Wiki in sp.style && len(sp.url) > 0 {
-			// P1: Ctrl+click opens x.md beside this file, or says there is none.
+			// `[[#heading]]` names a place in this note and no file: no link yet.
+			if md_wiki_file(sp.url) == "" {continue}
+			// P1: Ctrl+click opens the project notes beside this file, or says there is none.
 			append(out, md_wiki_hit(doc, sp.url, {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, ytop + b.baseline))
 			continue
 		}
 		if .Allow in sp.style {
-			// H5 (spec §6.5): the placeholder's action, from the SAME box the glyphs
+			// H5: the placeholder's action, from the SAME box the glyphs
 			// are drawn in. Only a shadow lays one out (html_embed).
 			if act := html_action_of(doc, sp.url); act != .None {
 				append(out, Md_Link_Hit{rect = {pos = {x + b.x, ytop + b.y}, size = {b.w, b.h}}, base_y = ytop + b.baseline, url = sp.url, text = sp.url, action = act})
@@ -7623,12 +7637,12 @@ md_span_last_box :: proc(lay: ^Md_Layout, b: Md_Span_Box) -> bool {
 md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, m: ^Md_Metrics, lay: ^Md_Layout, cx, x1, ytop: f32, ad: Md_Admit, blk_start := -1, trow := -1) {
 	x := md_block_origin(lay, cx)
 	pal := md_palette()
-	// The selection, UNDER everything this block draws (UI spec §9.4: "Selection
+	// The selection, UNDER everything this block draws (the UI design: "Selection
 	// uses selection_doc"). First so the glyphs, the rules and the quote bars all
 	// read on top of it, the same ordering the current-line tint uses in the
 	// editor and for the same reason.
 	//
-	// ONE QUAD PER VISUAL LINE, not per glyph -- §8's "Selection is a run of
+	// ONE QUAD PER VISUAL LINE, not per glyph -- the design's "Selection is a run of
 	// rects, not per-glyph. One instance per visual line, so only visible lines
 	// cost anything." The run is [first selected glyph's left, last selected
 	// glyph's right] on each line, which for a full line is the whole line.
@@ -7647,7 +7661,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		}
 	}
 	// (The selection itself is painted further down, AFTER every background this
-	// block owns -- see the call above shaped_draw.)	// PAIRING GUARD (2026-07-29 review, F4). The kinds that `return` inside the
+	// block owns -- see the call above shaped_draw.)	// PAIRING GUARD. The kinds that `return` inside the
 	// switch below must be EXACTLY the kinds md_kind_lines calls indivisible, and
 	// the kinds that fall through to shaped_draw (below the switch) must be
 	// exactly the ones it calls divisible -- two hand-written expressions of the
@@ -7742,7 +7756,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		if lay.cls.is_sep {
 			// NOTHING. The separator used to draw its own md_rule, centered in a
 			// full-height row -- which was right when the table had no card around
-			// it. §9.4 draws the header on bg_raised with the body plain beneath and
+			// it. The design draws the header on bg_raised with the body plain beneath and
 			// NO line between them: the band's color change is the boundary, and a
 			// rule on top of it is a second answer to the same question.
 			//
@@ -7781,13 +7795,13 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// The bars are the CONTAINER's now, not the block's: md_cont_draw paints one
 		// per enclosing blockquote from the path, bridging the gap to the block above
 		// when it shares the quote, so consecutive quote paragraphs read as one quote
-		// with one continuous bar (batch 2). They were drawn here per block, with a
+		// with one continuous bar. They were drawn here per block, with a
 		// gap in the bar at every block boundary.
 	case .List:
 		lx := cx + lay.marker // md_layout_build's own number, not a second copy
 		if lay.cls.task {
 			// A real box, not literal brackets, and the TICK carries the state as
-			// well as the tone -- never color alone (UI spec 18).
+			// well as the tone -- never color alone.
 			bs := m.task_box
 			asc, _, _ := plat.text_vmetrics(text, m.body, .Body)
 			ltop, _, lh := md_marker_line(lay, asc)
@@ -7796,7 +7810,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 			bq: [4 + MD_TICK_STEPS * 2]plat.Quad
 			nq := 0
 			if lay.cls.task_done {
-				// FILLED, with the tick knocked out in the page color -- §9.4's mockup
+				// FILLED, with the tick knocked out in the page color -- the design's mockup
 				// is `bg=#d99b62 fg=#221f1c r=3px`. A done item should read as done from
 				// across the pane; an outline reads as a control nobody has touched.
 				r := edge * 3
@@ -7852,7 +7866,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	// opaque, so the fence body's code_bg band, the math and embed cards and the
 	// inline-code chip each painted over it: a selection from a heading across a
 	// code block lit the heading and the line after and left the code dark, while
-	// Ctrl+C copied the code (§6en). Only the glyphs and the hairline decorations
+	// Ctrl+C copied the code. Only the glyphs and the hairline decorations
 	// below (underline, strike, rule) go on top of it.
 	if qp != nil && blk_start >= 0 {
 		md_draw_selection(gfx, qp, doc, lay, cx, ytop, ad, blk_start)
@@ -7860,7 +7874,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 	colors := make([][4]f32, len(lay.spans), context.temp_allocator)
 	for s, i in lay.spans {colors[i] = s.color}
 	reached_shaped = true // the pairing guard's flag -- see the defer above
-	// High contrast (spec §17.2): the selection band is COLOR_HIGHLIGHT, so the
+	// High contrast: the selection band is COLOR_HIGHLIGHT, so the
 	// glyphs on it are COLOR_HIGHLIGHTTEXT. md_sel_glyphs is the band's own
 	// predicate (md_glyph_selected), so the recolored glyphs are the banded
 	// ones. nil in every other theme: the preview's look does not move.
@@ -7906,7 +7920,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		// (Not through a code span: its own background already sets it apart, and a
 		// line across a code chip reads as a rendering fault.)
 		if .Strike not_in sp.style && !(lay.cls.kind == .List && lay.cls.task_done && .Code not_in sp.style) {continue}
-		// At the x-height center per UI spec 9.2 -- through the middle of the
+		// At the x-height center per the UI design 9.2 -- through the middle of the
 		// lowercase, not through the baseline, or it reads as a slipped
 		// underline.
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x + b.x, ytop + b.baseline - spx * 0.28}, size = {b.w, hairline()}, color = sp.color}})
@@ -7952,7 +7966,7 @@ md_quote :: proc(s: string) -> (bool, string) {
 
 // A blockquote, with its NESTING DEPTH. `>> a` is a quote inside a quote and
 // used to render exactly like `> a` -- md_quote stripped one marker and returned
-// the rest verbatim, so the second ">" became part of the text. UI spec 9.2
+// the rest verbatim, so the second ">" became part of the text. The UI design 9.2
 // lists "blockquote, nested" as one item for that reason.
 md_quote_depth :: proc(s: string) -> (is_quote: bool, content: string, depth: int) {
 	rest := s
@@ -8023,7 +8037,7 @@ md_row_is_sep :: proc(line: string) -> bool {
 // The only thing this removal loses is the "│" glyph, replaced by a quad that can
 // span a wrapped row's full height.
 
-// --- the parity dump (HANDOFF 6dr) ---------------------------------------------------
+// --- the parity dump ---------------------------------------------------
 //
 // The preview as a box tree in Obsidian's vocabulary, for tools/obsidian-ref's
 // comparer. Two halves, and the split is the point:
@@ -8076,7 +8090,7 @@ Md_Dump_Block :: struct {
 	set:        plat.Font_Set,
 	family:     string,
 	color:      [4]f32,
-	// --- containers (batch 2): md_cont_dump_nodes groups by these ---
+	// --- containers: md_cont_dump_nodes groups by these ---
 	path:       Md_Path,
 	ctitle:     bool,
 	fnote:      int,

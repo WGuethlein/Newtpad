@@ -1,4 +1,4 @@
-// Layer: program -- the HTML reader view (HTML reader spec §5).
+// Layer: program -- the HTML reader view.
 //
 // The HTML source is converted (base.html_to_md) into a Markdown text, and the
 // Markdown preview draws that text from a second, hidden Document: the SHADOW.
@@ -11,7 +11,7 @@
 // through html_view_frame, which acts on a tab whose reader is .Html -- and the
 // Html row's reader is .None until T9, so no tab is one yet.
 //
-// THE THREADING (spec §5.2). The main thread notices a stale shadow (O(1)), and
+// THE THREADING. The main thread notices a stale shadow (O(1)), and
 // on a tab's FIRST open converts a 64 KB prefix inline so no frame is empty.
 // Every other conversion runs on a worker: one job per tab, over a pt_view taken
 // at the job's start (the add chunks never move, so the view stays valid across
@@ -29,21 +29,19 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
-// Spec §5.2: a job starts this long after the last edit (typing in Split).
+// Spec the design: a job starts this long after the last edit (typing in Split).
 HTML_DEBOUNCE_MS :: 60
-// Spec §3.7: what the main thread converts on a tab's first open.
+// Spec the design: what the main thread converts on a tab's first open.
 HTML_PREFIX :: 64 * 1024
 // How often the frame loop wakes while a job runs: its result merges at most this
-// late. Not "at once": a wake is a whole frame and a Present (T6 review item 3).
+// late. Not "at once": a wake is a whole frame and a Present.
 HTML_JOB_POLL_MS :: 25
 // A conversion whose read was refused (a file source under a short sharing
-// violation) is shown, and tried again after this, doubling to 8 s (T6 review
-// item 1). The view's fault is not the tab's: doc_fault_pending cannot see it.
+// violation) is shown, and tried again after this, doubling to 8 s. The view's fault is not the tab's: doc_fault_pending cannot see it.
 HTML_FAULT_BACKOFF_MS :: 1000
 
 // The edits a tab took since some revision, folded into one span: enough to carry
-// a source offset across them when they all lie on one side of it (spec §5.2 step
-// 3). `lo`/`hi` are in the CURRENT buffer's offsets; `delta` is the net change in
+// a source offset across them when they all lie on one side of it. `lo`/`hi` are in the CURRENT buffer's offsets; `delta` is the net change in
 // length. `whole` is a replacement with no edit record (undo, redo): nothing can
 // be carried across it, and the place is re-derived from the editor.
 Html_Edits :: struct {
@@ -82,9 +80,9 @@ Html_View :: struct {
 	seen_at:     time.Tick,
 	faults:      int, // conversions in a row whose read was refused; 0 when the shadow is whole
 	fault_at:    time.Tick, // ...and when the last of them landed
-	// Remote images (spec §6, T8).
+	// Remote images.
 	remote_ok:   bool, // the user allowed this tab's images from the internet, for the session
-	seen:        base.Html_Seen, // the typing throttle (§6.6): when each remote URL first appeared
+	seen:        base.Html_Seen, // the typing throttle: when each remote URL first appeared
 	seen_due:    i64, // ms: the throttle's next URL becomes fetchable then; 0 = to compute, -1 = none waits
 	sites:       int, // distinct hosts among the shadow's remote images (the placeholder's "N sites")
 	// Root-relative image sources resolved by html_image_path (url -> absolute
@@ -136,7 +134,7 @@ when NEWTPAD_TESTS {
 	html_test_fault_next: bool // the next job's view reads as refused (a file source's fault)
 }
 
-// THE ACCESSOR (spec §5.4): the Document the preview reads and writes -- the
+// THE ACCESSOR: the Document the preview reads and writes -- the
 // shadow for a tab with an HTML reader, the tab itself otherwise. Everything the
 // preview owns (md_top, md_sel_*, md_max*, md_slot*, the layout and its caches,
 // links, images, folds, preview text) goes through it; the editor's state
@@ -157,7 +155,7 @@ md_pdoc :: proc(doc: ^Document) -> ^Document {
 	return s
 }
 
-// Spec §5.4: a tab with the HTML reader whose shadow has not landed. md_pdoc
+// Spec the design: a tab with the HTML reader whose shadow has not landed. md_pdoc
 // gives the tab itself then, and the preview's two entries (md_pass, which draws
 // and hit-tests, and md_scroll_ctx, which every scroll and sync goes through)
 // treat it as an empty pane -- never as Markdown, which would draw the HTML
@@ -172,7 +170,7 @@ html_gen :: proc(doc: ^Document) -> u64 {
 	return doc.html.gen if doc != nil && doc.html != nil else 0
 }
 
-// Editor -> preview (spec §5.4): the shadow offset of the block that holds source
+// Editor -> preview: the shadow offset of the block that holds source
 // offset `top`. The identity for every Markdown document.
 md_sync_to_preview :: proc(doc: ^Document, top: int) -> int {
 	if doc.html == nil || doc.html.shadow == nil {return top}
@@ -191,7 +189,7 @@ md_sync_to_editor :: proc(doc: ^Document, md_off: int) -> (src: int, html: bool)
 	return src, true
 }
 
-// H4 (spec §3.9 item 9): the shadow's fence state at `top_byte`, from the
+// H4: the shadow's fence state at `top_byte`, from the
 // converter's fence list -- exact at any depth, where the lexer's resync is a
 // guess past LEX_RESYNC_WINDOW. A fence holds `top_byte` when it starts before it
 // and ends after it: the opener line itself is outside (the walk reads it), the
@@ -219,7 +217,7 @@ html_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, f
 	return
 }
 
-// THE ONE FREE SITE of a shadow (spec §5.1): the Document, then the side tables
+// THE ONE FREE SITE of a shadow: the Document, then the side tables
 // its text lives in, then the box. A shadow owns no image (md_img_owner names the
 // tab), so this forgets none. `s^` is nil after.
 @(optimization_mode = "favor_size")
@@ -250,7 +248,7 @@ html_out_new :: proc() -> ^base.Html_Out {
 // The tab's reader state, all of it. From doc_close (the tab closes or reloads,
 // and every tab at exit) and doc_type_set (the type stops being Html). The job
 // first: it is canceled and joined, and a result it finished but no frame merged
-// is freed with it (spec §3.7). The join is short -- the worker polls `cancel`
+// is freed with it. The join is short -- the worker polls `cancel`
 // once per 64 KB block -- so a close or the exit's teardown never waits on a
 // conversion.
 @(optimization_mode = "favor_size")
@@ -286,7 +284,7 @@ Html_Swap :: struct {
 	at:          time.Tick, // the frame clock: the typing throttle notes the new shadow's URLs then
 }
 
-// Put `out` on screen as the tab's new shadow (spec §5.2's swap, steps 2-4):
+// Put `out` on screen as the tab's new shadow (spec's swap, steps 2-4):
 // build it against the old one (revision and epoch carried), place the reader,
 // bump gen, free the old one. Takes ownership of `out`. The caller has already
 // refused a swap during a preview drag (step 1).
@@ -322,11 +320,11 @@ html_view_swap :: proc(doc: ^Document, out: ^base.Html_Out, sw: Html_Swap, place
 	if !placed {doc.md_sync_top = -1}
 }
 
-// A source offset of the old shadow, carried across `e` (spec §5.2 step 3). ok is
+// A source offset of the old shadow, carried across `e`. ok is
 // false when the edits STRADDLE it -- one edit over it, or edits on both sides
 // (Replace All, a line-ending change, two edits in one debounce): the folded span
 // cannot say where it went, and the span's start was the top of the document for
-// a line-ending change (T6 review item 2). The caller re-derives the place from
+// a line-ending change. The caller re-derives the place from
 // the editor then, which did not move.
 @(optimization_mode = "favor_size")
 html_edits_shift :: proc(e: Html_Edits, src: int) -> (int, bool) {
@@ -339,7 +337,7 @@ html_edits_shift :: proc(e: Html_Edits, src: int) -> (int, bool) {
 @(optimization_mode = "favor_size")
 html_edits_add :: proc(e: ^Html_Edits, at, removed, added: int) {
 	if !e.any {
-		e^ = {lo = at, hi = at + added, any = true}
+		e^ = {lo = at, hi = at + added, any = true, whole = e.whole} // an edit after a whole replacement does not undo it
 	} else {
 		e.lo = min(e.lo, at)
 		// The span so far, moved by this edit when the edit lies before its end.
@@ -364,7 +362,7 @@ html_place :: proc(doc, old, s: ^Document, carry: Html_Edits, p: ^Html_Place) ->
 	return true
 }
 
-// --- the worker (T6, spec §5.2) ---------------------------------------------------
+// --- the worker ---------------------------------------------------
 
 @(private = "file")
 html_job_worker :: proc(data: rawptr) {
@@ -432,7 +430,7 @@ html_view_note_edit :: proc(doc: ^Document, at, removed, added: int, whole := fa
 	html_edits_add(&v.since_job, at, removed, added)
 }
 
-// THE ONE POINT PER FRAME (spec §5.2), for the tab on screen, before the frame's
+// THE ONE POINT PER FRAME, for the tab on screen, before the frame's
 // scroll sync and the draw:
 //
 //   1. A finished job is merged -- unless a preview selection drag is on, when
@@ -445,7 +443,7 @@ html_view_note_edit :: proc(doc: ^Document, at, removed, added: int, whole := fa
 //      (T6 review item 4: a file appended to faster than it converts, canceled
 //      at every append, would never show anything past its prefix).
 //   4. A shadow whose read was refused is shown, and stays stale: it is tried
-//      again after HTML_FAULT_BACKOFF_MS, doubling (T6 review item 1).
+//      again after HTML_FAULT_BACKOFF_MS, doubling.
 //
 // `now` is a parameter so the test modes can drive the clock.
 @(optimization_mode = "favor_size")
@@ -528,10 +526,10 @@ html_view_first :: proc(doc: ^Document, now: time.Tick) {
 
 // How soon the frame loop must wake for this tab's reader: within
 // HTML_JOB_POLL_MS while a job runs, else when the debounce or a fault's backoff
-// ends. The gate is html_view_frame's (T6 review item 5): a tab whose reader is
+// ends. The gate is html_view_frame's: a tab whose reader is
 // not .Html starts no job, so waking for one would spin the loop. Also within
 // HTML_NET_POLL_MS while a download is in flight (it lands through html_net_merge),
-// and when the typing throttle's next URL may be fetched (§6.6): neither sends a
+// and when the typing throttle's next URL may be fetched: neither sends a
 // message when it is due.
 html_view_wait_ms :: proc(doc: ^Document, now: time.Tick) -> (ms: int, ok: bool) {
 	ms, ok = html_view_job_wait_ms(doc, now)
@@ -574,7 +572,7 @@ html_res_of :: proc(doc: ^Document, url: string) -> (r: ^base.Html_Res, ok: bool
 	return &doc.html_out.res[n], true
 }
 
-// H5 (spec §4.1, §4.3): what a shadow link span's destination stands for, as
+// H5: what a shadow link span's destination stands for, as
 // md_block_links hands it on -- the real target and its Link, or for `#id` the
 // anchor. The ONE resolution: the underline, the hand cursor, the Ctrl+click and
 // the context menu all read md_preview_link_at's hits, which come from here.
@@ -600,7 +598,7 @@ html_link_target :: proc(doc: ^Document, url: string) -> (target: string, l: Lin
 	return r.url, l, "", ok
 }
 
-// The anchor click (spec §4.3): the block that holds `id`, put at the top of the
+// The anchor click: the block that holds `id`, put at the top of the
 // preview through md_preview_scroll, so in Split the editor follows. False when
 // no element of the page is named `id`.
 @(optimization_mode = "favor_size")
@@ -626,7 +624,7 @@ html_roots_clear :: proc(v: ^Html_View) {
 	clear(&v.roots)
 }
 
-// An Image_Local source as a path to read (HANDOFF §6fb). A relative source is
+// An Image_Local source as a path to read. A relative source is
 // beside the page (link_target_path, as before). A ROOT-RELATIVE source -- the
 // page wrote `/img/x.png`, which the converter keeps as `\img\x.png` -- names the
 // root of the SITE the page was saved from, which on disk is some folder that
@@ -648,7 +646,8 @@ html_roots_clear :: proc(v: ^Html_View) {
 html_image_path :: proc(doc: ^Document, url: string) -> (abs: string, ok: bool) {
 	if len(url) < 2 || url[0] != '\\' || url[1] == '\\' || url[1] == '/' {return link_target_path(doc, url)}
 	rest := url[1:]
-	if strings.contains(rest, "..") || strings.contains(rest, ":") {return "", false}
+	// link_target_path's character rule too, which this source does not pass through.
+	if strings.contains(rest, "..") || strings.contains(rest, ":") || !base.link_path_ok(rest) {return "", false}
 	if doc == nil || doc.path == "" {return "", false}
 	ci := strings.last_index_any(doc.path, "\\/")
 	if ci <= 0 {return "", false}
@@ -683,7 +682,7 @@ html_image_path :: proc(doc: ^Document, url: string) -> (abs: string, ok: bool) 
 	return abs, true
 }
 
-// H6 (spec §4.2): lay out the shadow's image block `![alt|w](nwt:N)`. Sets e's
+// H6: lay out the shadow's image block `![alt|w](nwt:N)`. Sets e's
 // image fields as md_embed_layout's Markdown branch does and returns "", or
 // returns the notice the block shows instead.
 //
@@ -712,6 +711,7 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 	}
 	tp :: proc(parts: ..string) -> string {return strings.concatenate(parts, context.temp_allocator)}
 	host := plat.http_host_shown(r.host)
+	fit := Md_Img_Fit{emb.sw, emb.sh, max(1, measure - e.indent)}
 	img: ^Md_Img
 	abs := ""
 	#partial switch r.kind {
@@ -719,12 +719,12 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 		a, aok := html_image_path(doc, r.url)
 		if !aok {return tp("“", name, "” could not be found."), "", ""}
 		abs = a
-		img = md_img_request(doc, abs, plat.IMAGE_FORMATS_READER)
+		img = md_img_request(doc, abs, plat.IMAGE_FORMATS_READER, fit)
 	case .Image_Data:
 		if r.alt == "" {name = ""}
-		img = md_img_request_data(doc, fmt.tprintf("data|%x|%d", r.hash, len(r.url)), r.url)
+		img = md_img_request_data(doc, fmt.tprintf("data|%x|%d", r.hash, len(r.url)), r.url, fit)
 	case .Image_Remote:
-		msg, act, act_url, img = html_remote_embed(e, doc, r, emb.target[4:], host, name)
+		msg, act, act_url, img = html_remote_embed(e, doc, r, emb.target[4:], host, name, fit)
 		if img == nil {return}
 	case:
 		switch {
@@ -758,22 +758,23 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 	case .Failed:
 		return tp(what, " could not be shown."), "", ""
 	case .Too_Large:
+		e.img_wait = img.full // asked again when there is room
 		return tp(what, " is too large to show."), "", ""
 	}
 	return
 }
 
-// --- remote images: consent, placeholders, the fetch (T8, spec §6) ---------------
+// --- remote images: consent, placeholders, the fetch ---------------
 //
 // THE GATE. A remote URL reaches html_net_want -- the only way into the network
 // -- from ONE place, html_remote_embed below, and only when the tab is allowed:
 // the Setting is Load, or the user clicked the placeholder's action (or ran the
 // palette command) for this tab. In Ask nothing is queued, no worker exists, no
 // name is resolved: opening, Read, scrolling and a session restore only lay out
-// placeholders. Allowed, a URL still waits for the typing throttle (§6.6).
+// placeholders. Allowed, a URL still waits for the typing throttle.
 //
 // Consent is per tab, for the session: remote_ok lives on the tab's Html_View, is
-// never saved, survives a reload of the file (doc_reload_carry, spec §6.1), and
+// never saved, survives a reload of the file (doc_reload_carry, spec), and
 // goes with the view when the type stops being HTML (doc_type_set frees it).
 
 Html_Action :: enum u8 {
@@ -790,7 +791,7 @@ g_html_now_ms: i64
 // Html_Views alive: when the last goes, no page wants a download any more.
 g_html_views: int
 
-// A press on a placeholder action, waiting for its release (spec §6.5).
+// A press on a placeholder action, waiting for its release.
 g_html_act: struct {
 	on:  bool,
 	tab: ^Document,
@@ -821,8 +822,7 @@ html_remote_allowed :: proc(v: ^Html_View) -> bool {return g_html_load || (v != 
 // What the fetch asks for: the URL as written (base Html_Res.fetch).
 html_res_fetch :: proc(r: ^base.Html_Res) -> string {return r.fetch if r.fetch != "" else r.url}
 
-// At every swap: the new shadow's remote URLs go through the typing throttle
-// (§6.6) -- a shadow from the tab's unedited bytes (as opened, reloaded or saved)
+// At every swap: the new shadow's remote URLs go through the typing throttle -- a shadow from the tab's unedited bytes (as opened, reloaded or saved)
 // may fetch at once -- and the "N sites" count is taken.
 @(private = "file")
 @(optimization_mode = "favor_size")
@@ -846,7 +846,7 @@ html_view_seen :: proc(doc: ^Document, v: ^Html_View, out: ^base.Html_Out, sw: H
 // texture entry (img non-nil) for html_embed to lay out like any other image.
 @(private = "file")
 @(optimization_mode = "favor_size")
-html_remote_embed :: proc(e: ^Md_Layout, doc: ^Document, r: ^base.Html_Res, idx, host, name: string) -> (msg, act, act_url: string, img: ^Md_Img) {
+html_remote_embed :: proc(e: ^Md_Layout, doc: ^Document, r: ^base.Html_Res, idx, host, name: string, fit: Md_Img_Fit) -> (msg, act, act_url: string, img: ^Md_Img) {
 	tp :: proc(parts: ..string) -> string {return strings.concatenate(parts, context.temp_allocator)}
 	// Every state here moves without an edit (consent, a download landing, the
 	// throttle's second): each of those bumps g_md_img_gen, the key this block is
@@ -861,7 +861,7 @@ html_remote_embed :: proc(e: ^Md_Layout, doc: ^Document, r: ^base.Html_Res, idx,
 	url := html_res_fetch(r)
 	if !base.html_seen_ok(&v.seen, html_net_hash(url), g_html_now_ms) {return tp("Loading image from ", host, "…"), "", "", nil}
 	st: Html_Net_State
-	img, st = html_net_image(doc, url)
+	img, st = html_net_image(doc, url, fit)
 	#partial switch st {
 	case .Ready:
 		e.img_wait = false
@@ -897,7 +897,7 @@ html_allow :: proc(tab: ^Document) {
 }
 
 // The palette offers the command on an HTML tab in Split or Read that shows a
-// remote image it has not been allowed to load (spec §6.1).
+// remote image it has not been allowed to load.
 @(optimization_mode = "favor_size")
 html_remote_offer :: proc(d: ^Document) -> bool {
 	if d == nil || d.kind != .Text || d.md_mode == .Off || doc_reader(d) != .Html || d.html == nil || d.html.shadow == nil {return false}
@@ -913,7 +913,7 @@ html_act_do :: proc(tab: ^Document, h: Md_Link_Hit) {
 	case .Allow:
 		html_allow(tab)
 	case .Retry:
-		// "Try again" (spec §6.3 item 3): the failure is forgotten, and the relayout
+		// "Try again": the failure is forgotten, and the relayout
 		// asks again -- exactly one fetch.
 		s := md_pdoc(tab)
 		if r, ok := html_res_of(s, strings.concatenate({"nwt:", h.url[6:]}, context.temp_allocator)); ok {
@@ -932,7 +932,7 @@ md_preview_allow_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px
 	return h, ok && h.action != .None
 }
 
-// A click on a placeholder action (spec §6.5), once per frame before the other
+// A click on a placeholder action, once per frame before the other
 // press handlers. A plain click acts on the RELEASE, and only when the pointer is
 // still on the same action; the press is consumed (and latched) so nothing under
 // it selects or places a caret. A Ctrl+click acts at once and is never followed as

@@ -1,6 +1,6 @@
 // Layer: program -- a caret and a selection for the chrome's one-line text
 // fields: the find query, the replace field and the palette query (Hearth
-// batch 2, UI spec §2.5 / §12).
+// batch 2, the UI design / the design).
 //
 // Until v0.118.0 these fields were append-only: typing added at the end,
 // Backspace took the last rune, and the "caret" was drawn at `len(query) * cw`.
@@ -230,7 +230,7 @@ chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, ca
 chrome_field_draw_text :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg: [4]f32) {
 	k0, k1 := ui.field_visible(cf.f)
 	if k1 <= k0 {return}
-	// High contrast (§17.2): the selected run is HighlightText on the Highlight
+	// High contrast: the selected run is HighlightText on the Highlight
 	// selection. Each run starts at its own stop, so the glyphs do not move.
 	a, b := clamp(cf.sel_k0, k0, k1), clamp(cf.sel_k1, k0, k1)
 	if !g_high_contrast || b <= a {

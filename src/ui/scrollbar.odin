@@ -1,4 +1,4 @@
-// Layer: ui -- the scrollbar (UI spec §8, §2.3; Hearth batch 9c).
+// Layer: ui -- the scrollbar.
 //
 // ONE PRODUCER for every overlay scrollbar in the window: the editor's vertical
 // bar, the preview's, and the horizontal one. scrollbar_layout places the LANE

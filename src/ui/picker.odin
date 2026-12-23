@@ -1,4 +1,4 @@
-// Layer: ui -- where a footer flyout hangs (UI spec §13.2).
+// Layer: ui -- where a footer flyout hangs.
 //
 // ONE PRODUCER for the box of every flyout: the file-type list (a palette pick
 // shown as a flyout) and the encoding, line-ending and tab-size lists (menu

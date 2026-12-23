@@ -1,4 +1,4 @@
-// Layer: program -- the Settings sheet (UI spec §11.1-§11.3, §11.7; Hearth batch 8).
+// Layer: program -- the Settings sheet.
 //
 // Settings is a centered sheet over the dimmed editor, not a tab. It is modal to
 // the editor (it takes every key, character and press while it shows) but it is
@@ -80,7 +80,7 @@ Sheet_Ctl :: enum u8 {
 	Folder_Logs,
 	Folder_Languages,
 	Settings_File,
-	// The safe list's Remove buttons (§6ey), one per server in list order. A
+	// The safe list's Remove buttons, one per server in list order. A
 	// control per row, because focus and the driver name a control, not a row.
 	Trusted_Remove_0,
 	Trusted_Remove_1,
@@ -125,7 +125,7 @@ Sheet_State :: struct {
 	font:        bool, // the Font screen is shown in the body
 	scroll:      f32, // the body's offset (clamped by the producer)
 	focus:       Sheet_Ctl, // the keyboard's control; .None = none yet
-	kbd:         bool, // the focus ring shows (keyboard focus only, spec §18.2)
+	kbd:         bool, // the focus ring shows (keyboard focus only, spec)
 	// The pointer has moved since the last key. A key hides the hover (the ring
 	// is the cue then); the hover comes back when the pointer moves, not only on
 	// a press. Until Hearth 9c a key after Ctrl+, left the sheet with no hover
@@ -178,10 +178,10 @@ SEG_THEME :=[?]string{THEME_FOLLOW_WINDOWS, "Light", "Dark"}
 SEG_MENU := [?]string{"In title bar", "Own row"}
 @(private = "file")
 SEG_STYLE := [?]string{"Regular", "Bold", "Italic", "Bold Italic"}
-// The Links select's three values, in Link_Style order (spec §11.3's words).
+// The Links select's three values, in Link_Style order (spec's words).
 SHEET_LINK_NAMES := [?]string{"On Ctrl", "Always underlined", "Always tinted"}
 #assert(len(SHEET_LINK_NAMES) == len(Link_Style))
-// The Reading font's Serif face (spec §9.3: on every Windows install).
+// The Reading font's Serif face (spec: on every Windows install).
 SHEET_SERIF :: "Georgia"
 
 @(private = "file")
@@ -230,7 +230,7 @@ sheet_more_themes :: proc(allocator := context.temp_allocator) -> []string {
 
 // The Reading font's lit segment: Sans for no preference (or Segoe UI, Sans's
 // own first face), Serif for Georgia, and a third segment naming any other
-// family an older build saved (spec §9.3: honored until Sans or Serif is picked).
+// family an older build saved (spec: honored until Sans or Serif is picked).
 sheet_reading_seg :: proc(pf: string) -> (sel: int, third: string) {
 	if pf == "" || strings.equal_fold(pf, "Segoe UI") {return 0, ""}
 	if strings.equal_fold(pf, SHEET_SERIF) {return 1, ""}
@@ -269,7 +269,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		m.fonts = sheet_font_matches(app)
 		cur := -1
 		for fi, j in m.fonts {if font_choices[fi] == s.font_family {cur = j}}
-		// The preview FIRST, under the breadcrumb (spec §11.7's order): it is what
+		// The preview FIRST, under the breadcrumb (spec's order): it is what
 		// every control on this screen changes, and at 1280 x 800 it was below the
 		// fold, under the list. The list then gives rows up so that it ends on the
 		// first screen too (ui.settings_sheet_layout); Style and Size follow.
@@ -294,7 +294,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_part(m, .Md_Default, {kind = .Segments, labels = SEG_MD[:]}, md_seg(s.md_default))
 		sm_row(m, "CSV and TSV files open in", "Table lines the columns up.")
 		sm_part(m, .Table_Default, {kind = .Segments, labels = SEG_TABLE[:]}, 1 if s.table_default else 0)
-		// HTML reader spec §2.4. Shown only while a file type has the HTML reader:
+		// HTML reader spec. Shown only while a file type has the HTML reader:
 		// until T9 ships it, no type does, and the row would set something nothing reads.
 		if html_reader_shipped() {
 			sm_row(m, "Images from the internet", "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file.")
@@ -350,7 +350,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		sm_part(m, .Folder_Languages, {kind = .Button, labels = one("Languages")})
 		sm_row(m, "Settings file", "settings.txt: every setting on this sheet, and some that change as you work.")
 		sm_part(m, .Settings_File, {kind = .Link, labels = one("Open settings file")})
-		// The safe list (§6ey): one row per server, each with Remove. No add field:
+		// The safe list: one row per server, each with Remove. No add field:
 		// a server is added only by the link question, which says what it means.
 		servers := trusted_list(s.trusted_servers)
 		if len(servers) == 0 {
@@ -365,8 +365,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		}
 	case .About:
 		sm_row(m, "Newtpad " + NEWTPAD_VERSION, fmt.tprintf("A fast text editor for Windows. Built %s.", build_date()))
-		// The adapter Newtpad draws with, and "software" when it is (owner
-		// decision D1): what a support answer asks first.
+		// The adapter Newtpad draws with, and "software" when it is: what a support answer asks first.
 		if g := gfx_about_text(app); g != "" {sm_row(m, "Graphics", g)}
 		// The Updates row says where the updater is (update_about): checking,
 		// available, downloading, installed and waiting for a restart.
@@ -380,7 +379,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			sm_row(m, "Install", "Adds Newtpad to the Start menu and to Open with. Your settings stay where they are.")
 			sm_part(m, .Install_Here, {kind = .Button, labels = one("Install Newtpad on this PC")})
 		}
-		// The license line (spec §11.3; license spec §5.1): who it is licensed to,
+		// The license line: who it is licensed to,
 		// or how to buy and enter a key. Nothing here is ever locked. A build that
 		// trusts no license key (license_pubkey.txt says none) sells nothing: no
 		// row at all. A 0.x build takes a key and sells nothing: no Buy, no price.
@@ -508,7 +507,7 @@ sheet_open :: proc(app: ^App, font: bool) {
 	// user sees must set the family it names. It used to be rebuilt at the top of
 	// sheet_take_input the frame the scan landed, BEFORE that frame's press was
 	// resolved, so a press on the Font screen's row k set whatever row k had
-	// become (HANDOFF §6eo, A1). Families the scan finds after this show at the
+	// become. Families the scan finds after this show at the
 	// next open.
 	font_choices_refresh()
 	if font {sheet_font_reveal(app)}
@@ -709,7 +708,7 @@ sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 	return .None
 }
 
-// Open a select's panel under its box (spec §11.2: a §6.2 menu panel, a check on
+// Open a select's panel under its box (spec: a the design menu panel, a check on
 // the current item). The rows are the options, by text.
 sheet_select_open :: proc(app: ^App, ctl: Sheet_Ctl, box: ui.Rect, keyboard: bool) {
 	st := &app.sheet
@@ -1332,7 +1331,7 @@ sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 			sheet_part_draw(dl, text, app, p, &rin.parts[k], m, ri, k, ctl, hot, hot ? hv.cell : -1)
 		}
 	}
-	// --- the scrollbar (§8's thumb)
+	// --- the scrollbar (the design's thumb)
 	if L.bar_on {
 		t := L.thumb
 		col := g_theme[.Scrollbar_Thumb]
@@ -1519,7 +1518,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 m_list_h :: proc(p: ^ui.Sheet_Part) -> f32 {return min(p.r.h, sx(28))}
 
 // The Font screen's preview: the real face at the real size (the old Font page's
-// content, spec §11.7). Lines that do not fit the box are not drawn: there is no
+// content, spec). Lines that do not fit the box are not drawn: there is no
 // scissor, and a glyph past the box would sit on the next row.
 @(private = "file")
 sheet_preview_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, r: ui.Rect) {

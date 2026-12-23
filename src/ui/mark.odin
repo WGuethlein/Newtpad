@@ -1,4 +1,4 @@
-// Layer: ui -- the app mark (UI spec §4.5, §16a): caret on paper.
+// Layer: ui -- the app mark: caret on paper.
 //
 // ONE PRODUCER for the drawing, at any size: the 16 px mark in the title row
 // (program's mark_draw) and every entry of the application icon
@@ -15,11 +15,11 @@
 package ui
 
 // The paper's corner radius in units. The spec says 2; at 16 px that reads as
-// a square (HANDOFF §6eh), and direction D's board draws it softer, so it has
+// a square, and direction D's board draws it softer, so it has
 // been 3 since Hearth batch 2. An owner question (q-owed-mark.png).
 APP_MARK_RADIUS_UNITS :: f32(3)
 
-// The colors that do not follow the theme (spec §16a). The caret is the live
+// The colors that do not follow the theme. The caret is the live
 // Accent in the window and APP_MARK_CARET in the icon, which never changes.
 APP_MARK_PAPER :: [3]u8{0xF2, 0xEB, 0xE0}
 APP_MARK_EDGE :: [3]u8{0xB9, 0xB0, 0xA2}

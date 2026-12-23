@@ -1,6 +1,6 @@
 // Layer: program — the multi-line lexer-state machinery: a background
 // per-line state index for small files, and a bounded backward resync for
-// huge ones. See the design notes (2026-07-25-syntax-highlighting-design.md)
+// huge ones. See the design notes
 // ("The hard problem") for why this exists at all: coloring the row at
 // doc.top needs to know the lexer's state THERE, and doc.top can be any byte
 // offset in a multi-GB file — lexing from byte 0 to find out would break the
@@ -316,7 +316,7 @@ lex_index_lookup :: proc(idx: ^Lex_State_Index, offset: int) -> base.Lex_State {
 // file-backed file, or an edit past built_for_revision). The caller degrades to an
 // UNCOLORED code block: still correctly a fence, just without syntax colors.
 // That is honest and bounded. Scanning backward a fixed distance through the
-// document looking for a ``` instead would be the Shape A bug (HANDOFF §4) --
+// document looking for a ``` instead would be the Shape A bug --
 // a fence can be arbitrarily far above the viewport, so a bounded backward
 // scan returns a confident wrong answer.
 lex_index_fence_open :: proc(doc: ^Document, before: int) -> (line_start: int, found: bool) {
@@ -377,7 +377,7 @@ lex_resync_scan_buf: [LEX_RESYNC_WINDOW]u8
 // once this many tries have failed, it's treated exactly like "the anchor
 // was never found" (cap-hit, or byte 0 if reached).
 //
-// IMPORTANT 5 (2026-07 review): this bounds candidate COUNT, not candidate
+// IMPORTANT 5: this bounds candidate COUNT, not candidate
 // COST. Each candidate's validation reads up to RENDER_LINE_CAP (8 KiB) of
 // the piece table (see the candidate loop below), so 256 candidates could
 // read up to 2 MiB per call before this bound ever engages — reachable
@@ -526,7 +526,7 @@ hl_rows_unknown: int
 // If the window is exhausted without finding the anchor and without
 // reaching byte 0, that is a CAP HIT: return .Normal with cap_hit set rather
 // than guess further back or truncate the scan silently. .Normal is NOT an
-// answer then, and since 2026-12-10 (HANDOFF §6dq) the editor's draw treats it
+// answer then, and since 2026-12-10 the editor's draw treats it
 // as "unknown" (doc_lex_state_known) and colors nothing there, rather than
 // mis-coloring a comment/string longer than `window` until scrolled to its
 // start.
@@ -536,7 +536,7 @@ hl_rows_unknown: int
 // there to target visits at most `window` bytes of the buffer, regardless of
 // the document's size.
 //
-// CORRECTED CLAIM (2026-07 review, IMPORTANT 5): an earlier version of this
+// CORRECTED CLAIM: an earlier version of this
 // comment stopped there and said this proc "visits at most window bytes" —
 // true of the forward walk alone, but false of the proc as a WHOLE once
 // `validate` is non-nil. Each candidate the walk below tries reads up to
@@ -571,7 +571,7 @@ hl_rows_unknown: int
 // so a "*/" inside a string or line comment is skipped in favor of an
 // earlier, real comment-close, rather than corrupting the resync.
 //
-// IMPORTANT 4 (2026-07 review): each candidate's physical line is located
+// IMPORTANT 4: each candidate's physical line is located
 // via pt_line_start_cap, which — on a line longer than RENDER_LINE_CAP —
 // returns a scan FLOOR, not the true line start, and says so via its own
 // `exact` return value. This proc used to discard that flag (`ls, _ :=`),

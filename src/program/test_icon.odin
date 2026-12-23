@@ -1,4 +1,4 @@
-// Layer: program -- `icontest`'s half for UI spec §16a / §4.5: the application
+// Layer: program -- `icontest`'s half for the UI design / the design: the application
 // icon and the app mark in the title row are ONE drawing.
 //
 // icontest (test_modes.odin) decodes the committed src/platform/newtpad.ico.

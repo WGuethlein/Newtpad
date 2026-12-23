@@ -1,4 +1,4 @@
-// Layer: program -- `bartest` (Hearth batch 9c; UI spec §8, §9.4): the overlay
+// Layer: program -- `bartest`: the overlay
 // scrollbars and the Split divider, DRAWN against CLICKABLE, in real frames.
 //
 // For each window size and scale, and for a text tab, a tab with a long line
@@ -140,7 +140,7 @@ when NEWTPAD_TESTS {
 		gx, gy := lane.x, p
 		if S.horizontal {gx, gy = p, lane.y}
 		bt_chk(bad, ui.scrollbar_hit(S, gx, gy) == .Thumb && ui.scrollbar_grab(S, p, -1) == p - S.thumb_lo, fmt.tprintf("%s: a press level with the thumb at the lane's edge grabs it", name))
-		// The thumb is 8 logical px thick and 3 from the pane's edge (spec §2.3).
+		// The thumb is 8 logical px thick and 3 from the pane's edge.
 		m := scrollbar_metrics()
 		thick := S.thumb.h if S.horizontal else S.thumb.w
 		bt_chk(bad, thick == f32(int(m.thumb + 0.5)) && S.radius == thick * 0.5, fmt.tprintf("%s: the thumb is %.0f px thick with radius %.1f (metric %.2f)", name, thick, S.radius, m.thumb))
@@ -207,7 +207,7 @@ when NEWTPAD_TESTS {
 
 	// H15 (owner, 2026-12-13: "the vertical goes into the header bar"): every
 	// thumb pixel in the REAL FRAME lies inside its pane's content box, kept the
-	// spec's 3 px inset (§8) clear of the box's ends -- the title row's border
+	// spec's 3 px inset clear of the box's ends -- the title row's border
 	// above and the footer below. Read from the presented pixels, not from the
 	// layout, at scroll 0 and at the end, so a thumb glued to the header (or a
 	// draw that leaves the layout's rect) fails here.
@@ -270,7 +270,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// D12 (owner, 2026-12-13): a document that fits its pane draws NO bar and has
+	// D12: a document that fits its pane draws NO bar and has
 	// no bar target -- a press where the bar would be goes to the content. Then
 	// the same document grows past the pane (and a narrower window wraps it past
 	// the pane): the bar comes back on the next frame.

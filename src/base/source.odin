@@ -3,7 +3,7 @@
 // A Source is either memory (a slice: a small file copied at open, a transcoded
 // file, a restored session buffer, a test fixture) or a backend behind a read
 // procedure (the platform's File_Source, which reads a large file in blocks on
-// demand -- the design notes (2026-12-09-block-read-source-design.md)). The
+// demand -- the design notes). The
 // piece tree never sees which: it asks src_read for a range and gets a count.
 //
 // The contract every backend keeps: src_read copies up to len(dst) bytes at
@@ -58,7 +58,7 @@ src_read :: proc(s: ^Source, off: int, dst: []u8, stream := false) -> int {
 	return n
 }
 
-// --- stride hashes (block-read spec section 4, T6) ---------------------------
+// --- stride hashes ---------------------------
 //
 // One u64 per SRC_BLOCK stride of an original, computed by the line-index worker
 // as it scans (it already reads every byte) and published in stride order. They
@@ -72,7 +72,7 @@ src_read :: proc(s: ^Source, off: int, dst: []u8, stream := false) -> int {
 // independent lanes of rotate-xor-multiply over 8-byte words (each step is a
 // bijection of the lane, so ONE changed word always changes the result), folded
 // with a murmur finalizer and the length. Four lanes keep the multiplier busy;
-// the cost is measured against the index build in bench/RESULTS.md.
+// the cost is measured against the index build in the project notes.
 stride_hash :: proc(b: []u8) -> u64 {
 	K1 :: u64(0x9E37_79B9_7F4A_7C15)
 	K2 :: u64(0xC2B2_AE3D_27D4_EB4F)
@@ -168,7 +168,7 @@ stride_hash_publish :: proc(s: ^Stride_Hashes, k: int, v: u64) -> bool {
 	return true
 }
 
-// A second scanner's word on stride k (the pin's, block-read spec T7): does `v`
+// A second scanner's word on stride k (the pin's, block-read spec): does `v`
 // agree with what is known? Already published: compare. The next one: publish it
 // -- this scanner is ahead, and every later reader verifies against it. Beyond
 // the next (or out of range): nothing is known, so nothing disagrees.

@@ -1,4 +1,4 @@
-// Layer: program -- `findcardtest` (Hearth batch 6): the find card and the
+// Layer: program -- `findcardtest`: the find card and the
 // matching-lines band, through their one producers and through real frames.
 //
 //   1. the card's seam at 100/125/150/200 % and 360/480/640/1280 wide, with 0-4
@@ -588,7 +588,7 @@ when NEWTPAD_TESTS {
 		find_recompute(d)
 		find_wait(d)
 		buf := gd_frame_fc(&rc, &h)
-		// The hits are FILLED in the filter view (Hearth batch 9c): one rect per
+		// The hits are FILLED in the filter view: one rect per
 		// listed ERROR row, over the five letters of the word, and the frame paints
 		// it. Until 9c the filter view drew no fill at all.
 		{

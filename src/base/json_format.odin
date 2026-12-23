@@ -1,6 +1,6 @@
 // Layer: base — reformatting minified JSON into readable JSON.
 //
-// Wyatt, 2026-07-30: *"if a json comes in not following the typical formatting
+// the owner, 2026-07-30: *"if a json comes in not following the typical formatting
 // schema, I want to give an option to format it so that it no longer looks like
 // the log file, but the tasks.json… vscode has a similar feature."* So: VS Code's
 // Format Document, for JSON.
@@ -44,20 +44,23 @@ Json_Error :: enum {
 	Trailing_Content, // a second value after the first
 	Too_Deep,
 	Truncated, // ran out while a container was still open
+	Output_Too_Large, // the result would pass the limit (format_mem.odin)
+	No_Memory,
 }
 
 // Reformat `src`. `indent` is spaces per level.
 //
 // On failure `at` is the byte offset of the problem and `out` is nil — the caller
 // must NOT write a partial result over the user's file. "Marked, not silently
-// refused" (the rule §10 applies to malformed CSV rows) is served by handing back
+// refused" (the rule the design applies to malformed CSV rows) is served by handing back
 // the offset so the caller can put the caret on it.
 @(optimization_mode = "favor_size")
-json_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Json_Error, at: int) {
+json_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Json_Error, at: int) {
+	mem := Format_Mem{inner = allocator}
 	// Worst case is roughly one newline plus `indent` spaces per token, and a
 	// minified file is nearly all tokens. Two-and-a-bit times the input is a
 	// generous first guess that avoids most regrowth; `append` handles the rest.
-	buf := make([dynamic]u8, 0, len(src) * 2 + 64, allocator)
+	buf := make([dynamic]u8, 0, len(src) * 2 + 64, format_mem_allocator(&mem))
 	stack: [JSON_MAX_DEPTH]u8 // the opener byte at each level, so a mismatch is nameable
 	depth := 0
 	// WHAT MAY COME NEXT. An explicit position rather than a "need a value" bool,
@@ -96,6 +99,11 @@ json_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (
 
 	i := skip_ws(src, 0)
 	for i < len(src) {
+		// The limit and a failed allocation, before every token (format_mem.odin).
+		if s := format_stop(&mem, len(buf), max_out); s != .None {
+			delete(buf)
+			return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, i
+		}
 		b := src[i]
 		if done {
 			delete(buf)
@@ -235,6 +243,10 @@ json_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (
 		return nil, .Truncated, 0
 	}
 	append(&buf, '\n') // a text file ends in a newline
+	if s := format_stop(&mem, len(buf), max_out); s != .None {
+		delete(buf)
+		return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, 0
+	}
 	return buf[:], .None, 0
 }
 
@@ -255,6 +267,10 @@ json_error_text :: proc(e: Json_Error) -> string {
 		return "nested too deeply"
 	case .Truncated:
 		return "incomplete JSON"
+	case .Output_Too_Large:
+		return "the result is too large"
+	case .No_Memory:
+		return "not enough memory"
 	}
 	return "invalid JSON"
 }

@@ -6,8 +6,8 @@ id = "angle-field-log"
 name = "Angle-Field Log"
 
 [files]
-# No extension: a .log is the built-in Log type (HANDOFF §6dq). Set File Type
-# picks this; field wrap borrows its [fields] without re-typing (HANDOFF §6dy).
+# No extension: a .log is the built-in Log type. Set File Type
+# picks this; field wrap borrows its [fields] without re-typing.
 fence = ["angle-log"]
 
 [detect]

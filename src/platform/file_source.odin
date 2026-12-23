@@ -1,8 +1,8 @@
 // Layer: platform -- a large file read in blocks on demand, with no mapping and
-// no handle held while idle (block-read spec, the design notes, 2026-12-09-block-read-source-design.md, section 2, Amendment 1 and Amendment 2).
+// no handle held while idle (block-read spec, the design notes, section 2, Amendment 1 and Amendment 2).
 //
 // Every UTF-8 file of FILE_SOURCE_THRESHOLD or more on a local fixed NTFS/ReFS
-// volume is opened through this (doc_open, since the spec's T8, HANDOFF §6ea);
+// volume is opened through this (doc_open, since the spec's T8, the project notes);
 // everything else is a private copy (file_open_readonly). Nothing maps a file.
 //
 // WHAT IT PROMISES
@@ -39,14 +39,14 @@
 //     Since T8 the index worker counts lines first and publishes the hashes in a
 //     second pass after `done` (doc.odin index_hash_pass), so the count is not
 //     slowed by hashing. The window that remains: a stride not yet hashed,
-//     changed in place, read before the hash pass reaches it (spec D10, now
+//     changed in place, read before the hash pass reaches it (spec, now
 //     lasting until the pass, not the count, reaches the stride). A growth that
 //     arrives before the pass is done waits for it (doc_hashes_pending).
 //   - A TRANSIENT sharing violation on reopen (error 32/33: another program
 //     holds the file share-none for a moment) is retried briefly and then the
 //     read is refused WITHOUT going hard: the next read tries again.
 //
-// THE PIN (T7, spec section 5). A document with unsaved edits must not depend on
+// THE PIN. A document with unsaved edits must not depend on
 // bytes another program can change, so file_source_pin_start copies the source
 // into a private spool file (DELETE_ON_CLOSE, so a crash cleans it up) on a
 // worker, with every read checked as above. When the copy is complete the
@@ -113,7 +113,7 @@ foreign kernel32_src {
 	GetVolumeInformationByHandleW :: proc(hFile: win.HANDLE, lpVolumeNameBuffer: [^]u16, nVolumeNameSize: win.DWORD, lpVolumeSerialNumber, lpMaximumComponentLength, lpFileSystemFlags: ^win.DWORD, lpFileSystemNameBuffer: [^]u16, nFileSystemNameSize: win.DWORD) -> win.BOOL ---
 }
 
-// Block reads only on a local NTFS or ReFS volume (owner's decision on spec D3 /
+// Block reads only on a local NTFS or ReFS volume (owner's decision on spec /
 // D8): a held handle on FAT/exFAT can block delete-then-recreate and "Safely
 // remove", and a main-thread miss on a network volume can block for the SMB
 // redirector timeout. Asked of the handle, so a junction or a mount point is
@@ -228,8 +228,7 @@ File_Source :: struct {
 	// as 1). `hashes` can only be published in stride order, so a block the main
 	// thread cached ahead of the index had no witness at all: a same-size change
 	// to it was copied into the spool by the pin, and the buffer changed silently
-	// when the cached block was evicted and refilled from the spool (review round
-	// 1). Every later read of the stride -- a refill, the pin's copy, the index's
+	// when the cached block was evicted and refilled from the spool. Every later read of the stride -- a refill, the pin's copy, the index's
 	// scan -- must agree with this one, or the source is hard.
 	seen:       []u64, // atomic entries
 
@@ -267,6 +266,10 @@ when NEWTPAD_TESTS {
 	file_source_free_space_override: i64 = -1
 	// Makes the pin's spool creation fail (Pin_Fail.Spool): pintest's retry row.
 	file_source_spool_fail: bool
+	// Closes the idle handle sooner. While it is open the source still reads a file
+	// that a save has just replaced, so a fast test sees nothing of what a person
+	// meets a quarter of a second later. 0 outside the tests that set it.
+	file_source_idle_override: u32
 
 	// Can the lock be taken right now? srctest asks while a read is stalled
 	// inside the I/O: the lock must be free then.
@@ -321,6 +324,39 @@ open_by_id :: proc(fs: ^File_Source) -> (h: win.HANDLE, err: win.DWORD) {
 	h = OpenFileById(hint, &d, win.GENERIC_READ, SHARE_ALL_FS, nil, win.FILE_FLAG_OVERLAPPED)
 	if h == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError()}
 	return h, 0
+}
+
+// Is the file this source reads still there, and still the one it was opened on?
+Src_Look :: enum u8 {
+	Same,
+	Grown, // the same file, longer: whether only that, the stride hashes say
+	Gone, // deleted, replaced, emptied or rewritten: nothing not in the cache can be read
+}
+
+// Asked with no read, once, before an edit that will need every byte of the file
+// (doc.odin doc_source_fresh). Two opens, of the volume's root and of the file by its
+// ID, both on the local volume the source lives on (fs_supports_source), and none is
+// kept. A file that another program holds for a moment is taken for the same one: the
+// reads that follow retry by themselves.
+file_source_look :: proc(fs: ^File_Source) -> Src_Look {
+	if file_source_state(fs) >= .Changed {return .Gone}
+	h, err := open_by_id(fs)
+	if h == nil {return .Same if transient_error(err) else .Gone}
+	defer win.CloseHandle(h)
+	st := handle_stamp(h)
+	if !st.ok || !source_same_file(fs, st) || st.size < fs.ident.size {return .Gone}
+	// Deleted, but not yet gone: while any handle on it is open (this source's own, for
+	// FILE_SOURCE_IDLE_MS after a read) its ID still opens it.
+	si: win.FILE_STANDARD_INFO
+	if !win.GetFileInformationByHandleEx(h, .FileStandardInfo, &si, size_of(si)) || bool(si.DeletePending) || si.NumberOfLinks == 0 {return .Gone}
+	if st.size > fs.ident.size {return .Grown}
+	return .Same if st.mtime == fs.ident.mtime else .Gone
+}
+
+// Is the file of this stamp on the volume the source reads from? Then it is as near as
+// the source is, and asking about it cannot wait for a network.
+file_source_same_volume :: proc(fs: ^File_Source, st: File_Stamp) -> bool {
+	return file_stamp_has_id(st) && st.vol == fs.ident.vol
 }
 
 // The errors an open by ID gives for "that file is not there any more": deleted,
@@ -381,6 +417,7 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	fs.hashes = base.stride_hashes_make(fs.len)
 	fs.seen = make([]u64, base.stride_count(fs.len))
 	fs.idle_ms = FILE_SOURCE_IDLE_MS
+	when NEWTPAD_TESTS {if file_source_idle_override > 0 {fs.idle_ms = file_source_idle_override}}
 	fs.slice_ms = FILE_SOURCE_SLICE_MS
 	fs.owner_tid = u32(win.GetCurrentThreadId())
 	fs.memo = -1
@@ -1081,7 +1118,7 @@ file_source_pin_poll :: proc(fs: ^File_Source) -> (st: Pin_State, done, total: i
 	return st, intrinsics.atomic_load(&fs.pin_done), i64(fs.len), why
 }
 
-file_source_pinned :: proc(fs: ^File_Source) -> bool {return intrinsics.atomic_load(&fs.pinned)}
+file_source_pinned :: proc "contextless" (fs: ^File_Source) -> bool {return intrinsics.atomic_load(&fs.pinned)}
 
 // Back to None after a failure that can go away (No_Space, Spool, Write), so the
 // owner may start the pin again. False -- and nothing changes -- for any other
@@ -1146,7 +1183,7 @@ pin_worker :: proc(data: rawptr) {
 		// whose bytes the buffer may already show) and then PUBLISHED, so every
 		// later fill, refill and absorb is held to what the spool holds. A stride
 		// nobody has read yet has no witness: this copy is the first truth there
-		// is (HANDOFF §6do: the index closes that window as it advances).
+		// is (the project notes: the index closes that window as it advances).
 		for s := 0; s < n; s += base.SRC_BLOCK {
 			b := buf[s:min(s + base.SRC_BLOCK, n)]
 			if !file_source_note_hash(fs, (off + s) / base.SRC_BLOCK, base.stride_hash(b)) {

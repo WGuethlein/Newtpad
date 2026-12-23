@@ -6,7 +6,7 @@ import "core:testing"
 // Written before lex_log's real implementation (see lex_log.odin's header) —
 // run against the STUB (always returns 0) first and watch every non-empty
 // case fail, then again after the implementation lands and watch them all
-// pass. See task-1-report.md for both runs' output.
+// pass. See the project notes for both runs' output.
 
 @(private = "file")
 tok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind: Token_Kind, label: string) {
@@ -16,8 +16,7 @@ tok_eq :: proc(t: ^testing.T, got: Token, want_start, want_len: int, want_kind: 
 		// No literal '{' in this format string: Odin's fmt reads "{%d," as a
 		// brace-index verb, which not only hides the first number but
 		// desynchronizes the whole argument list -- so the want triple was
-		// mis-bound too. That garbles the one output sabotage discipline
-		// (docs/development-loop.md §3) depends on reading. Fixed tree-wide
+		// mis-bound too. That garbles the one output sabotage discipline depends on reading. Fixed tree-wide
 		// 2026-07-26; it had mangled every failure here since the file was
 		// written. See lex_c_test.odin for where it was found.
 		"%s: got start=%d len=%d kind=%v, want start=%d len=%d kind=%v",
@@ -100,8 +99,7 @@ test_lex_log_level_inside_larger_word :: proc(t: ^testing.T) {
 	tok_eq(t, out[0], num_start, 1, .Number, "bare number after ERRORCODE=")
 }
 
-// The level token of a line, and whether it makes the line an error line
-// (UI spec 8): the FIRST level word, as lex_log sees it.
+// The level token of a line, and whether it makes the line an error line: the FIRST level word, as lex_log sees it.
 @(test)
 test_log_error_level :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -175,7 +173,7 @@ test_lex_log_stops_at_capacity :: proc(t: ^testing.T) {
 // Written before lex_json's real implementation (see lex_json.odin's header)
 // -- run against a stub (always returns 0) first and watch every non-empty
 // case fail, then again after the implementation lands and watch them all
-// pass. See task-2-report.md for both runs' output.
+// pass. See the project notes for both runs' output.
 
 // A string immediately followed by ':' (no whitespace) is a Json_Key, not a
 // String -- the one distinction that makes JSON highlighting worth having

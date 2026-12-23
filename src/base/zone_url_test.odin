@@ -2,7 +2,7 @@ package base
 
 import "core:testing"
 
-// The zone lookup's URL is exactly `\\host\newtpad\zone` (§6ey review, attack
+// The zone lookup's URL is exactly `\\host\newtpad\zone` (an earlier change review, attack
 // 4/7): every other test fakes the zone, so only this pins what reaches urlmon.
 @(test)
 zone_lookup_url_shape :: proc(t: ^testing.T) {

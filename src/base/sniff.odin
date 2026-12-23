@@ -2,7 +2,7 @@
 // document's file type (program/filetype.odin), for files whose extension says
 // nothing: `.txt`, no extension, `.dat`, `.out` and the other generic ones.
 //
-// EVERY VERDICT HERE IS A SHAPE A SITE (development-loop.md section 4): a bounded
+// EVERY VERDICT HERE IS A SHAPE A SITE: a bounded
 // scan of the head of a file that must not report a confident wrong answer. The
 // rules that follow from that, all of them load-bearing:
 //
@@ -17,7 +17,7 @@
 //     sniffed at all -- see the program side).
 //   - A sample that is NOT the whole file and holds too few lines to judge says
 //     so (`undecided`) rather than guessing, so the caller can look again when
-//     the file grows -- 2026-12-09 audit 05-04 is the cautionary example: a 4 KB
+//     the file grows -- 2026-12-09 audit is the cautionary example: a 4 KB
 //     sniff that returned a confident wrong encoding.
 //   - Out-of-sample truncation is explicit: when `whole` is false the last
 //     partial line is dropped, and a quoted CSV record still open at the end of
@@ -66,7 +66,7 @@ SNIFF_TYPE_LINES :: 50
 @(private = "file")
 SNIFF_PHYS_MAX :: 512
 
-// Thresholds, each named so the HANDOFF entry and the tests can point at it.
+// Thresholds, each named so the project notes entry and the tests can point at it.
 SNIFF_MIN_RECORDS :: 5 // records a non-whole sample needs before any line-based verdict
 SNIFF_MIN_RECORDS_WHOLE :: 3 // ...and a whole (small) file
 SNIFF_LOG_PCT :: 70 // a log: at least this % of records carry a timestamp or level AT THE LINE START
@@ -1006,7 +1006,7 @@ sniff_ini :: proc(L: []string) -> (hits: int, ok: bool) {
 //
 // sniff_type never says Markdown (the header says why: a wrong verdict costs far
 // more than a wrong CSV). The ONE caller is the program's paste into an empty,
-// untitled, never-typed tab (HANDOFF §6ee), and only after sniff_type said
+// untitled, never-typed tab, and only after sniff_type said
 // Unknown. Even there one mark is not enough: `# note` is a shell comment, a
 // `- ` line is a note, `[x](y)` is a regex. It takes SNIFF_MD_MIN_MARKS DISTINCT
 // kinds of strong mark -- a heading AND a list, a fence AND a link -- because

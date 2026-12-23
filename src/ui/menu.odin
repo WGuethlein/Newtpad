@@ -1,4 +1,4 @@
-// Layer: ui -- a menu panel's geometry (UI spec §6.2, §6.3, §6.5): the bar's
+// Layer: ui -- a menu panel's geometry: the bar's
 // dropdowns, their submenus, the ☰ root and every context menu.
 //
 // ONE PRODUCER for every panel in an open menu chain. `program` turns its item
@@ -27,7 +27,7 @@ Menu_Row_In :: struct {
 	has_sub: bool, // draws a chevron and opens a submenu
 }
 
-// Spec §2.2 / §6.2 in device pixels.
+// Spec the design / the design in device pixels.
 Menu_Metrics :: struct {
 	row_h:    f32, // 30
 	sep_h:    f32, // 11: 5 above, 1 px, 5 below
@@ -57,7 +57,7 @@ Menu_Anchor :: enum u8 {
 	Below, // under a menu title or ☰: `anchor` is the title's rect
 	Point, // a context menu: `anchor.x, anchor.y` is the pointer (or the caret)
 	Side, // a submenu: `anchor` is the parent row's rect
-	// A footer flyout (spec §13.2): `anchor` is the footer cell's hit rect, and the
+	// A footer flyout: `anchor` is the footer cell's hit rect, and the
 	// box comes from picker_layout -- bottom `gap` above the footer, right edge on
 	// the cell's, slid to stay inside, cut to the room above.
 	Above,
@@ -75,7 +75,7 @@ Menu_Panel_In :: struct {
 	// When kind == .Below and there is more room above the anchor than below,
 	// may the panel open upward? A bar menu may not (its title is at the top).
 	no_flip_up: bool,
-	// .Above only: the flyout's width (spec §13.2's 290), and its gap above the
+	// .Above only: the flyout's width (spec's 290), and its gap above the
 	// footer (6). 0 width = the rows' natural width.
 	fixed_w:  f32,
 	gap:      f32,
@@ -131,7 +131,7 @@ menu_row_h :: proc(k: Menu_Row_Kind, m: Menu_Metrics) -> f32 {
 	return m.row_h
 }
 
-// The panel's width for these rows (spec §6.2): the padding, the icon column, the
+// The panel's width for these rows: the padding, the icon column, the
 // widest label, the hint gap, the widest hint, the submenu column when any row has
 // one, clamped to [min_w, min(max_w, work - 2 * edge)].
 menu_panel_width :: proc(rows: []Menu_Row_In, m: Menu_Metrics, work_w: f32) -> f32 {
@@ -308,7 +308,7 @@ menu_panel_layout :: proc(in_: Menu_Panel_In, m: Menu_Metrics, out: []Menu_Row_O
 	case .Point:
 		x = a.x
 		if x + w > hi_x {x = a.x - w;P.flip_x = true}
-	case .Side: // placed with its height, above (spec §6.3: left = row right + 4 - 6)
+	case .Side: // placed with its height, above (spec: left = row right + 4 - 6)
 	case .Above: // placed with its height, above
 	}
 	if x + w > hi_x {x = hi_x - w}

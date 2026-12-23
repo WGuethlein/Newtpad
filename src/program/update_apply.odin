@@ -1,5 +1,5 @@
 // Layer: program -- THE UPDATER'S TRUST PATH, end to end, in one file
-// (installer/updater spec §4-§5, HANDOFF §6ez). A security review reads
+// (installer/updater spec-the design, the project notes). A security review reads
 // src/base/release_sig.odin (the check) and then this file (everything around
 // it), and has the whole of it.
 //
@@ -64,7 +64,7 @@ update_asset_url :: proc(v: [3]int, asset: string) -> string {
 	return fmt.tprintf("%s%d.%d.%d/%s", UPDATE_DOWNLOAD_BASE, v[0], v[1], v[2], asset)
 }
 
-// No license seam here (license spec §6, amended 2026-12-19): an update is never
+// No license seam here: an update is never
 // refused because of a license. A build a key does not cover acts as a copy
 // with no key (license_covered in license.odin).
 
@@ -141,7 +141,7 @@ update_fetch_reason :: proc(h: plat.Http_Hop, what: string) -> string {
 
 // --- the restart (main thread) ---------------------------------------------------
 
-// "Restart now": the ordinary close, then the new exe (spec §5.3). Refused, with
+// "Restart now": the ordinary close, then the new exe. Refused, with
 // nothing closed, when Restore session is off and a tab has unsaved changes:
 // the restarted Newtpad would not bring them back.
 update_restart :: proc(app: ^App, w: ^plat.Window) {
@@ -151,7 +151,7 @@ update_restart :: proc(app: ^App, w: ^plat.Window) {
 	}
 	if !app.settings.restore_session {
 		for d in app.docs {
-			if d != nil && d.modified {
+			if d != nil && doc_unsaved(d) {
 				notice_error(app, "Save your changes first. Restore session is off, so Newtpad would not bring them back.", .Update_Available)
 				return
 			}

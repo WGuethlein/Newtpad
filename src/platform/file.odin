@@ -1,13 +1,14 @@
 // Layer: platform — read-only file access honoring the locked buffer decision:
 // copy small files into private memory, and read large ones in blocks on demand
 // through a File_Source (file_source.odin) that holds no handle while idle. No
-// file is ever memory-mapped (block-read spec T8, HANDOFF §6ea): a mapping made
+// file is ever memory-mapped: a mapping made
 // truncation and CREATE_ALWAYS rewrites by other programs fail with 1224 for as
 // long as the tab was open. Every open here is share-read|write|delete.
 package platform
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import win "core:sys/windows"
 import base "src:base"
 
@@ -16,6 +17,7 @@ foreign import kernel32_fs "system:Kernel32.lib"
 @(default_calling_convention = "system")
 foreign kernel32_fs {
 	GetDriveTypeW :: proc(lpRootPathName: win.wstring) -> u32 ---
+	GetSystemWindowsDirectoryW :: proc(lpBuffer: [^]u16, uSize: u32) -> u32 ---
 	ReplaceFileW :: proc(lpReplacedFileName, lpReplacementFileName, lpBackupFileName: win.wstring, dwReplaceFlags: win.DWORD, lpExclude, lpReserved: rawptr) -> win.BOOL ---
 }
 DRIVE_UNKNOWN :: 0
@@ -35,14 +37,19 @@ FILE_SOURCE_THRESHOLD :: 16 * 1024 * 1024
 // Mirrors program/test_modes.odin's NEWTPAD_TESTS -- same name, same default,
 // so one -define:NEWTPAD_TESTS=... on the odin build command line gates both
 // packages' test-only scaffolding together. Needed on this side for
-// shell_reveal's call counter and message_error's headless-silence flag: the
+// the shell calls' record and message_error's headless-silence flag: the
 // platform half of the program/links.odin link_follow seam test (see
 // link_stat_count in links.odin for the sibling that lives on that side).
 NEWTPAD_TESTS :: #config(NEWTPAD_TESTS, ODIN_DEBUG)
 
 // Mirrors program/diag.odin's NEWTPAD_DEBUG: debug BEHAVIOR, which the release
-// build turns off while it keeps `-debug` for the PDB (HANDOFF 6fa).
+// build turns off while it keeps `-debug` for the PDB.
 NEWTPAD_DEBUG :: #config(NEWTPAD_DEBUG, ODIN_DEBUG)
+
+when NEWTPAD_TESTS {
+	// Every path is on a drive that is not a local fixed one (a share, a USB stick).
+	drive_not_fixed_test: bool
+}
 
 // Live, uncached GetDriveTypeW for one letter. Microsoft does not document that
 // this call never touches the volume -- only that it reads the type Windows
@@ -63,7 +70,7 @@ get_drive_type :: proc(letter: u8) -> u32 {
 // Volume type per drive letter: drive_cached (trust.odin), an answer kept for
 // DRIVE_CACHE_TTL. It used to be kept for the process lifetime, so a letter that
 // was a local fixed volume when first asked and was later `net use`d stayed
-// "local" here until restart (HANDOFF §6eu, fixed §6ey). It feeds path_is_local's
+// "local" here until restart. It feeds path_is_local's
 // link-safety judgment and path_auto_read. It is NOT used by the
 // file-source-vs-copy choice in file_source_open, which calls get_drive_type live
 // (drive_is_fixed_live): main-thread block reads on SMB must never follow even a
@@ -79,8 +86,8 @@ drive_type_cached :: proc(letter: u8) -> u32 {
 // the comment on drive_type_cache -- this must never read the cache). Drive-letter
 // paths are checked by volume type; UNC / relative paths are treated as
 // non-fixed (a private copy).
-@(private)
 drive_is_fixed_live :: proc(path: string) -> bool {
+	when NEWTPAD_TESTS {if drive_not_fixed_test {return false}}
 	if len(path) >= 3 && path[1] == ':' {
 		return get_drive_type(path[0]) == DRIVE_FIXED
 	}
@@ -137,9 +144,9 @@ path_is_local :: proc(path: string) -> bool {
 // of that answer, and this is its yes/no: every automatic reader -- the preview's
 // image worker (md_img_request), link decoration and the wikilink/embed existence
 // check (link_stat), the HTML reader's notices -- asks here or there. A Ctrl+click
-// is a user action and goes through link_follow's question instead (§6ey).
+// is a user action and goes through link_follow's question instead.
 //
-// Refused, whatever the safe list says (HANDOFF §6eu):
+// Refused, whatever the safe list says:
 //
 //   - The device namespace, whole: `\\.\anything` (pipes, volumes, serial ports)
 //     and `\\?\` followed by anything but `X:\` or `UNC\` (`GLOBALROOT`,
@@ -210,7 +217,7 @@ drive_type_is_local :: proc(kind: u32) -> bool {
 
 File_View :: struct {
 	bytes:  []u8, // the file's bytes, a private copy; empty for a 0-byte file
-	// The file as it was BEFORE any byte of it was read (audit 06-03): taken
+	// The file as it was BEFORE any byte of it was read: taken
 	// through the same handle the read used, so it describes `bytes` and not
 	// whatever the file became a moment later. doc_open adopts it as the
 	// change-detection baseline; a stamp taken after the read could already
@@ -236,7 +243,7 @@ SNAPSHOT_TRIES :: 3
 // on a volume a file source refuses (network, removable, FAT, no file IDs) or in
 // an encoding that must be transcoded anyway. Nothing is ever mapped.
 file_open_readonly :: proc(path: string) -> (fv: File_View, ok: bool) {
-	// One share-everything handle for the stamp AND the read (audit 06-07: the
+	// One share-everything handle for the stamp AND the read (audit: the
 	// copy path used core:os's open, whose share mode has no FILE_SHARE_DELETE,
 	// so a logger's rename or delete failed for the length of every read).
 	// wide_path makes the \\?\ decision here, so no registry opt-in is needed.
@@ -269,8 +276,7 @@ File_Stamp :: struct {
 	// file changed while Newtpad was closed (the session store never records an
 	// ID), or a file system that gives none. An atomic-rename save by another
 	// editor, `git checkout`, and a rotate-by-rename all put a NEW file at the
-	// same path, which size and mtime alone can mistake for the old one grown
-	// (audit 06-01).
+	// same path, which size and mtime alone can mistake for the old one grown.
 	vol:   u64,
 	id:    [16]u8,
 	ok:    bool, // false when the file could not be stat'd (missing, unreachable)
@@ -344,7 +350,7 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 // file ID. This is what the watcher polls with, once a second per open file,
 // forever -- so it is the call whose lock window matters.
 //
-// MEASURED (HANDOFF §6dj, `stamplockprobe`): a second process renaming a file
+// MEASURED (the project notes, `stamplockprobe`): a second process renaming a file
 // over the polled path (MoveFileExW REPLACE_EXISTING) in a loop fails with error
 // 5 whenever the rename lands while someone has the file open. A tight loop of
 // GetFileAttributesExW (whose own internal open is all the window there is)
@@ -359,7 +365,7 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 // THE ONE EXCEPTION: a reparse point. GetFileAttributesExW does not follow a
 // symlink -- it reports the LINK, size 0 and the link's own mtime, which never
 // change when the target is appended to, so a symlinked log was never seen to
-// change (audit 06-05, the detection half; saving through a link is a separate,
+// change (audit, the detection half; saving through a link is a separate,
 // still-open defect). Following it takes an open, so a path whose attributes
 // say REPARSE_POINT is stamped through the handle on every poll. The wider
 // window then applies to that file only, and to its target. (OneDrive
@@ -385,7 +391,7 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 //   commands.odin save_same_file -- file_identity_why on a Save As target, just
 //                                before the write that opens it anyway; a second
 //                                open of the tab's own file only when the target
-//                                exists on that file's volume (spec A1)
+//                                exists on that file's volume
 // and file_stamp_id's two (below). doc_open and doc_reload_forced used to be on
 // this list; they adopt the stamp the read itself took now (File_View.stamp),
 // which is also the 06-03 fix. A NEW UI-thread caller is not covered by that
@@ -407,7 +413,7 @@ file_stamp :: proc(path: string) -> File_Stamp {
 }
 
 // Why a stat failed, for the one caller that must tell "gone" from "cannot
-// tell": save_request's changed-on-disk stage (HANDOFF §6fe). Only a file that is
+// tell": save_request's changed-on-disk stage. Only a file that is
 // NOT FOUND may be written back without a question; access denied, a pending
 // delete or a dropped share is a file that may still hold another program's
 // bytes.
@@ -491,7 +497,7 @@ file_stamp_id :: proc(path: string) -> File_Stamp {
 when NEWTPAD_TESTS {
 	// Forces file_identity_why to fail with `identity_fail_class` for this one
 	// path (case-insensitive), so samefiletest can reach "exists, identity
-	// unreadable" (data safety spec A1, cases 11-12). "" = off.
+	// unreadable" (data safety spec, cases 11-12). "" = off.
 	identity_fail_path:  string
 	identity_fail_class: Stamp_Fail
 }
@@ -504,7 +510,7 @@ when NEWTPAD_TESTS {
 // A UI-thread caller (file_stamp's argument): commands.odin save_same_file, on
 // the Save As target just before the write to it opens it anyway, and on the
 // tab's own file only when the target exists on the volume the tab's file was
-// last seen on (spec A1, "The cost").
+// last seen on (spec, "The cost").
 file_identity_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
 	when NEWTPAD_TESTS {
 		stamp_id_opens += 1
@@ -725,12 +731,61 @@ file_write_atomic :: proc(path: string, data: []u8) -> bool {
 // owned by the writer and freed by commit or abort.
 Atomic_Write :: struct {
 	h:   win.HANDLE,
-	tmp: string, // heap; the ".newtpad~" temp path
+	tmp: string, // heap; the ".newtpad~" temp path (atomic_tmp_create)
 	dst: string, // heap; the final path
 }
 
 atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
-	tmp := strings.concatenate({path, ".newtpad~"}) // heap: outlives this call
+	h, tmp := atomic_tmp_create(path)
+	if h == win.INVALID_HANDLE_VALUE {return {}, false}
+	return Atomic_Write{h = h, tmp = tmp, dst = strings.clone(path)}, true
+}
+
+// A NEW file beside `path` to write into, with its name (heap). Never a file that
+// is already there: it is somebody's, whatever it is called. The first name is
+// `<path>.newtpad~`. When a file has it, the last eighth of the file's own name, 1
+// to 8 characters, is replaced by letters and digits: a second name is never longer
+// than the first, so a document whose name just fits still saves beside a file left
+// over. Both end the same way, and the start of the name stays, which is how the
+// session's sweep knows a backup's.
+//
+// Any other error ends it. A FOLDER with the first name is one: Windows answers
+// "access denied", not "file exists". The tests of a failed save stand on that.
+@(private = "file")
+atomic_tmp_create :: proc(path: string) -> (h: win.HANDLE, tmp: string) {
+	name := path[strings.last_index_any(path, "\\/") + 1:]
+	cut := clamp(strings.rune_count(name) / 8, 1, 8)
+	head := path
+	for _ in 0 ..< min(cut, len(name)) {
+		// Whole characters: each of them is one or more units of the name's length.
+		n := len(head) - 1
+		for n > 0 && head[n] & 0xC0 == 0x80 {n -= 1}
+		head = head[:n]
+	}
+	seed := u64(time.tick_now()._nsec) ~ u64(win.GetCurrentProcessId()) << 32
+	for i in 0 ..< 32 {
+		if i == 0 {
+			tmp = strings.concatenate({path, ".newtpad~"})
+		} else {
+			other: [8]u8
+			for &c in other[:cut] {
+				seed = seed * 6364136223846793005 + 1442695040888963407
+				c = u8((seed >> 33) % 36)
+				c += '0' if c < 10 else 'a' - 10
+			}
+			tmp = strings.concatenate({head, string(other[:cut]), ".newtpad~"})
+		}
+		h = atomic_tmp_open(tmp)
+		if h != win.INVALID_HANDLE_VALUE {return}
+		e := win.GetLastError()
+		delete(tmp)
+		if e != win.ERROR_FILE_EXISTS && e != win.ERROR_ALREADY_EXISTS {break}
+	}
+	return win.INVALID_HANDLE_VALUE, ""
+}
+
+@(private = "file")
+atomic_tmp_open :: proc(tmp: string) -> win.HANDLE {
 	// wide_path on `tmp`, not on `path`: the prefix is a property of the string
 	// handed to the syscall, and the suffix is nine characters longer than the
 	// target. So the temp is thresholded on its own length and crosses the
@@ -738,13 +793,7 @@ atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
 	// 239-247 character save with a prefixed temp beside a plain destination.
 	// atomic_write_commit hands ReplaceFileW one of each; longpathtest's
 	// mixed-pair row is what says Win32 accepts that.
-	wtmp := wide_path(tmp)
-	h := win.CreateFileW(wtmp, win.GENERIC_WRITE, 0, nil, win.CREATE_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
-	if h == win.INVALID_HANDLE_VALUE {
-		delete(tmp)
-		return {}, false
-	}
-	return Atomic_Write{h = h, tmp = tmp, dst = strings.clone(path)}, true
+	return win.CreateFileW(wide_path(tmp), win.GENERIC_WRITE, 0, nil, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, nil)
 }
 
 // Write one chunk; false on any write failure (disk full). Caller then aborts.
@@ -796,6 +845,11 @@ file_replace :: proc(dst, src: string) -> bool {
 // This is what `longpathtest` used to flake on, one run in a few.
 COMMIT_RETRY_MS := [4]u32{10, 20, 40, 80}
 
+// The waits left to every commit until this is set again; negative: no such limit. For
+// a caller that writes many files and has a second place for each (session.odin
+// backup_write). Main thread, like every commit it is set for.
+commit_wait_left_ms: int = -1
+
 when NEWTPAD_TESTS {
 	// Fault injection for the commit: called before each ReplaceFileW ("replace")
 	// and MoveFileExW ("move") attempt, `attempt` counting from 0. A non-zero
@@ -804,7 +858,7 @@ when NEWTPAD_TESTS {
 	atomic_commit_fault: proc(step: string, attempt: int) -> u32
 	// How many attempts the last commit made at each step, for the same test.
 	atomic_commit_attempts: [2]int
-	// savestreamtest's flush rows (spec A3). atomic_flush_readonly swaps the temp's
+	// savestreamtest's flush rows. atomic_flush_readonly swaps the temp's
 	// handle for a read-only one before the flush, so the REAL FlushFileBuffers
 	// fails (error 5) on a real handle. atomic_close_fault reports the real
 	// CloseHandle as failed after it ran: no fixture makes a close fail after a
@@ -814,6 +868,10 @@ when NEWTPAD_TESTS {
 	// Reports the flush as failed with ERROR_INVALID_FUNCTION (the volume's driver
 	// does not implement flush), after the real call ran.
 	atomic_flush_unsupported: bool
+	// Commits without the flush. A flush is about a power cut, which no test makes,
+	// and it is most of the cost of a save: savedstatetest's random runs save
+	// thousands of times. False outside them.
+	atomic_flush_skip: bool
 }
 
 // The flush errors that mean "this driver has no flush", not "the data did not
@@ -835,13 +893,15 @@ atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 			aw.h = win.CreateFileW(wide_path(aw.tmp), win.GENERIC_READ, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, 0, nil)
 		}
 	}
-	// Both results decide the commit (spec A3). The flush is where a full disk or
+	// Both results decide the commit. The flush is where a full disk or
 	// a dropped share says no to data the writes left in the cache; a commit past
 	// it put a short or zero-filled file in place of the original and said
 	// "Saved". A close that fails after a good flush (a redirector's deferred
 	// write error, or a bad handle) leaves the temp unconfirmed and maybe still
 	// open, so it is the same answer: no commit, the target untouched.
-	flushed := bool(win.FlushFileBuffers(aw.h))
+	skip := false
+	when NEWTPAD_TESTS {skip = atomic_flush_skip}
+	flushed := skip || bool(win.FlushFileBuffers(aw.h))
 	flush_err: win.DWORD = 0 if flushed else win.GetLastError()
 	when NEWTPAD_TESTS {
 		if atomic_flush_unsupported {
@@ -888,8 +948,9 @@ atomic_write_commit :: proc(aw: ^Atomic_Write) -> Write_Error {
 				}
 				e = u32(win.GetLastError())
 			}
-			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) {return false}
+			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) || commit_wait_left_ms == 0 {return false}
 			win.Sleep(COMMIT_RETRY_MS[i])
+			if commit_wait_left_ms > 0 {commit_wait_left_ms = max(commit_wait_left_ms - int(COMMIT_RETRY_MS[i]), 0)}
 		}
 	}
 	if win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES {
@@ -1040,7 +1101,7 @@ file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 
 // Not all in core:sys/windows; hand-declared for message_error's MessageBoxW.
 // The four questions that used the rest are the in-app question dialog since
-// Hearth batch 7 (program/question.odin, HANDOFF §6el).
+// Hearth batch 7 (program/question.odin, the project notes).
 @(private = "file")
 MB_ICONWARNING :: 0x00000030
 
@@ -1071,7 +1132,7 @@ when NEWTPAD_TESTS {
 // so anything printed to stderr is discarded — a failed save reported that way is
 // indistinguishable from a successful one.
 //
-// TWO CALLERS since Hearth batch 7 (HANDOFF §6el): the GPU-lost exit in main.odin,
+// TWO CALLERS since Hearth batch 7: the GPU-lost exit in main.odin,
 // and a start with no graphics at all (program/startup_gfx.odin). Both run when
 // there is no renderer to draw the in-app notice -- the same reason crash.odin
 // keeps its box. Every other failure is a notice.
@@ -1103,13 +1164,12 @@ Write_Error :: enum {
 	Replace, // couldn't replace the target — usually another process holds it open
 	// The device or the share did not confirm the data (FlushFileBuffers or the
 	// temp's CloseHandle failed). Checked before the commit: the target is
-	// untouched (spec A3).
+	// untouched.
 	Flush,
 	// The document's own original could not be read back while the save
 	// streamed it (its file source refused: the file changed underneath it, or
 	// an I/O error), so what would have been written holds zeros.
-	// The temp is abandoned BEFORE the commit and the target is untouched
-	// (audit 06-06).
+	// The temp is abandoned BEFORE the commit and the target is untouched.
 	Source_Changed,
 }
 
@@ -1135,7 +1195,10 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 //
 // The rule: never hand an arbitrary string to ShellExecute. Text the user is
 // reading may have been written by anyone -- a build log, a downloaded file, a
-// pasted stack trace -- so a link in it is untrusted input.
+// pasted stack trace -- so a link in it is untrusted input. The rules on the
+// text itself are base's (shell_text.odin); each procedure below asks them for
+// what it is about to hand over, so a caller that forgets to check changes
+// nothing. The program is always a full path: shell_execute refuses a bare name.
 
 // URL schemes allowed to reach the shell. A whitelist, because a blacklist
 // fails open: search-ms:, ms-msdt: (Follina), ms-officecmd: and friends are
@@ -1154,12 +1217,19 @@ url_is_openable :: proc(s: string) -> bool {
 	return false
 }
 
+// A web or mail address in the form the shell is given (base.url_shell_text), or
+// ok=false when it has none. The one producer: shell_open_url hands over what
+// this returns, and a link asks it before a click to say why it will not open.
+url_for_shell :: proc(url: string) -> (out: string, ok: bool) {
+	if !url_is_openable(url) {return "", false}
+	return base.url_shell_text(url, idn_to_ascii)
+}
+
 // Hand a URL to the default browser. Refuses anything not whitelisted, so a
 // caller that forgets to check cannot open a handler URL by accident.
 shell_open_url :: proc(url: string) -> bool {
-	if !url_is_openable(url) {
-		return false
-	}
+	url, uok := url_for_shell(url)
+	if !uok {return false}
 	// Driven: recorded (events.shell), no browser. After the whitelist, so a
 	// driven run still sees a refused scheme refused.
 	when NEWTPAD_TESTS {
@@ -1168,13 +1238,45 @@ shell_open_url :: proc(url: string) -> bool {
 			return true
 		}
 	}
-	// NOT wide_path: this is a URL, not a path, and ShellExecuteW rejects \\?\
-	// outright. Prefixing here would be a regression, not a fix.
-	wurl := win.utf8_to_wstring(url, context.temp_allocator)
-	wop := win.utf8_to_wstring("open", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("shell_open_url") {return false}}
-	r := win.ShellExecuteW(nil, wop, wurl, nil, nil, win.SW_SHOWNORMAL)
+	return shell_execute("shell_open_url", url, "")
+}
+
+// The one call of ShellExecuteW. `target` is a URL that url_for_shell returned,
+// or a program with its parameters in `args`. A program is a full path, never a
+// name for Windows to look up: the look-up includes the current folder.
+//
+// Text that is not valid UTF-8 has no wide form (utf8_to_wstring gives nil). It
+// is refused: Explorer with no parameters would open some other folder.
+//
+// NOT wide_path, for either: a URL is not a path, and `args` is another program's
+// command line. explorer.exe does not accept \\?\, so a path too long for the
+// plain form cannot be shown there, and a prefix would break the short ones.
+@(private = "file")
+shell_execute :: proc(what, target, args: string) -> bool {
+	if args != "" && !base.program_path_ok(target) {return false}
+	wtarget := win.utf8_to_wstring(target, context.temp_allocator)
+	wargs := win.utf8_to_wstring(args, context.temp_allocator)
+	if wtarget == nil || (args != "" && wargs == nil) {return false}
+	when NEWTPAD_TESTS {
+		shell_calls += 1
+		shell_last_target_len = copy(shell_last_target[:], target)
+		shell_last_args_len = copy(shell_last_args[:], args)
+		if shell_silent {return true}
+		if drive_trip(what) {return false}
+	}
+	r := win.ShellExecuteW(nil, win.utf8_to_wstring("open", context.temp_allocator), wtarget, wargs, nil, win.SW_SHOWNORMAL)
 	return uintptr(rawptr(r)) > 32 // ShellExecute's documented success threshold
+}
+
+// Windows' own Explorer, by its full path. "" when Windows does not name its
+// folder: then nothing is started.
+explorer_exe :: proc(allocator := context.temp_allocator) -> string {
+	buf: [win.MAX_PATH]u16
+	n := GetSystemWindowsDirectoryW(&buf[0], u32(len(buf)))
+	if n == 0 || int(n) >= len(buf) {return ""}
+	dir, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator)
+	if err != nil {return ""}
+	return strings.concatenate({strings.trim_right(dir, "\\"), "\\explorer.exe"}, allocator)
 }
 
 // The /select,"path" argument for revealing `path` in Explorer, quoted so a
@@ -1183,15 +1285,12 @@ shell_open_url :: proc(url: string) -> bool {
 // Pure and allocator-parameterized so a test can assert on its output without
 // touching ShellExecuteW.
 //
-// SECURITY: plain concatenation, no escaping of `path` itself. Safe only
-// because `path` cannot contain a `"` -- not because this proc guarantees it.
-// The one caller that matters, link_follow's bare-reveal branch in
-// program/links.odin (see the SECURITY NOTE there), builds `path` from a
-// scanned link token, and program/links.odin's is_delim treats `"` as a token
-// boundary, so a token can never carry one through to here. That dependency
-// lives in is_delim, not in this proc -- a future change there that lets a
-// path token contain a `"` (to support quoted paths with spaces, say) turns
-// this concatenation into argument injection with no warning at this end.
+// SECURITY: plain concatenation, no escaping of `path` itself. A `path` with a
+// `"` in it would end the quoted text and add arguments of its own, and one can
+// arrive: a Markdown link's target is every byte up to its `)`, and an HTML
+// link's `%22` is decoded to a `"`. So both callers, shell_reveal and
+// shell_open_folder, ask base.shell_path_ok first and refuse such a path. A new
+// caller must do the same.
 explorer_select_arg :: proc(path: string, allocator := context.temp_allocator) -> string {
 	return strings.concatenate({"/select,\"", path, "\""}, allocator)
 }
@@ -1204,7 +1303,7 @@ explorer_folder_arg :: proc(path: string, allocator := context.temp_allocator) -
 }
 
 when NEWTPAD_TESTS {
-	// Every call shell_reveal has received, for the tests. Mirrors
+	// Every path shell_reveal has accepted, for the tests. Mirrors
 	// link_stat_count in program/links.odin: the claim under test is
 	// "link_follow's bare-reveal branch actually reached shell_reveal", and
 	// that can't be read off ShellExecuteW's own return value, which succeeds
@@ -1213,45 +1312,44 @@ when NEWTPAD_TESTS {
 	// the headless harness uses, so it costs nothing (not even the `int`) in
 	// a release build.
 	shell_reveal_count: int
-	// When set, shell_reveal counts the call but does not hand it to
-	// ShellExecuteW -- a headless run has nobody to close the Explorer window
-	// a real call would pop. Off by default, so an interactive debug-build
-	// session still reveals for real; a headless caller opts in explicitly.
-	shell_reveal_silent: bool
-	shell_reveal_set_silent :: proc(v: bool) {shell_reveal_silent = v}
+	// What the last shell_execute was given, and how many there were: the exact
+	// program and command line, which is what the rules above are about.
+	shell_calls: int
+	shell_last_target, shell_last_args: [1024]u8
+	shell_last_target_len, shell_last_args_len: int
+	shell_last :: proc() -> (target, args: string) {
+		return string(shell_last_target[:shell_last_target_len]), string(shell_last_args[:shell_last_args_len])
+	}
+	// When set, a call is recorded and not handed to ShellExecuteW -- a headless
+	// run has nobody to close the window a real call would open. Off by default,
+	// so an interactive debug-build session still opens for real; a headless
+	// caller opts in explicitly.
+	shell_silent: bool
+	shell_reveal_set_silent :: proc(v: bool) {shell_silent = v}
 }
 
 // Select `path` in Explorer rather than opening it. This is what a non-text
 // file gets: the user sees where it is and decides what to do, and nothing we
-// did executed it.
+// did executed it. Refuses a path that cannot stand between quotes.
 shell_reveal :: proc(path: string) -> bool {
+	if !base.shell_path_ok(path) {return false}
 	when NEWTPAD_TESTS {
 		shell_reveal_count += 1
 		if g_drive.on {
 			drive_event(.Shell, "reveal", path, "recorded")
 			return true
 		}
-		if shell_reveal_silent {return true}
 	}
-	arg := explorer_select_arg(path)
-	// NOT wide_path: `arg` is an Explorer command line, and the path inside it is
-	// handed to another process. explorer.exe does not accept \\?\, so a long path
-	// simply cannot be revealed — that is a shell limitation, not one we can fix by
-	// prefixing, and prefixing would break the short paths that work today.
-	warg := win.utf8_to_wstring(arg, context.temp_allocator)
-	wexe := win.utf8_to_wstring("explorer.exe", context.temp_allocator)
-	wop := win.utf8_to_wstring("open", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("shell_reveal") {return false}}
-	r := win.ShellExecuteW(nil, wop, wexe, warg, nil, win.SW_SHOWNORMAL)
-	return uintptr(rawptr(r)) > 32
+	return shell_execute("shell_reveal", explorer_exe(), explorer_select_arg(path))
 }
 
 // Open a directory in Explorer. Refuses anything that is not an existing
 // directory: file.odin's rule is that nothing arbitrary reaches ShellExecuteW,
 // and while the only caller builds its path from session_dir rather than from
 // document text, a guard that lives in the helper is one a future caller cannot
-// forget.
+// forget. The same holds for the characters: base.shell_path_ok.
 shell_open_folder :: proc(path: string) -> bool {
+	if !base.shell_path_ok(path) {return false}
 	exists, is_dir := path_exists(path)
 	if !exists || !is_dir {
 		return false
@@ -1262,16 +1360,9 @@ shell_open_folder :: proc(path: string) -> bool {
 			return true
 		}
 	}
-	arg := explorer_folder_arg(path)
-	// NOT wide_path, same reason as shell_reveal: inter-process, and explorer.exe
-	// rejects \\?\. (The path_exists guard above *is* long-path aware, so the
-	// refusal a long path gets here is Explorer's, not a stat that failed.)
-	warg := win.utf8_to_wstring(arg, context.temp_allocator)
-	wexe := win.utf8_to_wstring("explorer.exe", context.temp_allocator)
-	wop := win.utf8_to_wstring("open", context.temp_allocator)
-	when NEWTPAD_TESTS {if drive_trip("shell_open_folder") {return false}}
-	r := win.ShellExecuteW(nil, wop, wexe, warg, nil, win.SW_SHOWNORMAL)
-	return uintptr(rawptr(r)) > 32
+	// (path_exists above is long-path aware, so the refusal a long path gets here
+	// is Explorer's, not a stat that failed.)
+	return shell_execute("shell_open_folder", explorer_exe(), explorer_folder_arg(path))
 }
 
 // Does this path exist, and is it a directory? Callers stat before opening: a
@@ -1335,7 +1426,7 @@ exe_path :: proc(allocator := context.temp_allocator) -> string {
 // contain spaces. Windows has no argv: the child re-parses this string, so the
 // quoting is the interface.
 process_spawn :: proc(exe: string, args: []string) -> bool {
-	if exe == "" {return false}
+	if !base.program_path_ok(exe) {return false} // a bare name is looked up in the current folder too
 	sb := strings.builder_make(context.temp_allocator)
 	// argv[0] is the exe, quoted like the rest.
 	quote :: proc(sb: ^strings.Builder, s: string) {
@@ -1391,7 +1482,7 @@ process_spawn :: proc(exe: string, args: []string) -> bool {
 // process's output, and interleaving it into a measurement's table would be
 // worse than losing it. A helper reports through its exit code.
 process_run_wait :: proc(exe: string, args: []string, timeout_ms: u32) -> (exit_code: u32, ok: bool) {
-	if exe == "" {return}
+	if !base.program_path_ok(exe) {return} // process_spawn's rule
 	si: win.STARTUPINFOW
 	si.cb = size_of(si)
 	si.dwFlags = win.STARTF_USESTDHANDLES // all three left nil: nothing inherited

@@ -1,6 +1,6 @@
 // Layer: ui — control GEOMETRY. Where things are; not what they look like.
 //
-// This is the package's first real occupant (Wyatt, 2026-08-04), and the split
+// This is the package's first real occupant, and the split
 // that finally made it possible is worth stating because it is not the split the
 // stub anticipated.
 //
@@ -10,7 +10,7 @@
 // which is how a button turns into a rewrite. That is why this package sat empty
 // for sixteen batches.
 //
-// the project rules's actual rule is narrower than "ui draws":
+// the project rules actual rule is narrower than "ui draws":
 //
 //     A widget's geometry is produced by exactly one *_layout() procedure,
 //     consumed by the draw AND the hit-test AND the hover AND the cursor.
@@ -27,7 +27,7 @@
 // not a type.
 package ui
 
-// The chrome's type roles (UI spec §2.5). ui names a ROLE; program maps it to a
+// The chrome's type roles. ui names a ROLE; program maps it to a
 // pixel size and a face. Sizes are not ui's business -- they scale with DPI, and
 // DPI is a platform fact.
 Text_Size :: enum u8 {
@@ -41,7 +41,7 @@ Text_Size :: enum u8 {
 }
 
 // How wide `s` is at `size`, in pixels. A FUNCTION VALUE, so no platform type
-// crosses into ui (UI spec §2.5): program passes a proc that asks DirectWrite,
+// crosses into ui: program passes a proc that asks DirectWrite,
 // `odin test` passes one with a fixed advance or a table. `ctx` is whatever the
 // caller's proc needs (program's Text); ui only hands it back. There are no
 // closures in Odin, and a global would make two Texts in one test process one.
@@ -59,7 +59,7 @@ measure :: proc(m: Metrics, s: string, size: Text_Size) -> f32 {
 // PROPORTIONAL since Hearth batch 2. This used to carry `label_cw` / `chord_cw`,
 // one advance per character for each size, and every width in every control was
 // `cells * cw` -- correct only while the chrome was a monospace face. The chrome
-// is Segoe UI now (spec §2.5), so a width is a measurement of the string, and the
+// is Segoe UI now, so a width is a measurement of the string, and the
 // only way ui can have one without depending on platform is to be handed the
 // measuring procedure. Removing the two fields made every producer that read them
 // a compile error, which is how the sites were found (the plan's risk 3).
@@ -182,7 +182,7 @@ Item :: struct {
 // close button, because Ctrl+L and Esc both still work and neither reports
 // state).
 //
-// SHAPE A (HANDOFF §4): a bounded scan must not report a confident wrong answer.
+// SHAPE A: a bounded scan must not report a confident wrong answer.
 // This one cannot claim "everything fits" after stopping early — it recomputes
 // the total from the survivor set on each removal rather than subtracting as it
 // goes, so the returned width always describes exactly the set `keep` marks.
@@ -299,7 +299,7 @@ segmented_cell_at :: proc(cells: []Button, n: int, mx, my: f32) -> int {
 	return -1
 }
 
-// --- the Settings sheet's controls (UI spec §2.2, §11.2; Hearth batch 8) --------
+// --- the Settings sheet's controls --------
 //
 // One producer each, as the spec's table names them. Each returns the rects its
 // paint draws and its click reads; nothing about color or state lives here.
@@ -388,7 +388,7 @@ seg_text_hit :: proc(g: Seg_Geo, x, y: f32) -> int {
 }
 
 // A SWITCH: a 32 x 18 track (radius 9) with a 12 px knob 3 in from the end it is
-// on. `hit` is taller than the track (24, spec §18.4's minimum target), the track
+// on. `hit` is taller than the track (24, spec's minimum target), the track
 // centered in it; the click and the hover read `hit`, the paint the other two.
 Switch_Geo :: struct {
 	hit, track, knob: Rect,

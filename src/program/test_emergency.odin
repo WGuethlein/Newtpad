@@ -1,5 +1,4 @@
-// Layer: program -- `emergencyencodetest` (crash and start-up batch, spec C2.2,
-// task K3): the crash journal's adoption, in-process.
+// Layer: program -- `emergencyencodetest`: the crash journal's adoption, in-process.
 //
 // The journal is written here by emergency_write on this (healthy) process,
 // exactly as the crash filter writes it; crashsavetest proves the filter's

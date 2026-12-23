@@ -18,7 +18,7 @@
 // decision cannot be made from the bytes.
 //
 // The alternative -- reflow everything and honor `xml:space="preserve"` -- was
-// considered and rejected with Wyatt: almost no real document sets that attribute,
+// considered and rejected with the owner: almost no real document sets that attribute,
 // so it amounts to rewriting significant whitespace in most files and calling it
 // formatting. A hardcoded list of "text-ish" element names (pre, textarea) works
 // for HTML and guesses wrong on every other vocabulary, where the elements that
@@ -40,6 +40,8 @@ Xml_Error :: enum {
 	Empty,
 	Stray_Text, // non-whitespace text outside the root element
 	Changes_Meaning, // the result would not re-parse to the same document (xml_same)
+	Output_Too_Large, // the result would pass the limit (format_mem.odin)
+	No_Memory,
 }
 
 // One token of XML, as far as this formatter cares.
@@ -225,15 +227,16 @@ xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text
 }
 
 @(optimization_mode = "favor_size")
-xml_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Xml_Error, at: int) {
-	return xml_format_impl(src, indent, false, allocator)
+xml_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Xml_Error, at: int) {
+	return xml_format_impl(src, indent, false, allocator, max_out)
 }
 
 // The shared body. `html` adds the inline rule and changes nothing else -- one
 // formatter with one extra predicate, rather than a second copy of the tokenizer
 // that would drift from this one.
-xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context.allocator) -> (out: []u8, err: Xml_Error, at: int) {
-	buf := make([dynamic]u8, 0, len(src) + len(src) / 3 + 64, allocator)
+xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Xml_Error, at: int) {
+	mem := Format_Mem{inner = allocator}
+	buf := make([dynamic]u8, 0, len(src) + len(src) / 3 + 64, format_mem_allocator(&mem))
 	depth := 0
 	wrote := false
 
@@ -245,6 +248,11 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 
 	i := 0
 	for i < len(src) {
+		// The limit and a failed allocation, before every token (format_mem.odin).
+		if s := format_stop(&mem, len(buf), max_out); s != .None {
+			delete(buf)
+			return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, i
+		}
 		kind, e, name, ok := xml_token(src, i)
 		if !ok {
 			delete(buf)
@@ -321,13 +329,17 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 		return nil, .Empty, 0
 	}
 	append(&buf, '\n')
+	if s := format_stop(&mem, len(buf), max_out); s != .None {
+		delete(buf)
+		return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, 0
+	}
 	// THE BACKSTOP: re-parse the output and the input independently and refuse
 	// unless they are the same document (xml_same). 05-03 shipped because nothing
 	// checked; every rule above can be wrong and this is what stops it reaching
 	// the user's file.
-	if !xml_same(src, buf[:]) {
+	if same, ok := xml_same(src, buf[:]); !same {
 		delete(buf)
-		return nil, .Changes_Meaning, 0
+		return nil, .Changes_Meaning if ok else .No_Memory, 0
 	}
 	return buf[:], .None, 0
 }
@@ -355,7 +367,7 @@ Xml_Ev :: struct {
 
 @(private = "file")
 xml_events :: proc(src: []u8, evs: ^[dynamic]Xml_Ev) -> bool {
-	stack := make([dynamic]int, context.temp_allocator)
+	stack := make([dynamic]int, evs.allocator)
 	find :: proc(src: []u8, from: int, s: string) -> int {
 		for j := from; j + len(s) <= len(src); j += 1 {
 			if string(src[j:j + len(s)]) == s {return j}
@@ -431,11 +443,12 @@ xml_events :: proc(src: []u8, evs: ^[dynamic]Xml_Ev) -> bool {
 }
 
 @(private = "file")
-xml_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
-	evs := make([dynamic]Xml_Ev, context.temp_allocator)
-	if !xml_events(src, &evs) {return false}
+xml_canon :: proc(src: []u8, sb: ^[dynamic]u8, mem: ^Format_Mem) -> bool {
+	evs := make([dynamic]Xml_Ev, format_mem_allocator(mem))
+	if !xml_events(src, &evs) || mem.failed {return false}
 	// Which parents hold markup (index len(evs) stands for the document).
-	marked := make([]bool, len(evs) + 1, context.temp_allocator)
+	marked := make([]bool, len(evs) + 1, format_mem_allocator(mem))
+	if mem.failed {return false}
 	for e in evs {
 		if e.kind != 'T' {marked[e.parent if e.parent >= 0 else len(evs)] = true}
 	}
@@ -449,11 +462,13 @@ xml_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
 }
 
 // Are `a` and `b` the same XML document, up to indentation between markup?
-xml_same :: proc(a, b: []u8) -> bool {
-	ca := make([dynamic]u8, context.temp_allocator)
-	cb := make([dynamic]u8, context.temp_allocator)
-	if !xml_canon(a, &ca) || !xml_canon(b, &cb) {return false}
-	return string(ca[:]) == string(cb[:])
+// `ok` is false when memory ran out, and then they are never "the same" (css_same).
+xml_same :: proc(a, b: []u8) -> (same: bool, ok: bool) #optional_ok {
+	mem := Format_Mem{inner = context.temp_allocator}
+	ca := make([dynamic]u8, format_mem_allocator(&mem))
+	cb := make([dynamic]u8, format_mem_allocator(&mem))
+	same = xml_canon(a, &ca, &mem) && xml_canon(b, &cb, &mem) && string(ca[:]) == string(cb[:])
+	return same && !mem.failed, !mem.failed
 }
 
 xml_error_text :: proc(e: Xml_Error) -> string {
@@ -474,6 +489,10 @@ xml_error_text :: proc(e: Xml_Error) -> string {
 		return "text outside the root element"
 	case .Changes_Meaning:
 		return "formatting would change the document"
+	case .Output_Too_Large:
+		return "the result is too large"
+	case .No_Memory:
+		return "not enough memory"
 	}
 	return "invalid XML"
 }

@@ -121,7 +121,7 @@ menu_bar_dropdown_placement :: proc(t: ^testing.T) {
 	}
 }
 
-// A footer flyout (spec §13.2): 290 wide, right edge on its cell's, bottom 6
+// A footer flyout: 290 wide, right edge on its cell's, bottom 6
 // above the footer, inside the window at every size down to 360x240, and its
 // rows still hit-test as themselves.
 @(test)

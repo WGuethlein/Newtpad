@@ -1,7 +1,7 @@
 // Layer: program -- TEMPORARY startup/shutdown instrumentation.
 //
 // Added 2026-07-31 to investigate "startup and shutdown are no longer snappy,
-// with a white flash" (docs/reported-bugs.md). It exists because the two phases
+// with a white flash". It exists because the two phases
 // have to be timed SEPARATELY -- one combined number hides which half is broken
 // -- and because the shipped exe is GUI-subsystem, so there is no console to
 // print to. Marks go to a file named by NEWTPAD_PERF; with the variable unset

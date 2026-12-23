@@ -3,7 +3,7 @@
 // GENERATED from Python's html.entities.name2codepoint (exactly the HTML 4.01 set
 // of 252 names: Latin-1, symbols and Greek, arrows, math basics, typography) plus
 // `apos`. 253 names, sorted by byte, looked up by binary search. The full HTML5
-// table (2,231 names, ~30 KB) does not fit the size budget (spec §3.4, §10).
+// table (2,231 names, ~30 KB) does not fit the size budget.
 //
 // Packed for size: one string of every name back to back, the start of each name
 // in it, and each name's code point (all are in the BMP, so u16).

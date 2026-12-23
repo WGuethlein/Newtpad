@@ -6,14 +6,14 @@
 // through the ANSI code page (CP_ACP, 1252 on an English Windows), so every
 // character the code page cannot hold arrives as `?`. A file called
 // `тест.txt`, double-clicked in Explorer with no Newtpad running, arrived as
-// `????.txt` and did not open (HANDOFF §6el, "found on the way").
+// `????.txt` and did not open.
 //
 // The fix is at this seam: read the command line in UTF-16 (`GetCommandLineW`),
 // split it by the shell's own rules (`CommandLineToArgvW`), and convert each
 // argument to UTF-8 once. `main` replaces `os.args` with the result before
 // anything reads it, so the first instance, the hand-over to a running one, the
 // tear-off's `--detach`, the driver and every test mode read the same strings.
-// Paths stay UTF-8 inside the program (the project rules); UTF-16 exists only here.
+// Paths stay UTF-8 inside the program; UTF-16 exists only here.
 package platform
 
 import win "core:sys/windows"

@@ -1,4 +1,4 @@
-// Layer: ui -- the footer's geometry (UI spec §13.1, §5's narrow rule).
+// Layer: ui -- the footer's geometry (the UI design, the design's narrow rule).
 //
 // ONE PRODUCER for the 28 px row along the bottom of the window. `program` turns
 // the document's facts into cells (a measured label width, which side, whether
@@ -7,7 +7,7 @@
 // anchor, the keyboard focus and the driver's `status.cell[k]` all read the
 // result, so a cell is clickable exactly where it is drawn.
 //
-// THE RULE THAT KEEPS CELLS STILL (owner decision Q4 = A, spec §13.1: "the
+// THE RULE THAT KEEPS CELLS STILL (owner decision Q4 = A, spec: "the
 // always cells do not move when they do"). The right side is laid out from the
 // right edge in two passes: first every cell that shows at rest, in the order
 // given, then -- only while the footer is revealed -- the cells that show on
@@ -16,7 +16,7 @@
 // does. The same two passes run on the left side, rightward. The rule lives here
 // rather than in the caller's ordering so `odin test` holds it.
 //
-// THE NARROW RULE (spec §5): `keep` cells (position, type, the view switch)
+// THE NARROW RULE: `keep` cells (position, type, the view switch)
 // never drop. Any other right cell drops once the right side would leave the
 // left side less than `min_left`, and every cell after a dropped one in its
 // pass drops too, so cells drop from the left end of the list and never leave a
@@ -39,7 +39,7 @@ Footer_Cell_In :: struct {
 	keep:   bool, // never drops at a narrow width
 }
 
-// Spec §2.1 / §2.2 in device pixels.
+// Spec the design / the design in device pixels.
 Footer_Metrics :: struct {
 	h:         f32, // 28: the footer row
 	cell_h:    f32, // 22
@@ -172,7 +172,7 @@ footer_layout :: proc(cells: []Footer_Cell_In, bar: Rect, revealed: bool, m: Foo
 			w := footer_cell_w(c, m)
 			room := right_edge - lx
 			if w > room {
-				// Ellipsize first (spec §5): the label gets what is left.
+				// Ellipsize first: the label gets what is left.
 				if room - 2 * m.cell_pad < m.min_label {
 					dropped = true
 					continue

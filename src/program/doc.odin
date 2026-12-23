@@ -35,20 +35,20 @@ VISIBLE_COLS :: 2048
 // character. Two is also simply less to keep consistent.
 BASE_PX_96 :: f32(16) // default document text size at 96 DPI
 BASE_PX := BASE_PX_96 // current, from settings (see settings.odin)
-// The chrome's body and caption sizes (UI spec §2.5): Segoe UI at 13 and 12 since
+// The chrome's body and caption sizes: Segoe UI at 13 and 12 since
 // Hearth batch 2, where they were Consolas at 15 and 13. The other chrome roles
 // (query 15, row 14, title 16, heading 18) are in chrome_text.odin.
 UI_PX_96 :: f32(13) // chrome body: menu titles, tabs, menu rows, buttons, palette rows, the find field
 UI_SMALL_PX_96 :: f32(12) // caption: footer, key hints, descriptions, counts, chips
-TEXT_MARGIN_X_96 :: f32(24) // side padding (UI spec 2.3; was 12)
-// 20 since Hearth batch 9c (UI spec §2.3, §8: "D draws 20, the text no longer
+TEXT_MARGIN_X_96 :: f32(24) // side padding (the UI design 2.3; was 12)
+// 20 since Hearth batch 9c (the UI design, the design: "D draws 20, the text no longer
 // meets a menu bar"); it was 16. The editor's rows and the table grid start
 // here. THE PREVIEW DOES NOT: its page is frozen against Obsidian, so
 // md_pane_box takes the difference back out (MD_PANE_TOP_96) and no preview
 // pixel moves.
 TEXT_MARGIN_Y_96 :: f32(20) // top padding -- "never 0, the first line needs air"
 MD_PANE_TOP_96 :: f32(16) // the preview pane's own top padding: what TEXT_MARGIN_Y was when it was measured
-TAB_STRIP_H_96 :: f32(40) // the tab rail (UI spec 2.1; was 36)
+TAB_STRIP_H_96 :: f32(40) // the tab rail (the UI design 2.1; was 36)
 
 LINE_SPACING :: f32(1.5) // line height = font px * this (a ratio; DPI-independent)
 
@@ -66,7 +66,7 @@ LINE_SPACING :: f32(1.5) // line height = font px * this (a ratio; DPI-independe
 // merely looked sloppy at 96 DPI but would have rendered wrapped text underneath
 // the bar once they scaled independently.
 SCROLLBAR_W_96 :: f32(14) // the reserved LANE: track width + inset from the edge
-// The drawn bar inside that lane. UI spec 2.3 asks for 8 wide, 6 inset from the
+// The drawn bar inside that lane. The UI design 2.3 asks for 8 wide, 6 inset from the
 // right edge; 8 + 6 is the 14 above, so the bar is drawn at
 // `right - SCROLLBAR_W` with this width and the inset falls out.
 //
@@ -77,7 +77,7 @@ SCROLLBAR_W_96 :: f32(14) // the reserved LANE: track width + inset from the edg
 // role split recorded in theme.odin -- one value serving a boundary and a fill.
 SCROLLBAR_TRACK_W_96 :: f32(8)
 
-// The status line along the bottom (UI spec 2.1; was an inline sx(20)).
+// The status line along the bottom (the UI design 2.1; was an inline sx(20)).
 //
 // The find bar's own heights are deliberately NOT changed here even though UI
 // spec 12 gives them (38, and 76 in replace mode): 12 MOVES that bar to the top
@@ -85,10 +85,10 @@ SCROLLBAR_TRACK_W_96 :: f32(8)
 // before the one that relocates it is churn. doc_bottom_bar_h still owns both
 // numbers.
 //
-// 28 since Hearth batch 5: the footer row (spec §2.1), footer.odin.
+// 28 since Hearth batch 5: the footer row, footer.odin.
 STATUS_BAR_H_96 :: f32(28)
 
-// Corner radii -- the whole list from UI spec 2.4, nothing above 8. Consumed by
+// Corner radii -- the whole list from the UI design 2.4, nothing above 8. Consumed by
 // the rounded-rect pipeline; no caller passes a radius until the tab rail and
 // menus are rebuilt in batch 13, so these are declared here (beside every other
 // metric) rather than invented per widget then.
@@ -114,14 +114,13 @@ RADIUS_CARD := RADIUS_CARD_96
 
 // Do the menus occupy a row of their OWN right now? Hearth batch 3: by default
 // File / Edit / View share the title-bar row with the tabs, and the setting
-// `Menu bar: Own row` (UI spec §4.6) gives them a 30 px row below it. The v1
-// "Show menu bar: off" mode -- the bar hidden, Alt revealing it -- is gone
-// (§11.3), and with it the reveal.
+// `Menu bar: Own row` gives them a 30 px row below it. The v1
+// "Show menu bar: off" mode -- the bar hidden, Alt revealing it -- is gone, and with it the reveal.
 //
 // A FLAG, and chrome_apply below is the only thing that turns it into a
 // coordinate. `CHROME_TOP = TAB_STRIP_H + MENU_BAR_H` used to be written out at
 // seven sites — metrics_recompute plus six test modes — which is exactly the
-// shape every seam bug in HANDOFF §6j has: a formula with more than one author.
+// shape every seam bug in the project notes has: a formula with more than one author.
 // Adding a term to it in one place and not the other six would have left the
 // headless modes laying the window out as though the bar were always there.
 MENU_ROW_SHOWN := false
@@ -164,7 +163,7 @@ FILTER_BANNER_H: f32 = 0
 // on it exactly. Two separate addends is how a hit-test ends up one bar out of
 // step with the draw.
 TOP_INSET: f32 = 0
-// The matching-lines band, spec §12.2: 40 tall (it was a 22 px banner line).
+// The matching-lines band, spec: 40 tall (it was a 22 px banner line).
 FILTER_BANNER_H_96 :: f32(40)
 
 // The banner shows exactly when the filter view is engaged (see render_frame).
@@ -210,7 +209,7 @@ sx :: #force_inline proc(v: f32) -> f32 {
 // rounded width and the (unrounded) position disagree, the line lands straddling
 // two device pixels and the rasterizer splits it into two half-alpha lines. That
 // is the "the menu separator looks blurry at 125%" class of defect, and it is
-// the one thing about hairlines the UI spec calls a hard rule (§3 item 4).
+// the one thing about hairlines the UI design calls a hard rule.
 //
 // Minimum 1: a hairline that scales away is a missing boundary, not a subtle
 // one. Same reasoning as sx()'s own never-round-to-nothing clamp.
@@ -219,7 +218,7 @@ sx :: #force_inline proc(v: f32) -> f32 {
 // it cannot fix an x that arrives fractional.
 hairline :: #force_inline proc() -> f32 {return max(1, f32(int(UI_SCALE)))}
 
-// The flat lift's offset under a floating surface, UI spec 19.1: max(1, round(3 s)),
+// The flat lift's offset under a floating surface, the UI design 19.1: max(1, round(3 s)),
 // which is what sx already rounds to.
 lift_px :: #force_inline proc() -> f32 {return sx(3)}
 
@@ -233,7 +232,7 @@ lift_px :: #force_inline proc() -> f32 {return sx(3)}
 // The palette shipped exactly this. Its origin is `(width - w) / 2`, so at the
 // panel's maximum width an ODD window width put x0 on a half pixel and an even
 // one did not -- which is why it looked intermittent and why dragging the window
-// edge one pixel toggled it. Wyatt, live use: "if i move the left edge of the
+// edge one pixel toggled it. The owner, live use: "if i move the left edge of the
 // window 1 pixel it goes to look normal, when i expand 1 more pixel it goes
 // wonky again."
 //
@@ -248,7 +247,7 @@ snap :: #force_inline proc(v: f32) -> f32 {return f32(int(v + 0.5))}
 // and vertical centering inside a row divides by two. An odd px therefore puts
 // the centered baseline of a menu row or a tab label on a half pixel, which is
 // the difference between crisp chrome text and slightly soft chrome text at
-// 125% and 175% (UI spec §3 item 6). The document's own px is deliberately NOT
+// 125% and 175%. The document's own px is deliberately NOT
 // forced even -- it is the user's chosen size and line_height already rounds it
 // for the row grid.
 ui_px_even :: #force_inline proc(v: f32) -> f32 {
@@ -291,15 +290,15 @@ H_SCROLL: int = 0
 // (drawn whenever H_SCROLL > 0, to hide glyphs panned off the left edge) painting
 // Bg_Base over the first TEXT_MARGIN_X of a view that had not panned anything.
 // That was latent while the grid's first column started at TEXT_MARGIN_X and went
-// live the moment §10's zebra bands and header reached x = 0.
+// live the moment the design's zebra bands and header reached x = 0.
 doc_update_hscroll :: proc(doc: ^Document) {
-	// The filter view pans too (spec §3, 09-09): its rows are row-local, so
+	// The filter view pans too: its rows are row-local, so
 	// col_x's pan applies to them exactly as to the editor's.
 	H_SCROLL = doc.h_scroll if (doc != nil && !doc_wraps(doc) && !doc_read_only_view(doc)) else 0
 }
 
-// The editing gutter's number box, UI spec §8: "44px right-aligned + 12px gap".
-// The 44 is a MINIMUM rather than the width, because §14 opens 10 GB logs and a
+// The editing gutter's number box, the UI design: "44px right-aligned + 12px gap".
+// The 44 is a MINIMUM rather than the width, because the design opens 10 GB logs and a
 // 100-million-line file needs nine digits where 44px at 96 DPI holds about four.
 // Truncating the number, or letting it run under the text, are both worse than a
 // wider gutter on the one file that needs it.
@@ -321,7 +320,7 @@ gutter_digits :: proc(n: int) -> int {
 //     width. Its whole purpose is showing lines out of context, which is
 //     meaningless without saying which lines they are, so it is not optional and
 //     not governed by the setting.
-//   - Normal editing gets §8's gutter when `settings.gutter` is on. It is sized
+//   - Normal editing gets the design's gutter when `settings.gutter` is on. It is sized
 //     from doc_line_count, NOT from the largest number currently on screen: a
 //     width that tracked the viewport would change as you scrolled, and since
 //     col_x starts at GUTTER.clip_x, the whole text column would shift under the caret
@@ -335,8 +334,7 @@ doc_update_gutter :: proc(doc: ^Document, char_w: f32, gutter_on := false) {
 	GUTTER = gutter_layout(doc, char_w, gutter_on)
 }
 
-// The line-number gutter's geometry for one frame, from ONE producer
-// (the project rules, "one layout per widget"). Every consumer reads this and none
+// The line-number gutter's geometry for one frame, from ONE producer. Every consumer reads this and none
 // re-derives it:
 //
 //   - the number pass (doc_draw_gutter) right-aligns against x + box_w;
@@ -347,7 +345,7 @@ doc_update_gutter :: proc(doc: ^Document, char_w: f32, gutter_on := false) {
 //     a selection or a find quad panned left of the text column is hidden under
 //     the margin AND the gutter rather than drawn over the numbers.
 //
-// The last one is the bug this struct exists for (audit 2026-12-09, 07-02): the
+// The last one is the bug this struct exists for: the
 // strip was TEXT_MARGIN_X wide, a width that predates the editing gutter and never
 // grew `+ GUTTER_W`, so panned text overlaid the numbers. A strip that reads
 // clip_x cannot fall behind the gutter again.
@@ -370,7 +368,7 @@ gutter_layout :: proc(doc: ^Document, char_w: f32, gutter_on := false) -> (g: Gu
 	if doc == nil {return}
 	if doc_filtering(doc) {
 		// The LAST ROW's number, not the last match's: under context lines the
-		// last match's after-lines can add a digit (HANDOFF §6dx).
+		// last match's after-lines can add a digit.
 		last, lok := filter_row_at(doc, filter_row_count(doc) - 1)
 		if !lok {return}
 		biggest := last.line_no
@@ -402,9 +400,9 @@ gutter_box_w :: proc(doc: ^Document, char_w: f32) -> f32 {
 	return max(sx(GUTTER_MIN_W), f32(gutter_digits(doc_line_count(doc))) * char_w)
 }
 
-// REMOVED (Wyatt, live use 2026-08-05): wrap follows the window width.
+// REMOVED (the owner, live use 2026-08-05): wrap follows the window width.
 //
-// This was §8's rule -- "in wrap mode cap the text column at 100 characters and
+// This was the design's rule -- "in wrap mode cap the text column at 100 characters and
 // left-align. On a maximized 1440p window an uncapped wrap gives 200-character
 // lines" -- and the reasoning is sound in the abstract. What it looked like in
 // practice was a bug: "word wrap doesn't wrap on every width, it wraps to an
@@ -412,8 +410,8 @@ gutter_box_w :: proc(doc: ^Document, char_w: f32) -> f32 {
 // window of ~120 columns the text stopped at 100 and left a band of dead space
 // that reads as broken layout, not as a typographic choice.
 //
-// The spec is a target state, not scripture, and Wyatt decides. Kept as a named
-// constant with this note rather than deleted, so the next person to read §8 and
+// The spec is a target state, not scripture, and the owner decides. Kept as a named
+// constant with this note rather than deleted, so the next person to read the design and
 // wonder why the code disagrees finds the answer here instead of reinstating it.
 WRAP_COL_CAP :: 100 // not applied; see above
 
@@ -426,7 +424,7 @@ WRAP_COL_CAP :: 100 // not applied; see above
 // reason -- a rule applied at one call site and not the other is the bug that
 // comment records, and there are still two call sites.
 //
-// `wrapping` gates it because the cap is §8's *wrap* rule. In a non-wrapped
+// `wrapping` gates it because the cap is the design's *wrap* rule. In a non-wrapped
 // document view_cols is the usable width, which the horizontal scroll and the
 // h-scroll extent read; clamping that to 100 would tell them the window is
 // narrower than it is.
@@ -452,7 +450,7 @@ doc_editor_right :: proc(doc: ^Document, winw, split_frac: f32) -> f32 {
 	return winw
 }
 
-// UI spec §9.4's **320px minimum pane**, applied to the split BOUNDARY in pixels.
+// The UI design **320px minimum pane**, applied to the split BOUNDARY in pixels.
 //
 // It has to be pixels and it has to be here. SPLIT_MIN/SPLIT_MAX are fractions
 // (0.15/0.85) and a fraction cannot express "320px": on a 3440px monitor 0.15 is
@@ -487,8 +485,7 @@ MD_PANE_MIN_96 :: f32(320)
 //
 // Hearth batch 9c: the producer is ui.split_layout (md_split, scrollbars.odin),
 // which returns the panes, the line and this band together. This procedure is
-// the band under its old name and type, for the readers that only want it. 8 px
-// (UI spec §9.4), was 6.
+// the band under its old name and type, for the readers that only want it. 8 px, was 6.
 MD_DIVIDER_W :: 8 // logical px; the visible line is thinner than the grab band
 md_divider_rect :: proc(doc: ^Document, winw, winh, split_frac: f32) -> plat.Quad {
 	S := md_split(doc, winw, winh, split_frac)
@@ -539,7 +536,7 @@ split_frac_at :: proc(mx, winw: f32) -> f32 {
 // Largest buffer Format JSON will act on.
 //
 // 256 MB, and this number is MEASURED rather than argued. It was 64 MB, picked by
-// reasoning about allocation, and Wyatt said the reasoning was wrong for his
+// reasoning about allocation, and the owner said the reasoning was wrong for his
 // files: *"how realistic is the 64MB limit... i feel like we often have double
 // that size as average"*. `newtpad jsonperf <file>` exists to answer that, and on
 // a realistic 128 MB minified export it reports:
@@ -583,7 +580,7 @@ Format_Kind :: enum {
 // Documents Format JSON will act on: ANY text document, whatever its extension.
 //
 // It was `.json` only, and that was wrong for the reason the request itself gives.
-// Wyatt asked for this on 2026-07-30 illustrating it with **a `.log` file that is
+// The owner asked for this on 2026-07-30 illustrating it with **a `.log` file that is
 // one enormous unreadable line** -- so the extension gate excluded the motivating
 // example. An extension is a good gate for a VIEW, where entering the wrong one
 // wastes a keystroke and nothing else; it is the wrong gate for a command whose
@@ -626,7 +623,7 @@ col_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return 
 // Hit-testing a drawn span needs this one: with col_at_x the boundary sits half
 // a cell to the left, so a link's first cell was clickable from outside it and
 // its last cell was not clickable at all. Same function, wrong space — the
-// §6j bug class, caught here by asserting the drawn span against the clickable
+// an earlier change bug class, caught here by asserting the drawn span against the clickable
 // span at both edges.
 cell_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return eff_hs(hs) + max(0, int((mx - GUTTER.clip_x) / char_w))}
 
@@ -634,7 +631,7 @@ cell_at_x :: #force_inline proc(char_w, mx: f32, hs := HS_GLOBAL) -> int {return
 
 // A line longer than this force-wraps even with global word wrap off, so a
 // minified JSON or a long log/CSV row is readable without horizontal scrolling
-// (which only reaches VISIBLE_COLS anyway). Wyatt, 2026-07-20.
+// (which only reaches VISIBLE_COLS anyway). The owner, 2026-07-20.
 //
 // NOTE for anyone editing line_wrap_decision below: it must answer the SAME
 // question eff_wrap_at answers, because visible_next asks eff_wrap_at for the
@@ -672,7 +669,7 @@ line_wrap_decision :: proc(doc: ^Document, t: ^plat.Text, ls: int) -> bool {
 	// believed was below the viewport -- it scrolled to "reveal" a line that
 	// was already on screen, and the still-held button then dragged a
 	// selection across the whole page from the freshly moved view. Reported by
-	// Wyatt in live use, 2026-07-28. The bug is the project rules's shape B exactly:
+	// the owner in live use, 2026-07-28. The bug is the project rules shape B exactly:
 	// one widget, two layouts.
 	if doc_wraps(doc) {return true}
 	buf: [4096]u8
@@ -755,7 +752,7 @@ eff_wrap_at :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (wrap: bool, ls:
 // Returns the break offset and whether it's the logical line end. Breaks after
 // the last word boundary that fits; a single word wider than the row char-breaks.
 // When wrap is off, callers use pt_line_end_cap instead.
-// UI spec §8: "a wrapped line continues at the original indent + 2 columns, so
+// The UI design: "a wrapped line continues at the original indent + 2 columns, so
 // wrapped prose stays visually distinct from a new line."
 WRAP_INDENT_EXTRA :: 2
 
@@ -765,7 +762,7 @@ WRAP_INDENT_EXTRA :: 2
 // leaves 8 usable columns, which is worse than not indenting at all.
 //
 // A quarter, so a continuation row always keeps at least three quarters of the
-// text width. Chosen rather than measured, and said so; §8 gives the rule but not
+// text width. Chosen rather than measured, and said so; the design gives the rule but not
 // the guard rail, and the guard rail is what a real file needs.
 WRAP_INDENT_MAX_FRAC :: 4
 
@@ -775,7 +772,7 @@ WRAP_INDENT_MAX_FRAC :: 4
 // ONE PRODUCER, and that is the whole point of it being a named procedure: the
 // wrap decision (wrap_row_end), the draw's row origin, the caret's x and the
 // click hit-test all read this. A continuation row broken at one width and
-// painted at another is the drawn-column-vs-byte-column seam §6j records sixteen
+// painted at another is the drawn-column-vs-byte-column seam an earlier change records sixteen
 // bugs against, which is exactly the shape this feature has.
 //
 // Measured in CELLS with real tab expansion, from the line's own start, so a
@@ -803,7 +800,7 @@ wrap_indent_cells :: proc(doc: ^Document, t: ^plat.Text, line_start, cols: int) 
 // neither wants to track which logical line it belongs to, so this answers from
 // the row alone -- and because both ask the same procedure the same question, the
 // column a glyph is painted in and the column a click resolves to cannot drift.
-// That is the §6j seam, and it is the whole risk in this feature.
+// That is the an earlier change seam, and it is the whole risk in this feature.
 row_indent_cells :: proc(doc: ^Document, t: ^plat.Text, row_start, cols: int) -> int {
 	if doc == nil || t == nil || !doc_wraps(doc) {return 0}
 	// CAPPED, like every other backward scan on this path: an unbounded
@@ -865,7 +862,7 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 			//
 			// The old wording here said the deviation was safe because "leading
 			// indentation lives on the first visual row, where the origin is
-			// right". The hanging indent (§8) made that false -- a continuation
+			// right". The hanging indent made that false -- a continuation
 			// row now starts at a non-zero x -- so the reason has been dropped
 			// rather than left standing as a claim the code no longer supports.
 			// The convention itself is unchanged and still shared. Guarded by wraptest's
@@ -914,7 +911,7 @@ next_visual_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start 
 // eff_wrap_at's answer for the first row). Without it wrap_row_end cannot tell a
 // continuation row from a first one, breaks it at the full width instead of the
 // width minus the hanging indent, and returns a row start the draw never drew:
-// Down and the wheel then landed mid-row in indented prose (audit 07-06; 3 of 10
+// Down and the wheel then landed mid-row in indented prose (audit; 3 of 10
 // Down presses in its probe). The filter view's walk always passed it.
 eff_next_row :: proc(doc: ^Document, t: ^plat.Text, p, cols: int) -> (start: int, ok: bool) {
 	if wrap, ls := eff_wrap_at(doc, t, p); wrap {
@@ -995,7 +992,7 @@ Visible_Iter :: struct {
 	cur_wrap: bool,
 	fresh:    bool,
 	// The LOGICAL line the current row belongs to. Tracked because the hanging
-	// indent (§8) makes a continuation row narrower than a first row, so the wrap
+	// indent makes a continuation row narrower than a first row, so the wrap
 	// decision needs to know which it is -- `fresh` says whether the NEXT row
 	// starts a line, which is one row too late to answer it.
 	line_st:  int,
@@ -1019,10 +1016,10 @@ visible_begin :: proc(doc: ^Document, t: ^plat.Text, rows: int) -> Visible_Iter 
 // published — the document renders normally instead of showing a blank screen.
 // That is what lets Ctrl+L arm the filter first and narrow as the user types.
 // (doc_top_bar_h, the full-width find bar's inset, is gone since Hearth batch 6:
-// the find card floats over the editor and takes no row. HANDOFF §6ek lists what
+// the find card floats over the editor and takes no row. The project notes lists what
 // each of its readers became.)
 
-// `Saved` shows for 1.5s, per §13: "Saved for 1.5s in success, then gone. No
+// `Saved` shows for 1.5s,: "Saved for 1.5s in success, then gone. No
 // toast, no dialog, no sound." Its own constant rather than NOTICE_SECONDS (4.0)
 // -- a confirmation you asked for wants less time on screen than a warning you
 // did not.
@@ -1036,7 +1033,7 @@ STATUS_FIGURE_SPACE :: " "
 // The footer's message run, between its two sides: everything transient and
 // variable-length. These are NOT cells -- they are sentences, several of them
 // are data-safety warnings, and none has a fixed home the eye can learn, which
-// is the whole argument §13 makes for cells.
+// is the whole argument the design makes for cells.
 status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	recovered := "  [RECOVERED COPY - file changed on disk, not the original]" if doc.recovered else ""
 	// Only ever shown for a modified document: a clean one is reloaded silently,
@@ -1045,7 +1042,7 @@ status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	if doc.disk_gone {
 		disk = "  [FILE DELETED ON DISK - your text is still here; Save to write it back]"
 	} else if doc.disk_changed {
-		disk = "  [CHANGED ON DISK - you have unsaved edits. File > Reload to discard yours]"
+		disk = "  [CHANGED ON DISK - you have unsaved edits. File > Reload to discard yours]" if doc_edited(doc) else "  [CHANGED ON DISK - this tab shows the older text. File > Reload to show the new one]"
 	}
 	indexing := "" if doc_index_done(doc) else fmt.tprintf("  (indexing %.0f%%)", doc_index_progress(doc) * 100)
 	// The atlas has no eviction: once full, further glyphs draw as nothing while
@@ -1055,9 +1052,9 @@ status_message_run :: proc(doc: ^Document, text: ^plat.Text) -> string {
 	// A dirty buffer too large to auto-back-up: unsaved edits are not
 	// crash-protected until saved (backing it up would freeze/OOM the app).
 	nobackup := "  [LARGE FILE - unsaved edits are NOT auto-backed up; Save to keep them]" if doc_backup_skipped(doc) else ""
-	// The last backup write of these edits failed (session_save, spec A2). Only
-	// while modified: a save to the file makes the backup unnecessary.
-	failed := "  [NOT BACKED UP - Newtpad could not write a backup of your unsaved edits (retrying); Save to keep them]" if doc.modified && doc.backup_failed else ""
+	// The last backup write of this text failed (session_save, spec). Only
+	// while it is unsaved: a save to the file makes the backup unnecessary.
+	failed := "  [NOT BACKED UP - Newtpad could not write a backup of your unsaved edits (retrying); Save to keep them]" if doc_unsaved(doc) && doc.backup_failed else ""
 	return fmt.tprintf("%s%s%s%s%s%s%s", recovered, disk, status_pin_text(doc), indexing, atlas, nobackup, failed)
 }
 
@@ -1082,7 +1079,7 @@ status_pin_text :: proc(doc: ^Document) -> string {
 // Whether anything in that run is a warning rather than progress.
 status_warn :: proc(doc: ^Document, text: ^plat.Text) -> bool {
 	refused, _ := doc_pin_refused(doc)
-	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused || (doc.modified && doc.backup_failed)
+	return doc.recovered || doc.disk_changed || doc.disk_gone || plat.text_atlas_full(text) || doc_backup_skipped(doc) || doc.src_damaged || refused || (doc_unsaved(doc) && doc.backup_failed)
 }
 
 // Height of the footer along the bottom (footer.odin). Document rows must stop
@@ -1124,7 +1121,7 @@ doc_content_box :: proc(doc: ^Document, height: f32) -> (top, bot: f32) {
 // those two being exact inverses is what makes "grab the thumb and it does not
 // move" true rather than approximately true -- and the wheel calls doc_scroll
 // with a third copy. While the grid shared the editor's line grid all three were
-// the same by accident. §10's 26px rows under a 30px header end that, and the
+// the same by accident. The design's 26px rows under a 30px header end that, and the
 // failure is not subtle: the wheel would reach a doc.top past the bar's own
 // maximum, so the thumb would sit pinned at the bottom of the track while the
 // file kept scrolling, and the next press on it would jump the view backwards.
@@ -1143,8 +1140,7 @@ doc_scroll_rows :: proc(doc: ^Document, height, line_h, px: f32) -> int {
 // right question for the scroll clamp and the page keys -- paging by a count
 // that includes a sliver would scroll a hair further each press. The draw and
 // the HIT-TEST ask this one instead: a half-visible line is clickable, because
-// it is on screen. Two questions, two procedures; conflating them is the
-// the project rules / HANDOFF §6j shape that has cost sixteen bugs in one session.
+// it is on screen. Two questions, two procedures; conflating them is the project rules / the project notes shape that has cost sixteen bugs in one session.
 //
 // doc_ensure_cursor_visible takes BOTH, and this comment used to cite "it would
 // call a half-hidden caret visible" as a hazard. That is now exactly what it
@@ -1181,7 +1177,7 @@ doc_filter_max_top :: proc(doc: ^Document, rows: int) -> int {
 	return max(0, filter_row_count(doc) - max(1, rows))
 }
 
-// --- wrap in the filter view (spec §3, F7) ------------------------------------
+// --- wrap in the filter view ------------------------------------
 //
 // With wrap on, each listed line wraps through wrap_row_end with ITS OWN start as
 // the logical line start, so the hanging indent, the draw and the hit-test agree
@@ -1247,7 +1243,7 @@ filter_vrow_end :: proc(doc: ^Document, t: ^plat.Text, vs: int) -> int {
 
 // A SCREEN position in the filter view: a row index and a visual-row start within
 // that row. Scrolling steps these, not bare offsets: a Gap row (context lines,
-// HANDOFF §6dx) has the same line start as the row after it, so an offset alone
+// the project notes) has the same line start as the row after it, so an offset alone
 // cannot say whether the gap or that row is on top -- stepping by offsets skipped
 // the gap going down and stuck on it going up.
 Filter_VPos :: struct {
@@ -1402,7 +1398,7 @@ filter_screen_row_of :: proc(doc: ^Document, t: ^plat.Text, off, rows: int) -> i
 	return -1
 }
 
-// Context lines on or off (HANDOFF §6dx), keeping `anchor_off`'s row at screen
+// Context lines on or off, keeping `anchor_off`'s row at screen
 // row `anchor_screen_row`: the owner's "right-click and inspect the surrounding
 // lines" is met by the clicked row staying put while its neighbors open around
 // it. Turning context off re-checks the filter selection, which drops one whose
@@ -1459,8 +1455,7 @@ filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
 
 // --- the filter view's row model ---------------------------------------------
 //
-// The filter view is a read-only editor over a SUBSET of the document's lines
-// (spec 2026-12-09-filter-selection, §6). Every consumer that needs "the rows the
+// The filter view is a read-only editor over a SUBSET of the document's lines. Every consumer that needs "the rows the
 // filter view shows" asks these three procedures rather than indexing
 // filter_lines itself: the iterator (visible_next), the gutter, the scroll
 // clamps, the match auto-scroll, the copy, the context target and the return.
@@ -1482,7 +1477,7 @@ Filter_Row_Kind :: enum u8 {
 
 // Why a Gap row is there: lines between two groups the radius does not reach
 // (`hidden` of them), or ONE context line whose start a bounded walk could not
-// find (development-loop §4's Shape A, answered honestly: "line too long to
+// find (the project notes Shape A, answered honestly: "line too long to
 // show", never a guessed offset).
 Filter_Gap :: enum u8 {
 	Hidden,
@@ -1498,7 +1493,7 @@ Filter_Row :: struct {
 	hidden:     int, // .Gap only: the lines it stands for (1 for .Unread)
 }
 
-// --- context lines (spec 2026-12-09-filter-context-lines, HANDOFF §6dx) --------
+// --- context lines --------
 //
 // ONE global switch (Find.show_context) at a fixed radius, like `grep -C3`. The
 // rows are ARITHMETIC over the matches' line numbers, which the search worker
@@ -1516,7 +1511,7 @@ Filter_Row :: struct {
 FILTER_CONTEXT_LINES :: 3
 // Per context line, each direction: a walk that finds no line break within this
 // many bytes stops, and that line and every line beyond it in that direction are
-// .Unread gaps. Measured in filterctxperf (HANDOFF §6dx).
+// .Unread gaps. Measured in filterctxperf.
 FILTER_CTX_SCAN_CAP :: 64 * 1024
 FILTER_CTX_LC :: 256 // line-start cache slots, direct-mapped by row index
 
@@ -1897,7 +1892,7 @@ filter_row_holds :: proc(doc: ^Document, ri, off: int) -> bool {
 }
 
 // The next row at or after `ri` (dir = +1) or at or before it (dir = -1) that a
-// caret may sit on: every kind but .Gap, which has no bytes (spec §6). ok is
+// caret may sit on: every kind but .Gap, which has no bytes. ok is
 // false past either end. Caret moves step through this, so a Gap row is crossed,
 // never landed on.
 filter_caret_row :: proc(doc: ^Document, ri, dir: int) -> (int, bool) {
@@ -1907,7 +1902,7 @@ filter_caret_row :: proc(doc: ^Document, ri, dir: int) -> (int, bool) {
 	return ri, false
 }
 
-// --- the filter view's selection (spec §2) -------------------------------------
+// --- the filter view's selection -------------------------------------
 //
 // DOCUMENT BYTE OFFSETS, each on a listed row -- not (row, column). Filtered rows
 // are an ascending subset of document lines, so [lo, hi) in document space read
@@ -2013,7 +2008,7 @@ doc_view_caret :: proc(doc: ^Document) -> (off: int, show: bool) {
 	return doc.cursor, true
 }
 
-// --- the view accessors every COMMAND reads (HANDOFF §6dl) ----------------------
+// --- the view accessors every COMMAND reads ----------------------
 //
 // While the filter list owns the view, the document's caret and selection are
 // HIDDEN: they sit wherever they were when the filter engaged, and acting on them
@@ -2051,7 +2046,7 @@ doc_view_sel_text :: proc(doc: ^Document, cap: int, allocator := context.temp_al
 }
 
 // Ctrl+G / the palette's `:N` while the list owns the view. The line numbers the
-// filter shows ARE the document's (ui-spec §12: "Filter keeps original line
+// filter shows ARE the document's (the UI design: "Filter keeps original line
 // numbers. That is the whole value of the feature"), so `:N` means document line
 // N either way:
 //   - listed: the filter caret goes there, the list keeps the view (no reason to
@@ -2156,7 +2151,7 @@ filter_ensure_caret_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: 
 	}
 }
 
-// What is under a point in the filter view, for a context menu to come (spec §7;
+// What is under a point in the filter view, for a context menu to come (spec;
 // exposed now, consumed later). Built from the same producers the draw and the
 // press read -- doc_filter_line_at for the row, doc_pos_at for the byte,
 // links_hit over links_layout for a link -- so a menu can only ever name what
@@ -2242,8 +2237,7 @@ doc_filtering :: proc(doc: ^Document) -> bool {
 // Walks the same visible_begin/visible_next walk the filter draw walks, so the
 // row a press lands on is by construction the row the user sees: filter_top, the
 // row height and the end of the list each keep their single definition and this
-// asks them rather than repeating any of them (the project rules, "one layout per
-// widget"). In the filter view `start` is filter_lines[i] -- already the byte
+// asks them rather than repeating any of them. In the filter view `start` is filter_lines[i] -- already the byte
 // offset of a line start -- which is exactly what the jump wants, so no row
 // index is derived here and none can drift by one against the draw's.
 //
@@ -2273,7 +2267,7 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 	if it.done || it.r >= it.rows {return}
 	d := it.doc
 	if doc_filtering(d) {
-		// Through the row model, never filter_lines directly (§6 of the spec). A
+		// Through the row model, never filter_lines directly. A
 		// new listed line begins on the first row and after a row that ended its
 		// line (`fresh`); with wrap, the rows between are its sub-rows (F7).
 		if it.r == 0 || it.fresh {
@@ -2289,8 +2283,7 @@ visible_next :: proc(it: ^Visible_Iter) -> (row, start, end, vis_end: int, line_
 		}
 		start = it.pos
 		if it.kind == .Gap {
-			// start = end = vis_end = the next row's line start, no byte read
-			// (spec §2): a press on it resolves to the next row by construction.
+			// start = end = vis_end = the next row's line start, no byte read: a press on it resolves to the next row by construction.
 			end, line_end = start, true
 			it.fresh = true
 		} else if it.cur_wrap {
@@ -2514,7 +2507,7 @@ Edit_Kind :: enum u8 {
 // inverted on restore; it is proportional to edits instead of to file size, and it
 // was not built because it needs the destroyed entries carried anyway and a new
 // invariant ("every edit between two snapshots appends to the log") that
-// development-loop.md §4 says is where this project's bugs come from.
+// the project notes says is where this project's bugs come from.
 UNDO_MAX :: 200
 
 Snapshot :: struct {
@@ -2541,7 +2534,7 @@ Snapshot :: struct {
 	// pt_edit_replace, so ckpt_repair never sees them: without this the array
 	// would go on describing a buffer that no longer exists, and doc_line_no_at
 	// would answer from it with `exact = true`. That is not a blank row number,
-	// it is a confident wrong one -- development-loop.md §4 Shape A, and the worst
+	// it is a confident wrong one -- the project notes Shape A, and the worst
 	// available outcome for a procedure whose second result exists to prevent
 	// exactly that.
 	//
@@ -2557,13 +2550,50 @@ Snapshot :: struct {
 	ckpt_doc:  bool,
 	kind:      Edit_Kind, // the edit that PRODUCED this state (.None = as opened)
 	count:     int, // characters/edits involved, for the label
+	state_id:  u64, // the number of this state (Document.state_id)
+	// How many of Document.absorbed this text holds. The ones after are put at its
+	// end when an undo, a redo or a jump ends on it.
+	absorbed_n: int,
+}
+
+// "The file holds no state of this document": text rebuilt from a backup, the
+// crash journal, the Recovered folder or another window (doc_from_content_into).
+// No state is ever given this number.
+STATE_NONE :: max(u64)
+
+// WOULD CLOSING THIS TAB LOSE TEXT? The one answer, for everything that asks it:
+// the close question, the backup, the crash journal, a tear-off, an update's
+// restart, the "Not saved" mark. Not `modified` alone: when another program deleted
+// or moved the file, an unedited tab may hold the last copy of its text.
+//
+// Except an empty text, and the text of a large file that is not here
+// (doc_text_here): that went with the file. There is nothing here to keep.
+//
+// "Empty" is asked of the text the FILE held (saved_len), never of the text now. For
+// an unmodified document they are the same, except in the middle of an undo: the
+// filter then keeps the text before the undo, and the one in place may be empty.
+//
+// `modified` stays the answer to "did the user change the text?": the pin, the
+// merge of another program's change, a reload's confirmation.
+//
+// Contextless and without a lock or an allocation: the crash filter calls it.
+doc_unsaved :: proc "contextless" (d: ^Document) -> bool {
+	if d.modified {return true}
+	return d.disk_gone && d.saved_len > 0 && doc_text_here(d)
+}
+
+// Is the text in Newtpad's own hands? Not for a large file that is read in blocks
+// (Document.fsrc) until its original is secured in the spool: another program that
+// replaces, rewrites or deletes the file takes the text with it.
+doc_text_here :: proc "contextless" (d: ^Document) -> bool {
+	return d.fsrc == nil || plat.file_source_pinned(d.fsrc)
 }
 
 // Every tab is a text document. Settings and Font were tabs (kinds of their own)
 // until Hearth batch 8 made them the Settings sheet, a modal overlay
 // (settings_sheet.odin); the kind is kept, with one member, so the ~100
 // `doc.kind != .Text` guards still compile. Removing the field and those
-// guards is owed cleanup (HANDOFF §6em).
+// guards is owed cleanup.
 Tab_Kind :: enum u8 {
 	Text,
 }
@@ -2609,13 +2639,13 @@ Document :: struct {
 	block_cursor_line_start: int,
 	block_cursor_cell:       int,
 	wrap:       bool, // word-wrap this document at view_cols
-	// Field wrap (fields.odin, HANDOFF §6dy): rows also break at a log line's
+	// Field wrap (fields.odin, the project notes): rows also break at a log line's
 	// field boundaries. Implies wrapping (doc_wraps); `wrap` keeps the user's
 	// word-wrap choice underneath so turning field wrap off returns to it.
 	field_wrap:  bool,
 	// (The split cache is g_field_cache in fields.odin, NOT a field here: 64
 	// inline entries made Document ~11 KB bigger, and every by-value Document
-	// copy grew with it -- 320 KB of release .text, §6eb.)
+	// copy grew with it -- 320 KB of release .text, an earlier change.)
 	field_src:   Field_Source, // where the splits come from (fields.odin); lazy
 	// Read-only table view of a CSV/TSV (see table.odin), toggled per document.
 	table:       bool,
@@ -2626,7 +2656,7 @@ Document :: struct {
 	// this app has ever opened was assumed to be, and is right for most of them.
 	// It is the exception that had no way to be expressed: a headerless file showed
 	// its first row of real data in the sticky band, where it could not be edited,
-	// sorted, found or counted, which is §10's "silently dropping data in a data
+	// sorted, found or counted, which is the design's "silently dropping data in a data
 	// viewer is the worst possible failure" happening to exactly one row.
 	//
 	// Three producers branch on it and NOTHING else may: table_first_data_row (where
@@ -2660,7 +2690,7 @@ Document :: struct {
 	// a drag moved by a whole column at a time -- a jump of wildly varying size
 	// once columns were laid out at their content width -- and the scrollbar's
 	// thumb sized itself from a column COUNT while positioning itself from a
-	// column INDEX, so it changed size as it moved. Wyatt, live use, v0.34.1:
+	// column INDEX, so it changed size as it moved. The owner, live use, v0.34.1:
 	// *"it's like it's trying to snap to two different things."* Renamed rather
 	// than repurposed, deliberately: every consumer of the old field had to be
 	// visited (table_cols_layout and everything downstream of it resolves a pixel
@@ -2679,12 +2709,12 @@ Document :: struct {
 	table_widths: [dynamic]int, // per-column cell widths, computed once from a
 	// sample when the view opens — so columns don't shift as different rows scroll
 	// into view.
-	// Per-column alignment (UI spec §10: numeric and date columns right-align),
+	// Per-column alignment (the UI design: numeric and date columns right-align),
 	// decided from the SAME sample pass as the widths. Always the same length as
 	// table_widths — table_compute_widths writes both and nothing else appends to
 	// either, which is what lets table_cols_layout index them together.
 	table_align:  [dynamic]Table_Align,
-	// Widths the USER set by dragging a header edge (UI spec §10), in cells; 0
+	// Widths the USER set by dragging a header edge, in cells; 0
 	// means "not set, use the sample". Separate from table_widths because that
 	// array is CLEARED to force a refit after every cell edit, so a manual width
 	// stored only there would snap back the next time any cell was edited.
@@ -2703,7 +2733,7 @@ Document :: struct {
 	table_edit_caret:  int, // byte offset within table_edit_buf
 	// The value table_edit_buf was opened with. table_edit_commit compares the two
 	// and writes nothing when they match: a click and a click-away is a read, not
-	// an edit (2026-12-09 audit T-02).
+	// an edit.
 	table_edit_orig:   [dynamic]u8,
 	// The byte offset of the LINE table_edit_row named when the edit began. The
 	// two coordinates above are in different spaces -- table_edit_row is a
@@ -2729,7 +2759,7 @@ Document :: struct {
 	// three hooks the sort uses: pt_edit_replace pulls it back to the write,
 	// apply_snapshot and doc_index_start drop it.
 	table_q:           Table_Quote_Scan,
-	// §10's view-only sort (table.odin). A permutation over the data rows; the
+	// The design's view-only sort (table.odin). A permutation over the data rows; the
 	// bytes never move and cell editing keeps working through it. Everything
 	// about its lifetime is in Table_Sort's own comment -- including the two
 	// places outside table.odin that must touch it (pt_edit_replace shifts its
@@ -2740,7 +2770,7 @@ Document :: struct {
 	// Markdown view (see markdown.odin): Off / Preview (full) / Split (editor +
 	// live preview).
 	md_mode:     Md_Mode,
-	// The HTML reader (html_view.odin, HTML reader spec §5). `html` is on the REAL
+	// The HTML reader (html_view.odin, HTML reader spec). `html` is on the REAL
 	// tab: the hidden shadow Document the preview draws, and its generation. Freed
 	// by doc_close (html_view_free), the one free site. `html_out` is set ONLY on a
 	// shadow: the converter's side tables, owned by the shadow and freed with it. It
@@ -2748,7 +2778,7 @@ Document :: struct {
 	// nil, and runs today's code.
 	html:        ^Html_View,
 	html_out:    ^base.Html_Out,
-	// The preview pane's own scroll position, in PIXELS (UI spec 9.1 item 4).
+	// The preview pane's own scroll position, in PIXELS.
 	//
 	// doc.top stays the EDITOR's and is untouched by this: the editor pane keeps
 	// the row grid, the byte anchor and its own scrollbar. The preview does not,
@@ -2764,12 +2794,12 @@ Document :: struct {
 	// comment: a session records doc.top, and the preview is derived from it on
 	// restore, so there is no format change and no saved position to lose.
 	md_top:      Md_Anchor,
-	// The preview's selection (UI spec §9.4). Separate from `cursor`/`anchor`
+	// The preview's selection. Separate from `cursor`/`anchor`
 	// because the preview has neither: it is a read-only rendered view, and its
 	// positions name rendered spans rather than source bytes (see Md_Pos).
 	//
 	// Only ONE of the two selections in the window is ever live -- taking a
-	// preview selection clears the editor's and vice versa (Wyatt's call,
+	// preview selection clears the editor's and vice versa (the owner's call,
 	// 2026-08-02). That is why this can be plain state rather than needing a
 	// focus model: whichever one is on is the one Ctrl+C copies.
 	md_sel_a:    Md_Pos,
@@ -2816,7 +2846,7 @@ Document :: struct {
 	md_fold_epoch:     u64,
 	md_fold_skip:      [MD_FOLD_SKIP_SLOTS]Md_Fold_Skip,
 	md_fold_skip_next: int,
-	// Per-block laid-out glyph positions (UI spec 9.1's layout cache). Keyed on
+	// Per-block laid-out glyph positions (the UI design 9.1's layout cache). Keyed on
 	// the block's start byte and its own source text -- see MD_LAYOUT_SLOTS.
 	//
 	// A SLICE, allocated lazily on the first preview pass, not a fixed array
@@ -2859,7 +2889,7 @@ Document :: struct {
 	// every edit path routes through it), and doc_update_max_hscroll drops the
 	// mark back to 0 the next time it runs, letting it re-grow from whatever
 	// is on screen. A mere SCROLL does not bump doc.revision, so the mark
-	// still survives that -- the property Wyatt chose the high-water design
+	// still survives that -- the property the owner chose the high-water design
 	// for in the first place (2026-07-28): a background full-document rescan
 	// on every edit would defeat the point of not doing one on every scroll.
 	max_cells_seen: int,
@@ -2893,7 +2923,36 @@ Document :: struct {
 	status_col_len:    int,
 	status_col:        int, // 1-based column (0 = beyond the cap / unknown)
 	status_col_valid:  bool,
+	// The text is not what the file holds. Set by every edit, cleared by a save and
+	// a load, and computed by doc_modified_settle when the document moves to a state
+	// it was in before (undo, redo, a history jump). Read by about 40 places, one of
+	// them the crash filter. "Would closing lose text?" is NOT this: doc_unsaved.
 	modified:   bool,
+	// EVERY CONTENT STATE HAS A NUMBER, AND NO NUMBER IS USED TWICE. `state_id` is
+	// the text now, `state_last` the highest number given, `saved_id` the state the
+	// file holds (STATE_NONE: none). An undo or a redo brings a state back with its
+	// number (Snapshot.state_id), so `state_id == saved_id` says that the text is
+	// the file's, whatever happened between. A place in the undo list could not say
+	// it: the list is cut at UNDO_MAX, a redo is lost to a new edit, and one entry
+	// stands for a whole typing run. A number given twice would be a false "saved",
+	// which loses text; a number too many is only a false "unsaved".
+	//
+	// Zero is a freshly loaded document: state 0, and the file holds state 0.
+	state_id:   u64,
+	state_last: u64,
+	saved_id:   u64,
+	// How that state was read or written. The same text in another encoding, or
+	// with a BOM more or less, is other bytes.
+	saved_enc:  base.Encoding,
+	saved_bom:  bool,
+	saved_len:  int, // and how long that text is; an unmodified document's own length
+	// The bytes of every append absorbed from the file (doc_absorb_append), in
+	// order, where they lie in the add arena. They belong to another program: an
+	// undo restores the user's older text and puts back what that text is missing
+	// (absorbed_put_back). Emptied by a reload, with the undo history.
+	absorbed:   [dynamic]base.Span,
+	// How many of them the text holds: all, except on the way through a history jump.
+	absorbed_n: int,
 	// Monotonic mutation counter, for caches that must not outlive an edit (the
 	// markdown table column measure). Bumped in push_undo, which every edit path
 	// routes through.
@@ -2920,7 +2979,7 @@ Document :: struct {
 	gen:          u64,
 	disk_stamp:   plat.File_Stamp, // the file as we last saw it
 	disk_changed: bool, // changed underneath us and we have not reconciled
-	// The byte witness (save_request's changed-on-disk stage, HANDOFF §6fe): a
+	// The byte witness (save_request's changed-on-disk stage, the project notes): a
 	// base.disk_hash of the RAW file bytes (BOM included, before any decode) as
 	// Newtpad last read or wrote them, and their length. A changed stamp alone
 	// does not prove changed bytes (a sync tool, a `touch`, a save of identical
@@ -2958,12 +3017,14 @@ Document :: struct {
 	// Growths verified so far: which share of the strides (and of the absorbed
 	// bytes) the next growth checks (tail.odin, the sweep).
 	verify_sweep: int,
-	// The original as a file source (block-read spec T5-T8): every UTF-8 file of
+	// The original as a file source (block-read spec-T8): every UTF-8 file of
 	// doc_source_threshold or more on a local NTFS/ReFS volume. nil otherwise.
 	fsrc:         ^plat.File_Source,
 	// The original changed on disk under unsaved edits before the pin finished
 	// (or with the pin unavailable): the source is frozen, uncached ranges read
 	// as gaps, and a save to the same path asks first. Spec section 4.
+	// Ends with a save of the whole text: the document is then read again from what it
+	// wrote (doc_save_reread).
 	src_damaged:  bool,
 	// A pin refused for no space or a spool error is retried (doc_pin_retry):
 	// when it was first seen to fail, the revision then, and how many retries ran.
@@ -2999,19 +3060,18 @@ Document :: struct {
 	backup_rev:   u64,
 	// The byte count written to (or read back from) that file. A save that would
 	// write nothing new first checks the file still has it: another program may
-	// have deleted, emptied or replaced it (review round 3, A1).
+	// have deleted, emptied or replaced it.
 	backup_size:  i64,
-	// The last session_save needed a backup of this buffer and could not write it
-	// (spec A2): the footer warns and the autosave retries. False after a good
+	// The last session_save needed a backup of this buffer and could not write it: the footer warns and the autosave retries. False after a good
 	// backup and for a buffer that needs none (clean, or over BACKUP_MAX).
 	backup_failed: bool,
-	// Per-document backoff (review round 2, F3): after a failed write this tab is
+	// Per-document backoff: after a failed write this tab is
 	// not written again before `backup_retry_at`; the wait doubles from
 	// BACKUP_RETRY_S up to BACKUP_RETRY_MAX_S, and a good write resets it. Every
 	// other tab keeps the normal autosave cadence.
 	backup_retry_at: time.Tick,
 	backup_retry_s:  f64,
-	// A tab reopened from the Recovered folder (spec A4, D2): the file it came
+	// A tab reopened from the Recovered folder: the file it came
 	// from (heap), deleted by session_save once this tab's own backup is on disk
 	// and named by session.txt, then cleared. And its title, "Recovered - <name>"
 	// (heap), which doc_display_name shows while the tab has no path.
@@ -3021,7 +3081,7 @@ Document :: struct {
 	// while it is still that exact file (recovered_release).
 	recovered_stamp: plat.File_Stamp,
 	// `revision` when the tab was opened: until it moves, the Recovered file holds
-	// this text and the tab needs no backup of its own (review round 2, O1).
+	// this text and the tab needs no backup of its own.
 	recovered_rev:   u64,
 	nl_delta:   int,
 	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
@@ -3035,7 +3095,7 @@ Document :: struct {
 	//
 	// Byte offsets, not line numbers, for the same reason the column rectangle
 	// above stores them: Newtpad has no line index, so turning a line number
-	// back into an offset means walking from byte 0 -- §6y measured 48 ms per
+	// back into an offset means walking from byte 0 -- an earlier change measured 48 ms per
 	// frame at line 28,000 of a 500 KiB log. Every consumer here (the gutter
 	// mark, the cycle, the session writer) wants an offset, so a line number
 	// would be converted at every one of them.
@@ -3080,7 +3140,7 @@ Document :: struct {
 	// during its pass. Without it a filtered view shows matching lines with no
 	// indication of where in the file they came from.
 	filter_line_nos: [dynamic]int,
-	// The context-row index over the two arrays above (Filter_Ctx, HANDOFF §6dx).
+	// The context-row index over the two arrays above (Filter_Ctx, the project notes).
 	// Written by filter_ctx_sync and lowered by the filter_lines_* writers.
 	filter_ctx:   Filter_Ctx,
 	filter_top:   int, // index into the row model (filter_row_at)
@@ -3116,11 +3176,11 @@ Find :: struct {
 	field:        int, // 0 = query field, 1 = replace field (Tab toggles)
 	regex:        bool, // regex vs literal substring
 	// Search has always been case-FOLDED with no way to ask for exact case, and
-	// has never had a whole-word mode at all. UI spec 12 wants all three shown as
+	// has never had a whole-word mode at all. The UI design 12 wants all three shown as
 	// labeled toggles, which only means anything once all three exist.
 	case_sens:    bool, // match case exactly
 	whole_word:   bool, // the match must not be flanked by word characters
-	// The filter view shows FILTER_CONTEXT_LINES around each match (HANDOFF §6dx).
+	// The filter view shows FILTER_CONTEXT_LINES around each match.
 	// A view setting with the toggles' lifetime: it survives a query change,
 	// growth, jump-and-return and a reload (doc_reload_carry_take copies it).
 	// `context` is an Odin keyword, hence the name.
@@ -3163,10 +3223,16 @@ Find :: struct {
 	// scanning; until it finishes, matches/match_len and the filter list keep
 	// showing the previous result set. See Find_Hold.
 	hold:         Find_Hold,
-	// Find in All Tabs stepped INTO this tab (find_all_step): +1 selects the first
-	// match once one is published, -1 the last once the scan is done. 0 = none.
-	// Cleared by any restart (search_reset), so typing cancels it.
-	hop:          int,
+	// A step whose match is not published yet (find_aim): +1 waits for the first
+	// match at or after aim_at, -1 for the last one before it. 0 = none. Cleared by
+	// any restart (search_reset), so typing cancels it.
+	aim:          int,
+	aim_at:       int,
+	aim_reveal:   bool, // bring it on screen though no key moved the caret (another tab's step)
+	// The caret and the anchor when the wait began, for the aim and for the
+	// auto-select: a caret that moved since then is the user's, and ends the wait.
+	aim_cursor:   int,
+	aim_anchor:   int,
 }
 
 // A new empty scratch document (no file). This is what opens when Newtpad is
@@ -3175,7 +3241,7 @@ Find :: struct {
 // The constructors fill a Document IN PLACE (`doc` must be zero) and never
 // return one by value: LLVM compiles every by-value Document copy as one load
 // and store per field, so each `d^ = doc_open(...)` cost about 10 KB of .text
-// at every call site (HANDOFF §6eo's size table; §6dz found the same shape for
+// at every call site (the project notes' size table; an earlier change found the same shape for
 // the field-split cache). The by-value forms live on for the tests only.
 doc_new_into :: proc(doc: ^Document) {
 	doc.enc = .UTF8
@@ -3207,7 +3273,7 @@ when NEWTPAD_TESTS {
 
 // Is this document's original read from the user's FILE rather than from
 // private memory? The one predicate for "large, and the bytes can change
-// underneath us": a file source (block-read spec T8). A transcoded or copied
+// underneath us": a file source. A transcoded or copied
 // large file is private memory and answers no.
 doc_is_file_backed :: proc(doc: ^Document) -> bool {
 	return doc.fsrc != nil
@@ -3215,7 +3281,7 @@ doc_is_file_backed :: proc(doc: ^Document) -> bool {
 
 // A UTF-8 file of at least this many bytes, on a volume plat.file_source_open
 // accepts, opens through a plat.File_Source: read in blocks on demand, no
-// mapping, no handle while idle (block-read spec T8, HANDOFF §6ea). A variable
+// mapping, no handle while idle. A variable
 // rather than the constant so the tests can lower it, in the style of
 // reopen_transcode_max_bytes: srctest, pintest and extmutatetest run the file
 // source end to end on small fixtures.
@@ -3262,14 +3328,14 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 	// other encoding allocates its transcode.
 	doc.original, doc.owned_orig = base.decode_to_utf8(fv.bytes, enc, bom)
 	doc.pt = base.pt_init_src(base.src_from_bytes(doc.original))
+	doc_saved_mark(doc)
 	doc.idx.src = doc.pt.src
 	doc.idx.total = doc.idx.src.len
 	// Nothing has been edited yet, so every document offset is an original offset.
 	// Set at construction rather than at doc_index_start: see that procedure.
 	doc.idx.edit_floor = max(int)
 	doc.eol = base.detect_line_ending(doc.original)
-	// The baseline for change detection is the stamp the read took BEFORE it read
-	// (audit 06-03), not a fresh stat now: a stat after the read can already count
+	// The baseline for change detection is the stamp the read took BEFORE it read, not a fresh stat now: a stat after the read can already count
 	// bytes a writer appended meanwhile, which this buffer does not have, and the
 	// watcher would then see nothing new and never show them.
 	doc.disk_stamp = fv.stamp
@@ -3290,12 +3356,12 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 // private copy -- when the file is below doc_source_threshold, when
 // plat.file_source_open refuses it (not a local fixed NTFS/ReFS volume, no file
 // ID), or when it is not UTF-8: a transcode reads every byte into private memory
-// anyway (spec T8). The sniff, the line ending and the verify witness all come
+// anyway. The sniff, the line ending and the verify witness all come
 // from the source's own reads; doc.original stays nil.
 //
 // The size is asked with the CHEAP stat first, so a small file is opened once
 // (by file_open_readonly), not twice: every data-access open can cost an AV scan
-// (§6dj measured 36-44 ms for the first one after another program wrote the
+// (an earlier change measured 36-44 ms for the first one after another program wrote the
 // file). file_source_open then takes the real stamp through its handle.
 @(private = "file")
 doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding)) -> (ok, took: bool) {
@@ -3327,6 +3393,7 @@ doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Enco
 	doc.enc = .UTF8
 	doc.had_bom = bom > 0
 	doc.pt = base.pt_init_src(plat.file_source_as_source(fs))
+	doc_saved_mark(doc)
 	doc.idx.src = doc.pt.src
 	doc.idx.total = doc.idx.src.len
 	doc.idx.edit_floor = max(int)
@@ -3355,6 +3422,7 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 		doc.path_owned = true
 	}
 	doc.modified = true
+	doc.saved_id = STATE_NONE // the file holds none of its states, this one included
 	doc.idx.src = doc.pt.src
 	doc.idx.total = len(content)
 	// `modified` is about disk, not about this index: the restored bytes ARE the
@@ -3363,9 +3431,9 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 	doc_type_resolve(doc, .Restored)
 }
 
-// The HTML reader's shadow (HTML reader spec §5.1): a hidden Markdown Document over
+// The HTML reader's shadow: a hidden Markdown Document over
 // the converter's output, filled IN PLACE on the main thread (`d` must be zero; no
-// Document is ever returned or copied by value, HANDOFF §6eo).
+// Document is ever returned or copied by value, the project notes).
 //
 // doc_from_content_into MINUS doc_type_resolve: that reads g_type_memory, which the
 // main thread writes, and with the tab's `.html` path the extension would make the
@@ -3373,7 +3441,7 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 // writer. No line index and no lex index are started: H4 answers the fence state
 // from out.fences.
 //
-// `out.md` becomes the original WITHOUT being owned by the Document: the Html_Out
+// `the project notes` becomes the original WITHOUT being owned by the Document: the Html_Out
 // owns it, and html_shadow_free frees the Document first and the Html_Out after.
 // Revision and epoch carry on from `prev` (as doc_reload carries them), so a cache
 // keyed by rawptr(doc) + revision cannot hit on a new shadow allocated at a freed
@@ -3511,6 +3579,8 @@ doc_close :: proc(doc: ^Document) {
 	for s in doc.redo {snapshot_free(s)}
 	delete(doc.undo)
 	delete(doc.redo)
+	delete(doc.absorbed)
+	doc.absorbed = nil // same freed-but-live header hazard as lex_idx above
 	perf_mark("  doc_close: snapshots freed")
 	delete(doc.bookmarks)
 	doc.bookmarks = nil // same freed-but-live header hazard as lex_idx above
@@ -3647,8 +3717,7 @@ index_worker :: proc(data: rawptr) {
 	// tab, every empty file -- published ckpt_n = 0, and doc_line_no_at refuses
 	// everything when there is no checkpoint. ckpt_adopt then promoted that empty
 	// array on the first keystroke, so the refusal was permanent: a reserved,
-	// blank gutter on every untitled tab for its whole life (audit 2026-12-09,
-	// 07-03). doc_index_start sizes the array len/STRIDE + 1, so entry 0 exists.
+	// blank gutter on every untitled tab for its whole life. doc_index_start sizes the array len/STRIDE + 1, so entry 0 exists.
 	if k == 0 && len(idx.ckpts) > 0 {
 		idx.ckpts[0] = Line_Ckpt{offset = 0, line_no = 0}
 		intrinsics.atomic_store(&idx.ckpt_n, 1)
@@ -3659,10 +3728,10 @@ index_worker :: proc(data: rawptr) {
 	if fs != nil {index_hash_pass(idx, &s, buf)}
 }
 
-// THE HASH PASS (block-read spec T6, moved off the index's critical path in T8).
+// THE HASH PASS (block-read spec, moved off the index's critical path in T8).
 // The stride hashes used to be computed inside the line count's scan, and on a
 // quiet disk that put the 1 GB one-line file's cold index at +11.1 % -- AT its
-// T8 gate (bench/RESULTS.md). The line count does not need them: they are the
+// T8 gate. The line count does not need them: they are the
 // witness a later read, absorb or pin is held to. So the count is published
 // first (`done`), and the same worker then re-reads the source -- warm now, the
 // count just read it -- and hashes every stride, checked against the first read
@@ -3672,7 +3741,7 @@ index_worker :: proc(data: rawptr) {
 // What that costs, and where: no time to the count; a second read of the file
 // (from the cache) plus the hash, on this background thread, after the count.
 // What it moves: the window in which a stride nobody has hashed can change in
-// place undetected (spec D10) now lasts until this pass reaches the stride, not
+// place undetected now lasts until this pass reaches the stride, not
 // until the count does. A growth that arrives before the pass is done WAITS for
 // it (doc_hashes_pending, tail.odin) rather than absorbing against half a
 // witness; one that arrives when no pass is coming reloads.
@@ -3697,7 +3766,7 @@ index_hash_pass :: proc(idx: ^Line_Index, s: ^base.Source, buf: []u8) {
 }
 
 // The tab stopped being the active one (app_activate): a file source releases
-// its block cache, up to 8 MB per document (spec D4). Refills come from the OS
+// its block cache, up to 8 MB per document. Refills come from the OS
 // cache at ~15 us a block when the tab is shown again. NOT a hard source's: a
 // frozen document (src_damaged, or a clean one whose file is gone) can never
 // refill, and its cached blocks are the only copy of those bytes it has.
@@ -3735,7 +3804,7 @@ doc_source_fault :: proc(doc: ^Document) {
 	if !doc.modified {
 		if doc_reload(doc) {return}
 		// Gone from the path (deleted, renamed and replaced): nothing to reload.
-		// Owed (HANDOFF): the "file is gone, N MB not available" state. Until then
+		// Owed: the "file is gone, N MB not available" state. Until then
 		// it is a recovered copy -- the cached text, with gaps.
 		doc.recovered = true
 		doc.disk_gone = !plat.file_stamp(doc.path).ok
@@ -3744,6 +3813,75 @@ doc_source_fault :: proc(doc: ^Document) {
 	}
 	find_invalidate(doc)
 	plat.file_source_freeze(fs)
+}
+
+// --- the first edit of a clean large document -------------------------------------
+//
+// A document of FILE_SOURCE_THRESHOLD or more that nobody edited reads its text from
+// the file, by the file's ID. That file can be gone at any time: replaced, rewritten,
+// deleted. While the document is clean this costs nothing, its text is in the file at
+// its path. An edit changes that: it needs every byte the user did not type, and a
+// document that is edited first and finds out then is one of gaps, which no save and
+// no backup can take, with the typed text in it.
+//
+// The watcher cannot be the answer. It looks once a second, and it looks at the path.
+//
+// So every edit asks first, before it takes one offset (edit_may_begin,
+// table_edit_commit). Never in push_undo: by then the command has read a caret, a
+// selection, a line, and a text that is read again under it is another one.
+//
+// Nothing is asked while the text is Newtpad's own (doc_text_here), nor once the
+// document is modified: then the copy that secures the original is under way.
+Source_Fresh :: enum u8 {
+	Ready, // every byte can be read, and every offset names what it did
+	Reread, // the text was read again from the path, and it is or may be another one
+	Gone, // nothing at the path either: what is left is the cache
+}
+
+when NEWTPAD_TESTS {
+	// The document and revision asked about last, and how often an edit of an
+	// unsecured text began without asking (push_undo, doc_set_encoding).
+	g_edit_asked:     struct {
+		d:   ^Document,
+		rev: u64,
+	}
+	g_edit_unchecked: int
+	edit_check_asked :: proc(doc: ^Document) {
+		if !doc.modified && !doc_text_here(doc) && (g_edit_asked.d != doc || g_edit_asked.rev != doc.revision) {g_edit_unchecked += 1}
+	}
+}
+
+doc_source_fresh :: proc(d: ^Document) -> (r: Source_Fresh) {
+	if d == nil || d.modified || doc_text_here(d) {return .Ready}
+	when NEWTPAD_TESTS {defer g_edit_asked = {d, d.revision}}
+	switch plat.file_source_look(d.fsrc) {
+	case .Same:
+		return .Ready
+	case .Grown:
+		// A log. Lines that the document has already, and new ones, change nothing the
+		// user sees; anything else that grew is another text. A path that names another
+		// file now (a log that was rotated by a rename) says nothing about this one, and
+		// the copy checks what it reads. So does it while the hashes are not all there.
+		if !plat.file_source_same_volume(d.fsrc, d.disk_stamp) {return .Ready}
+		now := plat.file_stamp_id(d.path)
+		if !now.ok || !plat.file_stamp_same_file(now, d.disk_stamp) || plat.file_stamp_same(now, d.disk_stamp) {return .Ready}
+		if doc_hashes_pending(d) || doc_absorb_append(d, now) {return .Ready}
+	case .Gone:
+	}
+	was, column := d.disk_stamp, block_active(d)
+	cell := table_cell_take(d)
+	defer table_cell_put(d, &cell)
+	// A program that saves by deleting first has no file there for a moment.
+	for i in 0 ..< 3 {
+		if i > 0 {time.sleep(30 * time.Millisecond)}
+		if doc_reload(d) {
+			// The very file the tab last read or wrote: the same bytes, and only the one it
+			// read them from was gone. A column selection does not survive a reload.
+			return .Ready if plat.file_stamp_same(was, d.disk_stamp) && !column else .Reread
+		}
+		if d.disk_gone {break} // the watcher has said so, after a second look of its own
+	}
+	return .Gone
 }
 
 // A read of the original came back short (the file changed underneath a file
@@ -3768,7 +3906,7 @@ doc_fault_pending :: proc(doc: ^Document) -> bool {
 	return base.pt_take_fault(&doc.pt) || intrinsics.atomic_load(&doc.idx.fault) || search_faulted(doc)
 }
 
-// --- the pin (block-read spec section 5, T7) ----------------------------------
+// --- the pin ----------------------------------
 //
 // THE RULE: a document with unsaved edits never depends on bytes another
 // program can change. A file-source document that becomes modified starts
@@ -3822,7 +3960,7 @@ doc_pin_poll :: proc(d: ^Document) {
 // False when it could not be secured: the pin is off (the test switch), failed
 // for a reason that does not go away (the original changed), or failed again on
 // a retry. The save still goes ahead -- the user's bytes matter more than their
-// history -- and the document then reloads after it, as before (HANDOFF §6ea).
+// history -- and the document is read again at its end (doc_save_reread).
 doc_pin_settle :: proc(d: ^Document) -> bool {
 	fs := d.fsrc
 	if fs == nil || plat.file_source_pinned(fs) {return true}
@@ -3872,6 +4010,13 @@ doc_pin_retry :: proc(d: ^Document, why: plat.Pin_Fail) {
 	if plat.file_source_pin_reset(fs = d.fsrc) {doc_pin_poll(d)}
 }
 
+// Start the copy, if it was never started, and do not wait for it.
+doc_pin_begin :: proc(d: ^Document) {
+	when NEWTPAD_TESTS {if doc_pin_disabled {return}}
+	if st, _, _, _ := plat.file_source_pin_poll(d.fsrc); st != .None {return}
+	if spool, ok := spool_path_new(); ok {plat.file_source_pin_start(d.fsrc, spool)}
+}
+
 // Is the pin copying? (done, total) for the status bar's progress.
 doc_pin_progress :: proc(d: ^Document) -> (running: bool, done, total: i64) {
 	if d.fsrc == nil {return}
@@ -3910,16 +4055,69 @@ when NEWTPAD_TESTS {
 	save_commit_hook: proc(path: string)
 }
 
-doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
-	// Over the file a file source reads, with history to keep: secure the
-	// original first (doc_pin_settle). Not for Save As to another file: that
-	// leaves the original where it is. "Another file" by identity, not spelling
-	// (save_same_file, data safety spec A1): an alias skipped the pin, and the
-	// replace then took away the file object the source reads by ID. The history
-	// test first, so only a file-source document with history pays the opens.
-	if doc.fsrc != nil && (len(doc.undo) > 0 || len(doc.redo) > 0) && save_same_file(doc, path) != .Different {
-		_ = doc_pin_settle(doc)
+// THE FIRST STEP OF EVERY SAVE. A large file is read in blocks from the file itself
+// (Document.fsrc), and a save to that very file replaces it: from then on nothing
+// can read the old one, and every block that is not in memory is a gap. So:
+//
+//   nothing  The document is not edited and the file is still exactly the one it
+//            read or wrote: a save would put the same bytes back. Nothing is written,
+//            and the save has succeeded. (Securing the original first instead would
+//            copy the whole file, 4 GB of a 4 GB log, to write what is there
+//            already. The file keeps its old time. A small file is in memory, needs
+//            none of this, and is written.)
+//   reread   The original could not be secured before the write (doc_pin_settle: no
+//            room for the copy), or was lost before it: the save must end with
+//            doc_save_reread.
+//
+// With neither, the document reads its private copy and the save changes nothing for
+// it. That holds with no undo history too: the text itself is in the file.
+//
+// "Another file" (Save As) by identity, not spelling (save_same_file): an alias is
+// this file.
+doc_save_before :: proc(doc: ^Document, path: string) -> (nothing, reread: bool) {
+	if doc.fsrc == nil {return}
+	if doc.src_damaged || doc.recovered {return false, true}
+	if save_same_file(doc, path) == .Different {
+		// The new file is the tab's from now on, and the old one is nobody's: a program
+		// may empty or delete it an hour later, and the watcher looks at the new path. So
+		// the text must not hang on it. Untouched, the tab reads the new file, which holds
+		// the same bytes. With a history that needs the old one, that is secured, as for
+		// a save over it.
+		if doc.modified || len(doc.undo) > 0 || len(doc.redo) > 0 {return false, !doc_pin_settle(doc)}
+		if plat.drive_is_fixed_live(path) {return false, true}
+		// From any other drive the new file would be read into memory whole, now. The
+		// old one is near: copy that, on the side.
+		doc_pin_begin(doc)
+		return
 	}
+	// Only while the text is not in Newtpad's hands: there is nothing to copy for one
+	// that is, and a stamp that looks right is no proof of what the file holds.
+	if !doc_text_here(doc) && !doc.modified && !doc.disk_changed && doc.disk_stamp.ok && save_same_path(path, doc.path) {
+		if plat.file_stamp_same(plat.file_stamp_id(path), doc.disk_stamp) {return true, false}
+	}
+	return false, !doc_pin_settle(doc)
+}
+
+// THE LAST STEP of a save that doc_save_before said `reread` about: the file holds the
+// text now, and the document's source reads a file that is gone. Read it again, as
+// any file, before anything else can touch the document: one key typed first would
+// make it a modified document full of gaps, which no save and no backup can take.
+// The undo history goes; its older states name bytes that are nowhere any more.
+//
+// The new file can be held for a moment (a scanner), so this tries for a fifth of a
+// second. If it cannot be read even then, the tab is unsaved and damaged, and says so.
+doc_save_reread :: proc(doc: ^Document) {
+	for i in 0 ..< 5 {
+		if i > 0 {time.sleep(40 * time.Millisecond)}
+		if doc_reload(doc) {return}
+	}
+	doc.recovered = false
+	doc.src_damaged, doc.modified = true, true
+}
+
+doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
+	nothing, reread := doc_save_before(doc, path)
+	if nothing {return .None}
 	aw, ok := plat.atomic_write_begin(path)
 	if !ok {return .Create_Temp}
 
@@ -3977,7 +4175,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 		pos += n
 	}
 
-	// A read of the original failed somewhere in the stream (audit 06-06):
+	// A read of the original failed somewhere in the stream:
 	// read_rec zero-filled those bytes and pt_read still reported the full count,
 	// so the temp holds zeros where the text was. Abandon it BEFORE the commit --
 	// the target is untouched -- and say so. Peeked, not taken: doc_fault_pending
@@ -4001,7 +4199,11 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	}
 	doc.path = newpath
 	doc.path_owned = true
-	doc.modified = false
+	doc_saved_mark(doc)
+	// The saved text is a state an undo can stop at: a run of typing or of column
+	// presses that went on over it would undo past it in one step.
+	doc.last_edit = .None
+	doc.last_block_run = 0
 	// The backup holds an older text than the file now does: nothing may name it
 	// (session_save's failed-write path, the crash journal) as this tab's text.
 	doc.backup_good = false
@@ -4036,6 +4238,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 	verify_snap_free(&doc.vsnap)
 	doc.shash = nil
 	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
+	if reread {doc_save_reread(doc)}
 	return .None
 }
 
@@ -4106,7 +4309,7 @@ ckpt_at_or_below :: proc(ck: []Line_Ckpt, at: int) -> int {
 //     was edited DURING that scan, since nothing recorded what to repair by.
 //
 // `exact = false` means "the index cannot answer this", and every caller must
-// draw NOTHING rather than a plausible number. This is development-loop.md §4
+// draw NOTHING rather than a plausible number. This is the project notes
 // Shape A -- a bounded scan reporting a confident wrong answer -- and returning
 // the flag is the whole reason this signature has two results. The ways to get it:
 //
@@ -4178,7 +4381,7 @@ doc_line_no_at :: proc(doc: ^Document, at: int) -> (line_no: int, exact: bool) {
 	// index behaves (entry k sits at k*LINE_CKPT_STRIDE and `done` is published
 	// after every entry); in the repaired mode it is the ONLY thing standing
 	// between a large paste and an unbounded walk. Either way, a bounded scan
-	// whose bound lives in another procedure is §4's Shape A waiting to happen --
+	// whose bound lives in another procedure is the design's Shape A waiting to happen --
 	// the last four instances were all a scan that could not tell it had been
 	// handed the wrong floor.
 	if at < ck.offset || at - ck.offset > scan_cap {return 0, false}
@@ -4191,7 +4394,7 @@ doc_line_no_at :: proc(doc: ^Document, at: int) -> (line_no: int, exact: bool) {
 	// read once the file changed underneath it, read_rec zero-fills and sets
 	// pt.fault (base/piecetable.odin) -- so a file truncated underneath us yields a
 	// too-low newline count with nothing in `c` to say so. Returning it as exact
-	// is development-loop.md §4 Shape A in the one procedure whose second result
+	// is the project notes Shape A in the one procedure whose second result
 	// exists to prevent it. PEEKED via pt_faulted, never taken: doc_fault_pending
 	// is what arms the recovery, and consuming the flag here would leave the
 	// document unrecovered.
@@ -4313,7 +4516,7 @@ count_sel_chars :: proc(doc: ^Document, pos, count: int) -> (chars, newlines: in
 // (here, pt_edit_replace, which wraps every piece-table mutation in this file),
 // plus a cloned set carried on the undo Snapshot. No third mechanism, and in
 // particular no per-command bookkeeping -- a command that forgets is exactly how
-// the column rectangle went stale before §6u.
+// the column rectangle went stale before an earlier change.
 //
 // "One seam" also means one RULE. It was briefly a shift-for-insert and a
 // shift-for-delete, and a replace calls both at the same offset -- where the two
@@ -4346,7 +4549,7 @@ bookmark_find :: proc(doc: ^Document, off: int) -> (idx: int, found: bool) {
 // over a bookmarked line below, a paste over a Shift+Down/triple-click line
 // selection, Replace All on any pattern ending in '\n'. The structural invariant
 // held throughout -- every entry was still a real line start -- so nothing that
-// checked the invariant could see it. the project rules §6j's shape exactly: two correct
+// checked the invariant could see it. The project rules an earlier change's shape exactly: two correct
 // functions, wrong result.
 //
 // The rules, with `m` = len(text):
@@ -4424,14 +4627,14 @@ bookmarks_shift_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 // Every piece-table mutation in this file goes through these, so the bookmark
 // shift cannot be forgotten at a call site. That is deliberate: the alternative
 // -- a bookmarks_shift_* call next to each of the ten base.pt_* calls -- is
-// the project rules's shape B (a correct function fed the wrong input, or forgotten at
+// the project rules shape B (a correct function fed the wrong input, or forgotten at
 // the eleventh site), and this feature's whole risk is exactly that. Nothing
 // outside doc.odin calls base.pt_insert/base.pt_delete; block.odin and
 // find.odin's replace both route through doc_replace_range.
 //
-// pt_edit_replace is the primitive and the other two are named sugar over it,
+// pt_edit_replace is the primitive and pt_edit_delete is named sugar over it,
 // rather than the other way round: a caller that deletes and then inserts at the
-// same offset through the two thin wrappers is exactly the bug
+// same offset through two thin wrappers is exactly the bug
 // bookmarks_shift_replace's comment describes, so there is no pair of calls that
 // can express it.
 // Move the line-offset checkpoints across the edit that is ABOUT TO BE APPLIED:
@@ -4513,7 +4716,7 @@ ckpt_repair :: proc(doc: ^Document, at, n: int, text: []u8) {
 // lands in by its own length -- and a gap wider than CKPT_SCAN_CAP is a refusal.
 // That made the refusal the comment on CKPT_SCAN_CAP calls "narrow" total for a
 // small document: one checkpoint at 0, then a paste or 128 KB of typing, and every
-// row number past that point was blank for good (audit 2026-12-09, 07-03). The
+// row number past that point was blank for good. The
 // same shape hit a tailed log: doc_absorb_append inserts at the end, so every
 // row more than 128 KB past the last checkpoint the opening scan wrote lost its
 // number -- exactly the rows a pinned tail view shows.
@@ -4620,8 +4823,10 @@ ckpt_adopt :: proc(doc: ^Document) {
 	doc.idx.ckpt_doc = true
 }
 
+// `from`: `text` is these bytes of the add arena, put back rather than copied in
+// again. Returns where the inserted bytes lie.
 @(private = "file")
-pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
+pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8, from: Maybe(base.Span) = nil) -> (span: base.Span) {
 	// The one place every edit passes through, so the one place the line index's
 	// checkpoints can be kept honest across an edit.
 	//
@@ -4666,9 +4871,18 @@ pt_edit_replace :: proc(doc: ^Document, at, n: int, text: []u8) {
 	when NEWTPAD_TESTS {if g_edit_pure_hook != nil && !halves {g_edit_pure_hook(doc)}}
 	if n > 0 {base.pt_delete(&doc.pt, at, n)}
 	when NEWTPAD_TESTS {if g_edit_mid_hook != nil && halves {g_edit_mid_hook(doc)}}
-	if len(text) > 0 {base.pt_insert(&doc.pt, at, text)}
+	if s, again := from.?; again {
+		base.pt_insert_span(&doc.pt, at, s)
+		span = s
+	} else if len(text) > 0 {
+		span = base.pt_insert(&doc.pt, at, text)
+	}
 	if halves {intrinsics.atomic_sub(&doc.editing, 1)}
-	if !doc.batch {intrinsics.atomic_store(&doc.pre_ok, false)} // the command is over
+	// The command is over -- unless this edit is a step of an undo or a redo
+	// (absorbed_put_back): history_walk holds `editing` until its last step, and the
+	// journal must find the state before the walk until then.
+	if !doc.batch && intrinsics.atomic_load(&doc.editing) == 0 {intrinsics.atomic_store(&doc.pre_ok, false)}
+	return
 }
 
 when NEWTPAD_TESTS {
@@ -4677,11 +4891,8 @@ when NEWTPAD_TESTS {
 	g_batch_step_hook: proc(doc: ^Document)
 	g_edit_pure_hook: proc(doc: ^Document)
 	g_undo_mid_hook: proc(doc: ^Document, root: ^base.Node, length: int)
-}
-
-@(private = "file")
-pt_edit_insert :: proc(doc: ^Document, at: int, text: []u8) {
-	pt_edit_replace(doc, at, 0, text)
+	// savedstatetest: the crash filter after a tree was swapped, before the walk ends.
+	g_walk_step_hook: proc(doc: ^Document)
 }
 
 @(private = "file")
@@ -4776,7 +4987,47 @@ snapshot :: proc(doc: ^Document) -> Snapshot {
 		bookmarks = slice.clone(doc.bookmarks[:]) if len(doc.bookmarks) > 0 else nil,
 		ckpts = ckpts,
 		ckpt_doc = doc.idx.ckpt_doc,
+		state_id = doc.state_id,
+		absorbed_n = doc.absorbed_n,
 	}
+}
+
+// The text just changed, or is about to: it is a state of its own.
+@(private = "file")
+doc_state_new :: proc(doc: ^Document) {
+	doc.state_last += 1
+	doc.state_id = doc.state_last
+}
+
+// The file holds exactly this text, in this encoding, with this BOM: a load (once
+// the text is there), a save, an absorbed append, a file found equal to the text.
+doc_saved_mark :: proc(doc: ^Document) {
+	doc.saved_id = doc.state_id
+	doc.saved_enc, doc.saved_bom = doc.enc, doc.had_bom
+	doc.saved_len = doc.pt.length
+	doc.modified = false
+}
+
+// Did the USER change the text, or how it is written, since it was last read or
+// saved? Unlike `modified` it says nothing about the file: a tab can be unsaved only
+// because its file changed, and then a reload discards no edit of theirs.
+doc_edited :: proc(doc: ^Document) -> bool {
+	return doc.state_id != doc.saved_id || doc.enc != doc.saved_enc || doc.had_bom != doc.saved_bom
+}
+
+// THE ONE PLACE THAT DECIDES `modified` for a state the document was in before.
+// Clean only when the file is known to hold this state, written this way. While
+// the file is known to differ from what Newtpad last read or wrote (another
+// program changed it, it is gone, the original was damaged, the text is a
+// salvaged copy), no state of the text is the file's. Gone counts for a text only:
+// a file that was empty when it went leaves nothing to save.
+doc_modified_settle :: proc(doc: ^Document) {
+	doc.modified =
+		doc_edited(doc) ||
+		doc.disk_changed ||
+		(doc.disk_gone && doc.saved_len > 0) ||
+		doc.src_damaged ||
+		doc.recovered
 }
 
 // Free everything a Snapshot owns. Every site that drops one calls this rather
@@ -4789,6 +5040,41 @@ snapshot_free :: proc(s: Snapshot) {
 	base.pt_free_node_tree(s.root)
 	delete(s.bookmarks)
 	delete(s.ckpts)
+}
+
+// The restored text is older than some lines another program appended to the file:
+// put them at its end, in order. An undo takes back what the user did, and a save
+// of a text without them would erase them from the file.
+//
+// Through pt_edit_replace, like any edit: the line count, the checkpoints, the
+// bookmarks (one on the empty last line stays, and names the first line put back),
+// the grid and the HTML reader all follow. With no undo entry, and as one new
+// state: a text nobody saved. Spans that lie side by side in the arena (appends
+// with no edit between them, a tailed log's everyday case) go back as one piece.
+//
+// Afterwards the text holds every span again (absorbed_n), which is what a snapshot
+// taken of it says, so the next undo or redo compares right.
+@(private = "file")
+absorbed_put_back :: proc(doc: ^Document) {
+	have, n := doc.absorbed_n, len(doc.absorbed)
+	if have >= n {return}
+	doc.absorbed_n = n
+	// The filter view's saved place was made in a text that had these lines: the
+	// edits below would push it down by lines it already counts.
+	place := doc.filter_return
+	defer doc.filter_return = place
+	for i := have; i < n; {
+		s := doc.absorbed[i]
+		i += 1
+		for i < n && doc.absorbed[i].chunk == s.chunk && doc.absorbed[i].start == s.start + s.len {
+			s.len += doc.absorbed[i].len
+			i += 1
+		}
+		text := base.pt_span_bytes(&doc.pt, s)
+		pt_edit_replace(doc, doc.pt.length, 0, text, s)
+		for b in text {if b == '\n' {doc.nl_delta += 1}}
+	}
+	doc_state_new(doc)
 }
 
 @(private = "file")
@@ -4816,6 +5102,8 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	// journalmatrixtest: the crash filter in the middle of an undo or a redo.
 	when NEWTPAD_TESTS {if g_undo_mid_hook != nil {g_undo_mid_hook(doc, s.root, s.length)}}
 	base.pt_restore(&doc.pt, s.root, s.length) // takes ownership of s.root
+	doc.state_id = s.state_id
+	doc.absorbed_n = s.absorbed_n
 	doc.cursor = s.cursor
 	doc.anchor = s.anchor
 	doc.nl_delta = s.nl_delta
@@ -4831,7 +5119,7 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 	// running, so ckpt_repair never saw this transition: leaving the live array
 	// alone would leave it describing a document that no longer exists, and
 	// doc_line_no_at would keep answering from it with `exact = true`. A blank row
-	// number is a nuisance; a confident wrong one is development-loop.md §4's
+	// number is a nuisance; a confident wrong one is the project notes
 	// Shape A, which is what this restore exists to prevent.
 	//
 	// Three conditions, all required, and the fall-through is the SAME refusal the
@@ -4886,11 +5174,16 @@ apply_snapshot :: proc(doc: ^Document, s: Snapshot) {
 // this, "hello" is five undo steps and the history list is unreadable.
 // A caret jump, a different kind of edit, or a newline breaks the run.
 push_undo :: proc(doc: ^Document, kind: Edit_Kind = .Type) {
+	when NEWTPAD_TESTS {edit_check_asked(doc)}
 	find_invalidate(doc) // most edit paths route through here; match offsets shift
 	doc.revision += 1 // ...and so must anything caching a measure of the buffer --
 	// except apply_snapshot and doc_absorb_append, which bypass this by design and
 	// bump revision themselves, and doc_reload, which replaces the struct wholesale.
 	doc.modified = true
+	// On every way out, and after the snapshot below has taken the number of the
+	// state being left: a run that goes on and an edit inside a batch are new texts
+	// too, and a save or an autosave may follow any of them.
+	defer doc_state_new(doc)
 	// Any edit that is not part of the current column run ends it. Set here, on
 	// the path every ordinary edit takes, so a missed break is impossible rather
 	// than enumerated: doc_batch_begin_run re-sets it after calling through.
@@ -4966,7 +5259,7 @@ doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
 		//
 		// That entry is not "before this press": a crash journal written from it
 		// would drop every press since, and any autosave or save made between
-		// presses (review round 3, Q4/Q5). So this press clones its own, for the
+		// presses. So this press clones its own, for the
 		// journal only (Document.run_pre).
 		intrinsics.atomic_store(&doc.pre_ok, false)
 		if doc.run_pre != nil {base.pt_free_node_tree(doc.run_pre)} // a press that never ended
@@ -4976,6 +5269,7 @@ doc_batch_begin_run :: proc(doc: ^Document, kind: Edit_Kind, run: int) {
 		find_invalidate(doc)
 		doc.revision += 1
 		doc.modified = true
+		doc_state_new(doc)
 		doc.batch = true
 		return
 	}
@@ -4996,7 +5290,7 @@ doc_batch_end_run :: proc(doc: ^Document, count, run: int) {
 	if !doc.batch {return}
 	doc.batch = false
 	// The press is over: its "before" must not be read for the next one, which
-	// may follow an autosave newer than it (review round 3, Q6).
+	// may follow an autosave newer than it.
 	intrinsics.atomic_store(&doc.pre_ok, false)
 	// The journal no longer reads it (pre_ok is false first): free it.
 	if doc.run_pre != nil {
@@ -5010,48 +5304,57 @@ doc_batch_end_run :: proc(doc: ^Document, count, run: int) {
 	doc.last_block_run = run
 }
 
-doc_undo :: proc(doc: ^Document) {
-	if len(doc.undo) == 0 {return}
-	cur := snapshot(doc) // the state we leave keeps its own description
-	cur.kind, cur.count = doc.state_kind, doc.state_count
-	append(&doc.redo, cur)
-	s := pop(&doc.undo)
-	doc.state_kind, doc.state_count = s.kind, s.count
-	undo_apply(doc, s, cur) // s.root becomes the live tree
-	doc.last_edit = .None
-}
+doc_undo :: proc(doc: ^Document) {history_walk(doc, true, 1)}
+doc_redo :: proc(doc: ^Document) {history_walk(doc, false, 1)}
 
-doc_redo :: proc(doc: ^Document) {
-	if len(doc.redo) == 0 {return}
-	cur := snapshot(doc)
-	cur.kind, cur.count = doc.state_kind, doc.state_count
-	append(&doc.undo, cur)
-	s := pop(&doc.redo)
-	doc.state_kind, doc.state_count = s.kind, s.count
-	undo_apply(doc, s, cur)
-	doc.last_edit = .None
-}
-
-// apply_snapshot, marked for the crash journal: while the tree is swapped, the
-// state before is `left` (the snapshot of the state being left, now owned by the
-// other stack), not the live tree.
+// Go `n` states back (undo) or forward (redo). An undo, a redo and a jump in the
+// history list are all this one walk, and a walk is ONE command:
+//
+//   - The lines of another program go back once, into the text the walk ends on
+//     (absorbed_put_back). At every state on the way they cost the length of the
+//     lines each time: 10 s for a jump over 198 states and 100 MB. The states on the
+//     way are pushed as they are, with the number of spans they hold, and get the
+//     rest when a walk ends on one of them.
+//   - The crash journal's "state before" is the text before the first step, for the
+//     whole walk: every text on the way may lack such lines. It is the first
+//     snapshot pushed below, owned by a stack that only grows until the walk ends.
+//     `modified` describes that same text until the last line, where it is judged
+//     for the new one; the filter reads both.
 @(private = "file")
-undo_apply :: proc(doc: ^Document, s, left: Snapshot) {
-	doc.pre_root, doc.pre_len = left.root, left.length
-	intrinsics.atomic_store(&doc.pre_ok, true)
-	intrinsics.atomic_add(&doc.editing, 1)
-	apply_snapshot(doc, s)
+history_walk :: proc(doc: ^Document, back: bool, n: int) {
+	from, to := &doc.undo, &doc.redo
+	if !back {from, to = to, from}
+	steps := min(n, len(from))
+	if steps <= 0 {return}
+	for i in 0 ..< steps {
+		cur := snapshot(doc) // the state we leave keeps its own description
+		cur.kind, cur.count = doc.state_kind, doc.state_count
+		append(to, cur)
+		s := pop(from)
+		doc.state_kind, doc.state_count = s.kind, s.count
+		if i == 0 {
+			doc.pre_root, doc.pre_len = cur.root, cur.length
+			intrinsics.atomic_store(&doc.pre_ok, true)
+			intrinsics.atomic_add(&doc.editing, 1)
+		}
+		apply_snapshot(doc, s) // s.root becomes the live tree
+		when NEWTPAD_TESTS {if g_walk_step_hook != nil {g_walk_step_hook(doc)}}
+	}
+	absorbed_put_back(doc)
+	doc_modified_settle(doc)
 	intrinsics.atomic_sub(&doc.editing, 1)
 	intrinsics.atomic_store(&doc.pre_ok, false)
+	doc.last_edit = .None
 }
 
 // Change the encoding the document will be SAVED as. The buffer is already
 // internal UTF-8, so nothing is re-decoded — only the target changes.
 doc_set_encoding :: proc(doc: ^Document, enc: base.Encoding) {
 	if doc.enc == enc {return}
+	when NEWTPAD_TESTS {edit_check_asked(doc)}
 	doc.enc = enc
 	if enc != .UTF8 {doc.had_bom = enc == .UTF16LE || enc == .UTF16BE}
-	doc.modified = true // it now differs from what is on disk
+	doc_modified_settle(doc) // other bytes than the file's -- or its own again, when changed back
 }
 
 // Rewrite the buffer's line endings. A real edit, so it goes through the undo
@@ -5098,7 +5401,7 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 // Returns false whenever the change cannot be PROVEN to be an append -- the
 // caller then reloads, which is always correct, only slower.
 //
-// A larger file is not an append (audit 06-01, the CRITICAL). This used to
+// A larger file is not an append. This used to
 // check only that the file grew and the buffer was its old length, then read
 // [old, new) and append it. Another editor inserting "beta\n" into
 // "alpha\ngamma\n" grows it too, and the tab silently became
@@ -5133,14 +5436,17 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) {
 doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// Only for documents whose bytes correspond 1:1 with file bytes. A BOM
 	// shifts every offset by 3 and UTF-16 is transcoded, so "file grew by N"
-	// says nothing about how many document bytes to add.
-	if doc.enc != .UTF8 || doc.had_bom {return false}
+	// says nothing about how many document bytes to add. Such a file is read whole
+	// instead: it grew if what it reads as now starts with exactly this text. That
+	// costs what a reload costs, so it is only done for what a reload would lose.
+	whole := doc.enc != .UTF8 || doc.had_bom
+	if whole && len(doc.redo) == 0 {return false}
 	// The real precondition is that the buffer IS the file's first `old` bytes.
 	// Deriving `old` from len(original)+appended broke after a save: saving
 	// writes pt.length bytes and clears `appended`, but leaves `original` at its
 	// opening length, so the next append re-read the user's own saved edits and
 	// inserted them a second time — silently duplicating text in their file.
-	if i64(doc.pt.length) != doc.disk_stamp.size {return false}
+	if !whole && i64(doc.pt.length) != doc.disk_stamp.size {return false}
 	old := doc.disk_stamp.size
 	if !now.ok || now.size <= old {return false}
 	// A file source verifies a growth against its stride hashes, and until the
@@ -5160,11 +5466,16 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	same := plat.file_stamp_same_file(now, doc.disk_stamp) && plat.file_stamp_same_file(s0, doc.disk_stamp) && plat.file_stamp_same_file(s0, now)
 	if !same {return false}
 	// 2. Prefix.
-	if !doc_verify_prefix(doc, &r, int(old)) {return false}
+	if !whole && !doc_verify_prefix(doc, &r, int(old)) {return false}
 	// 3. The new bytes, from the same handle.
 	chunk := make([]u8, int(now.size - old))
 	defer delete(chunk)
-	if plat.file_reader_read(&r, old, chunk) != len(chunk) {return false}
+	if whole {
+		_, text, tok := doc_disk_text(doc, now)
+		if !tok || len(text) <= doc.pt.length || !doc_text_equal(doc, 0, text[:doc.pt.length]) {return false}
+		delete(chunk)
+		chunk = slice.clone(text[doc.pt.length:])
+	} else if plat.file_reader_read(&r, old, chunk) != len(chunk) {return false}
 	s1 := plat.file_reader_stamp(&r)
 	if !s1.ok || s1.size < s0.size || !plat.file_stamp_same_file(s1, s0) {return false}
 
@@ -5175,10 +5486,14 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// there -- correctly: that offset is still preceded by '\n', so it is still a
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
-	pt_edit_insert(doc, doc.pt.length, chunk)
+	append(&doc.absorbed, pt_edit_replace(doc, doc.pt.length, 0, chunk))
+	doc.absorbed_n = len(doc.absorbed)
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
+	// A new text, and the file's: the buffer is the file again.
+	doc_state_new(doc)
+	doc_saved_mark(doc)
 	// Following the tail is the caller's decision now (doc_tail_follow): it is a
 	// property of the VIEW -- is its last row on screen -- not of the caret.
 	// Offsets below the old end are unchanged, so live results are extended
@@ -5190,7 +5505,7 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// came from disk, not from the user's edit.
 	doc.last_block_run = 0
 	doc.disk_stamp = s0
-	doc.disk_stamp.size = old + i64(len(chunk))
+	doc.disk_stamp.size = now.size
 	// The witness described the file before the growth. Extending it would need
 	// the old hash state, which is not kept: unknown instead, so a save of this
 	// tab asks on a stamp change rather than trusting a stale hash.
@@ -5339,13 +5654,13 @@ doc_history_label :: proc(doc: ^Document, i: int) -> string {
 	return "Edit"
 }
 
-// Move the document to history state `target` by walking undo/redo. Walking
-// rather than jumping directly keeps both stacks consistent, and each step is a
-// tree swap, not a copy of the text.
+// Move the document to history state `target` by walking undo/redo (history_walk).
+// Walking rather than jumping directly keeps both stacks consistent, and each step
+// is a tree swap, not a copy of the text.
 doc_history_goto :: proc(doc: ^Document, target: int) {
 	t := clamp(target, 0, doc_history_len(doc) - 1)
-	for doc_history_current(doc) > t && len(doc.undo) > 0 {doc_undo(doc)}
-	for doc_history_current(doc) < t && len(doc.redo) > 0 {doc_redo(doc)}
+	at := doc_history_current(doc)
+	history_walk(doc, t < at, abs(t - at))
 	doc.last_edit = .None // a jump always breaks a typing run
 }
 
@@ -5732,7 +6047,7 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 // The shape is doc_move_lines': resolve a whole-line region, read it ONCE, build
 // the replacement in a private buffer, and write it back with ONE
 // doc_replace_range inside a doc_batch_begin/end pair. Not a per-line edit loop
-// -- §5's measurement is 2,000 per-row splices at 64 ms with the tree left
+// -- the design's measurement is 2,000 per-row splices at 64 ms with the tree left
 // fragmented so every later read pays, where one region replace costs what a
 // single edit costs.
 
@@ -5846,7 +6161,7 @@ sort_cmp_ci :: proc(a, b: []u8) -> int {
 // the two lines swap between them"), and it is stronger than re-emitting
 // doc.eol: a CRLF file comes back CRLF and an LF file LF, but so does a region
 // that disagrees with doc.eol -- which is reachable, because detect_line_ending
-// only sniffs the head of the file (§6ab) while the region can be anywhere in
+// only sniffs the head of the file while the region can be anywhere in
 // it. Nothing is normalized, invented or discarded; the same terminator bytes
 // come back in the same places.
 @(private = "file")
@@ -5883,8 +6198,7 @@ sort_unresolved :: proc(doc: ^Document) -> Sort_Result {
 // kept, and neither is coded here. The single write goes through
 // doc_replace_range -> pt_edit_replace, whose one rule already says exactly
 // that (bookmarks_shift_replace: `at <= b < at+n` is dropped; `b < at` is
-// untouched; `b >= at+n` shifts). That is deliberate and it is the point of
-// §6ad's one-seam collapse -- a sort reorders lines, so no shift can express
+// untouched; `b >= at+n` shifts). That is deliberate and it is the pointd's one-seam collapse -- a sort reorders lines, so no shift can express
 // where a bookmark went, and leaving one pointing at whatever line landed on
 // its offset is the Alt+Down bug that shipped. `Reload from Disk` and
 // doc_set_line_ending drop for the same reason.
@@ -6122,7 +6436,7 @@ doc_cursor_line :: proc(doc: ^Document) -> (line: int, exact: bool) {
 // It used to be `1 + count_newlines(doc, 0, off)` under STATUS_LINE_CAP and 0
 // past it -- so past 4 MiB the bar showed no `Ln` at all, even with the line
 // index finished and exact (a 200 MB log at Ctrl+End read `Col 1`). The index
-// was the right source all along; the gutter has read it since §6y.
+// was the right source all along; the gutter has read it since an earlier change.
 //
 // In order:
 //   1. the line index (doc_line_no_at): exact and bounded, the normal answer;
@@ -6131,7 +6445,7 @@ doc_cursor_line :: proc(doc: ^Document) -> (line: int, exact: bool) {
 //      when that is within STATUS_LINE_CAP: exact;
 //   3. otherwise an ESTIMATE from the published checkpoints' line density,
 //      `exact = false`. Shown as `Ln ~N`, never as a plain number: development-
-//      loop §4's Shape A is a bounded look printed as though it saw everything.
+//      loop the design's Shape A is a bounded look printed as though it saw everything.
 doc_line_at :: proc(doc: ^Document, off: int) -> (line: int, exact: bool) {
 	if off < 0 || off > doc.pt.length {return 0, false}
 	if ln, ok := doc_line_no_at(doc, off); ok {return ln + 1, true}
@@ -6215,11 +6529,11 @@ doc_line_offset :: proc(doc: ^Document, n: int) -> (off: int, ok: bool) {
 	return p, true
 }
 
-// Lines spanned by the selection, for §13's `42 selected, 3 lines`. 0 means "too
+// Lines spanned by the selection, for the design's `42 selected, 3 lines`. 0 means "too
 // far to state", which is doc_cursor_line's contract above and for the same
 // reason: the status bar omits whichever number it cannot honestly produce
 // rather than printing a bounded scan's answer as though it saw everything --
-// development-loop §4's Shape A, which has cost this codebase seven bugs.
+// the project notes Shape A, which has cost this codebase seven bugs.
 //
 // ITS OWN CAP, far below STATUS_LINE_CAP's 4 MiB, and the reason is a measurement
 // this project already paid for. block.odin:709 records replacing a doc_cursor_line
@@ -6233,12 +6547,12 @@ doc_line_offset :: proc(doc: ^Document, n: int) -> (off: int, ok: bool) {
 // 256 KiB is ~1/16th of that. A selection past it counts the characters of its
 // first SEL_LINE_CAP bytes and no lines, and the bar says `N+ selected`: a lower
 // bound that says it is one (the filter view's convention), never a number that
-// looks exact and is not (development-loop §4, Shape A). Its byte length would be
+// looks exact and is not (the project notes, Shape A). Its byte length would be
 // free, but it is a different unit, so showing it there would change the meaning
 // of the number at the cap.
 SEL_LINE_CAP :: 256 * 1024
 
-// The selection's size for §13's `42 selected, 3 lines`: CHARACTERS, a line
+// The selection's size for the design's `42 selected, 3 lines`: CHARACTERS, a line
 // break counting none (the owner's decision, 2026-12-19; it printed hi - lo, so
 // a CRLF counted 2 and an emoji 4). `exact` is false past SEL_LINE_CAP, and then
 // `chars` covers only the first SEL_LINE_CAP bytes and `lines` is 0.
@@ -6426,7 +6740,7 @@ word_right_of :: proc(doc: ^Document, pos: int) -> int {
 doc_word_left :: proc(doc: ^Document, select: bool) {set_cursor(doc, word_left_of(doc, doc.cursor), select)}
 doc_word_right :: proc(doc: ^Document, select: bool) {set_cursor(doc, word_right_of(doc, doc.cursor), select)}
 
-// --- the filter caret's movement (filter-selection spec §8) --------------------
+// --- the filter caret's movement --------------------
 //
 // The editor's keys over the filter ROWS: the same steps as doc_cursor_*, written
 // over the row model so that a step never lands on a hidden line. With every line
@@ -6448,7 +6762,7 @@ filter_row_span :: proc(doc: ^Document, ri: int) -> (ls, ve: int) {
 filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select: bool) {
 	n := filter_row_count(doc)
 	if n == 0 {return}
-	// The first and last rows a caret may sit on: Gap rows (reserved, spec §6) are
+	// The first and last rows a caret may sit on: Gap rows (reserved, spec) are
 	// crossed, never landed on -- filter_caret_row is every step's row source.
 	first, _ := filter_caret_row(doc, 0, 1)
 	last, _ := filter_caret_row(doc, n - 1, -1)
@@ -6557,11 +6871,11 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 	filter_sel_set(doc, target, select)
 }
 
-// --- copying the filter selection (spec §4) -------------------------------------
+// --- copying the filter selection -------------------------------------
 
 // Refuse, whole, a copy bigger than this: a partial clipboard reported as a
-// copy is the dangerous case (§6db). Not yet measured against a 100k-line
-// Ctrl+A -- owed, see HANDOFF §6dl.
+// copy is the dangerous case. Not yet measured against a 100k-line
+// Ctrl+A -- owed.
 FILTER_COPY_MAX :: 32 * 1024 * 1024
 
 Filter_Copy :: enum u8 {
@@ -6581,7 +6895,7 @@ Filter_Copy :: enum u8 {
 // would silently truncate a long line (Shape A). A line longer than the budget
 // is over the limit by definition and refuses the copy.
 //
-// Across a Gap (context lines, HANDOFF §6dx) it emits `--` and the terminator,
+// Across a Gap (context lines, the project notes) it emits `--` and the terminator,
 // grep's separator, when the selection has bytes on both sides of it -- a
 // silently joined excerpt reads as contiguous text. `unread`, when given, counts
 // the .Unread gaps crossed: lines the copy could not include, which the notice
@@ -6598,7 +6912,7 @@ filter_sel_text :: proc(doc: ^Document, limit := FILTER_COPY_MAX, allocator := c
 	return string(buf[:]), .Ok, lines
 }
 
-// The filter selection's size for the status bar's `42 selected, 3 lines` (§13):
+// The filter selection's size for the status bar's `42 selected, 3 lines`:
 // the same rule as doc_sel_measure, CHARACTERS with line breaks counting none,
 // over the listed rows only. The SAME walk as filter_sel_text, so the rows counted
 // are the rows Ctrl+C copies; what the copy adds between them (each row's
@@ -6640,7 +6954,7 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 	first := true
 	gap_pending, unread_pending := false, 0
 	if unread != nil {unread^ = 0}
-	// Through the row that CONTAINS hi, inclusive (spec §4: "to filter_row_of(hi)").
+	// Through the row that CONTAINS hi, inclusive (spec: "to filter_row_of(hi)").
 	// A selection that ends at the start of a row -- Shift+Down from column 0 --
 	// takes that row's empty segment, so the join before it is copied: three
 	// whole lines come with their terminators, as they do in the editor. The
@@ -6713,7 +7027,7 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 }
 
 // Ctrl+A in the filter view: every listed row, resolved at use time so rows
-// appended afterwards are in it (spec owner decision 6).
+// appended afterwards are in it.
 filter_select_all :: proc(doc: ^Document) {
 	if filter_row_count(doc) == 0 {return}
 	r0, _ := filter_caret_row(doc, 0, 1)
@@ -6761,7 +7075,7 @@ doc_delete_word_back :: proc(doc: ^Document) {
 SELECT_ALL_TRIM_CAP :: 1 * 1024 * 1024
 
 // Ctrl+A. Selects to the end of the last row that holds content, leaving a run
-// of trailing blank rows out (Wyatt, 2026-07-29: *"if you ctrl+A on a document
+// of trailing blank rows out (the owner, 2026-07-29: *"if you ctrl+A on a document
 // with a lot of blank rows at the end, it captures those rows... one failure
 // spot for this though is spaces between paragraphs, those should be
 // captured"*). A blank line BETWEEN paragraphs is content and stays selected;
@@ -6873,7 +7187,7 @@ line_cell_col :: proc(doc: ^Document, t: ^plat.Text, ls, off: int) -> int {
 
 // Inverse: byte offset within line [ls, le] at cell column `col` (rune-rounded).
 // Not file-private: this and line_cell_col are a seam — the drawn column and the
-// hit-tested column — and the project rules's rule is to test the seam, not the unit, so
+// hit-tested column — and the project rules rule is to test the seam, not the unit, so
 // hscrolltest round-trips the pair on a tabbed line. With tabs the two are no
 // longer inverses by construction the way they were when a cell was a byte.
 line_offset_at_cell :: proc(doc: ^Document, t: ^plat.Text, ls, le, col: int) -> int {
@@ -6934,13 +7248,13 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
 		// A Gap is never selectable: it shares its offset with the next row, so the
-		// overlap test alone would paint it (spec §3).
+		// overlap test alone would paint it.
 		if it.kind == .Gap {continue}
 		if lo <= end && hi > start { // selection overlaps [start, end]
 			rhs := 0 if wrapped else H_SCROLL
 			startcol := min(line_cell_col(doc, t, start, max(start, lo)), VISIBLE_COLS)
 			endcol := min(line_cell_col(doc, t, start, min(vis_end, hi)), VISIBLE_COLS)
-			// The hanging indent (§8) shifts a continuation row's glyphs right, so
+			// The hanging indent shifts a continuation row's glyphs right, so
 			// its highlight has to move with them -- row_indent_cells is the same
 			// producer the draw and the click hit-test read.
 			ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
@@ -6948,7 +7262,7 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 			ex := col_x(char_w, endcol, rhs) + ind
 			// Continues past a LINE BREAK: hint the newline. Only where the row ends
 			// at one -- a soft-wrapped row (word or field wrap) ends mid-line, and the
-			// hint there drew a newline that is not in the text (§6en).
+			// hint there drew a newline that is not in the text.
 			if hi > vis_end && doc_row_ends_at_break(doc, vis_end) {ex += char_w * 0.4}
 			out[n] = {pos = {sx, row_rect_y(px, row)}, size = {max(ex - sx, 2), lh}, color = col}
 			n += 1
@@ -6957,10 +7271,10 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 	return n
 }
 
-// The current line's tint (UI spec §8: *"Current-line tint off by default; 3% when
+// The current line's tint (the UI design: *"Current-line tint off by default; 3% when
 // on"*), or ok=false when there is nothing to tint.
 //
-// THE CARET'S VISUAL ROW, not its logical line. §8's own warning -- *"more turns a
+// THE CARET'S VISUAL ROW, not its logical line. The design's own warning -- *"more turns a
 // wrapped paragraph into a stripe"* -- is about the opacity, but the same argument
 // settles the extent: tinting every row of a wrapped paragraph paints a block
 // wherever the caret happens to be inside a long line, which is the stripe it
@@ -7001,7 +7315,7 @@ doc_current_line_rect :: proc(doc: ^Document, t: ^plat.Text, px, width: f32, row
 //
 // The margin and not the gutter, deliberately: GUTTER.w was nonzero only in the
 // filter view (doc_update_gutter), so there is no gutter to draw in while
-// editing, and turning one on for every document is Wyatt's toggle and belongs
+// editing, and turning one on for every document is the owner's toggle and belongs
 // to the batching work -- not a side effect of adding bookmarks. Nothing here
 // adds a second width: TEXT_MARGIN_X and GUTTER.w both keep their single
 // definitions, and the mark sits entirely to the LEFT of col_x(char_w, 0), so
@@ -7124,13 +7438,13 @@ HSCROLL_PAD :: 3
 // The widest line SEEN SO FAR since the mark was last dropped (see
 // max_cells_rev), not the widest currently on screen. This used to walk only
 // the visible rows and derive `reach` from that scan alone, so scrolling the
-// wide line off the top collapsed the range and the bar vanished -- Wyatt,
+// wide line off the top collapsed the range and the bar vanished -- the owner,
 // live use: the horizontal scrollbar only allows expanding if the large row
 // is on screen. Viewport-first still holds: nothing here scans off-screen
 // content, the measurement just stops throwing itself away once something
 // wider has actually been looked at.
 //
-// Chosen over a background full-document scan (Wyatt, 2026-07-28) because it
+// Chosen over a background full-document scan because it
 // needs no job, no invalidation and no rule bent. The accepted cost: on first
 // open the range is only as wide as what has been looked at, so it grows as the
 // user scrolls rather than being right from frame one.
@@ -7201,14 +7515,14 @@ doc_scroll :: proc(doc: ^Document, t: ^plat.Text, delta, rows: int) {
 
 // --- the caret blink -------------------------------------------------------
 //
-// UI spec §8: *"Caret 2px, `caret` role, 500ms blink. Stop blinking while typing
+// the UI design: *"Caret 2px, `caret` role, 500ms blink. Stop blinking while typing
 // and for 500ms after."* There was no blink of any kind before 2026-08-01 -- the
 // caret was simply always drawn.
 //
 // TWO PURE PROCEDURES, and the second is what makes the first affordable. The
 // frame loop does not spin: it blocks on the message queue (main.odin) and wakes
 // on input, so a blinking caret is the one thing in the app that needs a frame
-// with no message behind it. §10 of the spec names that exact cost -- *"the caret
+// with no message behind it. The design of the spec names that exact cost -- *"the caret
 // blink is the one timer -- its own 500ms tick, redraw only on phase change"* --
 // so the loop asks caret_blink_wait_ms how long it may sleep and wakes for the
 // phase change and nothing else. A fixed 500ms poll would wake twice per phase and
@@ -7261,8 +7575,7 @@ caret_blink_wait_ms :: proc(elapsed_ms: f64, blink: bool, idle: int) -> int {
 //
 // doc.top is a byte offset that was a ROW START on the old grid; on the new one it
 // is usually mid-row, and the screen is then laid out from a byte no row begins
-// at, so scrolling up and back down lands on different breaks (audit 2026-12-09,
-// 07-09). Snapping it to the row that contains it on the new grid keeps the same
+// at, so scrolling up and back down lands on different breaks. Snapping it to the row that contains it on the new grid keeps the same
 // text at the top -- the scroll anchor -- and nothing else moves. If the caret was
 // on screen before, it is kept on screen: a rewrap can push it below the last row,
 // and with wrap off a narrower column can push it past the right edge.
@@ -7401,7 +7714,7 @@ Highlight_Row_Cache :: struct {
 // RENDER_LINE_CAP bytes. A line dense enough to saturate it colors its
 // first rows and leaves the rest bare. state_out stays correct — every lexer
 // keeps scanning for state after its token slice fills — so this is a visual
-// limit, not a state bug, and it is recorded in HANDOFF §5 rather than fixed
+// limit, not a state bug, and it is recorded in the project notes rather than fixed
 // here: the naive `saturated -> whole_line = false` is WRONG, because the
 // fall-through would then lex [start,end) with a state_in that was resolved
 // at lls.)
@@ -7456,7 +7769,7 @@ doc_row_lex_extent :: proc(doc: ^Document, start, end: int, wrapped: bool) -> (f
 // when needed. Factored out of doc_draw so highlighttest (test_modes.odin)
 // can exercise the exact wrap-rebase path doc_draw draws with, rather than a
 // second implementation that could quietly diverge from it — "test the
-// seam, not the unit" (the project rules).
+// seam, not the unit".
 //
 // Filter rows are never `wrapped` (visible_next only ever sets it in the
 // non-filter branch), so a filtered row's bytes ARE its whole logical line
@@ -7564,7 +7877,7 @@ doc_row_lex_spans :: proc(
 }
 
 // What doc_draw actually drew, row by row, for a seam test to hold the hit-test
-// against (the project rules, "test the seam, not the unit"). nil in every real frame;
+// against. nil in every real frame;
 // a headless mode passes one to read the draw's own walk rather than a second
 // walk beside it that could agree with the hit-test and disagree with the pixels.
 Draw_Trace_Row :: struct {
@@ -7600,7 +7913,7 @@ doc_draw :: proc(
 	if find_sel_is_current(doc) {
 		cur_hit_lo, cur_hit_hi = doc_sel_range(doc)
 	} else if g_high_contrast && !block_active(doc) && (!doc_filtering(doc) || filter_list_owns(doc)) {
-		// High contrast (§17.2): the selection is COLOR_HIGHLIGHT, so the text on it
+		// High contrast: the selection is COLOR_HIGHLIGHT, so the text on it
 		// is COLOR_HIGHLIGHTTEXT -- On_Match_Current is that color there. The same
 		// range and the same guard as the selection's rects (doc_selection_rects,
 		// main.odin's selection pass), so the recolored run is the painted one.
@@ -7656,7 +7969,7 @@ doc_draw :: proc(
 	hl_unknown := false
 	// The line-number gutter is NOT drawn here any more -- see doc_draw_gutter.
 	// It was, before the row's text, and that ordering is what let horizontally
-	// panned text paint over the numbers (audit 2026-12-09, 07-02).
+	// panned text paint over the numbers.
 	it := visible_begin(doc, t, rows)
 	for {
 		row, start, end, vis_end, line_end, wrapped, ok := visible_next(&it)
@@ -7664,7 +7977,7 @@ doc_draw :: proc(
 		bottom = end
 		row_y := row_baseline_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL // a wrapped row ignores the horizontal pan
-		// §8's hanging indent: a continuation row starts at the original indent + 2
+		// the design's hanging indent: a continuation row starts at the original indent + 2
 		// columns so wrapped prose stays visually distinct from a new line. Zero on
 		// a first row and with wrap off. The SAME producer the click hit-test reads
 		// (row_indent_cells), which is what keeps the glyph and the click in one
@@ -7675,13 +7988,13 @@ doc_draw :: proc(
 			append(&trace.rows, Draw_Trace_Row{row, start, vis_end, it.ri, it.line_no, col_x(char_w, 0, rhs) + ind_x, nil, it.kind})
 		}
 
-		// The filter view's context lines (HANDOFF §6dx): a Gap is a label and no
+		// The filter view's context lines: a Gap is a label and no
 		// bytes, drawn at the text's left edge and NOT panned -- it says what is
 		// missing, which does not move with the columns -- and a context row is
 		// muted text with no lexer, no rules and no lex-state resync (it is there
 		// for its neighborhood; coloring it would make it compete with the hit).
 		if it.kind == .Gap {
-			// Hearth batch 6 (spec §12.2): the quiet style -- a Bg_Sunk band with
+			// Hearth batch 6: the quiet style -- a Bg_Sunk band with
 			// hairlines (filter_gap_rects, drawn with the selection pass) and the
 			// label in the 12 px chrome face, centered on the row.
 			gy := row_rect_y(px, row) + chrome_baseline_off(t, line_height(px), UI_SMALL_PX)
@@ -7721,7 +8034,7 @@ doc_draw :: proc(
 				// The row-relative segment (a wrapped link only colors its part here).
 				append(&link_spans, plat.Text_Span{start = h.span_start, len = h.span_len, color = g_theme[.Link]})
 			}
-			// The current hit's text (Hearth batch 6): On_Match_Current over the
+			// The current hit's text: On_Match_Current over the
 			// Find_Match_Current fill the selection draw paints, on exactly the
 			// rows find_sel_is_current says that fill is on. It rides the first
 			// producer, so it wins over syntax and rules; a Ctrl-held link over
@@ -7855,9 +8168,9 @@ doc_draw :: proc(
 	return
 }
 
-// A Gap row's text (spec §Drawing): the exact hidden count with thousands
+// A Gap row's text: the exact hidden count with thousands
 // grouped, or the Unread wording. Temp-allocated.
-// Spec §12.2's wording since Hearth batch 6 ("41 lines hidden"); it was
+// Spec the design's wording since Hearth batch 6 ("41 lines hidden"); it was
 // "-- 41 lines --" in the document face.
 filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
 	if gap == .Unread {return "Line too long to show"}
@@ -7872,7 +8185,7 @@ filter_gap_label :: proc(gap: Filter_Gap, hidden: int) -> string {
 	return strings.to_string(sb)
 }
 
-// The Gap rows' quiet band (spec §12.2): Bg_Sunk across the row from x0 to x1,
+// The Gap rows' quiet band: Bg_Sunk across the row from x0 to x1,
 // a Border_Subtle hairline above and below. Walks the same visible rows the
 // draw does (visible_begin), so a band and its label cannot be on different
 // rows. Returns how many quads it wrote.
@@ -7938,7 +8251,7 @@ doc_caret_point :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: i
 Gutter_Row :: struct {
 	row:     int,
 	line:    int, // 1-based line number of the row's logical line
-	current: bool, // the caret's line: Text_Primary rather than Text_Muted (§8)
+	current: bool, // the caret's line: Text_Primary rather than Text_Muted
 }
 
 // The numbers the gutter draws, one entry per visible row that begins a logical
@@ -7956,7 +8269,7 @@ Gutter_Row :: struct {
 // doc_line_no_at is 0-BASED ("newlines strictly before"), so the seed is +1. It
 // used to be guarded `exact && ln >= 1` -- a guard copied from table_abs_rows,
 // where line 0 is the header -- without that procedure's matching `- 1`. The
-// result was two bugs from one line (audit 2026-12-09, 07-01): no numbers at all
+// result was two bugs from one line: no numbers at all
 // whenever line 1 was on screen, and every number it did draw one too low.
 //
 // A row is a HEAD (gets a number) when the byte before it is '\n' or it starts the
@@ -7968,7 +8281,7 @@ Gutter_Row :: struct {
 //
 // REFUSES THE WHOLE SCREEN when the top row's number is not exact (the line index
 // is still climbing through a huge file, or an edit raced it). A confident wrong
-// number beside every row is development-loop.md §4's Shape A; a blank gutter for
+// number beside every row is the project notes Shape A; a blank gutter for
 // the moment it takes the index to arrive is the honest answer, and the width is
 // already reserved, so nothing shifts when the numbers appear.
 //
@@ -7983,7 +8296,7 @@ gutter_rows :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := conte
 		// not from filter_top + row: under wrap and context rows a screen row is
 		// not a line index. Only a row that STARTS its line is numbered, like the
 		// editor's continuation rows; a Gap is never numbered. The filter caret's
-		// line is `current` (§8), as the editor's is.
+		// line is `current`, as the editor's is.
 		cur_ls := -1
 		if vc, show := doc_view_caret(doc); show {
 			if ri, rok := filter_row_of(doc, vc); rok {

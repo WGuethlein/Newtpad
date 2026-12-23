@@ -17,6 +17,6 @@ md_escapable_matches_the_moved_table :: proc(t: ^testing.T) {
 		testing.expectf(t, md_escapable(u8(c)) == want[c], "md_escapable(0x%2x %q) = %v, the old table says %v", c, rune(c), md_escapable(u8(c)), want[c])
 	}
 	// The two bytes the HTML reader's spec leans on NOT being escapable.
-	testing.expect(t, !md_escapable('%'), "% must not be escapable (spec §3.9 item 5)")
+	testing.expect(t, !md_escapable('%'), "% must not be escapable")
 	testing.expect(t, !md_escapable('&'), "& must not be escapable")
 }

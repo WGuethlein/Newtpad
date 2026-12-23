@@ -1,4 +1,4 @@
-// Layer: program -- `questiontest` (Hearth batch 7, HANDOFF §6el): the in-app
+// Layer: program -- `questiontest`: the in-app
 // question dialog and the notice card.
 //
 //   1. every question kind x every way to answer it -- its buttons, Enter on the
@@ -532,7 +532,7 @@ when NEWTPAD_TESTS {
 			app_destroy(&a)
 		}
 		// Esc is Cancel for every kind, and the default never loses data where a
-		// safe button exists (spec §11.5).
+		// safe button exists.
 		kinds := []Question_Kind{.Close_Tab, .Reload, .Reopen_Encoding, .Lossy_Encoding, .Save_Damaged, .Save_Changed, .Replace_Tabs}
 		esc_ok, def_ok := 0, 0
 		for k in kinds {
@@ -870,7 +870,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- the review round (HANDOFF §6el "Review round") ---------------------------
+	// --- the review round ---------------------------
 
 	// Press notice action k through the real layout and notice_press.
 	@(private = "file")

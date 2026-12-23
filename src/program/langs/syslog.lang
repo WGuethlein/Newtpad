@@ -33,7 +33,7 @@ pattern = '\b(warning|warn|timeout|timed out|retry)\b'
 role = "Warning"
 case = "insensitive"
 
-# Field wrap (HANDOFF §6dy): everything before the message is the header row,
+# Field wrap: everything before the message is the header row,
 # so a long line becomes a header row and an indented message.
 [fields]
 pattern = '^(<\d+>)?(\u\l\l [ \d]\d \d\d:\d\d:\d\d) (\S+) ([\w./-]+\[?\d*\]?):\s*'

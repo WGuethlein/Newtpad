@@ -1,4 +1,4 @@
-// Layer: ui -- the question dialog's geometry (UI spec §11.5; Hearth batch 7).
+// Layer: ui -- the question dialog's geometry.
 //
 // ONE PRODUCER. question_layout places the card, the title, the wrapped body and
 // the buttons; program feeds it the window size, the body text, the button labels
@@ -9,7 +9,7 @@
 // The dialog is MODAL in the frame sense, not the Win32 sense: nothing here
 // blocks. program's question queue (question.odin) owns that.
 //
-// It must FIT. The window's floor is 360 x 240 (spec §5), and the card has to be
+// It must FIT. The window's floor is 360 x 240, and the card has to be
 // whole and every button clickable there: the buttons stack full-width when they
 // do not fit in one row, and the body gives up lines (the last one is drawn with
 // an ellipsis) until the card fits the window's height. The title is one line;
@@ -69,7 +69,7 @@ qr :: proc(v: f32) -> f32 {return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v +
 @(private = "file")
 qrect :: proc(x, y, w, h: f32) -> Rect {return {qr(x), qr(y), qr(w), qr(h)}}
 
-// Greedy line breaks of `s` into lines no wider than `w` (spec §11.5: shape_run's
+// Greedy line breaks of `s` into lines no wider than `w` (spec: shape_run's
 // greedy break). Breaks at spaces; a '\n' forces one; a word wider than the line
 // is cut between characters. Fills `out` and returns how many lines there are in
 // all (which may be more than len(out)).

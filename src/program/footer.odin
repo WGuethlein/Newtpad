@@ -1,4 +1,4 @@
-// Layer: program -- the footer (UI spec §13, Hearth batch 5).
+// Layer: program -- the footer.
 //
 // What used to be the status bar. ui.footer_layout places the cells; this file
 // decides WHICH cells there are, what they say, what a click on each does, and
@@ -35,7 +35,7 @@ Footer_Kind :: enum u8 {
 	Following,
 	Field_Wrap, // "Field wrap" / "Field wrap: no fields found" while it is on (the old bar's view name)
 	Info, // "340 lines · 12.4 KB": revealed only (the old line-count and size cells)
-	// The right side, from the right edge (spec §13.1's order).
+	// The right side, from the right edge (spec's order).
 	Position,
 	Type,
 	Enc,
@@ -54,8 +54,8 @@ Indent_Kind :: enum u8 {
 	Mixed,
 }
 
-FOOTER_LINGER_MS :: 1000 // spec §13.1: the hover cells stay 1 s after the pointer leaves
-FOOTER_MIN_REVEAL_H_96 :: f32(300) // spec §5: below this the hover cells stay hidden
+FOOTER_LINGER_MS :: 1000 // spec: the hover cells stay 1 s after the pointer leaves
+FOOTER_MIN_REVEAL_H_96 :: f32(300) // spec: below this the hover cells stay hidden
 FOOTER_FLYOUT_W_96 :: f32(290)
 FOOTER_FLYOUT_GAP_96 :: f32(6)
 FOOTER_INDENT_SCAN :: 64 * 1024
@@ -88,7 +88,7 @@ Footer_Cell :: struct {
 	// The cell's width comes from this string instead of the label, and the label
 	// is drawn right-aligned inside it: the position cell sizes itself to its
 	// widest figures (so a caret move never resizes it) without drawing the
-	// figure-space gaps that read as `Ln    1, Col   1` (Hearth batch 6).
+	// figure-space gaps that read as `Ln    1, Col   1`.
 	slot:   string,
 	o:      ui.Footer_Cell_Out,
 }
@@ -336,8 +336,7 @@ FOOTER_MD_SEGS :: [3]string{"Write", "Split", "Read"}
 FOOTER_MD_MODES :: [3]Md_Mode{.Off, .Split, .Preview}
 FOOTER_TABLE_SEGS :: [2]string{"Text", "Table"}
 
-// WHICH TABS SHOW THE VIEW SWITCHES (owner decision D09, 2026-12-13, HANDOFF
-// §6ew; spec §13.1). Only a tab whose TYPE has the views: Write | Split | Read
+// WHICH TABS SHOW THE VIEW SWITCHES. Only a tab whose TYPE has the views: Write | Split | Read
 // on a type with a reader (Markdown, and HTML since v0.134.0), Text | Table on
 // delimited data (CSV, TSV, CSV with semicolons, PSV). An untitled or plain tab
 // shows neither -- on it the switches were of little use, and on an untitled tab
@@ -364,7 +363,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	F.bar = {0, winh - m.h, winw, m.h}
 	F.base_y = chrome_baseline(text, F.bar.y, m.h, UI_SMALL_PX)
 	// Errors and notes are the notice card's since Hearth batch 7 (notice.odin);
-	// the bar keeps only "Saved" (spec §11.6: a plain save shows no card).
+	// the bar keeps only "Saved" (spec: a plain save shows no card).
 	if doc == nil || doc.kind != .Text {return}
 	F.revealed = footer_revealed(app, winh)
 
@@ -455,7 +454,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		shown[k] = cells[o.i]
 		shown[k].o = o
 		if shown[k].nseg == 0 && o.label_w < ins[o.i].w {
-			// The left side gave way (spec §5): the label is ellipsized to its box.
+			// The left side gave way: the label is ellipsized to its box.
 			shown[k].label = chrome_text_fit(text, shown[k].label, o.label_w, UI_SMALL_PX)
 		}
 	}
@@ -496,7 +495,7 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 }
 
 // THE FOOTER'S PRESS, in the frame loop right after the overlays and the find
-// card and BEFORE every content handler. A click on a cell runs it (UI spec 13:
+// card and BEFORE every content handler. A click on a cell runs it (the UI design 13:
 // "Every cell is clickable"); then the strip swallows any fresh press, so none
 // places the caret (doc_pos_at would clamp the row onto the last one) or starts
 // anything under the bar. An in-progress drag that reaches the strip is NOT
@@ -507,7 +506,7 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 // grid, a full Preview and Split's preview half (press_route) has no bottom bound:
 // it took every press on the footer first, so once a tab was in Table, Read or
 // Split every footer cell was dead -- the Write segment that would have got the
-// user out included (§6en). Returns the active document afterwards.
+// user out included. Returns the active document afterwards.
 //
 // (A click on the cell whose flyout is open never gets here: the menu's and the
 // palette's click-away consume it, so the second click closes.)
@@ -591,7 +590,7 @@ footer_fly_anchor :: proc(rx, w, width, height: f32) -> ui.Rect {
 	return {width - rx - w, height - STATUS_BAR_H, w, STATUS_BAR_H}
 }
 
-// ---- the flyouts' rows (spec §13.2) ---------------------------------------
+// ---- the flyouts' rows ---------------------------------------
 
 @(private = "file")
 fl_has_file :: proc(app: ^App) -> bool {d := app_active(app);return d != nil && d.kind == .Text && d.path != ""}
@@ -717,7 +716,7 @@ footer_focused :: proc(app: ^App, F: ^Footer) -> (^Footer_Cell, int) {
 // (The keyboard ring on a cell is focus_ring_pass's: focus.odin.)
 footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, w, h: f32) {
 	F := doc_footer_layout(app, doc, text, w, h)
-	// No fill and no border (spec §2.1): the footer is the window's own Bg_Base.
+	// No fill and no border: the footer is the window's own Bg_Base.
 	hc, hseg := footer_cell_at(&F, app.footer.px, app.footer.py)
 	R6 := sx(6)
 	for &c in F.cells {

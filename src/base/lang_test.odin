@@ -327,7 +327,7 @@ test_lang_engine_invariants :: proc(t: ^testing.T) {
 	if !ok {return}
 	defer lang_destroy(&d)
 	lines := []string{`let a = "x /* y" /* real`, `  still */ fn "s" 1.5e3 0x1F`, `a /* b */ c /* d`, `// x /* y`}
-	// Zero-capacity out: the state is computed regardless of emission (§6w).
+	// Zero-capacity out: the state is computed regardless of emission.
 	st_full, st_zero := Lex_State.Normal, Lex_State.Normal
 	toks: [512]Token
 	for l in lines {

@@ -138,7 +138,7 @@ license_parse_tolerance :: proc(t: ^testing.T) {
 	v, _ = license_check(&keys, "", lt_word_wrap(longest, 76))
 	testing.expectf(t, v == .Ok, "a 70-byte name word-wrapped at 76: %v", v)
 	// The whole email around it.
-	mail := strings.concatenate({"Hello Jane,\n\nThank you. Your key:\n\n", b, "\nKind regards,\nWyatt\n"}, context.temp_allocator)
+	mail := strings.concatenate({"Hello Jane,\n\nThank you. Your key:\n\n", b, "\nKind regards,\nNewtpad\n"}, context.temp_allocator)
 	v, _ = license_check(&keys, "", mail)
 	testing.expectf(t, v == .Ok, "the email around the block: %v", v)
 	// No markers: the bare lines.
@@ -328,7 +328,7 @@ license_reminder_rule :: proc(t: ^testing.T) {
 	testing.expect(t, license_first_run_fix(d(1), d(5)) == d(1), "a first run in the past stays")
 }
 
-// --- the format can grow (spec, amended 2026-12-19; HANDOFF §6ff) ---------------
+// --- the format can grow ---------------
 
 // A key made by the code BEFORE the amendment (main at v0.142.1), with LT_SEED.
 // Ed25519 is deterministic, so this proves the signed message of a key with no

@@ -1,7 +1,7 @@
 // Layer: base — the C-family lexer: one grammar shared by eleven extensions
 // (.c .h .cpp .hpp .cs .java .js .ts .go .rs .odin), parameterized on a
 // per-language Keyword_Set (data, not branching — see the tables at the
-// bottom of this file and task-4-report.md for each list's source).
+// bottom of this file and the project notes for each list's source).
 //
 // Shares lex_xml's Lex_State TYPE exactly (lex.odin) — a block comment
 // (`/* ... */`) is the only construct in any of these eleven grammars that
@@ -107,7 +107,7 @@ Keyword_Set :: struct {
 	// JS/TS: a leading '/' NOT immediately followed by '/' or '*', and not
 	// immediately preceded (this scan) by something value-shaped, may open
 	// a same-line /regex/ literal -- see lc_scan_regex and IMPORTANT 6 in
-	// task-4-report.md for why this exists (a regex containing the literal
+	// the project notes for why this exists (a regex containing the literal
 	// bytes "/*" was otherwise misread as a block-comment open that can
 	// persist to the end of the FILE, not just the line).
 	regex:         bool,
@@ -129,13 +129,13 @@ Keyword_Set :: struct {
 	// marker of each real table by name, so a twelfth language that forgets
 	// it fails a test instead of silently losing its comments.
 	line_comment:  string,
-	// C#'s own shapes (2026-12-09, HANDOFF §6dq): verbatim @"..." (a doubled ""
+	// C#'s own shapes: verbatim @"..." (a doubled ""
 	// escapes, a backslash does not -- `@"C:\x\"` used to close late), $"..."
 	// interpolation whose {holes} may hold their own strings, raw """...""",
 	// attributes ([Obsolete], [return: X]) at a line's start -> .Type, and a
 	// #region's label as a comment. Same-line only: see lc_scan_cs_string.
 	csharp:        bool,
-	// --- Prism's classes (HANDOFF 6du). Every token these produce carries the
+	// --- Prism's classes. Every token these produce carries the
 	// kind it drew as before (Token.legacy), so a theme without the extended
 	// roles draws this lexer exactly as v0.103.0 did. Each field is what PRISM
 	// does for the language, read off the reference dumps, not what is ideal.
@@ -506,7 +506,7 @@ lc_scan_raw_string :: proc(line: []u8, i: int, kind: Raw_String_Kind) -> int {
 // Absorbs trailing flag letters (g, i, m, s, u, y, ...) into the same token,
 // same shape as lc_scan_number_suffix.
 //
-// See IMPORTANT 6 in task-4-report.md for why this exists: without it, a
+// See IMPORTANT 6 in the project notes for why this exists: without it, a
 // regex containing the literal bytes "/*" (e.g. an escaped "\/" immediately
 // followed by a "*" quantifier, as in `/^https?:\/\/*/`) was mistaken for a
 // block-comment OPEN by the ordinary '/'+'*' check, which then hunts for a
@@ -795,7 +795,7 @@ lex_c :: proc(line: []u8, state_in: Lex_State, kw: ^Keyword_Set, out: []Token) -
 	// expression (a value, or a ')'/']' closing one) -- i.e. a following '/'
 	// more likely means DIVISION than the start of a regex literal. Only
 	// consulted when kw.regex; see lc_scan_regex and IMPORTANT 6 in
-	// task-4-report.md. Starts false: nothing precedes the first byte of a
+	// the project notes. Starts false: nothing precedes the first byte of a
 	// line, which is itself a position a regex may legitimately start.
 	expr_complete := false
 	// The last significant byte was a `.`: the next identifier is a member
@@ -1161,7 +1161,7 @@ strings_has_suffix_t :: #force_inline proc(w: string) -> bool {
 // ordinary code and mis-color every row from there to the viewport -- the
 // exact failure mode the task brief warns about.
 //
-// CORRECTNESS NOTE (2026-07 review): an earlier version of this comment
+// CORRECTNESS NOTE: an earlier version of this comment
 // claimed this proc "can never manufacture an ACCEPT that full context would
 // reject." That is FALSE AS STATED, in two ways a later review caught, both
 // now closed -- but load-bearing enough to spell out for whoever adds the
@@ -1265,7 +1265,7 @@ lex_c_resync_valid :: proc(kw: ^Keyword_Set, line: []u8, candidate_end: int) -> 
 // (a language spec, standard-library reference, or the compiler's own docs)
 // during this task; the exact source is on each table. Where a fetch was
 // blocked or a page didn't enumerate something exhaustively, that is noted
-// rather than silently patched over with a guess -- see task-4-report.md for
+// rather than silently patched over with a guess -- see the project notes for
 // the full account, including the handful of items deliberately DROPPED for
 // lack of confidence (see ODIN_KW below).
 //
@@ -1275,7 +1275,7 @@ lex_c_resync_valid :: proc(kw: ^Keyword_Set, line: []u8, candidate_end: int) -> 
 // ODIN_KW's own comment.
 
 // --- C (.c, .h) --------------------------------------------------------
-// Source: Wikipedia "C syntax" § reserved keywords (cppreference's own
+// Source: Wikipedia "C syntax" the design keywords (cppreference's own
 // keyword page returned HTTP 403 to the fetch tool; the Wikipedia table is
 // itself sourced from the C11/C17/C23 standard and cross-checked against
 // general knowledge of the language during this task). stdint.h/stddef.h
@@ -1604,7 +1604,7 @@ CS_KW := Keyword_Set {
 }
 
 // --- Java (.java) ----------------------------------------------------------
-// Source: Oracle Java Language Specification SE17 §3.9 "Keywords"
+// Source: Oracle Java Language Specification SE17 the design "Keywords"
 // (docs.oracle.com/javase/specs/jls/se17/html/jls-3.html#jls-3.9) -- both the
 // reserved-word table and the contextual-keyword list on that page.
 // "non-sealed" (a genuine JLS contextual keyword) contains a hyphen, which
@@ -1685,16 +1685,16 @@ JAVA_KW := Keyword_Set {
 }
 
 // --- JavaScript (.js) -------------------------------------------------------
-// Source: MDN "Lexical grammar" § Keywords
+// Source: MDN "Lexical grammar" the design
 // (developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Lexical_grammar)
 // -- always-reserved words, strict-mode/module-only reserved words, and the
 // future-reserved-words tables on that page. No `types` list: JS has no
 // primitive type keywords.
 //
-// regex = true (2026-07 review, IMPORTANT 6): JS has a /regex/ literal
+// regex = true: JS has a /regex/ literal
 // syntax lex_c did not recognize at all until this fix -- see lc_scan_regex
 // and Keyword_Set.regex's own comment for the mechanism, and
-// task-4-report.md for the motivating bug (a regex containing the literal
+// the project notes for the motivating bug (a regex containing the literal
 // bytes "/*" was mistaken for a block-comment open that persists to the end
 // of the file, not just the line).
 JS_KW := Keyword_Set {
@@ -1771,7 +1771,7 @@ JS_KW := Keyword_Set {
 // syntax) layered on top of JS_KW's reserved words above -- the handbook
 // does not publish one single exhaustive keyword table the way the JLS or
 // the Go spec do, so this list has lower single-source confidence than the
-// others; flagged here and in task-4-report.md rather than presented as
+// others; flagged here and in the project notes rather than presented as
 // equally authoritative.
 TS_KW := Keyword_Set {
 	keywords = {
@@ -1862,7 +1862,7 @@ TS_KW := Keyword_Set {
 // list -- they belong there instead because Go's declaration shape puts a
 // type NAME right after each of them, which this list alone can't express.
 //
-// CORRECTION (2026-07 review): this table originally listed 24 entries and
+// CORRECTION: this table originally listed 24 entries and
 // claimed "all 25, exhaustively enumerated" -- but four of those 24
 // (true/false/iota/nil, still present below) are PREDECLARED IDENTIFIERS
 // per the spec's own "Predeclared identifiers" section, not keywords, and
@@ -1934,7 +1934,7 @@ GO_KW := Keyword_Set {
 // general knowledge of `std` (the fetched page didn't enumerate them); this
 // list is unusually stable and uncontroversial across Rust's history.
 //
-// nest_comments = true (2026-07 review, IMPORTANT 2): Rust's block comments
+// nest_comments = true: Rust's block comments
 // NEST -- The Rust Reference's "Comments" section states this directly, and
 // it was confirmed empirically for this task by actually compiling both
 // halves with the rustc available in this environment (1.87.0):
@@ -2022,14 +2022,14 @@ RUST_KW := Keyword_Set {
 // anywhere in this tree) and a bare "private" keyword (Odin spells this as
 // the `@(private)` attribute, not a keyword).
 //
-// nest_comments = true (2026-07 review, IMPORTANT 2): confirmed empirically
+// nest_comments = true: confirmed empirically
 // with the odin toolchain available in this environment, not asserted from
 // memory -- `odin check` accepts a file whose entire content is
 // "/* outer /* inner */ still comment */" (one balanced, nested comment),
 // and separately rejects "still comment */" alone (the residue C's
 // non-nesting rule would leave behind) as a syntax error. This codebase's
 // OWN source is Odin, so a non-nesting lexer would mis-color a real file in
-// this very tree the first time Wyatt opened one containing a commented-out
+// this very tree the first time the owner opened one containing a commented-out
 // block that itself contains a comment.
 //
 // type_intro is deliberately EMPTY: Odin's type-declaration shape is
@@ -2147,7 +2147,7 @@ ODIN_KW := Keyword_Set {
 // lc_scan_number_suffix already absorbs trailing alnum runs onto every
 // language's number token, so "10px" is already one Number token today.
 //
-// CLOSED 2026-07-26 (batch 7 task 4): the "//" gap this table used to
+// CLOSED 2026-07-26: the "//" gap this table used to
 // disclose. lex_c no longer hardcodes "//" — the marker is per-language data
 // (Keyword_Set.line_comment), and CSS's is EMPTY, because CSS Syntax Module
 // Level 3 defines no line-comment form at all. So `url(https://x/y)` now
@@ -2216,8 +2216,8 @@ CSS_KW := Keyword_Set {
 // SQLite — all support this form identically to C's), and structural
 // punctuation all match this grammar's shape well.
 //
-// CLOSED 2026-07-26 (batch 7 task 4): the "--" gap this table used to
-// disclose — the sharper of §6w's two, because SQL comments routinely
+// CLOSED 2026-07-26: the "--" gap this table used to
+// disclose — the sharperw's two, because SQL comments routinely
 // contain ordinary SQL words ("-- SELECT the right index" colored SELECT as
 // a Keyword INSIDE the comment). lex_c's line-comment marker is now
 // per-language data (Keyword_Set.line_comment) and SQL's is "--", so the
@@ -2252,7 +2252,7 @@ CSS_KW := Keyword_Set {
 //      dominant real styles; a mixed/title-case style ("Select", "From")
 //      will not color. Disclosed rather than silently incomplete.
 //
-// Keywords/types: common vocabulary shared across the dialects Wyatt is
+// Keywords/types: common vocabulary shared across the dialects the owner is
 // likely to actually open (T-SQL, MySQL, Postgres, SQLite), from general
 // knowledge of SQL rather than one single spec table — there is no one
 // canonical "reserved word list" the way C99 or the Go spec has; every real

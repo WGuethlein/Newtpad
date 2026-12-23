@@ -1,4 +1,4 @@
-// Layer: program -- Reopen Closed Tab and Recent Files (HANDOFF §6ed,
+// Layer: program -- Reopen Closed Tab and Recent Files (the project notes,
 // competitors-2026-12 gap 4).
 //
 // THE CLOSED-TAB STACK. A file-backed tab the USER closes (request_close_tab --
@@ -12,7 +12,7 @@
 // store) as its own file, `closed.txt`, shared by every process: a torn-off
 // window and a second session's window read and write the same file, and the
 // last writer wins (paths and carets only, never text). It is NOT a section of
-// session.txt. That is the §6dn rule ("an older build must
+// session.txt. That is the an earlier change rule ("an older build must
 // not lose tabs"): every session reader since format 1 takes each line after
 // `active` as a TAB and keeps any with six or more fields, so a section of
 // "closed" lines would come back as phantom tabs in the build a user downgrades

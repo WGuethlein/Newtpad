@@ -1,4 +1,4 @@
-// Layer: program -- `bomtest` (data safety batch 1, A5): a file keeps or omits
+// Layer: program -- `bomtest`: a file keeps or omits
 // its BOM as opened. A BOM-less UTF-16 file used to gain FF FE on every save.
 //
 // Every expected file is a byte literal written out here, never the product's

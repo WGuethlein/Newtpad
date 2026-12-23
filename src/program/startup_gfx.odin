@@ -1,5 +1,5 @@
 // Layer: program -- the graphics at start-up, and what the user is told when
-// there are none (crash and start-up batch, spec C1.4 point 2, owner decision D2).
+// there are none.
 //
 // Before this, main made the device, the text pipeline and the quad pipeline
 // one after another, and each failure was `fmt.eprintln(...); return`. The
@@ -167,7 +167,7 @@ startup_graphics_message :: proc(fail: Gfx_Fail, allocator := context.temp_alloc
 	)
 }
 
-// --- software drawing: told once, and always in About (owner decision D1) -------
+// --- software drawing: told once, and always in About -------
 
 GFX_SOFTWARE_NOTE :: "Newtpad is drawing without graphics acceleration (normal over Remote Desktop). Scrolling large files may be slower."
 
@@ -215,7 +215,7 @@ settings_save_note_shown :: proc() -> bool {
 	return settings_save(s)
 }
 
-// --- a device lost while Newtpad runs (owner decision D3, spec C1.4 point 4) -----
+// --- a device lost while Newtpad runs -----
 //
 // A driver update, a hung GPU anywhere on the system (TDR), an eGPU unplugged,
 // a Remote Desktop session that changes the adapter: before D3 each of these
@@ -265,7 +265,7 @@ gfx_loss_decide :: proc(l: ^Gfx_Losses, now: time.Tick, software: bool) -> Gfx_L
 
 when NEWTPAD_TESTS {
 	// The driven torn-off case: recovery off, so the loss takes the save-and-close
-	// path (spec C1 tests, "force lost with recovery disabled by test hook").
+	// path (spec tests, "force lost with recovery disabled by test hook").
 	g_test_no_recover: bool
 	// Frames the loop drew at once after a recovery, skipping its idle wait for
 	// that reason alone (redraw_now; the driver's state.window reports it).

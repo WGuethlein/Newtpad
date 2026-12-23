@@ -1,5 +1,4 @@
-// Layer: program -- `storeclaimtest` (crash and start-up batch, spec C5, task
-// M1): two live processes never write the same session store.
+// Layer: program -- `storeclaimtest`: two live processes never write the same session store.
 //
 // THE SEAM FOR TWO LOGON SESSIONS. The single-instance mutex is per Windows
 // logon session (`Local\`), so two sessions of one account each have a

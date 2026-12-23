@@ -1,5 +1,5 @@
 // Layer: program -- the find card's and the matching-lines band's PAINT, press,
-// pointer and hover (UI spec §12.1, §12.2; Hearth batch 6).
+// pointer and hover.
 //
 // Geometry is not computed here. The card's comes from find_card (find.odin) over
 // ui.find_card_layout, the band's from filter_band over ui.filter_band_layout,
@@ -24,7 +24,7 @@ Filter_Band_View :: struct {
 }
 
 // One piece of the band's sentence: the numbers are semibold Text_Primary, the
-// rest Text_Secondary (spec §12.2). `query` marks the quoted query, the one run
+// rest Text_Secondary. `query` marks the quoted query, the one run
 // that ellipsizes (at FILTER_BAND_QUERY_MAX of the band) when the sentence is long.
 Band_Run :: struct {
 	s:      string,
@@ -46,7 +46,7 @@ filter_band_metrics :: proc() -> ui.Filter_Band_Metrics {
 
 // The band's sentence, as runs. ONE producer of the wording: filter_banner_text
 // flattens these, and the draw paints them. The states it keeps apart are the ones
-// the 22 px banner already kept apart (HANDOFF §6dx; the first-paint tests): still
+// the 22 px banner already kept apart (the project notes; the first-paint tests): still
 // searching is never "no lines", and a list stopped at the match limit says so.
 filter_band_runs :: proc(doc: ^Document) -> (runs: [10]Band_Run, n: int) {
 	add :: proc(runs: ^[10]Band_Run, n: ^int, s: string, strong := false, query := false) {
@@ -88,7 +88,7 @@ filter_band_runs :: proc(doc: ^Document) -> (runs: [10]Band_Run, n: int) {
 		add(&runs, &n, "No lines with ")
 		add(&runs, &n, q, false, true)
 	}
-	// Context lines say so in words (HANDOFF §6dx), beside the switch that sets them.
+	// Context lines say so in words, beside the switch that sets them.
 	if doc.find.show_context {add(&runs, &n, fmt.tprintf(" · context ±%d", FILTER_CONTEXT_LINES))}
 	if doc.find.regex && len(doc.find.query) > 0 {add(&runs, &n, " · pattern")}
 	return
@@ -141,7 +141,7 @@ fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool, on_fill := false
 	k := r.h - 2 * sx(3)
 	kx := r.x + r.w - sx(3) - k if on else r.x + sx(3)
 	if on_fill && g_high_contrast {
-		// On the row's hover fill, which is COLOR_HIGHLIGHT (§17.2): the switch is
+		// On the row's hover fill, which is COLOR_HIGHLIGHT: the switch is
 		// drawn in HighlightText. Off: an outline and a knob. On: a filled track
 		// with the knob cut out of it.
 		ht := g_theme[.On_Accent]
@@ -322,7 +322,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 	c := V.card
 	R8 := sx(8)
 	rad := [4]f32{R8, R8, R8, R8}
-	// A floating surface (§19.1): a flat Lift under it, Bg_Raised, a 1 px ring.
+	// A floating surface: a flat Lift under it, Bg_Raised, a 1 px ring.
 	rd.rect(dl, {pos = {c.x, c.y + lift_px()}, size = {c.w, c.h}, color = g_theme[.Lift], radius = rad})
 	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Bg_Raised], radius = rad})
 	rd.rect(dl, {pos = {c.x, c.y}, size = {c.w, c.h}, color = g_theme[.Border_Strong], radius = rad, stroke = float_border()})

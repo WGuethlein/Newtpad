@@ -32,7 +32,7 @@ when NEWTPAD_TESTS {
 	clip_note_open :: proc() {g_clip_real_opens += 1}
 }
 
-// What other programs see for a NUL (owner decision D3, 2026-12-19): U+2400.
+// What other programs see for a NUL: U+2400.
 // CF_UNICODETEXT ends at its first 0 unit, so no program but Newtpad can be
 // handed a NUL through the clipboard.
 NUL_SHOWN_AS :: u16(0x2400)
@@ -45,8 +45,7 @@ CLIP_EXACT_FORMAT :: "Newtpad UTF-8 Text"
 // The CF_UNICODETEXT block for `s`: every unit of the conversion, each NUL shown
 // as NUL_SHOWN_AS, then one terminator. The length is the conversion's, never a
 // scan for 0: U+0000 converts to a 0 unit, and a scan that stopped there put only
-// the text before the first NUL on the clipboard while Cut deleted all of it
-// (audit 05; data safety 1, A6). Not ok on invalid UTF-8 (or over 2 GB, which
+// the text before the first NUL on the clipboard while Cut deleted all of it. Not ok on invalid UTF-8 (or over 2 GB, which
 // MultiByteToWideChar cannot take).
 clipboard_payload :: proc(s: string, allocator := context.temp_allocator) -> (units: []u16, nuls: int, ok: bool) {
 	if len(s) == 0 {

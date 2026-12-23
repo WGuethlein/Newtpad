@@ -1,5 +1,5 @@
 // Layer: program -- the overlay scrollbars and the Split divider: what they look
-// like, and which of them a point is on (UI spec §8, §9.4; Hearth batch 9c).
+// like, and which of them a point is on.
 //
 // WHERE they are is ui's: ui.scrollbar_layout (the lane and the thumb) and
 // ui.split_layout (the panes, the line, the hit band). main.odin's
@@ -16,7 +16,7 @@ package main
 import plat "src:platform"
 import ui "src:ui"
 
-SCROLLBAR_INSET_96 :: f32(3) // from the pane's edge to the thumb (spec §2.3)
+SCROLLBAR_INSET_96 :: f32(3) // from the pane's edge to the thumb
 SCROLLBAR_MIN_THUMB_96 :: f32(24)
 
 scrollbar_metrics :: proc() -> ui.Scrollbar_Metrics {
@@ -105,7 +105,7 @@ bar_hover :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, c
 	return bar_at(doc, t, f32(win.width), f32(win.height), app.settings.split_frac, char_w, f32(cx), f32(cy))
 }
 
-// The thumb's paint (spec §8): Scrollbar_Thumb; hover Text_Muted; dragged
+// The thumb's paint: Scrollbar_Thumb; hover Text_Muted; dragged
 // Text_Secondary. Rounded, no track under it.
 bar_thumb_quad :: proc(S: ui.Scrollbar, id, hot: Bar_Id) -> plat.Quad {
 	col := g_theme[.Scrollbar_Thumb]

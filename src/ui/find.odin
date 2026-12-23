@@ -1,5 +1,4 @@
-// Layer: ui -- the find card and the matching-lines band (UI spec §12.1, §12.2;
-// Hearth batch 6).
+// Layer: ui -- the find card and the matching-lines band.
 //
 // ONE PRODUCER EACH. find_card_layout places the floating card over the top
 // right of the editor and every control inside it; filter_band_layout places the
@@ -253,7 +252,7 @@ find_card_hit :: proc(C: Find_Card, x, y: f32) -> Find_Hit {
 	return {.Card, 0}
 }
 
-// THE TAB STOPS, in the order Tab visits them (UI spec §18.2; Hearth batch 9c):
+// THE TAB STOPS, in the order Tab visits them:
 // the fields first (Tab between the two fields is what the card always did),
 // then every button in visual order, then the chips, the actions and the link.
 // A stop's rect is the control's own rect from find_card_layout, so the focus
@@ -296,7 +295,7 @@ find_card_eats :: proc(C: Find_Card, x, y: f32) -> bool {
 	return C.shown && rect_hit(C.card, x, y)
 }
 
-// --- the matching-lines band (§12.2) ----------------------------------------
+// --- the matching-lines band ----------------------------------------
 
 Filter_Band_Metrics :: struct {
 	h:        f32, // 40

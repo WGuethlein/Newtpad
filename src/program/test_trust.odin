@@ -1,5 +1,4 @@
-// Layer: program -- `trusttest`, the trusted servers mode (HANDOFF §6ey; design
-// the design notes (2026-12-13-trusted-servers.md)).
+// Layer: program -- `trusttest`, the trusted servers mode.
 //
 // NOTHING HERE TOUCHES THE NETWORK. The zone of every name is test_zone_fake's
 // (set by test_mode_dispatch; mode_zone_guard fails the mode if Windows was asked),
@@ -7,7 +6,7 @@
 // and Explorer is silenced. Server names end in `.test` or `.invalid`, which
 // cannot resolve anyway.
 //
-// It covers: the producer row by row (every §6eu spelling refused for a server
+// It covers: the producer row by row (every an earlier change spelling refused for a server
 // that is not allowed; allowed for an intranet / trusted / safe-listed server;
 // device paths always refused); the list's normal form and its settings round
 // trip; the image door through md_img_request to the NETWORK worker, counted;
@@ -121,7 +120,7 @@ when NEWTPAD_TESTS {
 		plat.trust_safe_set(nil)
 		md_net_down_reset()
 
-		// THE OWNER'S RULE (2026-12-13, §6ey): a picture loads with no click only on
+		// THE OWNER'S RULE: a picture loads with no click only on
 		// a mapped network drive or a server on the safe list. The zone is never asked
 		// for a picture; it only skips the question on a Ctrl+click.
 		fmt.println("-- pictures never ask the zone; links do --")
@@ -145,7 +144,7 @@ when NEWTPAD_TESTS {
 			want: plat.Auto_Read,
 		}
 		rows_plain := []Row {
-			// A server that is not allowed: every §6eu spelling is refused.
+			// A server that is not allowed: every an earlier change spelling is refused.
 			{`\\evil.invalid\share\x.png`, .Refused},
 			{`//evil.invalid/share/x.png`, .Refused},
 			{`\/evil.invalid/share/x.png`, .Refused},
@@ -190,7 +189,7 @@ when NEWTPAD_TESTS {
 			tt_chk(&bad, got == r.want, fmt.tprintf("path_auto_read(%q) = %v (want %v)", r.p, got, r.want))
 		}
 
-		// §6ey review, attack 1: a `.` or `..` component lets a path walk out of an
+		// An earlier change review, attack 1: a `.` or `..` component lets a path walk out of an
 		// allowed server's share onto ANOTHER server after the check
 		// (`\\anything\share\..\..\attacker.example\s\x.txt` canonicalizes to
 		// `\\attacker.example\s\x.txt`). Every spelling names NO server: refused.
@@ -435,7 +434,7 @@ when NEWTPAD_TESTS {
 			} else {
 				tt_chk(&bad, false, "the question was asked a second time")
 			}
-			// §6ey review, attack 1, through the click: an allowed server's path that
+			// An earlier change review, attack 1, through the click: an allowed server's path that
 			// `..`-walks to another server reveals nothing and asks nothing.
 			for walk in ([]string{`\\files.intranet.test\share\..\..\attacker.example\s\x.txt`, `\\evil.invalid\share\..\..\attacker.example\s\x.txt`, "smb://files.intranet.test/share/../../attacker.example/s/x.txt"}) {
 				plat.shell_reveal_count = 0
@@ -488,7 +487,7 @@ when NEWTPAD_TESTS {
 			tt_chk(&bad, r == 1, fmt.tprintf("the queued second picture ended with no read (%d network reads, want 1)", r))
 		}
 
-		// §6ey review, attack 3: a typo is a missing FILE, not a missing server. Only a
+		// An earlier change review, attack 3: a typo is a missing FILE, not a missing server. Only a
 		// network error marks the server down.
 		fmt.println("-- a missing file keeps its server; a server that is not there goes down --")
 		{

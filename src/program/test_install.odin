@@ -1,5 +1,4 @@
-// Layer: program -- installtest, the built-in installer (installer/updater spec
-// §7, §9; HANDOFF §6ez).
+// Layer: program -- installtest, the built-in installer.
 //
 // THE RULE: nothing outside a temp folder and a FAKE registry root changes. The
 // root is HKCU\Software\NewtpadTest\<pid> (plat.reg_test_root): every registry

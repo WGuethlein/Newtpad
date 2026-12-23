@@ -439,7 +439,7 @@ lock_release :: proc() {
 	lock_handle = win.INVALID_HANDLE_VALUE
 }
 
-// --- the main store's lock (crash and start-up batch, spec C5) -----------------
+// --- the main store's lock -----------------
 //
 // Held for the life of the process that owns the main session store, so that
 // two live processes never write it. The single-instance mutex cannot say
@@ -582,4 +582,34 @@ when NEWTPAD_TESTS {
 // is a plain u32.
 last_error :: proc() -> u32 {
 	return u32(win.GetLastError())
+}
+
+// An environment variable, with "not set" and "could not be read" kept apart. The
+// caller that has a fallback needs to know which one it is. An empty value counts as
+// not set, as Windows' own tools treat it. Reads into the stack; only the result is
+// allocated.
+Env_State :: enum u8 {
+	Not_Set,
+	Set,
+	Failed, // set, but too long, not valid text, or no memory for the copy
+}
+
+env_read :: proc(name: string, allocator := context.temp_allocator) -> (value: string, state: Env_State) {
+	wname: [64]u16
+	if len(name) >= len(wname) {return "", .Failed}
+	for i in 0 ..< len(name) {wname[i] = u16(name[i])} // ASCII names only
+	wide: [4096]u16 = ---
+	win.SetLastError(0)
+	n := int(win.GetEnvironmentVariableW(cstring16(&wname[0]), &wide[0], u32(len(wide))))
+	if n == 0 {
+		e := win.GetLastError()
+		return "", .Not_Set if e == 0 || e == win.ERROR_ENVVAR_NOT_FOUND else .Failed
+	}
+	if n >= len(wide) {return "", .Failed}
+	text: [3 * 4096]u8 = ---
+	m := int(win.WideCharToMultiByte(win.CP_UTF8, win.WC_ERR_INVALID_CHARS, cstring16(&wide[0]), win.c_int(n), &text[0], win.c_int(len(text)), nil, nil))
+	if m <= 0 {return "", .Failed}
+	s, err := strings.clone(string(text[:m]), allocator)
+	if err != nil {return "", .Failed}
+	return s, .Set
 }

@@ -2,7 +2,7 @@
 // coloring, which views it is offered, what Format Document runs and what the
 // status bar's language cell says.
 //
-// ONE PRODUCER, ONE TABLE (the design notes (2026-12-09-file-type-design.md),
+// ONE PRODUCER, ONE TABLE (the design notes,
 // known bug 6). The type is a FIELD, `doc.file_type`, resolved at a handful of
 // events and then read. `doc_file_type` is the only reader and `doc_type_set` the
 // only writer; FILE_TYPES (highlight.odin) is the one table every consumer reads
@@ -12,7 +12,7 @@
 // What it replaced: five extension lists, each consulted by its own consumer on
 // every call -- the lexer table, the status cell's name table, the grid's four
 // tabular extensions, the markdown extensions and the formatter lists -- which
-// disagreed with each other (audit 09-12) and could never say anything about a
+// disagreed with each other and could never say anything about a
 // `.txt`, because an extension was the only input any of them had.
 //
 // PRECEDENCE, implemented once in doc_type_resolve:
@@ -61,7 +61,7 @@ File_Type :: enum u8 {
 	Css,
 	Sql,
 	Python, // a built-in language DEFINITION (langs/python.lang), see langs.odin
-	Sass, // name only, and formatter .None (audit 05-02: the CSS formatter flattened it)
+	Sass, // name only, and formatter .None (audit: the CSS formatter flattened it)
 	// Built-in language definitions (src/program/langs/*.lang, langs.odin): each a
 	// row whose lexer is its slot's trampoline, written at startup.
 	Dockerfile,
@@ -72,7 +72,7 @@ File_Type :: enum u8 {
 	Iis_Log,
 	Access_Log,
 	Syslog,
-	// Field wrap's vendor format (langs/angle-field-log.lang, HANDOFF §6dy).
+	// Field wrap's vendor format (langs/angle-field-log.lang, the project notes).
 	// Store keys are strings, so inserting a row moves no on-disk value.
 	Angle_Field_Log,
 	Lua,
@@ -142,7 +142,7 @@ Type_Info :: struct {
 	// Which reader the Ctrl+M views use: .None (no Split/Read), .Markdown, or .Html
 	// (the HTML reader, html_view.odin). Read through doc_reader, the one place that
 	// turns a type into a reader. .html, .htm and .xhtml (the Html row) have the HTML
-	// reader since v0.134.0 (spec §2.1, T9).
+	// reader since v0.134.0.
 	reader:          Reader_Kind,
 	formatter:       Format_Kind, // .None: Format Document falls back to the first-byte sniff
 	sniffable:       bool, // content sniffing can produce it (asserted by filetypeseamtest)
@@ -167,7 +167,7 @@ EXT_TYPES := [?]struct {
 	{".psv", .Psv},
 	{".json", .Json},
 	// JSON Lines: lex_json is line-local, so it is exactly right for one object
-	// per line (user-coloring spec §1.2 rank 2).
+	// per line (user-coloring spec rank 2).
 	{".jsonl", .Json},
 	{".ndjson", .Json},
 	{".xml", .Xml},
@@ -218,7 +218,7 @@ EXT_TYPES := [?]struct {
 	{".js", .JavaScript},
 	{".mjs", .JavaScript},
 	{".cjs", .JavaScript},
-	{".jsx", .JavaScript}, // JSX tags are not colored (spec §1.2 rank 11)
+	{".jsx", .JavaScript}, // JSX tags are not colored (spec rank 11)
 	{".ts", .TypeScript},
 	{".tsx", .TypeScript},
 	{".go", .Go},
@@ -289,7 +289,7 @@ file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strengt
 	name := path
 	if s := strings.last_index_any(path, "\\/"); s >= 0 {name = path[s + 1:]}
 	// A language definition's `filenames` / `extensions` come first: a user's
-	// definition may claim a built-in extension (owner decision D2), and the
+	// definition may claim a built-in extension, and the
 	// built-in DATA definitions claim their own (`Dockerfile`, `.py`).
 	{
 		ext := ""
@@ -347,7 +347,7 @@ Resolve_Why :: enum u8 {
 //
 // `fresh` (Pasted_Into_Empty only): the tab was never typed in. Only then may the
 // content be called Markdown, and `md` reports that it was, so the caller can say
-// so (HANDOFF §6ee).
+// so.
 doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
 	when NEWTPAD_TESTS {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
 	if doc == nil || doc.kind != .Text {return}
@@ -379,7 +379,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (m
 		// guess about the family, so it is recorded as Sniffed and never changes
 		// a view (logs have none). The built-in formats (IIS, access log, syslog)
 		// are NOT asked: side by side with the Log lexer they lost its level and
-		// number colors and outranked rules.txt (review round 2, HANDOFF §6dq),
+		// number colors and outranked rules.txt,
 		// so they are a Set File Type choice, never a silent re-type.
 		if t == .Log && why != .Appended {
 			if lt, lok := langs_detect(doc, user_only = true); lok {
@@ -400,7 +400,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (m
 	r := doc_type_sniff(doc)
 	doc.type_sniff = r
 	st, decided := file_type_from_sniff(r)
-	// A definition's [detect] outranks the built-in sniffers (spec §1.3.8 step 5):
+	// A definition's [detect] outranks the built-in sniffers:
 	// a user who wrote a log format for their `.txt` logs means it. A content
 	// that is already a Log is refined only by the user's definitions, as `.log`
 	// is above.
@@ -587,7 +587,7 @@ doc_type_set :: proc(doc: ^Document, t: File_Type, src: Type_Source) -> (changed
 		doc.md_mode = .Off
 		if block_active(doc) {block_clear(doc)}
 	}
-	// The HTML reader's state belongs to the Html reader only (spec §5.1).
+	// The HTML reader's state belongs to the Html reader only.
 	if doc.html != nil && ni.reader != .Html {html_view_free(doc)}
 	return true
 }
@@ -629,7 +629,7 @@ Reader_Kind :: enum u8 {
 	Html,
 }
 
-// THE ONE place a type becomes a reader (HTML reader spec §2.1). An untitled
+// THE ONE place a type becomes a reader. An untitled
 // buffer whose row has none reads as Markdown: you don't know what it will become.
 doc_reader :: proc(doc: ^Document) -> Reader_Kind {
 	if doc == nil {return .None}
@@ -645,7 +645,7 @@ doc_is_markdownish :: proc(doc: ^Document) -> bool {
 
 // The formatter Format Document runs: the TYPE's, and when the type has none, the
 // first non-space byte of the buffer. The fallback is the original request --
-// Wyatt asked for Format Document with a `.log` that is one enormous JSON line --
+// the owner asked for Format Document with a `.log` that is one enormous JSON line --
 // and it covers a scratch buffer pasted from a terminal.
 //
 // The type wins over content, so a `.json` whose first byte is junk still gets the

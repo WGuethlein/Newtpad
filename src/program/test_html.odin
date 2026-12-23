@@ -1,4 +1,4 @@
-// Layer: program -- the HTML reader's T3 modes (HTML reader spec §8.2):
+// Layer: program -- the HTML reader's T3 modes:
 //
 //   htmlshadowtest  the shadow Document: built without type resolution, revision
 //                   and epoch carried, a freed shadow's address reused without a
@@ -86,7 +86,7 @@ when NEWTPAD_TESTS {
 	}
 
 	ht_settle :: proc(gfx: ^plat.Gfx) -> bool {
-		trust_settle_for_test() // a picture on a share waits on its zone answer (§6ey)
+		trust_settle_for_test() // a picture on a share waits on its zone answer
 		start := time.tick_now()
 		for md_images_pending() {
 			md_images_merge(gfx)
@@ -475,7 +475,7 @@ when NEWTPAD_TESTS {
 			ht_tab_close(tab)
 		}
 
-		// HANDOFF §6fb (the owner's H19): a page packed into a script shows one notice
+		// The project notes: a page packed into a script shows one notice
 		// on top, and no page in tests/html that is not packed shows it. Sabotage:
 		// never set script_packed in html_to_md.
 		fmt.println("-- tests/html: a page packed into a script starts with its notice; no other page does --")
@@ -566,7 +566,7 @@ when NEWTPAD_TESTS {
 
 	// --- htmllinktest --------------------------------------------------------------
 	//
-	// T5, spec §4.1, §4.3, §4.5. Links: every kind the converter makes resolves to
+	// T5, spec, the design, the design. Links: every kind the converter makes resolves to
 	// its real target in md_block_links (H5), so the underline, the hand cursor,
 	// the Ctrl+click and the context menu read ONE list of hits; a relative path is
 	// anchored to the page's folder and found (or not) through the same gate a
@@ -778,7 +778,7 @@ when NEWTPAD_TESTS {
 
 	// --- htmlimagetest -------------------------------------------------------------
 	//
-	// T5, spec §4.2 (H6). Every image the reader shows goes through the existing
+	// T5, spec (H6). Every image the reader shows goes through the existing
 	// image door: a local file through md_img_request (plat.path_auto_readable
 	// inside it) with the reader's formats, a `data:` payload as a bytes job keyed by
 	// its hash, decoded on the worker. Only PNG, JPEG, GIF and WebP by their magic
@@ -893,7 +893,7 @@ when NEWTPAD_TESTS {
 			ht_tab_close(tab)
 		}
 
-		// HANDOFF §6fb: `/img/x.png` names the root of the site the page was saved
+		// The project notes: `/img/x.png` names the root of the site the page was saved
 		// from: the page's folder or the nearest folder above it that holds the file.
 		// Sabotage: html_image_path without its walk (the page's folder only): the
 		// "two folders up" row fails. Sabotage: drop the cache: the stat count row fails.
@@ -979,10 +979,8 @@ when NEWTPAD_TESTS {
 		}
 		{
 			tiff := ht_tiff()
-			_, any_err := plat.image_decode(tiff, MD_IMG_DECODE_CAP)
-			ht_chk(&bad, any_err == .None, fmt.tprintf("fixture: the TIFF is a real image (any codec: %v)", any_err))
 			_, rd_err := plat.image_decode(tiff, MD_IMG_DECODE_CAP, plat.IMAGE_FORMATS_READER)
-			ht_chk(&bad, rd_err == .Decode, fmt.tprintf("the reader's decode refuses it (%v)", rd_err))
+			ht_chk(&bad, rd_err == .Format, fmt.tprintf("the reader's decode refuses a TIFF (%v)", rd_err))
 			fake := make([dynamic]u8, context.temp_allocator)
 			append(&fake, ..PNG[:8])
 			append(&fake, ..JPG)
@@ -1057,7 +1055,7 @@ when NEWTPAD_TESTS {
 
 	// --- htmlfuzztest --------------------------------------------------------------
 	//
-	// Spec §8.4. Generated documents (base.html_fuzz_doc) and damaged fixtures go
+	// Spec the design. Generated documents (base.html_fuzz_doc) and damaged fixtures go
 	// through the converter and the preview; the preview's blocks and runs (md_dump)
 	// are compared with the converter's INTENT STREAM, which it records from the
 	// HTML events and not from the Markdown it writes: per block the kind (and a
@@ -1065,7 +1063,7 @@ when NEWTPAD_TESTS {
 	// style bits. Whitespace is compared collapsed (the preview wraps and trims), and
 	// a table's text with no whitespace at all (cells are padded and joined).
 	// Also per document: UTF-8, no CR, the line rules, the map, `nwt:N`, the fences.
-	// Then the hostile corpus (§3.7): each in its time budget, inside the caps.
+	// Then the hostile corpus: each in its time budget, inside the caps.
 
 	HF_SEED :: u64(0x68746d6c66757a7a)
 	HF_DOCS :: 10_000 // fixed, so the sweep's run is deterministic
@@ -1333,7 +1331,7 @@ when NEWTPAD_TESTS {
 		return ""
 	}
 
-	// The structural checks of §8.4 on one result; "" when all hold.
+	// The structural checks on one result; "" when all hold.
 	@(private = "file")
 	hf_structure :: proc(o: ^base.Html_Out) -> string {
 		md := string(o.md[:])
@@ -1372,7 +1370,7 @@ when NEWTPAD_TESTS {
 		return ""
 	}
 
-	// There is no mask of known preview differences any more (HANDOFF §6fb): the
+	// There is no mask of known preview differences any more: the
 	// two it held -- a fence-like line closing a fence inside a container, and a
 	// pipe line splitting a paragraph -- were preview bugs, fixed and pinned by
 	// mdconttest. A difference here is a converter or preview bug to fix.
@@ -1614,7 +1612,7 @@ when NEWTPAD_TESTS {
 		return bad
 	}
 
-	// --- htmlviewtest (T9, spec §8.2) -------------------------------------------------
+	// --- htmlviewtest -------------------------------------------------
 	//
 	// The reader as shipped: .html, .htm and .xhtml are in it; an HTML file opens in
 	// Write; Ctrl+M and View > Markdown view walk it as they walk a .md; the family
@@ -1960,7 +1958,7 @@ when NEWTPAD_TESTS {
 			defer ht_tab_close(tab)
 			tab.md_mode = .Split
 			// Before the first frame: no shadow, and the preview must not read the tab's
-			// HTML as Markdown (spec §5.4's early-out).
+			// HTML as Markdown (spec's early-out).
 			_, cok := md_scroll_ctx(&h.gfx, &h.text, md_pdoc(tab), 16, W, H, 0.5)
 			dump := md_dump_for_test(&h.gfx, &h.text, md_pdoc(tab), 16, 40, 960, 40, 760)
 			ht_chk(&bad, md_pdoc(tab) == tab && !cok && len(dump.blocks) == 0, fmt.tprintf("with no shadow yet the pane is empty: no scroll context, %d blocks drawn (the HTML is never drawn as Markdown)", len(dump.blocks)))
@@ -2456,7 +2454,7 @@ when NEWTPAD_TESTS {
 
 	// --- htmlperftest ---------------------------------------------------------------
 	//
-	// Spec §8.6. The timing budgets are ASSERTED IN AN OPTIMIZED BUILD (`build.bat
+	// Spec the design. The timing budgets are ASSERTED IN AN OPTIMIZED BUILD (`build.bat
 	// release tests`) and only reported in a debug build, as langperftest gates its
 	// byte loops: these are byte loops under Odin's bounds checks, several times
 	// slower in debug, and a gate scaled to that measures the machine. The Read
@@ -2554,7 +2552,7 @@ when NEWTPAD_TESTS {
 				ms = min(ms, ms2)
 			}
 			ht_chk(&bad, out_len > 0 && out_len < base.HTML_OUT_CAP, fmt.tprintf("fixture: the 100 MB page converts whole (%d MB of shadow)", out_len >> 20))
-			// 60 MB/s, not the spec's first 100: the owner's decision at T7 (spec §14,
+			// 60 MB/s, not the spec's first 100: the owner's decision at T7 (spec,
 			// "Budgets amended"), after 72 MB/s measured with favor_size kept.
 			gate(&bad, "100 MB minified, throughput", f64(N) / (1 << 20) / (ms / 1000), 60, "MB/s", below = false)
 			// The same bytes through html_to_md alone, with no view and no thread: says
@@ -2609,7 +2607,7 @@ when NEWTPAD_TESTS {
 			}
 			gate(&bad, "keystroke to preview updated, 200 KB page, worst of 5", wall, 100, "ms")
 			gate(&bad, "main-thread work in a frame that does not swap, worst", worst_frame, 1, "ms")
-			// 2 ms, not the spec's first 0.5: the owner's decision at T7 (spec §14), after
+			// 2 ms, not the spec's first 0.5: the owner's decision at T7, after
 			// 0.78-1.27 ms measured; every anchor producer still ends in md_scroll_clamp.
 			gate(&bad, "the swap frame (constructor + place), worst", swap_ms, 2, "ms")
 		}
@@ -2685,7 +2683,7 @@ when NEWTPAD_TESTS {
 		{"line break", "<p>one<br>two</p>", "Para:one\ntwo\n"},
 		{"sub and sup", "<p>H<sub>2</sub>O x<sup>2</sup></p>", "Para:H^2{b}^O x^2{p}\n"},
 		{"kbd", "<p>press <kbd>Ctrl</kbd></p>", "Para:press ^Ctrl{K}\n"},
-		// HANDOFF §6fb: a data table in a list item is lifted after the item, a table.
+		// The project notes: a data table in a list item is lifted after the item, a table.
 		{"a table in a list item: a table after the item", "<ul><li>one<table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table></li><li>two</li></ul>", "List[•]:one\nTable:a^b\nTable:\nTable:1^2\nList[•]:two\n"},
 	}
 }

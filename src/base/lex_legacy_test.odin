@@ -2,7 +2,7 @@ package base
 
 import "core:testing"
 
-// The token stream a theme WITHOUT the extended roles sees (HANDOFF 6du): each
+// The token stream a theme WITHOUT the extended roles sees: each
 // token's kind replaced by its legacy kind, and the ones that were plain text
 // before 6du dropped. Compacts `toks` in place.
 //

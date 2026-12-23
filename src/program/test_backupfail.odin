@@ -1,4 +1,4 @@
-// Layer: program -- `backupfailtest` (data safety batch 1, spec A2): a backup
+// Layer: program -- `backupfailtest`: a backup
 // that cannot be written is said (footer, one card), keeps the last good backup,
 // and is retried.
 //
@@ -279,7 +279,7 @@ when NEWTPAD_TESTS {
 		clean := autosave_due(false, 3, true, {}, t0)
 		bf_chk(&bad, base_ && !quiet && !clean, fmt.tprintf("9  no failure: 3 s idle %v, 1 s idle %v, not dirty %v", base_, quiet, clean))
 		// A failing tab's retry: it runs a pass of its own when due, and never
-		// holds back new edits (review round 2, F3).
+		// holds back new edits.
 		r := Autosave_Sched{retry_at = sec(t0, BACKUP_RETRY_S)}
 		at5 := autosave_due(false, 3, false, r, sec(t0, 5))
 		at5e := autosave_due(true, 3, false, r, sec(t0, 5))
@@ -290,7 +290,7 @@ when NEWTPAD_TESTS {
 		h5 := autosave_due(true, 3, true, h, sec(t0, 5))
 		h11 := autosave_due(true, 3, false, h, sec(t0, 11))
 		bf_chk(&bad, !h5 && h11, fmt.tprintf("9  session.txt failing: edits at 5 s (overdue) %v, at 11 s %v", h5, h11))
-		// The backoff (review C7): 10, 20, 40 ... up to 300 s.
+		// The backoff: 10, 20, 40 ... up to 300 s.
 		steps := make([dynamic]f64, 0, 8, context.temp_allocator)
 		iv := BACKUP_RETRY_S
 		for _ in 0 ..< 7 {append(&steps, iv);iv = backup_retry_next(iv)}
@@ -301,7 +301,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review round 2, F3: one stuck tab, one healthy tab edited every second -
+	// --- review: one stuck tab, one healthy tab edited every second -
 	// The main loop's own procedures (autosave_due, session_save with a clock,
 	// autosave_after) over 950 simulated seconds. The healthy tab's backup is
 	// never older than the normal interval; the stuck tab is tried at 10, 20, 40
@@ -423,7 +423,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review DA1: a failed write after a tab to the left closed --------------
+	// --- review: a failed write after a tab to the left closed --------------
 	// Ported from the review round. A and B saved; A is closed, so B moves to
 	// position 0; then every backup write fails. B's last good backup must stay
 	// on disk, named by session.txt, and a crash-restore must give back B's text.
@@ -465,9 +465,9 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review DA2: restore off, and an orphan is adopted ----------------------
+	// --- review: restore off, and an orphan is adopted ----------------------
 	// The old session's backups must survive a start that does not restore them,
-	// whatever else the start adopts (features.md: restore off keeps them).
+	// whatever else the start adopts (the project notes: restore off keeps them).
 	@(private = "file")
 	bf_restoreoff_adopt_part :: proc() -> (bad: int) {
 		fmt.println("-- DA2: restore off + an adopted orphan --")
@@ -512,7 +512,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review DA3: a Recovered text with Restore session off ------------------
+	// --- review: a Recovered text with Restore session off ------------------
 	// The Recovered file may go only once its text is somewhere the NEXT start
 	// opens. With restore off that is never a backup.
 	@(private = "file")
@@ -549,7 +549,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review C1: a reorder, then a session.txt that fails, then a crash ------
+	// --- review: a reorder, then a session.txt that fails, then a crash ------
 	Reorder_Kind :: enum {Swap, Drag, Close_Left}
 
 	// Two tabs with files, both dirty; the order changes; their backups are
@@ -744,7 +744,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review DA2/C2: a start that did not restore reserves the old backups ----
+	// --- review/C2: a start that did not restore reserves the old backups ----
 	@(private = "file")
 	bf_reserve_part :: proc(unreadable: bool) -> (bad: int) {
 		label := "unreadable session.txt" if unreadable else "restore off"
@@ -799,7 +799,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review C4: more Recovered files than the tab limit; a 65th dirty tab -----
+	// --- review: more Recovered files than the tab limit; a 65th dirty tab -----
 	@(private = "file")
 	bf_many_part :: proc() -> (bad: int) {
 		N :: MAX_SESSION_TABS + 6
@@ -858,7 +858,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review C5: Recovered file names -----------------------------------------
+	// --- review: Recovered file names -----------------------------------------
 	@(private = "file")
 	bf_names_part :: proc() -> (bad: int) {
 		fmt.println("-- C5: names in the Recovered folder --")
@@ -934,7 +934,7 @@ when NEWTPAD_TESTS {
 		return
 	}
 
-	// --- review C7: a retry writes only what failed ------------------------------
+	// --- review: a retry writes only what failed ------------------------------
 	// A's backup is good; B's fails. The retry must not write A's file again: a
 	// mark put into A's file stays. Then A changes: the retry writes it.
 	@(private = "file")

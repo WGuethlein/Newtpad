@@ -1,4 +1,4 @@
-// Layer: ui -- the tooltip's geometry (UI spec §2.2: 24 tall, padding 0 8,
+// Layer: ui -- the tooltip's geometry (the UI design: 24 tall, padding 0 8,
 // radius 6, 12 px; Hearth batch 9b).
 //
 // ONE PRODUCER. tooltip_layout places the box against the control it describes

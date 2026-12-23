@@ -4,7 +4,7 @@
 // never significant in CSS**, so the file can be walked token by token and
 // re-emitted with newlines and indentation between them, with no AST and no
 // parser. That property is the whole reason this is ~200 lines rather than a
-// project; it is also why JavaScript is not here (see requested-features.md).
+// project; it is also why JavaScript is not here.
 //
 // SCSS comes free rather than as a second mode. Nesting is just more `{}`, `$vars`
 // and `&` are ordinary tokens, and the one real addition is the `//` line comment.
@@ -24,6 +24,8 @@ Css_Error :: enum {
 	Too_Deep,
 	Truncated, // ended inside a block
 	Changes_Meaning, // the result would not re-parse to the same stylesheet (css_same)
+	Output_Too_Large, // the result would pass the limit (format_mem.odin)
+	No_Memory,
 }
 
 // Reformat `src`. `indent` is spaces per level.
@@ -31,8 +33,9 @@ Css_Error :: enum {
 // On failure `out` is nil and `at` is the byte offset -- the caller must not write
 // a partial result over the user's file.
 @(optimization_mode = "favor_size")
-css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (out: []u8, err: Css_Error, at: int) {
-	buf := make([dynamic]u8, 0, len(src) + len(src) / 2 + 64, allocator)
+css_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Css_Error, at: int) {
+	mem := Format_Mem{inner = allocator}
+	buf := make([dynamic]u8, 0, len(src) + len(src) / 2 + 64, format_mem_allocator(&mem))
 	depth := 0
 	// Parenthesis depth. It is what tells a `,` inside `rgba(1,2,3)` from a `,`
 	// between two selectors, and a `:` inside `(min-width: 600px)` from a
@@ -122,6 +125,11 @@ css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (o
 
 	i := 0
 	for i < len(src) {
+		// The limit and a failed allocation, before every token (format_mem.odin).
+		if s := format_stop(&mem, len(buf), max_out); s != .None {
+			delete(buf)
+			return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, i
+		}
 		b := src[i]
 		if !stmt_open && !css_is_ws(b) && b != '{' && b != '}' && b != ';' && !(b == '/' && i + 1 < len(src) && (src[i + 1] == '*' || src[i + 1] == '/')) {
 			stmt_open, stmt_at = true, b == '@'
@@ -329,12 +337,16 @@ css_format :: proc(src: []u8, indent: int, allocator := context.allocator) -> (o
 		return nil, .Truncated, 0 // nothing but whitespace: no file to write
 	}
 	append(&buf, '\n')
+	if s := format_stop(&mem, len(buf), max_out); s != .None {
+		delete(buf)
+		return nil, .Output_Too_Large if s == .Too_Large else .No_Memory, 0
+	}
 	// THE BACKSTOP: the formatter must PROVE its output is the same stylesheet, or
 	// refuse. A rule above can be wrong (05-01 was) -- this is what stops a wrong
 	// rule from reaching the user's file as `[FORMATTED]`.
-	if !css_same(src, buf[:]) {
+	if same, ok := css_same(src, buf[:]); !same {
 		delete(buf)
-		return nil, .Changes_Meaning, 0
+		return nil, .Changes_Meaning if ok else .No_Memory, 0
 	}
 	return buf[:], .None, 0
 }
@@ -499,13 +511,14 @@ css_tokens :: proc(src: []u8, toks: ^[dynamic]Css_Tok) -> bool {
 
 @(optimization_mode = "favor_size")
 @(private = "file")
-css_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
-	toks := make([dynamic]Css_Tok, context.temp_allocator)
-	if !css_tokens(src, &toks) {return false}
+css_canon :: proc(src: []u8, sb: ^[dynamic]u8, mem: ^Format_Mem) -> bool {
+	toks := make([dynamic]Css_Tok, format_mem_allocator(mem))
+	if !css_tokens(src, &toks) || mem.failed {return false}
 	n := len(toks)
 	// Pass 1: which colons are declaration colons. A statement runs between
 	// paren-0 `{` `}` `;`; its first paren-0 colon is the candidate.
-	decl := make([]bool, n, context.temp_allocator)
+	decl := make([]bool, n, format_mem_allocator(mem))
+	if mem.failed {return false}
 	{
 		paren := 0
 		first := -1 // the statement's first token, -1 before it
@@ -563,12 +576,14 @@ css_canon :: proc(src: []u8, sb: ^[dynamic]u8) -> bool {
 strings_has_prefix :: proc(s, p: string) -> bool {return len(s) >= len(p) && s[:len(p)] == p}
 
 // Do `a` and `b` parse to the same stylesheet, up to insignificant whitespace?
-// False if either does not tokenize.
-css_same :: proc(a, b: []u8) -> bool {
-	ca := make([dynamic]u8, context.temp_allocator)
-	cb := make([dynamic]u8, context.temp_allocator)
-	if !css_canon(a, &ca) || !css_canon(b, &cb) {return false}
-	return string(ca[:]) == string(cb[:])
+// False if either does not tokenize. `ok` is false when memory ran out: two
+// halves cut short at the same place would be equal, so that is never "the same".
+css_same :: proc(a, b: []u8) -> (same: bool, ok: bool) #optional_ok {
+	mem := Format_Mem{inner = context.temp_allocator}
+	ca := make([dynamic]u8, format_mem_allocator(&mem))
+	cb := make([dynamic]u8, format_mem_allocator(&mem))
+	same = css_canon(a, &ca, &mem) && css_canon(b, &cb, &mem) && string(ca[:]) == string(cb[:])
+	return same && !mem.failed, !mem.failed
 }
 
 css_error_text :: proc(e: Css_Error) -> string {
@@ -585,6 +600,10 @@ css_error_text :: proc(e: Css_Error) -> string {
 		return "incomplete CSS"
 	case .Changes_Meaning:
 		return "formatting would change what the CSS means"
+	case .Output_Too_Large:
+		return "the result is too large"
+	case .No_Memory:
+		return "not enough memory"
 	}
 	return "invalid CSS"
 }

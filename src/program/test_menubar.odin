@@ -1,4 +1,4 @@
-// Layer: program -- `menubartest` (Hearth, the owed items; UI spec §6.2, §8):
+// Layer: program -- `menubartest` (Hearth, the owed items; the UI design, the design):
 // a list panel's scrollbar, DRAWN against CLICKABLE, in real frames.
 //
 // A menu taller than its window scrolls, and its bar is ui.scrollbar_layout's

@@ -152,8 +152,7 @@ IGlyphRunAnalysis_VTable :: struct {
 }
 
 // The system font collection, for the ONE family Newtpad asks DirectWrite to
-// resolve by name instead of by file: the chrome's Segoe UI Variable Text (UI
-// spec §2.5). A variable font's named instances ("Text", "Display", "Small", each
+// resolve by name instead of by file: the chrome's Segoe UI Variable Text. A variable font's named instances ("Text", "Display", "Small", each
 // at several weights) are not separate files -- they are one SegUIVar.ttf -- so a
 // file reference cannot say "the Text instance at 600". GetFirstMatchingFont
 // can: the collection exposes each named instance as a font of a WWS family.

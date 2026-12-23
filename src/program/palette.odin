@@ -55,7 +55,7 @@ Palette_Result :: struct {
 	item:  int, // Pick mode: PICK_DETECT, else int(File_Type)
 	// A COMMAND row in the unprefixed palette: a typed query searches open tabs
 	// and commands together, and the empty one lists the recently used commands
-	// above the tabs (spec §7.1).
+	// above the tabs.
 	is_cmd: bool,
 }
 
@@ -64,7 +64,7 @@ PICK_DETECT :: -1
 
 Palette :: struct {
 	active:   bool,
-	// The file-type list opened from the footer (Hearth batch 5): hung above its
+	// The file-type list opened from the footer: hung above its
 	// cell as a 290 px flyout instead of centered, with no scrim. The cell is kept
 	// as its right edge's distance from the window's right edge and its width.
 	fly:      bool,
@@ -86,12 +86,12 @@ Palette :: struct {
 	// every frame off the LIVE cursor and used to write `selected` directly, so a
 	// pointer resting anywhere over the list overwrote the keyboard cursor before
 	// the next frame could draw it -- arrow keys did nothing at all, and Enter ran
-	// whatever the mouse was lying on. UI spec 6's "two selection colors, two
+	// whatever the mouse was lying on. The UI design 6's "two selection colors, two
 	// states, two weights" is the same split, stated as appearance.
 	hover:    int,
 	// Pick mode. `pick_gen` pins the document the picker was opened FOR: the
 	// palette's command path runs against whatever is active at Enter, which
-	// is how a tab command ended up closing a tab nobody chose (audit U-04).
+	// is how a tab command ended up closing a tab nobody chose.
 	// palette_execute finds the target by generation and does nothing if it is
 	// gone. `pick_sniff` is the content verdict taken when it opened -- the
 	// evidence the Detect row shows.
@@ -105,7 +105,7 @@ Palette :: struct {
 	recent_missing: [dynamic]bool,
 	// The query field's caret and selection (Hearth batch 2, chrome_field.odin).
 	fstate:         Field_State,
-	// The list as drawn (Hearth batch 4, spec §7.1): headings, results and
+	// The list as drawn: headings, results and
 	// messages in order. `top` indexes THIS, not `results`.
 	disp:           [dynamic]Palette_Disp,
 	// The window height the last frame's hover saw: the keyboard scroll resolves
@@ -115,7 +115,7 @@ Palette :: struct {
 	// palette's "Recently used" section. Kept for the session only.
 	recent_cmds:    [3]Command_Id,
 	// The pointer's last position, and whether it has MOVED since the keyboard
-	// last acted: only a moving pointer takes the highlight (spec §6.2, one row
+	// last acted: only a moving pointer takes the highlight (spec, one row
 	// highlighted at a time), so a pointer resting where a menu left it does not
 	// light a second row under the keyboard's.
 	ptr:            [2]i32,
@@ -129,7 +129,7 @@ Palette :: struct {
 @(private = "file")
 fuzzy_score :: proc(pattern, text: string) -> (score: int, ok: bool) {
 	if len(pattern) == 0 {return 0, true}
-	// An exact prefix outranks anything a subsequence can accumulate. UI spec 7:
+	// An exact prefix outranks anything a subsequence can accumulate. The UI design 7:
 	// "Exact prefix > word-start subsequence > anywhere." Typing "sav" should put
 	// Save first rather than whichever longer command collects more
 	// consecutive-run bonuses, which is what a pure fzf score does.
@@ -378,7 +378,7 @@ palette_move :: proc(app: ^App, delta: int) {
 // Score first, then RECENCY. Two commands matching a short query equally well
 // is the common case, not the exotic one -- "Save" and "Save As..." both score
 // identically on "sav" -- and which of them you want is a question about you,
-// not about the strings. UI spec 7: "a palette that learns beats a clever
+// not about the strings. The UI design 7: "a palette that learns beats a clever
 // scorer."
 by_score :: proc(a, b: Palette_Result) -> bool {
 	if a.score != b.score {return a.score > b.score}
@@ -480,7 +480,7 @@ palette_recompute :: proc(app: ^App) {
 		if len(p.results) == 0 {message(p, PAL_NOTHING)}
 	case .Tabs:
 		if pat == "" {
-			// Spec §7.1, empty query: "Recently used" (the last three commands run
+			// Spec the design, empty query: "Recently used" (the last three commands run
 			// from the palette) then "Open tabs" (the other tabs, most recent first).
 			for c in p.recent_cmds {
 				if c != .None && cmd_offered(app, c) {append(&p.results, Palette_Result{cmd = c, is_cmd = true})}
@@ -549,10 +549,10 @@ palette_recompute :: proc(app: ^App) {
 }
 // The old count cap, kept for the callers that still ask for "about a screen"
 // (the File Type picker's first scroll). The list itself is capped in PIXELS by
-// ui.palette_panel_layout (spec §7.1: "max 400 tall, then scroll").
+// ui.palette_panel_layout (spec: "max 400 tall, then scroll").
 PALETTE_MAX_ROWS :: 12
 
-// The hint row with nothing typed (spec §7.1). Named so the draw and the tests
+// The hint row with nothing typed. Named so the draw and the tests
 // read one string.
 PALETTE_LEGEND :: "Type : and a number to go to a line"
 
@@ -593,7 +593,7 @@ palette_resolve_top :: proc(top, sel, n, max_rows: int) -> int {
 palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.Palette_Metrics {
 	mm := menu_metrics()
 	if app != nil && app.palette.fly {
-		// The footer's file-type flyout (spec §13.2): 290 wide, a 34 query field,
+		// The footer's file-type flyout: 290 wide, a 34 query field,
 		// menu-height rows, the list at most 330, the note row, 8 from the edges.
 		return {
 			w = sx(FOOTER_FLYOUT_W_96), input_h = sx(34) + 2 * sx(6), row_h = sx(MENU_ITEM_H_96), head_h = sx(28), msg_h = sx(40),
@@ -727,7 +727,7 @@ palette_icon_x :: proc(l: Palette_Layout) -> f32 {return l.P.input.x + sx(16)}
 
 // The palette's query field: after the search icon, up to the right-hand count.
 // The ONE geometry the draw, the click and the drag read (chrome_field.odin).
-// Text at the palette query size, 15 (spec §2.5).
+// Text at the palette query size, 15.
 palette_query_field :: proc(app: ^App, t: ^plat.Text, width, height: f32) -> Chrome_Field {
 	p := &app.palette
 	l := palette_layout(app, width, height)
@@ -788,7 +788,7 @@ palette_total :: proc(app: ^App) -> int {
 	return n
 }
 
-// Draw `label`, accenting the characters the query matched (spec §7.1: Accent_Text,
+// Draw `label`, accenting the characters the query matched (spec: Accent_Text,
 // "no other ranking display"). Runes, not bytes; positions from the label's glyph
 // stops, each run of one color drawn from its stop.
 palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: string, x, y: f32, fg: [4]f32) {
@@ -823,8 +823,8 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 @(private = "file")
 ascii_lower :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
 
-// The input row's placeholder, with nothing typed (spec §7.1 / §7.2). The search
-// icon is the prompt now; the `>` glyph is gone (spec §7: "dropped: the
+// The input row's placeholder, with nothing typed (spec / the design). The search
+// icon is the prompt now; the `>` glyph is gone (spec: "dropped: the
 // advertised `>` prefix").
 palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
 	if len(p.query) > 0 {
@@ -903,10 +903,10 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	R4 := [4]f32{rad, rad, rad, rad}
 	q := string(p.query[:])
 
-	// Spec §7.1: the Scrim over the whole window (the palette is modal), a flat
+	// Spec the design: the Scrim over the whole window (the palette is modal), a flat
 	// Lift under the panel (no blur), the panel Bg_Raised with a Border_Strong
 	// ring, radius 12. The input row is the panel; a hairline under it. A footer
-	// flyout (§13.2) is a floating surface with no scrim.
+	// flyout is a floating surface with no scrim.
 	if !p.fly {rd.rect(dl, {pos = {0, 0}, size = {width, height}, color = g_theme[.Scrim]})}
 	rd.rect(dl, {pos = {b.x, b.y + lift_px()}, size = {b.w, b.h}, color = g_theme[.Lift], radius = R4})
 	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Raised], radius = R4})
@@ -985,7 +985,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			chrome_text(dl, chrome_text_fit(text, dsp.text, right - lx, UI_PX), lx, base_y, UI_PX, g_theme[.Text_Secondary])
 			continue
 		}
-		// One fill for keyboard and pointer (spec §7.1 "as menu rows", §6.2).
+		// One fill for keyboard and pointer (spec "as menu rows", the design).
 		// The pointer's row while it moves, else the keyboard's: never both.
 		hl := (p.hover >= 0 && i == p.hover) || (p.hover < 0 && i == p.selected)
 		if hl {
@@ -1087,7 +1087,7 @@ palette_note_used :: proc(p: ^Palette, cmd: Command_Id) {
 // Run the selected result (or the goto target), then close.
 palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	p := &app.palette
-	app.focus = {} // a result run from the palette leaves the title row's focus (§18.2)
+	app.focus = {} // a result run from the palette leaves the title row's focus
 	switch p.mode {
 	case .Commands:
 		if p.selected < len(p.results) {
@@ -1142,7 +1142,7 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 			case .None, .Recent_Files:
 			case .File_Type:
 				remembered := doc_type_detect(d) if item == PICK_DETECT else doc_type_set_user(d, File_Type(item))
-				// §6db's .Error class: the user asked for something and part of it
+				// An earlier change's .Error class: the user asked for something and part of it
 				// did not happen. The type itself still applies.
 				if !remembered {app_error(app, "Could not remember the file type: the settings folder is not writable")}
 			}

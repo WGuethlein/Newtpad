@@ -135,7 +135,7 @@ log_each :: proc(emit: proc(rawptr, ^Log_Entry), user: rawptr) {
 
 // log_each for the crash reporter, which must never wait on this lock: the
 // faulting thread may be the one holding it, and then log_each waits forever
-// (spec C2.1, reproduced). Takes the lock only if it is free; otherwise reads
+// (spec, reproduced). Takes the lock only if it is free; otherwise reads
 // the ring without it. A line torn by a writer is clamped to LOG_LINE_MAX, so a
 // bad read costs one garbled line, never a hang or a read past the entry.
 // `locked` says which of the two it did.

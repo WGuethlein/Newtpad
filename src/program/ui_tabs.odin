@@ -1,4 +1,4 @@
-// Layer: program — the title bar (Hearth batch 3, UI spec §4):
+// Layer: program — the title bar:
 //
 //   12 · mark · 6 · [File][Edit][View]… · │ · [tab][tab]…[+N ▾] · + · drag · search · [–][□][×]
 //
@@ -12,7 +12,7 @@
 //
 // Before batch 3 the row was three geometries -- `tabs_layout`, the menu bar's
 // `menu_title_rect` and one `win.tabs_right` x for the hit-test -- each correct
-// alone and wrong at their seams often enough to fill HANDOFF §6da. One x cannot
+// alone and wrong at their seams often enough to fill the project notes. One x cannot
 // describe a row whose drag holes sit BETWEEN controls, which is what putting
 // File / Edit / View in the tab row makes it.
 package main
@@ -23,7 +23,7 @@ import plat "src:platform"
 import rd "src:renderer"
 import "src:ui"
 
-// 96-DPI design values, UI spec §2.1. Scaled through sx() (whole pixels) when the
+// 96-DPI design values, the UI design. Scaled through sx() (whole pixels) when the
 // metrics are built, so nothing here needs a live global per value.
 TITLE_PAD_L_96 :: f32(12)
 MARK_96 :: f32(16)
@@ -61,11 +61,11 @@ SEARCH_MR_96 :: f32(4)
 TITLE_ICON_96 :: f32(16) // ☰, +, search
 TAB_CLOSE_ICON_96 :: f32(12) // × in the slot
 CAPTION_GLYPH_96 :: f32(10)
-// The drag distance that makes a held tab a reorder (UI spec §4.4).
+// The drag distance that makes a held tab a reorder.
 TAB_DRAG_THRESHOLD_96 :: f32(4)
 
 // The keyboard focus ring: 2px in Focus_Ring, 2px outside the element, its
-// radius + 2 (UI spec §18.2; the offset was 1px until Hearth batch 9b). "One
+// radius + 2 (the UI design; the offset was 1px until Hearth batch 9b). "One
 // implementation, everywhere… drawn as one SDF instance with an annular
 // parameter". It was four edge quads until Hearth batch 1 added Quad.stroke; it
 // is that one instance now. focus_ring_rect (focus.odin) is its geometry.
@@ -77,14 +77,14 @@ TAB_DRAG_THRESHOLD_96 :: f32(4)
 // It is drawn OUTSIDE the element, so an element flush against its container's
 // edge pushes the ring past it -- which is exactly what shipped in v0.22.0: the
 // tab was 36 tall starting 4px down a 40px rail, so the ring's bottom edge
-// landed at y=43 and drew a bar across the menu bar below. Wyatt saw it and
+// landed at y=43 and drew a bar across the menu bar below. The owner saw it and
 // took it for a highlighting bug, which is a fair reading of an accent line
 // appearing where nothing was focused.
 focus_ring_draw :: proc(dl: ^rd.Draw_List, x, y, w, h, radius: f32, bound_lo: f32 = 0, bound_hi: f32 = 1e9) {
 	r, t, rad, ok := focus_ring_rect(x, y, w, h, radius, bound_lo, bound_hi)
 	if !ok {return}
 	// ONE instance since Hearth batch 1: the rect pipeline's stroke term draws
-	// the ring (UI spec §18.2, §19.1), where it used to take four edge quads.
+	// the ring, where it used to take four edge quads.
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Focus_Ring], radius = {rad, rad, rad, rad}, stroke = t})
 }
 
@@ -175,9 +175,9 @@ title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B
 	for tt, i in B.lay.tabs {
 		v := &B.views[i]
 		v.slot, v.card, v.parts = slots[tt.index], tt.card, tt.parts
-		// Elide the MIDDLE, not the end: `2026-07-27-batch-11-sync.md` cut at the
+		// Elide the MIDDLE, not the end: `the project notes` cut at the
 		// end loses the extension -- the part that says what the file IS -- and
-		// leaves a run of tabs whose visible halves are identical (UI spec 4.4).
+		// leaves a run of tabs whose visible halves are identical.
 		v.title = chrome_text_fit(t, labels[tt.index], tt.parts.label.w, UI_PX, .UI, .Middle)
 		v.tx = tt.parts.label.x
 		v.tw = chrome_text_w(t, v.title, UI_PX)
@@ -234,7 +234,7 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 	// RIGHT-CLICK: the tab's own context menu, handled before everything below so
 	// a right press can never fall through to activate, close or start a drag.
 	//
-	// IT ACTIVATES THE TAB IT OPENS ON, at Wyatt's request after using it: *"if you
+	// IT ACTIVATES THE TAB IT OPENS ON, at the owner's request after using it: *"if you
 	// right click a different, non-active tab i think it should swap to that tab
 	// as a visual queue"*. The menu's TARGET still names the document by gen
 	// (menu_target_tab), so the four commands stay honest about which tab they act
@@ -254,10 +254,10 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 	#partial switch h.kind {
 	case .Overflow:
 		// Opens the palette, which lists every tab whether or not the row has room
-		// to show it (UI spec §4.4: today's tabs.overflow behavior).
+		// to show it (the UI design: today's tabs.overflow behavior).
 		if win.mouse_pressed {palette_open(app)}
 	case .Search:
-		// The row's search button (UI spec §4.2). It replaced the bar's
+		// The row's search button. It replaced the bar's
 		// "Commands Ctrl+P" item and the rail's `>_`; Ctrl+P and View > Search
 		// commands still reach the same palette.
 		if win.mouse_pressed {palette_open(app)}
@@ -330,7 +330,7 @@ tabs_drag_update :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) {
 // v0.41.0 shipped with ONLY "the pointer left the window", which was the option
 // chosen at scoping over "drag below the strip by a clear margin". In use it is
 // the wrong one: *"if you drag the tab into the viewport it doesn't open a new
-// tab"* (Wyatt, v0.43.0). Dragging a tab down into the document is what every
+// tab"*. Dragging a tab down into the document is what every
 // browser treats as a tear-off, and on a maximized window there is barely anywhere
 // to go that IS outside. Both rules are live now -- the window one still catches a
 // drag onto another monitor.
@@ -350,7 +350,7 @@ tabs_drag_outside :: proc(win: ^plat.Window) -> bool {
 }
 
 // How far below the title area the pointer must go before a drag means "tear
-// off" rather than "reorder": UI spec §4.4, "more than 24 px below the row". It
+// off" rather than "reorder": the UI design, "more than 24 px below the row". It
 // was one tab's height (30) below the 40 px rail; the spec's number is the
 // same idea, and measured from the bottom of the whole title area so an own
 // menu row counts as part of the row a tab is dropped back onto.
@@ -372,7 +372,7 @@ tabs_pointer_detaches :: proc(mx, my, w, h: i32) -> bool {
 // It was saved-and-unmodified-only when the tear-off shipped in v0.40.0, on the
 // reasoning that a torn-off window is a second process and therefore not the
 // primary instance, so handing it unsaved work would move that work somewhere with
-// no crash protection. Wyatt, from live use: *"i can only drag tabs that don't have
+// no crash protection. The owner, from live use: *"i can only drag tabs that don't have
 // edits, you should be able to drag all tabs."* He is right, and the restriction
 // was solving the problem the wrong way round -- the answer is to give the new
 // window a backup store of its own (session_dir), not to refuse the gesture.
@@ -389,7 +389,7 @@ tab_can_detach :: proc(doc: ^Document) -> bool {
 	// An empty untitled scratch is not a document anybody means to move, and
 	// session_save skips it for the same reason.
 	if doc.path == "" && !doc.modified && doc.pt.length == 0 {return false}
-	if doc.modified && doc.pt.length > BACKUP_MAX {return false}
+	if doc_unsaved(doc) && doc.pt.length > BACKUP_MAX {return false}
 	return true
 }
 
@@ -407,7 +407,7 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	if slot < 0 || slot >= len(app.docs) {return false}
 	doc := app.docs[slot]
 	// The handover carries the buffer, so an open grid cell goes into it first --
-	// and before tab_can_detach, which reads `modified` (table_edit_settle).
+	// and before tab_can_detach, which asks doc_unsaved (table_edit_settle).
 	table_edit_settle(doc)
 	if !tab_can_detach(doc) {return false}
 	// THE ONLY TAB GOES NOWHERE. Tearing it off spawns a second window holding
@@ -415,7 +415,7 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	// never fails to a closed state, leaves a fresh empty scratch behind. Two
 	// windows where there was one, and the original now blank: *"when you also only
 	// have one tab open and you drag it it spawns a new instance... this shouldn't
-	// be the case"* (Wyatt, v0.41.0). Every browser treats dragging a window's only
+	// be the case"*. Every browser treats dragging a window's only
 	// tab as moving the window, which is to say as nothing.
 	//
 	// Asked here rather than in tab_can_detach because it is a question about the
@@ -470,7 +470,7 @@ Caption_Kind :: enum {
 	Close,
 }
 
-// The close button's red is NOT a role (UI spec 1.2 / §4.3): Windows' own
+// The close button's red is NOT a role (the UI design 1.2 / the design): Windows' own
 // #C42B1C with a white glyph (5.7:1), the same in every theme -- a themer
 // recoloring it is the bug.
 CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
@@ -478,15 +478,15 @@ CAPTION_CLOSE_HOVER :: [4]f32{0xC4 / 255.0, 0x2B / 255.0, 0x1C / 255.0, 1}
 caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, win_active: bool, restored := false) {
 	is_close := kind == .Close
 	if hovered {
-		// High contrast: COLOR_HIGHLIGHT for the close button too, not the red (§17.2).
+		// High contrast: COLOR_HIGHLIGHT for the close button too, not the red.
 		col := CAPTION_CLOSE_HOVER if is_close && !g_high_contrast else g_theme[.Bg_Hover]
 		rd.rects(dl, []plat.Quad{{pos = {r.x, r.y}, size = {r.w, r.h}, color = col}})
 	}
-	// Inactive window: the glyphs recede to Text_Muted (UI spec §4.1).
+	// Inactive window: the glyphs recede to Text_Muted.
 	fg := g_theme[.Text_Secondary] if win_active else g_theme[.Text_Muted]
 	if hovered && is_close {fg = {1, 1, 1, 1}}
 	fg = on_hover(hovered, fg)
-	// LINE ICONS (UI spec §2.6), a 10 px box at stroke max(1, round(s)).
+	// LINE ICONS, a 10 px box at stroke max(1, round(s)).
 	box := sx(CAPTION_GLYPH_96)
 	id: ui.Icon_Id
 	switch kind {
@@ -500,7 +500,7 @@ caption_btn :: proc(dl: ^rd.Draw_List, r: ui.Rect, kind: Caption_Kind, hovered, 
 	icon_draw(dl, id, r.x + f32(int((r.w - box) * 0.5)), r.y + f32(int((r.h - box) * 0.5)), box, fg)
 }
 
-// The app mark (UI spec §4.5, §16a): caret on paper, from rects, in a 16 px box.
+// The app mark: caret on paper, from rects, in a 16 px box.
 // The paper, its border and the two lines are constants -- it is the product's
 // mark -- and only the caret follows the theme's Accent. Coordinates are the
 // icon's 16-unit drawing scaled to the box: ui.app_mark_layout, the producer
@@ -563,7 +563,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 	R_TAB := sx(TAB_RADIUS_96)
 	ICON := sx(TITLE_ICON_96)
 
-	// The row: Bg_Panel, D's frame (spec 1.1), with its 1 px hairline below --
+	// The row: Bg_Panel, D's frame, with its 1 px hairline below --
 	// or, in own-row mode, the menu row under it carries the one line instead.
 	e := hairline()
 	rd.rects(dl, []plat.Quad{{pos = {0, 0}, size = {width, B.row.h}, color = g_theme[.Bg_Panel]}})
@@ -579,7 +579,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 
 	if B.mark_on {mark_draw(dl, B.mark)}
 
-	// Menu titles (UI spec §4.2): 13 px Text_Secondary in a 26 px box, radius 6.
+	// Menu titles: 13 px Text_Secondary in a 26 px box, radius 6.
 	// Hover: Bg_Hover and Text_Primary; open: the same fill while its menu is up.
 	// The access-key underline after a lone Alt, as before.
 	if B.titles_on {
@@ -609,7 +609,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		rd.rects(dl, []plat.Quad{{pos = {d.x, d.y}, size = {d.w, d.h}, color = g_theme[.Border_Strong]}})
 	}
 
-	// The tabs: raised cards (UI spec §4.4).
+	// The tabs: raised cards.
 	dragging := app.tab_drag && app.tab_drag_moved
 	for v, i in B.views {
 		d := app.docs[v.slot]
@@ -634,7 +634,7 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		fg := g_theme[.Text_Primary] if (active || dragged) && act else sec
 		if (active || dragged) && !act {fg = g_theme[.Text_Secondary]}
 		// on_fill: the card under the label and the slot is the hover fill (Highlight
-		// in high contrast), so what is drawn on it is HighlightText (§17.2).
+		// in high contrast), so what is drawn on it is HighlightText.
 		on_fill := hovered && !active && !dragged
 		chrome_text(dl, v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
 
@@ -643,20 +643,20 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// convention). Clean: the × on the active tab and on a hovered one only, so
 		// a row of idle tabs is quiet. Middle-click closes any tab regardless.
 		s := v.parts.slot
-		show_x := slot_hot || (!d.modified && (active || hovered || dragged))
+		show_x := slot_hot || (!doc_unsaved(d) && (active || hovered || dragged))
 		if show_x {
 			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
 			xc := g_theme[.Text_Muted]
-			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window (§4.1); Text_Dim is disabled-only
+			if slot_hot {xc = g_theme[.Text_Primary]} else if active && !act {xc = g_theme[.Text_Muted]} // inactive window; Text_Dim is disabled-only
 			icon_in(dl, .Close, s, sx(TAB_CLOSE_ICON_96), on_hover(slot_hot || on_fill, xc))
-		} else if d.modified {
+		} else if doc_unsaved(d) {
 			dot := v.parts.dot
 			rrect(dl, dot, on_hover(on_fill, g_theme[.Accent]), dot.w * 0.5)
 		}
 	}
 
 	// "+N ▾": 26 tall, radius 6, a Bg_Hover fill at rest (it is a button, not a
-	// gap), 13 px Text_Secondary (UI spec §4.4).
+	// gap), 13 px Text_Secondary.
 	if B.over_on {
 		o := B.over
 		rrect(dl, o, g_theme[.Bg_Press] if hot.kind == .Overflow else g_theme[.Bg_Hover], R_TITLE)

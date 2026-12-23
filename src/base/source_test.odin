@@ -227,7 +227,7 @@ stride_hashes_offer :: proc(t: ^testing.T) {
 	testing.expect(t, stride_hash_offer(&s, 7, 1), "out of range: agrees, changes nothing")
 }
 
-// --- line scanners over a refused read (crash/start-up spec C4) ---
+// --- line scanners over a refused read (crash/start-up spec) ---
 //
 // A refused range reads back as zeros with pt.fault raised. Zeros hold no '\n'
 // and are not blank, so a scanner that ignores the flag walks past them and

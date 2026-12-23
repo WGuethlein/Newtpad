@@ -1,5 +1,4 @@
-// Layer: program -- the preview's CONTAINER PATH (Obsidian parity batch 2, spec
-// the design notes (2026-12-09-obsidian-parity-design.md) §2.0).
+// Layer: program -- the preview's CONTAINER PATH.
 //
 // The preview is still a flat list of per-line blocks; what this file adds is the
 // answer to "which containers is this block inside". A block carries
@@ -297,7 +296,7 @@ Md_Line_Sig :: struct {
 	plain:  bool, // no quote marker, no list marker, paragraph text: a plain prose line
 	// The text is a table row to md_classify (two unescaped pipes), so `para` is
 	// false here; md_line_sig_at makes it paragraph text when no delimiter row
-	// makes its pipe run a table (GFM, HANDOFF §6fb).
+	// makes its pipe run a table (GFM, the project notes).
 	pipe:   bool,
 	qdepth: int,
 }
@@ -347,7 +346,7 @@ md_line_sig :: proc(line: string) -> (s: Md_Line_Sig) {
 // for the joins. The container step below cannot see the lines around it; it lets
 // such a line continue a container's paragraph lazily (GFM), and the one case it
 // gets wrong is a real table's header directly under a quote's or an item's
-// paragraph with no blank line between (HANDOFF §6fb).
+// paragraph with no blank line between.
 md_is_pipe_text :: proc(rest: string) -> bool {
 	// (A setext underline holds no pipe, so md_is_run_line's other half never applies.)
 	if len(strings.trim_space(rest)) == 0 {return false}
@@ -733,7 +732,7 @@ md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_F
 	if in_fence {
 		// The closer is the opener's character, at least as long (CommonMark 4.5),
 		// asked of the one producer the seed walk and the fold skip use, so the
-		// drawn close and the fence state after it cannot disagree (HANDOFF §6fb).
+		// drawn close and the fence state after it cannot disagree.
 		if md_cont_fence_next(fence, e.src, off).n == 0 {e.cls.kind = .Fence_Close}
 		e.cont_off = off
 		return
@@ -801,7 +800,7 @@ md_cont_apply :: proc(doc: ^Document, e: ^Md_Layout, in_ctx: Md_Ctx, fence: Md_F
 		}
 	case .Table, .List, .Quote:
 		// A table inside a container is not modeled (md_table_bounds reads raw
-		// lines); it renders as the container's paragraph text. Recorded in HANDOFF.
+		// lines); it renders as the container's paragraph text. Recorded in the project notes.
 		e.cls = Md_Class {
 			kind    = .Quote if md_cont_is_quote(inner.kind) else .Para,
 			level   = quotes,
@@ -1066,8 +1065,7 @@ md_cont_tail :: proc(m: ^Md_Metrics, path: Md_Path, closes: int, no_margin: bool
 // the table view's sort is shifted); a whole-buffer swap (undo restore, reload)
 // drops them, through offset_epoch, and starts every callout over from its source.
 //
-// They used to be dropped on every offset_epoch bump, edits included (2026-12-10
-// review, finding 2): ticking a task inside an expanded `[!todo]-` re-collapsed it
+// They used to be dropped on every offset_epoch bump, edits included: ticking a task inside an expanded `[!todo]-` re-collapsed it
 // at once -- the toggle's own write bumped the epoch -- and in Split every
 // keystroke re-collapsed every callout the reader had opened.
 
@@ -1176,7 +1174,7 @@ md_fold_skip :: proc(doc: ^Document, from: int, ctx: Md_Ctx, fence: Md_Fence, ho
 	c, f, x := ctx, fence, from
 	lines := 0
 	for x <= doc.pt.length {
-		// BOUNDED (2026-12-10 review, finding 3): the memo is keyed on the revision,
+		// BOUNDED: the memo is keyed on the revision,
 		// so every edit ANYWHERE re-ran this over the whole body -- ~190 ms debug per
 		// keystroke for a collapsed callout of 400k lines. Past the budget the skip
 		// is refused (to == from), which both callers read as "not skipped": the body
@@ -1982,7 +1980,7 @@ md_cont_span :: proc(d: ^Md_Draft_Span, run: Md_Run, m: ^Md_Metrics) {
 	if run.wiki {
 		d.style += {.Wiki}
 		d.color = g_theme[.Link] // --link-color: tags, internal links, footnote refs (ref dumps)
-		// P1: an [[x]] with no x.md beside the file is `.is-unresolved`, opacity 0.7.
+		// P1: an [[x]] with no the project notes beside the file is `.is-unresolved`, opacity 0.7.
 		if run.unresolved {d.color.a *= MD_WIKI_UNRESOLVED_ALPHA}
 	}
 	if run.sup {
@@ -2110,7 +2108,7 @@ g_md_task_done := false
 // The task checkbox under (mx, my) in the preview pane, if any. A few pixels of
 // slack around the box, never beyond half the gap to the text.
 md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (line_start: int, done, ok: bool) {
-	// The HTML reader's shadow is read-only (H7, spec §4.5): its line starts are
+	// The HTML reader's shadow is read-only: its line starts are
 	// shadow offsets, and the toggle would write them into the HTML source.
 	if doc != nil && doc.html_out != nil {return}
 	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
@@ -2207,7 +2205,7 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 	// are here: a non-text document (hex, binary) has no tasks; the grid and the
 	// filter view are refused, as their own writers are.
 	if doc == nil || doc.kind != .Text {return}
-	// H7 (HTML reader spec §4.5): an HTML tab is read-only from its reader, and the
+	// H7: an HTML tab is read-only from its reader, and the
 	// palette route would act on the caret's line of the HTML SOURCE, where a
 	// `- [ ]` may be text. Refused for the shadow and for the tab alike -- also in
 	// Write, where the command is a Markdown command on a page that is not one.
@@ -2270,7 +2268,7 @@ md_cont_px :: #force_inline proc(v: f32) -> f32 {
 	return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))
 }
 
-// --- wikilinks and embeds: sibling resolution (batch 4, P1/P2) --------------------
+// --- wikilinks and embeds: sibling resolution --------------------
 
 // `[[x#h]]` reads "x > h" in Obsidian's preview; `[[#h]]` reads "h".
 md_wiki_label :: proc(target: string) -> string {
@@ -2280,7 +2278,7 @@ md_wiki_label :: proc(target: string) -> string {
 	return strings.concatenate({target[:h], " > ", target[h + 1:]}, context.temp_allocator)
 }
 
-// The file a wikilink or embed target names beside the document: `x` -> `x.md`,
+// The file a wikilink or embed target names beside the document: `x` -> `the project notes`,
 // `x.png` stays itself, `x#h` and `x|alias` drop their suffix. "" for a
 // same-note link (`[[#h]]`), which always resolves.
 md_wiki_file :: proc(target: string) -> string {
@@ -2346,7 +2344,7 @@ md_wiki_abs :: proc(doc: ^Document, target: string) -> (abs: string, exists: boo
 	}
 	if v, hit := c.entries[abs]; hit {return abs, v, true}
 	// link_resolve's own door: link_stat, which refuses a non-local path without a syscall.
-	// A network note resolves by its shape with no stat (§6ey): its existence is not
+	// A network note resolves by its shape with no stat: its existence is not
 	// known, so it is not claimed (as before: "not created yet").
 	tgt, rok := link_resolve(doc, abs, Link{len = len(abs), kind = .Path, target_len = len(abs)})
 	exists = rok && !tgt.net

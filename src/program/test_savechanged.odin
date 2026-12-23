@@ -1,9 +1,9 @@
-// Layer: program -- `savechangedtest` (HANDOFF §6fe): Ctrl+S asks before it
+// Layer: program -- `savechangedtest`: Ctrl+S asks before it
 // overwrites a file that another program changed on disk.
 //
 // Drives save_request, doc_merge_disk_change and question_run (through
 // question_pump) on real files in the scratch session's folder, the cases of
-// the design notes (2026-12-18-save-changed-on-disk-design.md) in its
+// the design notes in its
 // numbering. Every case asserts the bytes on disk, not only the return value.
 // The dispatch arm is in test_modes.odin.
 package main

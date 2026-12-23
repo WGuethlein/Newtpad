@@ -2,8 +2,8 @@
 // View, ending in a right-aligned `│ Commands  Ctrl+P`.
 //
 // That right-hand slot held a settings gear until 2026-08-04, on the argument
-// that it matched Windows 11 Notepad's chrome. UI spec §4's mockup puts the
-// palette entry point there instead and shows no gear anywhere, and Wyatt chose
+// that it matched Windows 11 Notepad's chrome. The UI design mockup puts the
+// palette entry point there instead and shows no gear anywhere, and the owner chose
 // the mockup — Settings is still one row down in View, and the palette is the
 // thing worth a permanent, labeled affordance. Recorded because it reverses a
 // deliberate decision rather than fixing an oversight.
@@ -27,9 +27,9 @@ import plat "src:platform"
 import rd "src:renderer"
 import ui "src:ui"
 
-MENU_BAR_H_96 :: f32(30) // UI spec 2.1 (was 26)
-MENU_ITEM_H_96 :: f32(30) // dropdown row height, UI spec §6.2 (28 until Hearth batch 4)
-// Hearth batch 4 (UI spec §6.2, §6.3): the panel's shape and the submenu's timing.
+MENU_BAR_H_96 :: f32(30) // The UI design 2.1 (was 26)
+MENU_ITEM_H_96 :: f32(30) // dropdown row height, the UI design (28 until Hearth batch 4)
+// Hearth batch 4: the panel's shape and the submenu's timing.
 MENU_SEP_H_96 :: f32(11) // 5 above, the 1 px rule, 5 below
 MENU_HEAD_H_96 :: f32(28) // a group heading inside a submenu ("Reopen as")
 MENU_RADIUS_96 :: f32(12)
@@ -43,7 +43,7 @@ MENU_SUB_DELAY_MS :: 120
 MENU_LEVELS :: 3
 MENU_PAD_96 :: f32(12) // horizontal padding around a top-level title
 
-// UI spec 6's panel budget, as named constants rather than literals scattered
+// The UI design 6's panel budget, as named constants rather than literals scattered
 // through the draw and the width. The spec states it as one sum: "widest label +
 // 26 check gutter + 24 gap + widest accelerator + 20 padding", where the 20 is
 // the two content edges (10 a side).
@@ -55,7 +55,7 @@ MENU_PAD_96 :: f32(12) // horizontal padding around a top-level title
 MENU_CHECK_GUTTER_96 :: f32(26) // reserved ONLY on menus that have a checkable row
 MENU_ACCEL_GAP_96 :: f32(24) // label to accelerator, minimum
 MENU_CONTENT_PAD_96 :: f32(10) // each content edge; 2 * this is the spec's "20 padding"
-// The highlight is inset from the panel edge by this much on each side. UI spec 6
+// The highlight is inset from the panel edge by this much on each side. The UI design 6
 // calls a highlight that touches the edge "the single biggest reason the menus
 // read as unfinished in the screenshots".
 MENU_PANEL_PAD_96 :: f32(5)
@@ -79,7 +79,7 @@ MENU_MAX_ROWS :: f32(12)
 //
 // It used to be 4 wide and drawn only, on the argument that it "is an indicator
 // that there is more, not a control -- the wheel and the arrow keys are how you
-// move". Wyatt, live use of v0.51.0: *"scroll wheel works, scrollbar doesn't in
+// move". The owner, live use of v0.51.0: *"scroll wheel works, scrollbar doesn't in
 // that modal"*. The argument had a second half -- that a draggable thumb "would
 // need its own hit-test inside a surface whose every other pixel already means
 // 'pick this row'" -- and that half stopped being true in v0.51.0, when the strip
@@ -127,18 +127,18 @@ Menu_Item :: struct {
 	// points into App-owned Menu_State.query.
 	//
 	// On a COMMAND row (cmd != .None) it is the row's label instead of the
-	// command's palette title (Hearth batch 4): the menus use the spec's sentence-
+	// command's palette title: the menus use the spec's sentence-
 	// case wording ("Show in File Explorer", "Back to 100 %") and the palette keeps
 	// its titles. menu_item_label is the one reader.
 	text:    string,
 	// A submenu row (cmd == .Menu_Sub): which list it opens (menu_sub_items).
 	sub:     Menu_Sub_Id,
-	// The leading 16 px icon (spec §6.4's bracketed names). nil on most rows; the
+	// The leading 16 px icon (spec's bracketed names). nil on most rows; the
 	// column is reserved on every row so labels align either way.
 	icon:    Maybe(ui.Icon_Id),
 	// A muted group heading (cmd .None, `text` the caption). Inert like a rule.
 	heading: bool,
-	// A flyout's note row (spec §13.2: 12 px Text_Muted, Border_Subtle above): a
+	// A flyout's note row (spec: 12 px Text_Muted, Border_Subtle above): a
 	// Label row drawn as plain words instead of the column filter's sunk field.
 	note:    bool,
 }
@@ -236,7 +236,7 @@ can_md_view :: proc(app: ^App) -> bool {return doc_can_markdown(app_active(app))
 @(private = "file")
 can_json :: proc(app: ^App) -> bool {return doc_can_json(app_active(app))}
 
-// The filter view's context lines (HANDOFF §6dx).
+// The filter view's context lines.
 is_show_context :: proc(app: ^App, _: Menu_Item) -> bool {
 	d := app_active(app)
 	return d != nil && d.find.show_context
@@ -303,7 +303,7 @@ has_live_filter :: proc(app: ^App) -> bool {return table_filtered(app_active(app
 // --- the column filter's generated dropdown --------------------------------
 //
 // One row per distinct value, each a checkbox, plus (Select All) -- Excel and
-// PowerBI, which is what Wyatt asked for. It reuses the CONTEXT MENU wholesale:
+// PowerBI, which is what the owner asked for. It reuses the CONTEXT MENU wholesale:
 // the same draw, hit-test, scroll, keyboard and edge clamp the header menu and the
 // tab menu already go through. That is what `Menu_Item.payload` bought -- a
 // generated row set instead of a second widget with its own scrolling list, its
@@ -322,7 +322,7 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	q := string(app.menu.query[:app.menu.query_len])
 	// The search box first, then (Select All), then the values. *"there should also
 	// be a search bar of sorts in this menu of the column choices... it's annoying
-	// to scroll to find the one you need"* (Wyatt, v0.49.0). It is the first row
+	// to scroll to find the one you need"*. It is the first row
 	// because a search box below the thing it searches reads as a footer.
 	//
 	// (Select All) is NOT filtered out by the query and stays above the values, so
@@ -469,19 +469,19 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 	// This replaces stating the scope in the static title ("Sort Lines (selection,
 	// or whole file)"), which sortlinestest rightly required while the palette was
 	// the only route and the title was the only text. Those titles were 37-53
-	// characters, which set the palette's width floor at ~700px against ui-spec 7's
+	// characters, which set the palette's width floor at ~700px against the UI design 7's
 	// 560 and would have made this menu wider than the whole menu bar. Saying it
 	// dynamically is strictly more informative than saying it statically -- the row
 	// now names the case you are actually in rather than listing both.
-	// UI spec 6: "Live values in labels: Reset Zoom (125%), Tab Width (4) -- state
+	// The UI design 6: "Live values in labels: Reset Zoom (125%), Tab Width (4) -- state
 	// without opening Settings."
-	// The row's own wording when it has one (Hearth batch 4), else the title; the
+	// The row's own wording when it has one, else the title; the
 	// live suffixes below go on whichever it is.
 	base := it.text if it.cmd != .None && it.text != "" else ""
 	named := base if base != "" else command_table[it.cmd].title
 	#partial switch it.cmd {
 	case .Zoom_Reset:
-		// UI spec §6.2: "Back to 100 % (now 125 %)".
+		// The UI design: "Back to 100 % (now 125 %)".
 		return fmt.tprintf("Back to 100 %% (now %d %%)", app.settings.zoom_pct)
 	case .Font_Open:
 		return fmt.tprintf("%s (tab width %d)", named, app.settings.tab_width)
@@ -505,7 +505,7 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		// by. The header's menu IS the column, so it keeps the short title.
 		if app.menu.ctx && app.menu.target.surface == .Table_Cell {return "Filter Column…"}
 	case .Find_Open, .Filter_Open:
-		// UI spec §6.5, "name the word": on the editor's context menu, the
+		// The UI design, "name the word": on the editor's context menu, the
 		// selection or the word under the pointer, in straight quotes, cut to 24
 		// characters with an end ellipsis.
 		if app.menu.ctx && app.menu.target.surface == .Editor {
@@ -549,7 +549,7 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 @(private = "file")
 sep :: Menu_Item{}
 
-// --- the three menus (UI spec §6.4, Hearth batch 4) --------------------------
+// --- the three menus --------------------------
 //
 // File / Edit / View, in groups of at most four rows, and no menu taller than
 // fifteen rows plus separators -- it has to fit a 720 px window without
@@ -573,7 +573,7 @@ menus := []Menu {
 		[]Menu_Item {
 			{cmd = .Tab_New, text = "New tab", icon = ui.Icon_Id.Plus},
 			{cmd = .Tab_Open, text = "Open…", icon = ui.Icon_Id.Open},
-			// Opens the palette's Recent Files list (§6ed), not a 30-row submenu.
+			// Opens the palette's Recent Files list, not a 30-row submenu.
 			{cmd = .Open_Recent, text = "Open recent…"},
 			{cmd = .Reopen_Closed_Tab, text = "Reopen closed tab"},
 			sep,
@@ -586,7 +586,7 @@ menus := []Menu {
 			{cmd = .Save_As, text = "Save as…", enabled = has_doc},
 			{cmd = .Reload, text = "Reload from disk", enabled = has_file},
 			sep,
-			// The tab menu's two file rows, from the bar (spec §6.4). Their commands
+			// The tab menu's two file rows, from the bar. Their commands
 			// act on a TAB target; menu_open_at aims it at the active tab, so the
 			// predicate, the disabled reason and the command read one answer.
 			{cmd = .Tab_Reveal, text = "Show in File Explorer", enabled = tab_has_path},
@@ -625,15 +625,15 @@ menus := []Menu {
 			{cmd = .Filter_Open, text = "Show only matching lines", checked = is_filtered, enabled = has_doc, icon = ui.Icon_Id.Lines},
 			{cmd = .Goto_Line, text = "Go to line…", enabled = has_doc, icon = ui.Icon_Id.Goto_Line},
 			sep,
-			// The text operations, a submenu each (spec §6.4) -- what "Convert Case
-			// was asked for as a submenu" (HANDOFF §6ed) was waiting for.
+			// The text operations, a submenu each -- what "Convert Case
+			// was asked for as a submenu" was waiting for.
 			{cmd = .Menu_Sub, text = "Lines", sub = .Lines, enabled = has_doc},
 			{cmd = .Menu_Sub, text = "Change case", sub = .Change_Case, enabled = has_doc},
 			{cmd = .Toggle_Line_Comment, text = "Toggle line comment", enabled = has_doc},
 			// Live on any text document, not just a .json: the request was
 			// illustrated with a .log file, and an extension gate excluded it. See
 			// doc_can_json. (The spec grays it "JSON files only"; this is the earlier,
-			// deliberate decision, kept -- HANDOFF §6ei.)
+			// deliberate decision, kept.)
 			{cmd = .Format_Document, text = "Format document", enabled = can_json},
 		},
 	},
@@ -645,7 +645,7 @@ menus := []Menu {
 			sep,
 			{cmd = .Toggle_Wrap, text = "Word wrap", checked = is_wrapped, enabled = has_doc, icon = ui.Icon_Id.Wrap},
 			// Field wrap splits ANY file at its delimiters (fields.odin), so it is not
-			// grayed "Log files only" as the spec draws it -- HANDOFF §6ei.
+			// grayed "Log files only" as the spec draws it.
 			{cmd = .Toggle_Field_Wrap, text = "Wrap log lines at fields", checked = is_field_wrapped, enabled = has_doc},
 			{cmd = .Menu_Sub, text = "Markdown view", sub = .Md_View, enabled = can_md_view},
 			{cmd = .Toggle_Table, text = "Table view", checked = is_table, enabled = can_table},
@@ -664,7 +664,7 @@ menus := []Menu {
 
 // The ☰ root (the titles folded into one button at a narrow width): one row per
 // menu, each opening it as a submenu, so ☰ reaches every top-level menu and the
-// keyboard walks it as it walks the bar (spec §5, batch 3's owed item).
+// keyboard walks it as it walks the bar (spec, batch 3's owed item).
 menu_root_items := []Menu_Item {
 	{cmd = .Menu_Sub, text = "File", sub = .File},
 	{cmd = .Menu_Sub, text = "Edit", sub = .Edit},
@@ -783,7 +783,7 @@ menu_tables :: proc(app: ^App) -> []Menu_Table {
 		{"tab", tab_menu_items, true},
 		{"preview", preview_menu_items, true},
 		{"preview (link)", preview_link_menu_items, true},
-		// The footer's flyouts (Hearth batch 5). Context menus by machinery, but
+		// The footer's flyouts. Context menus by machinery, but
 		// they act on the active document like a bar menu (no captured target).
 		{"footer encoding", footer_enc_items, false},
 		{"footer line endings", footer_eol_items, false},
@@ -888,12 +888,12 @@ is_type_row :: proc(app: ^App, it: Menu_Item) -> bool {
 
 // The markdown preview's context menu (right click anywhere in the pane).
 //
-// Wyatt, live use 2026-08-06: *"i can't drag, right-click, etc, copy, anything
-// on the preview"*. Three rows, and deliberately only three. §9.4 says
+// the owner, live use 2026-08-06: *"i can't drag, right-click, etc, copy, anything
+// on the preview"*. Three rows, and deliberately only three. The design says
 // "read-only does not mean inert"; it does not mean a full editor menu, and
 // every row here is something a reader of a rendered document actually does.
 //
-// The view row is the Markdown view ▸ submenu since Hearth batch 4 (spec §6.5),
+// The view row is the Markdown view ▸ submenu since Hearth batch 4,
 // where it was Ctrl+M's cycle.
 preview_menu_items := []Menu_Item {
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
@@ -955,15 +955,15 @@ first_row_is_data :: proc(app: ^App, _: Menu_Item) -> bool {
 
 // --- the tab strip's context menu ------------------------------------------
 //
-// Requested by a user, relayed by Wyatt: *"if you could right click the tabs to
+// Requested by a user, relayed by the owner: *"if you could right click the tabs to
 // open the folder it's located in."* The action already existed --
 // `plat.shell_reveal` is what a non-text link resolves to -- and the surface did
 // not: there was no right-click on the strip at all.
 //
-// FOUR ROWS, DECIDED ONCE. `requested-features.md` warned that a tab menu invites
+// FOUR ROWS, DECIDED ONCE. `the project notes` warned that a tab menu invites
 // every other per-tab command (close others, close to the right, copy path, pin)
 // and that principle 3 says fight options, so the contents were settled with
-// Wyatt before it was built rather than grown a row at a time. Reveal answers the
+// the owner before it was built rather than grown a row at a time. Reveal answers the
 // request; Copy Path is the other thing anyone actually wants from a tab; the two
 // closes are what every editor's tab menu has. Pin and Close to the Right were
 // considered and left out -- pin is real state with its own ordering rules, not
@@ -1097,7 +1097,7 @@ tab_menu_items := []Menu_Item {
 	{cmd = .Tab_Close_Others, enabled = tab_has_others},
 }
 
-// --- context menus: the target model (context-menu spec §2) -----------------
+// --- context menus: the target model -----------------
 //
 // A context menu acts on a Menu_Target CAPTURED WHEN IT OPENS -- never on "the
 // active document's caret, later". The caret is the wrong thing to act on: the
@@ -1210,7 +1210,7 @@ Menu_Target :: struct {
 // whatever is there now".
 MENU_TARGET_STALE_NOTE :: "The text under the menu changed. Right-click again."
 
-// The editor text's menu (spec §4). Fixed skeleton: Cut and Copy gray without a
+// The editor text's menu. Fixed skeleton: Cut and Copy gray without a
 // selection rather than disappearing. Cut from the list on purpose (principle 3):
 // Undo/Redo, Delete, the text operations, Word Wrap, bookmarks -- each has a chord
 // and a menu-bar home.
@@ -1227,7 +1227,7 @@ editor_ctx_items := []Menu_Item {
 	{cmd = .Filter_Open, text = "Show only matching lines", enabled = has_doc, icon = ui.Icon_Id.Lines},
 }
 
-// The editor's menus on a Markdown tab (spec §6.5): Markdown view ▸ joins them.
+// The editor's menus on a Markdown tab: Markdown view ▸ joins them.
 // Separate slices, not a row hidden by a predicate, for the reason the link
 // variant below gives; menu_open_target picks them (menu_ctx_variant).
 editor_md_ctx_items := []Menu_Item {
@@ -1255,7 +1255,7 @@ editor_md_link_ctx_items := []Menu_Item {
 	{cmd = .Open_Link_At, enabled = target_has_link},
 }
 
-// The same menu when the press landed on a link or a file path (spec §4: only
+// The same menu when the press landed on a link or a file path (spec: only
 // rows about what is under the pointer appear or disappear). A second slice
 // rather than a row hidden by a predicate, so every row index of a shown menu is
 // a row on screen -- the driver's `ctxmenu.item[k]` and the keyboard walk both
@@ -1272,7 +1272,7 @@ editor_link_ctx_items := []Menu_Item {
 	{cmd = .Open_Link_At, enabled = target_has_link},
 }
 
-// The gutter's menu (spec §4). The press selected the line, so these act on it.
+// The gutter's menu. The press selected the line, so these act on it.
 gutter_ctx_items := []Menu_Item {
 	{cmd = .Copy, enabled = target_has_sel, icon = ui.Icon_Id.Copy},
 	{cmd = .Cut, enabled = target_has_sel, icon = ui.Icon_Id.Cut},
@@ -1280,7 +1280,7 @@ gutter_ctx_items := []Menu_Item {
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
 }
 
-// The filter view's menu (spec §4, C6). Every row acts on the FILTER caret and
+// The filter view's menu. Every row acts on the FILTER caret and
 // selection the target carries, or leaves the filter on purpose (Go to Line in
 // Document is Enter's .Filter_Jump): the hidden document caret never moves --
 // filter_cmd_class holds each command to that and filterkeytest runs every row
@@ -1308,7 +1308,7 @@ filter_link_ctx_items := []Menu_Item {
 	{cmd = .Open_Link_At, enabled = target_has_link},
 }
 
-// The grid cell's menu (spec §4, C7, with the owner's 2026-12-09 change: Filter
+// The grid cell's menu (spec, C7, with the owner's 2026-12-09 change: Filter
 // to This Value is in). Every row is aimed at the CELL the press landed on
 // through its Cell_Target -- the sorts at its column (menu_target_col), the
 // copies at its row and field, the value filter at both -- never at a cell that
@@ -1507,10 +1507,10 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 	if it.cmd == .None {return}
 	// A command picked off a menu that a focused title opened: the keys go where
 	// the command leaves them (the text, a new tab), not back to the title row.
-	// Esc out of the menu runs nothing and keeps the title's focus (§18.2).
+	// Esc out of the menu runs nothing and keeps the title's focus.
 	if it.cmd != .Menu_Sub && !command_keeps_menu_open(it.cmd) {app.focus = {}}
 	if from_ctx && command_table[it.cmd].target == .Active && menu_surface_on_doc(app.menu.target.surface) {
-		// "Name the word" (spec §6.5): with no selection, Find and Show only
+		// "Name the word": with no selection, Find and Show only
 		// matching lines act on the word their label names -- the target's
 		// selection becomes that word before it is put back.
 		if it.cmd == .Find_Open || it.cmd == .Filter_Open {
@@ -1545,7 +1545,7 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 			}
 			return
 		}
-		// Show Context anchors on that same pressed row (HANDOFF §6dx): "right-click
+		// Show Context anchors on that same pressed row: "right-click
 		// and inspect the surrounding lines" means the row under the pointer stays
 		// put while its neighbors open around it.
 		if f, is_f := app.menu.target.v.(Filter_Row_Target); is_f && it.cmd == .Filter_Context_Toggle {
@@ -1562,7 +1562,7 @@ menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Win
 // the palette and is consumed -- no menu opens over a dismissed modal. Inside an
 // open dropdown: ignored. Anywhere else: the menu closes and the press is LEFT for
 // frame_context_press, so a right-click elsewhere reopens the menu at the new
-// point in one gesture (owner's decision), the way native context menus behave.
+// point in one gesture, the way native context menus behave.
 menu_right_press_overlays :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) {
 	if !win.mouse_right_pressed {return}
 	if app.palette.active {
@@ -1608,8 +1608,7 @@ menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Targ
 	app.menu.rows = 0
 }
 
-// The editor's menu on a Markdown or HTML tab carries Markdown view ▸ (spec
-// §6.5; the HTML reader's views are the Markdown views, HTML reader spec §2.3, and
+// The editor's menu on a Markdown or HTML tab carries Markdown view ▸ (spec; the HTML reader's views are the Markdown views, HTML reader spec, and
 // the title stays "Markdown view", Q5). The callers name the plain tables; the
 // variant is chosen here, by the target's document's TYPE (an untitled buffer
 // gets the plain menu), so the four opening sites cannot disagree.
@@ -1624,7 +1623,7 @@ menu_ctx_variant :: proc(app: ^App, items: []Menu_Item, tg: Menu_Target) -> []Me
 	return items
 }
 
-// The word an editor context menu names (spec §6.5): the target's selection
+// The word an editor context menu names: the target's selection
 // when it is one line, else the word under the press. ok=false with neither --
 // then the rows read "Find…" and "Show only matching lines".
 menu_ctx_word :: proc(app: ^App) -> (word: string, ok: bool) {
@@ -1645,7 +1644,7 @@ menu_ctx_word :: proc(app: ^App) -> (word: string, ok: bool) {
 	return string(buf), true
 }
 
-// Cut to 24 characters with an end ellipsis (spec §6.5).
+// Cut to 24 characters with an end ellipsis.
 menu_quote_24 :: proc(s: string) -> string {
 	n := 0
 	for _, i in s {
@@ -1681,7 +1680,7 @@ Menu_State :: struct {
 	// Split from `item` on 2026-08-04. menu_hover_item runs every frame off the
 	// live cursor and used to write `item` directly, which conflated "the mouse is
 	// over this" with "Enter will run this" -- the same defect the palette had, and
-	// UI spec 6 asks for them to be two colors precisely because they are two
+	// the UI design 6 asks for them to be two colors precisely because they are two
 	// states. **Not zero-initialized to a valid row**: every place that sets
 	// `item = -1` sets this too, or row 0 draws as hovered before the pointer has
 	// been anywhere near it.
@@ -1720,15 +1719,15 @@ Menu_State :: struct {
 	// The context menu was opened from the keyboard. Only that open pre-arms a
 	// row; kept so a reopen of the same menu (the filter's) can honor it.
 	ctx_kbd:   bool,
-	// A FOOTER FLYOUT (Hearth batch 5): this context menu hangs above a footer
+	// A FOOTER FLYOUT: this context menu hangs above a footer
 	// cell (ui .Above) instead of at a point. The cell is kept as its right edge's
 	// distance from the window's right edge and its width, which is how the footer
 	// places it, so menu_chain rebuilds the anchor at any window size.
 	fly:       bool,
 	fly_rx:    f32,
 	fly_w:     f32,
-	// A SETTINGS SELECT's panel (Hearth batch 8): this context menu hangs under
-	// the select box it was opened from (ui .Below), as spec §11.2 asks. The box
+	// A SETTINGS SELECT's panel: this context menu hangs under
+	// the select box it was opened from (ui .Below), as spec asks. The box
 	// is kept in window pixels; settings_sheet.odin reopens nothing on a resize --
 	// the sheet's own layout moves, and the panel follows the stored box until
 	// it closes, which is the next click anywhere outside it.
@@ -1787,7 +1786,7 @@ Menu_State :: struct {
 	// `ctx`, `item`, `hover`, `top`); each submenu keeps its own of those.
 	subs:  [MENU_LEVELS - 1]Menu_Sub_Level,
 	depth: int,
-	// The submenu timer (spec §6.3): the row the pointer came to rest on, and
+	// The submenu timer: the row the pointer came to rest on, and
 	// since when. Fires MENU_SUB_DELAY_MS later if the pointer is still on it --
 	// opening that row's submenu, or closing the submenu of the row it left.
 	pend:       bool,
@@ -1800,7 +1799,7 @@ Menu_State :: struct {
 	ptr_seen: bool,
 	apex:     [2]f32,
 	// The title the pointer was over when a menu closed under it: its hover fill
-	// stays off until the pointer moves (HANDOFF §6eh's owed item -- a title kept
+	// stays off until the pointer moves (the project notes' owed item -- a title kept
 	// its highlight after its menu closed under a still pointer).
 	quiet_title:  bool,
 	quiet_at:     [2]i32,
@@ -1864,10 +1863,10 @@ menu_init :: proc(m: ^Menu_State) {
 // Applied ONCE per frame and BEFORE anything reads CHROME_TOP. The input pass
 // and the draw run at different points in the frame and must agree about the
 // same 30px: if the row appeared for the draw but not for the hit-test, every
-// click in the document would land one row off -- HANDOFF §6j's bug class with
+// click in the document would land one row off -- the project notes' bug class with
 // the whole window as its subject rather than one widget.
 //
-// Hearth batch 3: the setting alone decides (UI spec §4.6). The width no longer
+// Hearth batch 3: the setting alone decides. The width no longer
 // does -- a narrow window folds the titles into ☰ inside the title row instead
 // (ui.title_bar_layout), and the own row never folds -- and Alt no longer
 // reveals anything. `winw` is kept so the call sites read as before.
@@ -1971,7 +1970,7 @@ menu_hover_item :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window) {
 	menu_pointer(app, t, f32(cx), f32(cy), f32(win.width), f32(win.height), app_now())
 }
 
-// THE POINTER RULE for an open chain (UI spec §6.3), pure over its inputs so
+// THE POINTER RULE for an open chain, pure over its inputs so
 // submenutest can walk a pointer path with a synthetic clock:
 //
 //   - The row under the pointer is its level's hover (a disabled row is not).
@@ -2056,7 +2055,7 @@ menu_sub_wait_ms :: proc(app: ^App) -> (ms: int, ok: bool) {
 menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) -> (it: Menu_Item, consumed: bool) {
 	// A middle press while a dropdown is open is the menu's too: the tab strip
 	// reads it as "close this tab", and a click meant to dismiss a menu must not
-	// close a tab behind it (spec §6).
+	// close a tab behind it.
 	if !win.mouse_pressed && !(win.mouse_middle_pressed && menu_dropdown_active(app)) {return {}, false}
 	mx, my := f32(win.mouse_x), f32(win.mouse_y)
 	if !win.mouse_pressed {
@@ -2066,7 +2065,7 @@ menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) ->
 	}
 
 	// An open panel is on top of everything, the title row included (a bar
-	// menu's top edge overlaps the row by spec, §6.2), so it is asked first.
+	// menu's top edge overlaps the row by spec, the design), so it is asked first.
 	if menu_dropdown_active(app) {
 		C := menu_chain(t, app, w, h)
 		lv, row := menu_chain_at(&C, mx, my)
@@ -2143,7 +2142,7 @@ consume_click :: proc(win: ^plat.Window) {
 // which only the menu has any reason to know.
 // Why a row is grayed out, in the accelerator's column.
 //
-// UI spec 6: "Table View grays out on a .md file with no explanation. Show the
+// the UI design 6: "Table View grays out on a .md file with no explanation. Show the
 // reason in text_muted where the accelerator would be." A disabled row with no
 // reason is indistinguishable from a broken one, and the two commands this
 // mostly affects are gated on the FILE TYPE -- which the user can see, once
@@ -2163,7 +2162,7 @@ command_disabled_hint :: proc(cmd: Command_Id) -> string {
 	case .Toggle_Table:
 		// Actionable: the grid follows the file's TYPE, and the type is one menu
 		// row away when the guess (or the extension) is wrong.
-		// The spec's wording (§6.2's table); the File type submenu is one row down.
+		// The spec's wording (the design's table); the File type submenu is one row down.
 		return "CSV and TSV files only"
 	case .Toggle_Preview, .Md_View_Set:
 		return "Markdown files only"
@@ -2274,7 +2273,7 @@ menu_open_at :: proc(app: ^App, mi: int) {
 	// up silently swapped it for File's dropdown while still reading ctx_items.
 	app.menu.ctx = false
 	app.menu.ctx_items = nil
-	// The bar's target is the ACTIVE TAB (Hearth batch 4): File's two tab rows
+	// The bar's target is the ACTIVE TAB: File's two tab rows
 	// act on a Tab target, and this is the one they get from the bar.
 	app.menu.target = menu_active_tab_target(app)
 	app.menu.query_len = 0
@@ -2364,7 +2363,7 @@ menu_level_scrolled :: proc(app: ^App, lv: int) -> ^int {
 	return &app.menu.subs[lv - 1].item_scrolled
 }
 
-// THE MENU'S KEYS (UI spec §6.1, §6.3), always on the deepest open level:
+// THE MENU'S KEYS, always on the deepest open level:
 //   Down/Up, Home/End  move in it;
 //   Right / Enter      open the row's submenu (Enter runs any other row);
 //                      Right on a plain row of a bar menu goes to the next menu;
@@ -2484,7 +2483,7 @@ menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 	return menu_sentence_case(command_table[it.cmd].title)
 }
 
-// A command title in the menus' sentence case (spec §6.2, "sentence case"): every
+// A command title in the menus' sentence case (spec, "sentence case"): every
 // word after the first that is Capitalized-then-lowercase loses its capital.
 // Acronyms (CSV, UTF-8), words with digits and proper names keep theirs. The
 // palette keeps the table's titles.
@@ -2518,7 +2517,7 @@ menu_row_kind :: proc(it: Menu_Item) -> ui.Menu_Row_Kind {
 	return .Separator
 }
 
-// Spec §6.2's numbers at the current scale (whole pixels, sx).
+// Spec the design's numbers at the current scale (whole pixels, sx).
 menu_metrics :: proc() -> ui.Menu_Metrics {
 	return {
 		row_h     = MENU_ITEM_H,
@@ -2542,7 +2541,7 @@ menu_metrics :: proc() -> ui.Menu_Metrics {
 		lane     = max(sx(MENU_SCROLLBAR_LANE_96), 3),
 		bar_w     = max(sx(MENU_SCROLLBAR_W_96), 2),
 		bar_in    = sx(3),
-		thumb_min = sx(SCROLLBAR_MIN_THUMB_96), // spec §8: the one least thumb
+		thumb_min = sx(SCROLLBAR_MIN_THUMB_96), // spec: the one least thumb
 	}
 }
 
@@ -2614,13 +2613,13 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 	in_: ui.Menu_Panel_In
 	in_.work = work
 	if app.menu.ctx && app.menu.fly {
-		// A footer flyout: hung above its cell (spec §13.2), 290 wide.
+		// A footer flyout: hung above its cell, 290 wide.
 		in_.kind = .Above
 		in_.anchor = footer_fly_anchor(app.menu.fly_rx, app.menu.fly_w, width, height)
 		in_.fixed_w = sx(FOOTER_FLYOUT_W_96)
 		in_.gap = sx(FOOTER_FLYOUT_GAP_96)
 	} else if app.menu.ctx && app.menu.sel {
-		// A Settings select (spec §11.2): under its box. A long list (the
+		// A Settings select: under its box. A long list (the
 		// font families) scrolls past twelve rows, as the column filter does.
 		in_.kind = .Below
 		in_.anchor = app.menu.sel_box
@@ -2637,7 +2636,7 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 		in_.kind = .Point
 		in_.anchor = {app.menu.ctx_x, app.menu.ctx_y, 0, 0}
 		// The column filter GENERATES a row per distinct value; twelve rows' worth
-		// is a list you scroll rather than a wall (Wyatt, v0.49.0). Hand-written
+		// is a list you scroll rather than a wall. Hand-written
 		// menus are never capped -- a person typed every row of them.
 		if menu_is_filter_dropdown(app) {in_.cap_h = MENU_MAX_ROWS * MENU_ITEM_H}
 	} else {
@@ -2858,7 +2857,7 @@ menu_item_at :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> in
 // Is (mx, my) on any panel of the open chain? THE QUESTION menu_item_at CANNOT
 // ANSWER: -1 there means both "outside" and "on a row that cannot be picked",
 // and taking the second for the first dismissed the filter menu on every click
-// between options (Wyatt, v0.50.0).
+// between options.
 menu_dropdown_hit :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> bool {
 	if !menu_dropdown_active(app) {return false}
 	C := menu_chain(t, app, width, height)
@@ -2866,7 +2865,7 @@ menu_dropdown_hit :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) 
 	return lv >= 0
 }
 
-// The width one row set's panel takes (spec §6.2's sum), before the work area
+// The width one row set's panel takes (spec's sum), before the work area
 // clamps it. Not file-private: menutest asserts every row fits it.
 dropdown_w :: proc(app: ^App, t: ^plat.Text, items: []Menu_Item) -> f32 {
 	return ui.menu_panel_width(menu_rows_in(t, app, items), menu_metrics(), 1e6)
@@ -2880,7 +2879,7 @@ menu_text_w :: proc(t: ^plat.Text, s: string, px: f32) -> f32 {
 }
 
 // The open panels as HTCLIENT boxes for WM_NCHITTEST. A bar menu's top edge
-// hangs 4 px below its title (spec §6.2), which in the merged row is inside the
+// hangs 4 px below its title, which in the merged row is inside the
 // title area, where the OS would otherwise answer HTCAPTION -- a press on the
 // panel's first pixels would drag the window. Asked before the caption buttons.
 menu_publish :: proc(win: ^plat.Window, app: ^App, t: ^plat.Text, width: f32) {
@@ -2925,7 +2924,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 	b := P.box
 	R := sx(MENU_RADIUS_96)
 	rad := [4]f32{R, R, R, R}
-	// The panel (UI spec §6.2, §19.1): a flat Lift under it, Bg_Raised, a 1 px
+	// The panel: a flat Lift under it, Bg_Raised, a 1 px
 	// Border_Strong ring, radius 12 -- every coordinate from the producer.
 	rd.rect(dl, {pos = {b.x, b.y + lift_px()}, size = {b.w, b.h}, color = g_theme[.Lift], radius = rad})
 	rd.rect(dl, {pos = {b.x, b.y}, size = {b.w, b.h}, color = g_theme[.Bg_Raised], radius = rad})
@@ -2953,13 +2952,13 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			chrome_text(dl, it.text, P.icon_x, chrome_baseline(t, r.y + sx(4), r.h - sx(4), UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 		case .Label:
 			if it.note {
-				// A flyout's note (spec §13.2): 12 px Text_Muted at the row's left
+				// A flyout's note: 12 px Text_Muted at the row's left
 				// padding, no fill -- the separator above it is the Border_Subtle.
 				np := sx(8)
 				chrome_text(dl, chrome_text_fit(t, it.text, r.w - 2 * np, UI_SMALL_PX), r.x + np, chrome_baseline(t, r.y, r.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
 				break
 			}
-			// The column filter's search box: a sunk field (spec 1.2). Muted while
+			// The column filter's search box: a sunk field. Muted while
 			// it shows the prompt, primary once it shows what was typed, as the
 			// find bar draws it -- an empty box must not read as a query.
 			rrect_menu(dl, {r.x, r.y + sx(2), r.w, r.h - sx(4)}, g_theme[.Bg_Sunk], RR)
@@ -2967,7 +2966,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			chrome_text(dl, it.text, P.icon_x, chrome_baseline(t, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Primary] if typed else g_theme[.Text_Muted])
 		case .Item:
 			on := item_enabled(app, it)
-			// ONE fill for mouse and keyboard (spec §6.2), Bg_Press while the button
+			// ONE fill for mouse and keyboard, Bg_Press while the button
 			// is held on the hovered row; the parent row of an open submenu keeps
 			// it, so the chain shows the path to the panel the keyboard is in.
 			hl := on && (o.i == kbd || o.i == hov || o.i == open_parent)
@@ -2989,7 +2988,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			label := chrome_text_fit(t, menu_row_label(app, it), max(0, room), UI_PX)
 			chrome_text(dl, label, P.label_x, ty, UI_PX, on_hover(hl, g_theme[.Text_Primary] if on else g_theme[.Text_Dim]))
 			if tw > 0 {
-				// Right-aligned on its MEASURED width, at caption size (spec §2.5),
+				// Right-aligned on its MEASURED width, at caption size,
 				// floored so the right edge never passes the column by a half pixel.
 				chrome_text(dl, trailing, f32(int(P.hint_r - tw)), ty, UI_SMALL_PX, on_hover(hl, g_theme[.Text_Muted]))
 			}
@@ -2999,7 +2998,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			}
 		}
 	}
-	// The scrollbar, when there is more than fits: §8's thumb (8 wide, radius 4,
+	// The scrollbar, when there is more than fits: the design's thumb (8 wide, radius 4,
 	// Scrollbar_Thumb, no track), in the lane menu_panel_row_at refuses.
 	if P.vbar.shown {
 		rd.rect(dl, panel_thumb_quad(P.vbar, app.menu.scroll_drag && app.menu.scroll_lv == lv, !pressed && app.menu.ptr_seen && menu_bar_at(C, app.menu.ptr.x, app.menu.ptr.y) == lv))
@@ -3007,7 +3006,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 }
 
 // A list panel's thumb (a menu's, the palette's): the layout's thumb rect in
-// §8's colors -- Scrollbar_Thumb; hover Text_Muted; dragged Text_Secondary.
+// the design's colors -- Scrollbar_Thumb; hover Text_Muted; dragged Text_Secondary.
 panel_thumb_quad :: proc(S: ui.Scrollbar, dragged, hot: bool) -> plat.Quad {
 	col := g_theme[.Scrollbar_Thumb]
 	if dragged {col = g_theme[.Text_Secondary]} else if hot {col = g_theme[.Text_Muted]}

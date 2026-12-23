@@ -1,4 +1,4 @@
-// Layer: program -- the Settings sheet's tests (Hearth batch 8, HANDOFF §6em).
+// Layer: program -- the Settings sheet's tests.
 //
 // Two halves:
 //   * sheet_settings_test (run by settingstest, no GPU): every key in
@@ -63,7 +63,7 @@ when NEWTPAD_TESTS {
 		{"font_size", .Font_Size},
 		{"update_auto", .Update_Auto},
 	}
-	// Keys with no control, and why (settings.md lists them too).
+	// Keys with no control, and why (the project notes lists them too).
 	@(private = "file")
 	SHEET_FILE_ONLY := [?][2]string {
 		{"split_frac", "set by dragging the Split view's divider"},
@@ -193,7 +193,7 @@ when NEWTPAD_TESTS {
 				row := m.rows[r]
 				p := row.parts[k]
 				ok := row.label == "Images from the internet" && row.desc == "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file." && len(p.labels) == 2 && p.labels[0] == "Ask" && p.labels[1] == "Load" && m.sel[r][k] == 0
-				st_chk(&bad, ok, fmt.tprintf("its title, description and segments are the spec's (§2.4), Ask picked by default (%q / %v / sel %d)", row.label, p.labels, m.sel[r][k]))
+				st_chk(&bad, ok, fmt.tprintf("its title, description and segments are the spec's, Ask picked by default (%q / %v / sel %d)", row.label, p.labels, m.sel[r][k]))
 				a.sheet.section = {}
 			}
 		}
@@ -306,7 +306,7 @@ when NEWTPAD_TESTS {
 				got := st_kv(settings_serialize(s))
 				lost := 0
 				for k, val in want {
-					if k == "show_menu_bar" || k == "ui_font_family" {continue} // removed by §11.3 / §2.5: read and ignored
+					if k == "show_menu_bar" || k == "ui_font_family" {continue} // removed / the design: read and ignored
 					if got[k] != val {
 						lost += 1
 						fmt.printfln("  FAIL %s: %s %q comes back as %q", v.name, k, val, got[k])
@@ -379,7 +379,7 @@ when NEWTPAD_TESTS {
 		return out
 	}
 
-	// The Text font list (HANDOFF §6eo, A1): the real-click pass picked the row
+	// The Text font list: the real-click pass picked the row
 	// labeled "MingLiU_MSCS-ExtB" and got MS Gothic in one instance and ISOCT in
 	// another. Every row, in the select and on the Font screen, must set exactly the
 	// family it names; the list has one order (sorted, case-folded) however the scan's
@@ -548,7 +548,7 @@ when NEWTPAD_TESTS {
 		for gl in st_glyphs(g) {base_g[Gk{gl.pos, gl.size, gl.uv_min, gl.uv_max}] += 1}
 		fW, fH := f32(W), f32(H)
 		pages := 0
-		// The last page: About again, licensed with a business key (HANDOFF §6ff),
+		// The last page: About again, licensed with a business key,
 		// whose License line is the longest a realistic key gives.
 		BUSINESS :: len(Sheet_Section) + 1
 		for page in 0 ..= BUSINESS {
@@ -812,7 +812,7 @@ when NEWTPAD_TESTS {
 					fmt.printfln("  FAIL %v's panel %.0f..%.0f runs past the sheet %.0f..%.0f", ctl, C.L[0].x0, C.L[0].x0 + C.L[0].w, L.sheet.x, L.sheet.x + L.sheet.w)
 				}
 				// Below the box, or above it when it does not fit below (a menu panel's
-				// own rule, spec §6.2); never over it.
+				// own rule, spec); never over it.
 				below := C.n > 0 && (C.L[0].y0 >= p.r.y + p.r.h - 1 || C.L[0].y0 + C.L[0].h <= p.r.y + 1)
 				if !below {sel_wrong += 1;fmt.printfln("  FAIL %v's panel %.0f..%.0f covers its box %.0f..%.0f", ctl, C.L[0].y0, C.L[0].y0 + C.L[0].h, p.r.y, p.r.y + p.r.h)}
 				// Pick a row that is not checked, as the menu would.

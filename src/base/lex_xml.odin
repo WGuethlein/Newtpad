@@ -22,7 +22,7 @@
 //     imprecise result on a construct the brief didn't ask for.
 //   - Entity refs (`&amp;`, `&#169;`, `&#xA9;`) map to Token_Kind.Keyword.
 //     There is no dedicated Entity kind -- theme.odin's nine Syn_* roles are
-//     locked for this batch (the project rules's scope note) -- and Keyword is the
+//     locked for this batch (the project rules scope note) -- and Keyword is the
 //     closest existing bucket to "a reserved lexical form embedded in text."
 //   - '=' between an attribute name and its value is not itself tokenized;
 //     coloring the name and the value is what actually reads, and adding a

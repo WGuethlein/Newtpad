@@ -46,7 +46,7 @@
 // so a huge/file-backed yaml file's bounded resync always falls back to the
 // documented .Normal cap-hit, on every call, not merely when a scalar
 // outgrows the window. Small and medium files (the overwhelming majority
-// of yaml Wyatt would ever open) are unaffected: the background per-line
+// of yaml the owner would ever open) are unaffected: the background per-line
 // index (lex_index_start) never consults resync_anchor at all — it walks
 // the whole file from its true, unambiguous start, so its per-line state is
 // always exactly correct.

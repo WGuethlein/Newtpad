@@ -89,7 +89,7 @@ Sfnt_Names :: struct {
 
 // The en-US family and subfamily, allocated in `allocator`.
 //
-// EN-US SPECIFICALLY, and only en-US (Wyatt's call, 2026-08-04): the chosen
+// EN-US SPECIFICALLY, and only en-US (the owner's call, 2026-08-04): the chosen
 // family is stored in settings.txt as a plain string, so the name shown and the
 // name written have to be the same one on every machine. A localized name would
 // make a settings file locale-bound -- change the Windows display language and

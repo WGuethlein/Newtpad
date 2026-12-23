@@ -18,7 +18,7 @@
 //     with backslash-escaping for bash and (an approximation — PowerShell's
 //     real escape lead-in is the backtick, `` ` ``, not backslash) for
 //     PowerShell too; batch's `"..."` gets no escape processing at all.
-//     *Superseded 2026-12-09 (HANDOFF §6dq):* PowerShell now scans "..." with
+//     *Superseded 2026-12-09:* PowerShell now scans "..." with
 //     its real escapes -- the backtick and a doubled "" -- and no backslash
 //     escape, because `"C:\temp\"` (a path ending in a separator, common)
 //     closed late under the approximation. Batch barely has a real quoting grammar in the same
@@ -60,19 +60,19 @@ Shell_Set :: struct {
 	keywords:           []string,
 	case_insensitive:   bool, // batch, PowerShell; bash is case-sensitive
 	line_comment_hash:  bool, // '#' anywhere on the line (bash, PowerShell)
-	line_comment_batch: bool, // "REM " / "::" at the line's true start only (batch)
+	line_comment_batch: bool, // "REM " / "::" at the line's true start only
 	block_comment:      bool, // "<# ... #>" (PowerShell only)
 	var_dollar:         bool, // $name / ${name} (bash, PowerShell)
-	var_percent:        bool, // %name% / %1../%* (batch)
+	var_percent:        bool, // %name% / %1../%*
 	sq_doubled_escape:  bool, // '' escapes a quote inside '...' (PowerShell); false: no escape at all (bash)
-	dq_backslash_escape: bool, // "..." uses backslash escapes (bash, PowerShell approximation); false: no escape (batch)
+	dq_backslash_escape: bool, // "..." uses backslash escapes (bash, PowerShell approximation); false: no escape
 	dash_operators:     bool, // "-eq"/"-and"/... color as one Keyword run (PowerShell)
 	// Command names colored .Function in COMMAND POSITION only (the line's first
 	// word, or the first after | ; & ( { or a batch `do`/`else`): cmd's built-ins,
 	// PowerShell's common aliases. Out of command position they are just words --
 	// `Select-Object -Property dir` names a property, not the alias.
 	commands:           []string,
-	// PowerShell's shapes (2026-12-09, HANDOFF §6dq): Verb-Noun cmdlets -> .Function,
+	// PowerShell's shapes: Verb-Noun cmdlets -> .Function,
 	// -Name parameters -> .Param, scoped variables ($env:PATH, $script:x),
 	// backtick escapes in "..." (the real escape; the backslash approximation
 	// is gone), and @" "@ / @' '@ here-strings as multi-line state.
@@ -658,7 +658,7 @@ lex_shell_resync_valid :: proc(sh: ^Shell_Set, line: []u8, candidate_end: int) -
 // than fetched from one canonical spec page -- there isn't a single such
 // page for any of the three the way the JLS or the Go spec serve C-family
 // (see lex_c.odin's own lower-confidence tables, e.g. TS_KW, for the same
-// disclosed shape of sourcing). "echo"/"pause" (batch) and "echo" (bash)
+// disclosed shape of sourcing). "echo"/"pause" and "echo" (bash)
 // are deliberately EXCLUDED from `keywords`: they are ordinary builtin
 // COMMANDS, not reserved/control-flow words, the same "keyword vs builtin"
 // line lex_c.odin already draws for every C-family language.

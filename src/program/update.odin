@@ -4,7 +4,7 @@
 // NEWTPAD_VERSION, and either "you are up to date", an offer to open the release
 // page, or "could not check". Nothing runs on a timer; there is no background
 // traffic and no telemetry, because the audience this editor is for actively
-// rejects both (research §D). The only bytes that leave the machine are a plain
+// rejects both. The only bytes that leave the machine are a plain
 // GET with a product-name User-Agent — no identifiers, no query parameters.
 //
 // **The request never runs on the UI thread.** the project rules: the main thread builds
@@ -61,7 +61,7 @@ UPDATE_MAX_BYTES :: 256 * 1024
 // into a dead frame and log into a closed sink. Move it to package-level
 // storage (or heap-box it and abandon it) and `update_stop` becomes
 // `atomic_store(&cancel, true)` with no wait at all. ~15 lines, tracked in
-// HANDOFF §5.
+// the project notes.
 UPDATE_TIMEOUT_MS :: 4000
 
 // Longest tag we will keep. Real tags are "v0.19.0"; anything approaching this is
@@ -108,7 +108,7 @@ Update_Check :: struct {
 }
 
 // The one worker runs one of these at a time. .Install shares it with the
-// updater (red-team REVISE 6): the install copies megabytes, writes ~80 registry
+// updater: the install copies megabytes, writes ~80 registry
 // values, makes a COM shortcut and broadcasts WM_SETTINGCHANGE with a 2 s wait
 // per window, none of which may run on the UI thread.
 Update_Job :: enum u8 {
@@ -117,7 +117,7 @@ Update_Job :: enum u8 {
 	Install, // install this exe (install.odin, install_job_run)
 }
 
-// What the Updates row in About says (spec §6.2). Main thread only.
+// What the Updates row in About says. Main thread only.
 Update_Stage :: enum u8 {
 	Idle,
 	Available, // `avail` is newer than this build
@@ -142,7 +142,7 @@ version_parse :: proc(s: string) -> (major, minor, patch: int, ok: bool) {
 	// The leading `v` is optional because GitHub tags carry it and the constant
 	// in version.odin does not; both must parse to the same triple or every
 	// comparison is off by a prefix.
-	// Canonical only (red-team recommendation 12): a lowercase `v`, and no
+	// Canonical only: a lowercase `v`, and no
 	// leading zero in a component. The download URL is rebuilt from the three
 	// integers as `v<a>.<b>.<c>`, so a tag spelled `V0.139.0` or `v0.0139.0` would
 	// pass here and then 404 with a message that blames GitHub.
@@ -439,7 +439,7 @@ update_start :: proc(app: ^App, quiet := false) {
 	if !quiet {app_note(app, "Checking github.com for updates...")}
 }
 
-// "Update": download, verify and swap in the version a check found (spec §6).
+// "Update": download, verify and swap in the version a check found.
 update_apply_start :: proc(app: ^App) {
 	u := &app.update
 	if u.stage == .Ready {
@@ -515,10 +515,9 @@ update_poll :: proc(app: ^App, w: ^plat.Window) {
 		if u.stage == .Ready && u.avail == {a, b, c} {break} // already in place
 		u.avail = {a, b, c}
 		u.stage = .Available
-		// A notice with two actions, never a question: it only informs, and spec
-		// §11.5 makes nothing that only informs modal. (Batch 7 shipped it as a
+		// A notice with two actions, never a question: it only informs, and spec makes nothing that only informs modal. (Batch 7 shipped it as a
 		// question raised from this worker's result, which took the keyboard from
-		// whatever the user was typing; review round, HANDOFF §6el.) At start it
+		// whatever the user was typing; review round, the project notes.) At start it
 		// is the same Info notice: it hides after 7 s and About keeps the state.
 		notice_post(app, fmt.tprintf("Newtpad %d.%d.%d is available. You are running %s.", a, b, c, NEWTPAD_VERSION), .Info, .Update_Available, {{"Update", .Update_Install, ""}, {"Not now", .None, ""}})
 	case .Failed:
@@ -566,7 +565,7 @@ update_poll_apply :: proc(app: ^App) {
 	notice_error(app, fmt.tprintf("Could not update: %s. Newtpad %s still works.", why, NEWTPAD_VERSION), .Update_Failed)
 }
 
-// The Updates row in About (spec §6.2): its description, its button's label, and
+// The Updates row in About: its description, its button's label, and
 // the command the button runs.
 update_about :: proc(app: ^App) -> (note: string, label: string, cmd: Command_Id) {
 	u := &app.update
@@ -588,7 +587,7 @@ update_about :: proc(app: ^App) -> (note: string, label: string, cmd: Command_Id
 	return "Newtpad asks GitHub if there is a newer version.", "Check for updates", .Check_For_Updates
 }
 
-// --- the check at start (spec §6.1) -------------------------------------------
+// --- the check at start -------------------------------------------
 
 UPDATE_AUTO_SECONDS :: 24 * 60 * 60
 
@@ -642,7 +641,7 @@ update_state_save :: proc(p: Update_Persist) -> bool {
 }
 
 // At start, the primary, after the window exists: one quiet check when due.
-// Never in a test build (spec §6.1): a debug exe started by a harness must not
+// Never in a test build: a debug exe started by a harness must not
 // reach the network. The decision is update_auto_due, which updatetest drives.
 update_start_auto :: proc(app: ^App) {
 	when NEWTPAD_TESTS {return}

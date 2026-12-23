@@ -1,5 +1,5 @@
 // `odin test src/ui -collection:src=src` -- find_card_layout and
-// filter_band_layout without a window: the card sits where §12.1 puts it, every
+// filter_band_layout without a window: the card sits where the design puts it, every
 // control is inside it and none overlaps another, each control's center hits as
 // that control, the card's padding hits as the card, one pixel outside hits
 // nothing, chips fold when they cannot fit, and the band gives way in order.

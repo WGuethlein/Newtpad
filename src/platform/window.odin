@@ -18,9 +18,24 @@ foreign user32_extra {
 	GetDoubleClickTime :: proc() -> u32 ---
 	ShutdownBlockReasonCreate :: proc(hwnd: win.HWND, reason: win.LPCWSTR) -> win.BOOL ---
 	ShutdownBlockReasonDestroy :: proc(hwnd: win.HWND) -> win.BOOL ---
+	FlashWindowEx :: proc(info: ^FLASHWINFO) -> win.BOOL ---
 	MsgWaitForMultipleObjectsEx :: proc(nCount: win.DWORD, pHandles: ^win.HANDLE, dwMilliseconds: win.DWORD, dwWakeMask: win.DWORD, dwFlags: win.DWORD) -> win.DWORD ---
 }
 QS_ALLINPUT :: 0x04FF
+
+FLASHWINFO :: struct {
+	cbSize:    win.UINT,
+	hwnd:      win.HWND,
+	dwFlags:   win.DWORD,
+	uCount:    win.UINT,
+	dwTimeout: win.DWORD,
+}
+FLASHW_ALL :: 0x3
+FLASHW_TIMERNOFG :: 0xC
+
+// Why a sign-out waits, as Windows shows it over "Sign out anyway".
+@(private = "file")
+END_SESSION_REASON: cstring16 : "Newtpad has unsaved changes that are not backed up."
 
 // Block until a message arrives (any input, window event, or posted message) or
 // `timeout_ms` elapses, then return so the caller can pump + render. This is what
@@ -90,7 +105,7 @@ window_scale :: proc "contextless" (w: ^Window) -> f32 {return f32(w.dpi) / 96}
 // The smallest the window may become, in LOGICAL pixels, scaled by DPI at the
 // point Windows asks.
 //
-// UI spec 5 gives a drop order -- status cells, then tabs to their floor, then
+// the UI design 5 gives a drop order -- status cells, then tabs to their floor, then
 // the >_ and + buttons, then the menu bar to a hamburger -- and then says the
 // actual fix: "Enforcing a real minimum is the actual fix; a drop order with no
 // floor still eventually overlaps." There was no floor at all, so the window
@@ -99,7 +114,7 @@ window_scale :: proc "contextless" (w: ^Window) -> f32 {return f32(w.dpi) / 96}
 // drawn there sends HT_CLOSE and one click exits the app.
 //
 // 318 was what the 2026-07 spec's floor left room for: a hamburger, one tab at its
-// 132 minimum, and three caption buttons. Hearth (UI spec §5, batch 3) sets the
+// 132 minimum, and three caption buttons. Hearth sets the
 // floor at 360 x 240: ☰, one tab at 96, "+N", a 24 px drag area and the captions.
 MIN_W_96 :: i32(360)
 MIN_H_96 :: i32(240)
@@ -328,7 +343,7 @@ Key :: enum u16 {
 	// where VK_OEM_2 is another character the chord follows the key, not the
 	// character, as VS Code's does.
 	Slash,
-	// The ,< key (VK_OEM_COMMA), for Ctrl+, (Settings, spec §11.1). Last, as above.
+	// The ,< key (VK_OEM_COMMA), for Ctrl+, (Settings, spec). Last, as above.
 	Comma,
 }
 
@@ -576,7 +591,8 @@ Window :: struct {
 	width:        i32,
 	height:       i32,
 	should_close: bool,
-	// Whether the last input was the KEYBOARD. UI spec 18: the focus ring
+	destroyed:    bool, // WM_DESTROY: there is no window left to ask a question in
+	// Whether the last input was the KEYBOARD. The UI design 18: the focus ring
 	// "appears on keyboard focus only… never on mouse click" -- a ring that
 	// follows the mouse is noise on every click, and a ring that never appears
 	// makes the app unusable without one. Latched at the platform seam because
@@ -611,7 +627,7 @@ Window :: struct {
 	caption_row_h:    i32,
 	caption_controls: [CAPTION_CONTROLS_MAX]Caption_Rect,
 	caption_count:    i32,
-	// The open menu panels (Hearth batch 4), HTCLIENT ahead of everything above:
+	// The open menu panels, HTCLIENT ahead of everything above:
 	// a bar menu hangs 4 px into the title area by spec, and those pixels are the
 	// panel's even where they lie over a caption button's column.
 	popup_controls:   [4]Caption_Rect,
@@ -624,10 +640,10 @@ Window :: struct {
 	// Set by WM_SETTINGCHANGE whose lParam names "ImmersiveColorSet": the user
 	// switched Windows between light and dark apps. The program re-reads the
 	// answer (system_apps_use_light) and re-resolves a Follow Windows theme, then
-	// clears it (UI spec 1.6).
+	// clears it.
 	theme_changed: bool,
 	// Set by any WM_SETTINGCHANGE and by WM_SYSCOLORCHANGE: high contrast may have
-	// been switched or its colors changed (UI spec 17.2). The program re-reads
+	// been switched or its colors changed. The program re-reads
 	// system_high_contrast and re-resolves the theme, then clears it.
 	contrast_changed: bool,
 	// Invoked from WM_DPICHANGED *before* the window is resized, so the nested
@@ -640,12 +656,15 @@ Window :: struct {
 	on_resize:    proc "contextless" (user: rawptr),
 	resize_user:  rawptr,
 	// WM_QUERYENDSESSION (ending = false) and WM_ENDSESSION(TRUE) (ending = true):
-	// the program writes its session snapshot before Windows can end the process.
-	on_end_session:   proc "contextless" (user: rawptr, ending: bool),
+	// the program writes its session snapshot before Windows can end the process, and
+	// says whether every unsaved text is on disk. False holds the logoff, with a
+	// reason, and the close questions are raised; Windows lets the user end the
+	// session anyway.
+	on_end_session:   proc "contextless" (user: rawptr, ending: bool) -> bool,
 	end_session_user: rawptr,
-	// Set by the program each frame: unsaved text that nothing keeps (a window
-	// with no store). A logoff is then refused with a reason, and the close
-	// questions are raised; Windows lets the user end the session anyway.
+	// Set by the program each frame, without touching the disk: a text is open that
+	// a sign-out would lose for a reason known now. The reason is then given to
+	// Windows before the writes, which can take a while.
 	end_session_block: bool,
 	// input, drained once per frame by the program
 	scroll_delta:  int, // mouse-wheel lines this frame (+down / -up)
@@ -767,8 +786,7 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	// NOT WS_VISIBLE. The window is created hidden and shown by window_show
 	// once the first frame has been presented.
 	//
-	// Measured 2026-07-31 on real desktop pixels (docs/reported-bugs.md, "white
-	// box for a split second"): with WS_VISIBLE here the window appeared 20 ms
+	// Measured 2026-07-31 on real desktop pixels: with WS_VISIBLE here the window appeared 20 ms
 	// into startup, DWM faded it to solid white by ~85 ms, and it stayed white
 	// until the first present at ~220 ms -- a 196 ms white box, on every build
 	// back to v0.32.0. hbrBackground is deliberately still unset (an erase brush
@@ -943,6 +961,19 @@ window_request_close :: proc(w: ^Window) {
 	win.PostMessageW(w.hwnd, win.WM_CLOSE, 0, 0)
 }
 
+// A question of a close is up, and the close can come from the taskbar, with this
+// window minimized or behind others: a minimized window is restored, and one in the
+// background flashes until it is activated. The foreground is never taken by force.
+// Nothing in a driven instance: it is never on screen.
+window_ask_attention :: proc(w: ^Window) {
+	when NEWTPAD_TESTS {if g_drive.on {return}}
+	if w.hwnd == nil {return}
+	if win.IsIconic(w.hwnd) {win.ShowWindow(w.hwnd, win.SW_RESTORE)}
+	if win.GetForegroundWindow() == w.hwnd {return}
+	info := FLASHWINFO{cbSize = size_of(FLASHWINFO), hwnd = w.hwnd, dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG}
+	FlashWindowEx(&info)
+}
+
 // Work area (screen minus taskbar) of the monitor this window is on.
 @(private)
 monitor_work_area :: proc(hwnd: win.HWND) -> (win.RECT, bool) {
@@ -1113,6 +1144,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	switch msg {
 	case win.WM_CLOSE, win.WM_DESTROY:
 		w.should_close = true
+		if msg == win.WM_DESTROY {w.destroyed = true}
 		return 0
 	case win.WM_COPYDATA:
 		// Another instance handing us a file to open. The payload is only valid
@@ -1127,22 +1159,27 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 		return 1
 	case win.WM_QUERYENDSESSION:
-		// Logoff, restart or shutdown. Hot exit, not a question: the program writes
-		// its session snapshot NOW, synchronously (the process may be ended at any
-		// point after this returns), and says yes. No dialog is ever raised from here
-		// -- Windows shows "this app is preventing shutdown" for one that blocks.
-		if w.end_session_block {
-			ShutdownBlockReasonCreate(hwnd, win.L("Newtpad has unsaved changes that are not backed up."))
-			w.should_close = true // the program asks about each tab
-			return 0
+		// Logoff, restart or shutdown. The program writes its unsaved text NOW,
+		// synchronously (the process may be ended at any point after this returns),
+		// and says yes when all of it is on disk. When some of it cannot be written,
+		// the answer is no with a reason, which Windows shows with "Sign out anyway"
+		// and "Cancel"; the frame loop then asks about each tab. No dialog is raised
+		// from here.
+		kept := !w.end_session_block
+		if !kept {ShutdownBlockReasonCreate(hwnd, END_SESSION_REASON)}
+		if w.on_end_session != nil {kept = w.on_end_session(w.end_session_user, false)}
+		if kept {
+			ShutdownBlockReasonDestroy(hwnd)
+			return 1
 		}
-		if w.on_end_session != nil {w.on_end_session(w.end_session_user, false)}
-		return 1
+		ShutdownBlockReasonCreate(hwnd, END_SESSION_REASON)
+		w.should_close = true // the gate asks (window_close_request)
+		return 0
 	case win.WM_ENDSESSION:
 		if wparam == 0 {ShutdownBlockReasonDestroy(hwnd)} // the session goes on
 		// wParam TRUE: the session really is ending. Flush once more -- anything
-		// typed between the query and now -- and return; the process can be ended
-		// as soon as this returns.
+		// typed between the query and now, and what the query could not place -- and
+		// return; the process can be ended as soon as this returns.
 		if wparam != 0 && w.on_end_session != nil {w.on_end_session(w.end_session_user, true)}
 		return 0
 	case win.WM_DROPFILES:
@@ -1296,7 +1333,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// A right-click on the title row's drag area (the mark, the gaps between
 		// tabs, the empty row): the system menu at the pointer. DefWindowProc's own
 		// answer (WM_CONTEXTMENU, then the menu over a caption) opened nothing on
-		// this captionless window (owner, 2026-12-13, H04). The tabs, the menu
+		// this captionless window. The tabs, the menu
 		// titles and the other controls are HTCLIENT, so their right-click is a
 		// WM_RBUTTONDOWN and stays theirs; the caption buttons fall through.
 		if wparam == HT_CAPTION {
@@ -1533,7 +1570,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		yi := int(lp >> 16);if yi >= 0x8000 {yi -= 0x10000}
 		w.mouse_x = i32(xi);w.mouse_y = i32(yi)
 		// kbd_nav, same as WM_LBUTTONDOWN above: a right press is mouse input same
-		// as a left one, and the focus ring UI spec 18 gates on this is not
+		// as a left one, and the focus ring the UI design 18 gates on this is not
 		// supposed to survive ANY click.
 		w.kbd_nav = false
 		w.mouse_right_pressed = true
@@ -1542,7 +1579,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 	return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-// UI spec 1.6, Follow Windows: does Windows want LIGHT apps? Reads
+// The UI design 1.6, Follow Windows: does Windows want LIGHT apps? Reads
 // HKCU\...\Themes\Personalize\AppsUseLightTheme. 1 or missing -> light; 0 ->
 // dark (system_light_from_reg holds the rule). One registry read; the program
 // caches it and calls this again only when WM_SETTINGCHANGE names
@@ -1568,7 +1605,7 @@ system_light_from_reg :: proc(value: u32, present: bool) -> bool {
 	return !present || value != 0
 }
 
-// High contrast (UI spec §17.2): the six system colors a high-contrast theme is
+// High contrast: the six system colors a high-contrast theme is
 // built from, as linear-ready sRGB floats (alpha 1).
 Sys_Colors :: struct {
 	window, window_text, gray_text, highlight, highlight_text, hotlight: [4]f32,
@@ -1596,7 +1633,7 @@ system_high_contrast :: proc() -> (on: bool, c: Sys_Colors) {
 }
 
 // Windows' "Animation effects" setting (SPI_GETCLIENTAREAANIMATION). False
-// means every UI duration is 0 (UI spec 18.1). True when the call fails.
+// means every UI duration is 0. True when the call fails.
 system_client_animation :: proc() -> bool {
 	SPI_GETCLIENTAREAANIMATION :: 0x1042
 	on: win.BOOL = true
@@ -1605,7 +1642,7 @@ system_client_animation :: proc() -> bool {
 }
 
 // DWMWA_USE_IMMERSIVE_DARK_MODE (20): the DWM border, the snap preview and the
-// system menu follow the theme's base, not Windows' (UI spec 1.6). A no-op before
+// system menu follow the theme's base, not Windows'. A no-op before
 // Windows 10 20H1, which is harmless.
 DWMWA_USE_IMMERSIVE_DARK_MODE :: 20
 window_set_dark_frame :: proc(w: ^Window, dark: bool) {

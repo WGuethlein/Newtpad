@@ -1,4 +1,4 @@
-// Layer: program -- the line editing commands (HANDOFF §6ed, competitors-2026-12
+// Layer: program -- the line editing commands (the project notes, competitors-2026-12
 // gap 1): Duplicate Line, Delete Line, Join Lines, Toggle Line Comment, the three
 // case changes and Trim Trailing Whitespace. Move Line Up/Down predate this file
 // (doc_move_lines, doc.odin) and share its region rule.

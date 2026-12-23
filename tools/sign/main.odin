@@ -1,5 +1,5 @@
 // newtpad-sign: makes and checks the Ed25519 signature that the updater requires
-// on every release (installer/updater spec §8, HANDOFF §6ez). Build it with:
+// on every release. Build it with:
 //
 //   odin build tools\sign -collection:src=src -out:build\newtpad-sign.exe
 //
@@ -32,7 +32,7 @@
 // The format and the check are src/base/release_sig.odin: the same code the
 // product reads the file with.
 //
-// LICENSE KEYS (license spec the design notes (2026-12-13-license.md) §7):
+// LICENSE KEYS:
 // a SEPARATE key pair. A leaked license key can mint licenses; it can never sign
 // an update.
 //
@@ -149,7 +149,7 @@ main :: proc() {
 		if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a release key.", kp)}
 		// The TRUSTED key is the one in release_pubkey.txt: every installed copy
 		// carries it. Replacing it -- even when the private key file is gone --
-		// means no installed copy accepts any later update (red-team REVISE 2).
+		// means no installed copy accepts any later update.
 		// Only on purpose, with --rotate.
 		if pd, perr := os.read_entire_file(PUBKEY_FILE, context.allocator); perr == nil {
 			if _, has := base.release_pubkey_parse(string(pd)); has {

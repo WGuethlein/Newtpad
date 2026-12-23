@@ -8,7 +8,7 @@ if not exist build mkdir build
 
 REM One artifact needs MSVC tooling: the manifest resource (rc). It is compiled
 REM once and cached. (The SEH shim's cl step went with the shim: nothing maps a
-REM file any more -- HANDOFF 6ea.)
+REM file any more.)
 REM
 REM The cache is invalidated by TIMESTAMP, not just by absence. It used to be
 REM absence only, which meant editing newtpad.rc, the manifest or the icon left
@@ -34,23 +34,32 @@ REM
 REM The harness is `package main`, so it ships inside whatever exe is built.
 REM `release` gates it out via NEWTPAD_TESTS (see test_modes.odin). `release tests`
 REM is the way back in: some measurements are only meaningful against an -o:speed
-REM build (a held key over a 300-row column rectangle, HANDOFF 6y), and gating
+REM build (a held key over a 300-row column rectangle, the project notes), and gating
 REM without this row would make that class of measurement impossible. It keeps the
 REM console subsystem, or the modes would have nowhere to print.
 REM
 REM Release has symbols too: -debug writes build\newtpad.pdb from the same link
 REM as the exe, so its GUID and age match, and release.ps1 archives the pair per
-REM tag so a customer's crash dump can be resolved (HANDOFF 6fa). -debug also
+REM tag so a customer's crash dump can be resolved. -debug also
 REM sets ODIN_DEBUG, so NEWTPAD_DEBUG=false turns the debug BEHAVIOR back off
 REM (log level, stderr echo, debug-only asserts); src\ reads only NEWTPAD_DEBUG.
 REM /PDBALTPATH stores the bare name "newtpad.pdb" in the exe instead of this
-REM machine's build path. Cost, measured: +3 KB exe, about +4 s of build.
+REM machine's build path, and -source-code-locations:filename does the same for
+REM the source paths that an assert or a bounds check prints ("doc.odin", not the
+REM build machine's folders and account name). Cost: +3 KB exe, about +4 s of build.
+REM
+REM /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): the DLLs this exe
+REM needs come from System32 only. Without it Windows looks in the exe's own folder
+REM first, so a dwmapi.dll that a web page left in Downloads would run in Newtpad.
+REM Every DLL the exe needs is a system one. tools\exe_kind.ps1 -LoadFlag reads the
+REM flag back from the built file. It covers the DLLs named in this exe; a DLL that one
+REM of THOSE needs (dxgi.dll for d3d11.dll) is looked up by that DLL's own flag.
 set "OPT=-debug"
-set "NP_LINK=/STACK:8388608"
-set "RELSYM=-debug -define:NEWTPAD_DEBUG=false"
+set "NP_LINK=/STACK:8388608 /DEPENDENTLOADFLAG:0x800"
+set "RELSYM=-debug -define:NEWTPAD_DEBUG=false -source-code-locations:filename"
 if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
 if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed %RELSYM% -define:NEWTPAD_TESTS=true"
-if "%1"=="release" set "NP_LINK=/STACK:8388608 /PDBALTPATH:newtpad.pdb"
+if "%1"=="release" set "NP_LINK=%NP_LINK% /PDBALTPATH:newtpad.pdb"
 
 REM -resource embeds newtpad.res, which carries the application manifest
 REM declaring per-monitor-v2 DPI awareness. Building without it (a bare
@@ -62,7 +71,7 @@ REM -extra-linker-flags "/STACK:8388608" raises the thread stack from the
 REM 1 MB default to 8 MB. test_modes.odin is one enormous procedure with many
 REM nested test procs, each getting its own Odin stack frame on top of
 REM test_mode_dispatch's already-large one; `blocktest` has hit a real
-REM STATUS_STACK_OVERFLOW twice from this (see docs/development-loop.md).
+REM STATUS_STACK_OVERFLOW twice from this.
 REM This one flag (applies to both debug and release, since both go through
 REM this same invocation via %OPT%) raises the ceiling so the next added test
 REM case doesn't crash with a cause that's invisible from the error alone.

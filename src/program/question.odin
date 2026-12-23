@@ -1,6 +1,5 @@
 // Layer: program -- THE QUESTION QUEUE: the in-app question dialog that replaced
-// every Win32 message box a caller asked through (UI spec §11.5; Hearth batch 7,
-// HANDOFF §6el).
+// every Win32 message box a caller asked through.
 //
 // A message box BLOCKED inside its caller: ask, wait, act, all on one stack. An
 // immediate-mode dialog cannot, so every caller is now split at the question:
@@ -28,9 +27,10 @@
 //   - While a question shows, the window takes no other input: no command runs,
 //     no text is typed, no click lands behind the scrim. Workers, the watcher, the
 //     autosave and the session snapshot all keep running (main.odin).
-//   - WM_CLOSE while a question shows closes the window by hot exit, exactly as
-//     when none shows: every queued question takes its safe answer (none runs),
-//     and the session store keeps every dirty buffer (main.odin's exit path).
+//   - WM_CLOSE while a question shows closes the window exactly as when none
+//     shows: every queued question takes its safe answer (none runs), and the gate
+//     (window_close_request) keeps every unsaved text for the next start, or asks
+//     about the ones it cannot keep.
 package main
 
 import "core:fmt"
@@ -44,14 +44,14 @@ import ui "src:ui"
 
 Question_Kind :: enum u8 {
 	None,
-	Close_Tab, // request_close_tab on a tab with unsaved text
+	Close_Tab, // request_close_tab on a tab with unsaved text (doc_unsaved)
 	Reload, // .Reload on a tab with unsaved text
 	Reopen_Encoding, // reopen_with_encoding on a tab with unsaved text
 	Lossy_Encoding, // save_request: the encoding cannot hold some characters
 	Save_Damaged, // save_request: the original changed before it was secured
 	Save_Changed, // save_request: another program changed the file since Newtpad read it
 	Replace_Tabs, // Replace all with Find in All Tabs on
-	Open_Network, // link_follow: a link to a server that is not allowed (trust.odin, §6ey)
+	Open_Network, // link_follow: a link to a server that is not allowed (trust.odin, an earlier change)
 }
 
 // What was answered, by ROLE rather than by button index, so a kind's button
@@ -67,6 +67,7 @@ Question_Answer :: enum u8 {
 Save_After :: enum u8 {
 	None,
 	Close_Tab, // the close prompt's Save: close the tab the save was for
+	Close_Window, // the same prompt while the window closes: the tab stays, for the next start
 }
 
 QUESTION_QUEUE_MAX :: 64
@@ -87,7 +88,7 @@ Question :: struct {
 	// Lossy_Encoding, Save_Damaged, Save_Changed: where the save writes when that
 	// is NOT the document's own path string (a Save As target the document cannot
 	// give back; for the two Save_ kinds, another spelling of the document's own
-	// file, data safety spec A1). Heap-owned, the exact bytes, never truncated;
+	// file, data safety spec). Heap-owned, the exact bytes, never truncated;
 	// "" means the document's path, read from the document by gen when the answer
 	// runs (question_save_path). Freed with the question (question_free).
 	target:   string,
@@ -108,7 +109,14 @@ Question :: struct {
 	// Save_Changed: the file exists but could not be stat'd when asked (`stamp`
 	// is then not ok). "Save over it" agrees to overwrite it while that holds.
 	unreadable: bool,
+	// Close_Tab: asked because the WINDOW closes (window_close_request), and why the
+	// text cannot be kept.
+	closing:    bool,
+	why:        Close_Risk,
 }
+
+// Is `q` part of a window close: one of its questions, or one that its Save raised?
+question_closing :: proc(q: ^Question) -> bool {return q.closing || q.after == .Close_Window}
 
 Question_State :: struct {
 	queue:   [dynamic]Question, // [0] is the one shown
@@ -191,7 +199,14 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	nq.target = ""
 	if q.target != "" && (d == nil || q.target != d.path) {nq.target = strings.clone(q.target)}
 	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
-	append(&app.question.queue, nq)
+	// What a Save raises while the window closes is asked now, about the tab the user
+	// has just answered for, not after the questions of the other tabs.
+	if nq.after == .Close_Window {
+		inject_at(&app.question.queue, 0, nq)
+		was_empty = true
+	} else {
+		append(&app.question.queue, nq)
+	}
 	app.question.asked += 1
 	if was_empty {question_opened(app)}
 	return true
@@ -213,14 +228,14 @@ question_opened :: proc(app: ^App) {
 		v := question_view(app, q)
 		st.focus = v.focus
 		// "This tab" is the tab on screen: the question's target comes to the front
-		// (the strip always shows the active tab, UI spec §4.4). Close Other Tabs
+		// (the strip always shows the active tab, the UI design). Close Other Tabs
 		// queues one question per edited tab, and each must sit over its own text,
 		// not over the tab being kept.
 		if _, slot := question_doc(app, q); slot >= 0 && slot != app.active {app_activate(app, slot)}
 	}
 	// A menu cannot stay open under a modal: its rows would still look live.
 	menu_close(app)
-	// Nor a tab drag (review round): the dialog takes the mouse, so the strip
+	// Nor a tab drag: the dialog takes the mouse, so the strip
 	// sees the button "up" in the next frame, and a drag already past the window
 	// edge would tear the tab off with nobody having let go. It ends here, where
 	// it is: no reorder past this point, never a tear-off.
@@ -228,7 +243,7 @@ question_opened :: proc(app: ^App) {
 	app.tab_drag_moved = false
 }
 
-// --- what each question says (UI spec §11.5's wording; HANDOFF §6el's table) ----
+// --- what each question says (the UI design wording; the project notes' table) ----
 
 Question_View :: struct {
 	title:   string,
@@ -247,7 +262,7 @@ Question_View :: struct {
 	focus:   int, // the default button
 	// Draw every button plain: no Accent fill on the first. For a question whose
 	// every non-Cancel answer is a risk (Open_Network), a filled "Open" beside a
-	// focused Cancel points the eye at the risky choice (owner's Q06, 2026-12-13).
+	// focused Cancel points the eye at the risky choice.
 	plain:   bool,
 	esc:     Question_Answer, // what Esc (and the caption's close) answers
 	// The dialog oracle this kind answers to (tools/drive), and each oracle answer's
@@ -267,7 +282,7 @@ question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
 
 // The name a save question's title gives the file: the picked path's file name
 // when the question carries one (another spelling of the tab's file, or a file
-// whose identity could not be read: data safety spec A1), so the user reads the
+// whose identity could not be read: data safety spec), so the user reads the
 // name they chose; else the tab's display name.
 question_file_name :: proc(q: ^Question, tab_name: string) -> string {
 	if q.target != "" {
@@ -302,10 +317,26 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 			v.title = "Save this text?"
 			v.body = "This tab has text that is not saved in a file. If you close it without saving, the text is gone."
 			set(&v, {"Save…", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'}, {false, true, false})
+		} else if d != nil && (d.disk_gone || (d.disk_changed && !doc_edited(d))) {
+			// Whether the text was edited or not (doc_unsaved): "your changes" is not
+			// what is at stake. The same when another file came to that path since.
+			v.title = fmt.tprintf("Keep the text of %s?", name)
+			v.body = "The file was deleted or moved by another program. This tab may be the only copy." if d.disk_gone else "Another program replaced the file. This tab may be the only copy of the old text."
+			set(&v, {"Save", "Don't save", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'd', 'c'}, {false, true, false})
 		} else {
 			v.title = fmt.tprintf("Save changes to %s?", name)
 			v.body = "If you close it without saving, your changes are lost."
 			set(&v, {"Save", "Close without saving", "Cancel"}, {.Primary, .Other, .Cancel}, {'s', 'o', 'c'}, {false, true, false})
+		}
+		// A window close that asks about this tab and not about the others says why.
+		// Not over the text for a file that is gone: that is the news there.
+		if d == nil || !(d.disk_gone || (d.disk_changed && !doc_edited(d))) {
+			#partial switch q.why {
+			case .Too_Large:
+				v.body = "Newtpad cannot keep unsaved changes in a file this large. If you close without saving, they are lost."
+			case .Backup_Failed:
+				v.body = "Newtpad could not back up these changes. If you close without saving, they are lost."
+			}
 		}
 		v.focus = 0 // Save loses nothing
 	case .Reload:
@@ -356,7 +387,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
 	case .Open_Network:
-		// §6ey. Open and Always send the user's sign-in to that computer: they are
+		// Open and Always send the user's sign-in to that computer: they are
 		// marked destructive (Alt+letter only; Enter reaches them only once focused),
 		// and Cancel has focus.
 		v.oracle = "confirm_network"
@@ -372,7 +403,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 }
 
 // The oracle's answer string, as a role for this kind. Each kind keeps the
-// meaning its message box gave the answer (HANDOFF §6el's table).
+// meaning its message box gave the answer (the project notes' table).
 question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 	switch q.kind {
 	case .None:
@@ -466,7 +497,7 @@ question_key :: proc(app: ^App, ev: plat.Key_Event, repeat := false) {
 }
 
 // A typed character: Space activates the focused button; a button's letter
-// answers it -- bare for a choice that loses nothing (spec §11.5's "without Alt"),
+// answers it -- bare for a choice that loses nothing (spec's "without Alt"),
 // Alt+letter only for a destructive one (discard, reload, reopen, a lossy save,
 // save over), whose letter is never the letter of a chord that summons its
 // question. Everything else is swallowed. `alt`: it came as WM_SYSCHAR.
@@ -573,10 +604,10 @@ question_answer :: proc(app: ^App, a: Question_Answer) {
 // may queue the next question of a chain (close -> save -> encoding); the loop
 // takes those as well, bounded so a misbehaving chain cannot spin the frame.
 question_pump :: proc(app: ^App, w: ^plat.Window) {
-	// The window is closing (WM_CLOSE in this frame's message batch): hot exit.
-	// Every question takes its safe answer and NONE runs -- not even an answer the
-	// same batch recorded (a key or a click that arrived with the close). The exit
-	// path writes the session store with every buffer as it is.
+	// The window is closing (WM_CLOSE in this frame's message batch). Every question
+	// takes its safe answer and NONE runs -- not even an answer the same batch
+	// recorded (a key or a click that arrived with the close). The gate then keeps
+	// every buffer as it is, or asks (window_close_request).
 	if w != nil && w.should_close {
 		question_drop_all(app)
 		return
@@ -589,6 +620,16 @@ question_pump :: proc(app: ^App, w: ^plat.Window) {
 		if q.gen != 0 && q.kind != .Replace_Tabs {
 			if d, _ := question_doc(app, q); d == nil {
 				question_pop(app, .Cancel)
+				continue
+			}
+		}
+		// A close's question whose tab has nothing unsaved any more: its file came back
+		// while the question waited. There is nothing to decide, because a tab is clean
+		// only when its text is the text of its file: another file at that path leaves
+		// the tab as it is, and the question with it (doc_merge_disk_change).
+		if q.closing {
+			if d, _ := question_doc(app, q); !doc_unsaved(d) {
+				question_pop(app, .None)
 				continue
 			}
 		}
@@ -623,9 +664,16 @@ question_pop :: proc(app: ^App, a: Question_Answer) {
 }
 
 // Drop every queued question with its safe answer, running none: the window is
-// closing (hot exit keeps every dirty buffer in the session store), or a test.
+// closing, a close ended with Cancel, or a test. All at once: one by one would bring
+// each one's tab to the front on the way.
 question_drop_all :: proc(app: ^App) {
-	for question_active(app) {question_pop(app, .Cancel)}
+	st := &app.question
+	if len(st.queue) == 0 {return}
+	st.last_kind, st.last_answer = st.queue[len(st.queue) - 1].kind, .Cancel
+	st.answered += len(st.queue)
+	for &q in st.queue {question_free(&q)}
+	clear(&st.queue)
+	question_opened(app)
 }
 
 // Has the document changed since the question was asked? Then a destructive
@@ -650,8 +698,22 @@ question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
 // THE CONTINUATIONS. Each re-resolves its document by gen; a document that has
 // gone is dropped without a word (there is nothing left to act on).
 question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Window) {
-	if a == .Cancel || a == .None {return}
 	d, slot := question_doc(app, q)
+	if a == .Cancel || a == .None {
+		if question_closing(q) {window_close_stop(app, slot)}
+		return
+	}
+	// A save this question starts, and the Save as dialog of one: while the window
+	// closes, a save that did not happen ends the close (window_close_stop).
+	save :: proc(app: ^App, q: ^Question, d: ^Document, slot: int, path: string, w: ^plat.Window, skip_damaged := false, skip_lossy := false) {
+		after := Save_After.Close_Window if q.closing else q.after
+		if save_request(app, d, path, w, after, skip_damaged, skip_lossy) == .Failed && question_closing(q) {window_close_stop(app, slot)}
+	}
+	save_as_path :: proc(app: ^App, q: ^Question, slot: int, w: ^plat.Window) -> (path: string, ok: bool) {
+		path, ok = plat.file_save_dialog(w.hwnd if w != nil else nil)
+		if !ok && question_closing(q) {window_close_stop(app, slot)}
+		return
+	}
 	switch q.kind {
 	case .None:
 	case .Close_Tab:
@@ -660,23 +722,24 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		case .Primary:
 			p := d.path
 			if p == "" {
-				np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+				np, ok := save_as_path(app, q, slot, w)
 				if !ok {return}
 				p = np
 			} else {
 				p = strings.clone(p, context.temp_allocator) // doc_save_err frees doc.path
 			}
-			save_request(app, d, p, w, .Close_Tab)
+			q.after = .Close_Tab
+			save(app, q, d, slot, p, w)
 		case .Other:
 			if !close_needs_prompt(d) {
-				close_now(app, slot)
+				if !q.closing {close_now(app, slot)}
 				return
 			}
 			if question_target_changed(q, d) {
 				question_reask(app, q, d)
 				return
 			}
-			close_now(app, slot)
+			if q.closing {window_close_mark(app, d)} else {close_now(app, slot)}
 		case .Cancel, .None:
 		}
 	case .Reload:
@@ -685,7 +748,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			question_reask(app, q, d)
 			return
 		}
-		if !doc_reload(d) {
+		if !reload_discarding(app, d) {
 			app_error(app, fmt.tprintf("Could not reload %s. The file could not be read.", doc_display_name(d)))
 		}
 	case .Reopen_Encoding:
@@ -704,25 +767,26 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// parsing this file, so it is written BOM-less.
 			d.enc = .UTF8
 			d.had_bom = false
-			save_request(app, d, p, w, q.after, skip_damaged = true, skip_lossy = true)
+			doc_modified_settle(d) // the file holds it in the old encoding until the save below lands
+			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true)
 		case .Other:
 			// The loss was chosen with its count in front of the user: a count that
 			// has moved since is not the one they chose.
 			if question_target_changed(q, d) {
-				save_request(app, d, p, w, q.after, skip_damaged = true)
+				save(app, q, d, slot, p, w, skip_damaged = true)
 				return
 			}
-			save_request(app, d, p, w, q.after, skip_damaged = true, skip_lossy = true)
+			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true)
 		case .Cancel, .None:
 		}
 	case .Save_Damaged:
 		if d == nil {return}
 		switch a {
 		case .Primary:
-			np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+			np, ok := save_as_path(app, q, slot, w)
 			if !ok {return}
 			// Asks again only if the user picked the same file after all.
-			save_request(app, d, np, w, q.after)
+			save(app, q, d, slot, np, w)
 		case .Other:
 			// Asked only for a save onto the document's own file (save_same_file):
 			// the path the user picked when it was another spelling of it (an
@@ -735,23 +799,23 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			p := question_save_path(q, d)
 			s, why := plat.file_stamp_why(p)
 			d.save_over, d.save_over_unreadable = s, !s.ok && why == .Other
-			save_request(app, d, p, w, q.after, skip_damaged = true)
+			save(app, q, d, slot, p, w, skip_damaged = true)
 		case .Cancel, .None:
 		}
 	case .Save_Changed:
 		if d == nil {return}
 		switch a {
 		case .Primary:
-			np, ok := plat.file_save_dialog(w.hwnd if w != nil else nil)
+			np, ok := save_as_path(app, q, slot, w)
 			if !ok {return}
 			// The same file picked again is asked about again (the stage runs).
-			save_request(app, d, np, w, q.after)
+			save(app, q, d, slot, np, w)
 		case .Other:
 			// No skip flag: the stage runs again and passes only while the disk is
 			// still the version the user was shown. Changed again under the
 			// question, it asks again.
 			d.save_over, d.save_over_unreadable = q.stamp, q.unreadable
-			save_request(app, d, question_save_path(q, d), w, q.after, skip_damaged = true)
+			save(app, q, d, slot, question_save_path(q, d), w, skip_damaged = true)
 		case .Cancel, .None:
 		}
 	case .Replace_Tabs:
@@ -767,6 +831,12 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			changed := true
 			for d in app.docs {
 				if d != nil && d.gen == t.gen {
+					// A large tab whose file was replaced is read again here, before the first
+					// tab is touched, and is then one that changed.
+					if doc_source_fresh(d) == .Gone {
+						edit_refused_note(app, d, .Gone)
+						return
+					}
 					changed = d.revision != t.revision || d.offset_epoch != t.epoch || d.pt.length != t.length
 					break
 				}
@@ -785,7 +855,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 
 // Close a tab whose question is answered (or that needed none). Ctrl+Shift+T can
 // bring a file-backed tab back (recent.odin), reopened from disk: discarded edits
-// stay discarded (§6ed).
+// stay discarded.
 close_now :: proc(app: ^App, slot: int) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
 	// A Recovered tab the user closed (session.odin recovered_open): the answer
@@ -843,7 +913,7 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 		ly := L.body.y + f32(k) * lh
 		chrome_text(dl, s, L.body.x, chrome_baseline(text, ly, lh, UI_PX), UI_PX, g_theme[.Text_Secondary])
 	}
-	// The buttons: the primary in Accent, the rest secondary (spec §11.2), unless
+	// The buttons: the primary in Accent, the rest secondary, unless
 	// the view asks for every button plain.
 	R6 := sx(6)
 	r6 := [4]f32{R6, R6, R6, R6}
@@ -861,7 +931,7 @@ question_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, w, h: f32)
 		lx := f32(int(b.x + (b.w - lw) * 0.5 + 0.5))
 		by := chrome_baseline(text, b.y, b.h, UI_PX, set)
 		chrome_text(dl, lbl, lx, by, UI_PX, col, set)
-		// The button's letter, underlined (spec §11.5: it works without Alt).
+		// The button's letter, underlined (spec: it works without Alt).
 		if i := strings.index_rune(strings.to_lower(lbl, context.temp_allocator), v.keys[k]); i >= 0 && i < len(lbl) {
 			pre := chrome_text_w(text, lbl[:i], UI_PX, set)
 			n := 1

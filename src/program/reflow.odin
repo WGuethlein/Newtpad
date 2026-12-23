@@ -1,14 +1,14 @@
 // Layer: program — Unwrap Selected Lines and Reflow Paragraph at Wrap Column.
 //
-// UI spec 7's palette mockup lists both by name and neither existed. They are one
+// the UI design 7's palette mockup lists both by name and neither existed. They are one
 // operation with two settings of the same dial: unwrap joins a paragraph's lines
 // into one, reflow joins them and then breaks the result at a column.
 //
-// THE COLUMN IS A SETTING, NOT THE VIEW. §6cw removed the editor's 100-column wrap
+// THE COLUMN IS A SETTING, NOT THE VIEW. An earlier change removed the editor's 100-column wrap
 // cap so wrap follows the window — which makes the window a bad target for an
 // EDIT: the same paragraph would reflow differently after a resize, and the
 // command would not be repeatable. `reflow_col` (settings.odin, default 80) gives
-// it a stable number the user can see and change. Wyatt's call, 2026-08-06.
+// it a stable number the user can see and change. The owner's call, 2026-08-06.
 package main
 
 import "core:fmt"
@@ -196,7 +196,7 @@ reflow_join :: proc(t: ^plat.Text, lines: []Reflow_Line, indent: string, cols: i
 			// appended AFTER this branch unconditionally, so a continuation line
 			// always holds at least one word by the time the next word is checked,
 			// and `line_cells > ind_cells` is invariantly true here. A dead check, of
-			// the shape development-loop §1 lists among the defects that got through
+			// the shape the project notes lists among the defects that got through
 			// plan review. The sabotage found it; reasoning is what put it there.
 			//
 			// An over-long word therefore overhangs the column, which is what every
@@ -268,7 +268,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 		if reflow_block_start(string(own)) {return .No_Paragraph}
 	}
 
-	// WITH NO SELECTION, GROW THE REGION TO THE WHOLE PARAGRAPH (Wyatt, 2026-08-06:
+	// WITH NO SELECTION, GROW THE REGION TO THE WHOLE PARAGRAPH (the owner, 2026-08-06:
 	// "the paragraph at the caret"). Bounded by REFLOW_MAX_BYTES in both
 	// directions, so a caret inside a 40 MB single-line file refuses rather than
 	// walking it.
@@ -287,8 +287,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 		// Past the terminator by ITS length. This was `hi + 1`, which for a CRLF
 		// line lands on the '\n' -- line_span_cap from there reports content end
 		// `ns - 1`, and `make` was handed a length of -1: Reflow and Unwrap crashed
-		// the editor on the first CRLF paragraph with a line after it (audit
-		// 2026-12-09, 07-04). hi_term == 0 is the document's last line.
+		// the editor on the first CRLF paragraph with a line after it. hi_term == 0 is the document's last line.
 		for hi_term > 0 {
 			ns := hi + hi_term
 			nl, nterm, nok := line_span_cap(&doc.pt, ns, REFLOW_MAX_BYTES)
@@ -361,7 +360,7 @@ doc_reflow :: proc(doc: ^Document, t: ^plat.Text, cols: int) -> Reflow_Result {
 	// The caret lands at the end of what was rewritten, and the selection is
 	// dropped: the old range's offsets do not survive a rewrite that changes the
 	// region's length, and leaving an anchor pointing into moved bytes is the
-	// stale-index shape development-loop §4 calls Shape B.
+	// stale-index shape the project notes calls Shape B.
 	doc.cursor = min(lo + len(out), doc.pt.length)
 	doc.anchor = doc.cursor
 	return .Ok

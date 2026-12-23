@@ -55,7 +55,7 @@ footer_rest_cells_never_move :: proc(t: ^testing.T) {
 			h, ok := find_cell(hov, q.i)
 			testing.expectf(t, ok, "w=%v: cell %d shown at rest vanished on hover", w, q.i)
 			if !ok {continue}
-			// The left side may ELLIPSIZE further on hover (spec §5: it gives way
+			// The left side may ELLIPSIZE further on hover (spec: it gives way
 			// first), but never move its left edge; the right side never moves.
 			testing.expectf(t, h.box.x == q.box.x, "w=%v: cell %d moved from x=%v to x=%v on hover", w, q.i, q.box.x, h.box.x)
 			if cells[q.i].side == .Right {

@@ -1,4 +1,4 @@
-// Layer: program -- `tooltiptest` (Hearth batch 9b; UI spec §2.2, §4.2, §4.4, §5):
+// Layer: program -- `tooltiptest`:
 //
 //   1. the target: with the pointer on each control that has a tooltip, the
 //      anchor is that control's rect from its own layout, and the words are the
@@ -104,7 +104,7 @@ when NEWTPAD_TESTS {
 		fmt.println("tooltiptest:")
 		g_theme = theme_dark()
 		defer g_title_pointer_test = nil
-		// 360 logical px is the window's floor (spec §5): 540 px at 150 %.
+		// 360 logical px is the window's floor: 540 px at 150 %.
 		for width in ([]i32{1280, 480, 360}) {bad += tt_run(width, 720, 1)}
 		for width in ([]i32{1280, 720, 540}) {bad += tt_run(width, 720, 1.5)}
 		return bad
@@ -152,7 +152,7 @@ when NEWTPAD_TESTS {
 			x, y := tt_center(v.parts.label)
 			_, ok := tooltip_target(&app, md, t, &h.window, x, y)
 			tt_chk(&bad, !ok, "an untitled tab has no path, and no tooltip")
-			// Spec §4.4: "Untitled" for a new tab (it was "untitled" until 9c).
+			// Spec the design: "Untitled" for a new tab (it was "untitled" until 9c).
 			tt_chk(&bad, tab_label(&app, app.docs[v.slot]) == "Untitled", fmt.tprintf("a new tab's label is \"Untitled\" (%q)", tab_label(&app, app.docs[v.slot])))
 		}
 		if B.search_on {tt_control(&bad, &app, &h, "the search button", B.search, .Search, "Search commands and tabs (Ctrl+P)")}
@@ -174,7 +174,7 @@ when NEWTPAD_TESTS {
 		for &c in F.cells {if c.kind == .Position {pos_ok = footer_cell_tip(&c) == "Go to line (Ctrl+G)"}}
 		tt_chk(&bad, pos_ok, "the position cell says what a click does, with its chord")
 
-		// A DISABLED control says why (spec §18.3): the find card's step buttons
+		// A DISABLED control says why: the find card's step buttons
 		// when there is nothing to step to. Enabled, they say nothing.
 		{
 			find_open(md, false, true)
@@ -209,7 +209,7 @@ when NEWTPAD_TESTS {
 		tt_rest(&app, &h, x, y, TOOLTIP_DELAY_MS - 20)
 		tt_chk(&bad, !tooltip_view(&app, md, t, &h.window).shown, "at 480 ms: nothing yet")
 		tt_rest(&app, &h, x, y, 20)
-		// The fade (spec §18.1): due at 500 ms with opacity 0, opaque 50 ms later,
+		// The fade: due at 500 ms with opacity 0, opaque 50 ms later,
 		// and a frame is owed all the way there.
 		ms, owed = tooltip_wait_ms(&app)
 		a0 := tooltip_alpha(&app)

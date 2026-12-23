@@ -1,5 +1,4 @@
-// Layer: program -- htmlremotetest, the HTML reader's fetch layer (spec §6.2,
-// §6.3, §6.6, §8.2; T7).
+// Layer: program -- htmlremotetest, the HTML reader's fetch layer.
 //
 // THE RULE: no traffic leaves this machine. Almost every case replaces ONE HOP
 // (plat.g_http_hop) with a fake that answers from a table and records what it was
@@ -639,7 +638,7 @@ when NEWTPAD_TESTS {
 		all_act := len(acts) == 5
 		for x in acts {all_act = all_act && x == WANT_ACT}
 		hr_chk(bad, all_act && imgs == 0, fmt.tprintf("each of the 5 images is a placeholder with ONE action, %q (%v, %d images)", WANT_ACT, acts, imgs))
-		hr_chk(bad, strings.contains(notes, "Image from img.example.com: a \n") && strings.contains(notes, "Image from cdn.example.org: c \n"), "its text: host and alt, \"Image from img.example.com: a\" (spec §6.4)")
+		hr_chk(bad, strings.contains(notes, "Image from img.example.com: a \n") && strings.contains(notes, "Image from cdn.example.org: c \n"), "its text: host and alt, \"Image from img.example.com: a\"")
 		hr_chk(bad, strings.contains(notes, "Image from xn--bcher-kva.example: i \n") && !strings.contains(notes, "bücher"), "an IDN host is shown as punycode (xn--bcher-kva.example), never as Unicode")
 		hr_chk(bad, html_remote_offer(tab), "the palette offers Show Images from the Internet on this tab")
 
@@ -692,7 +691,7 @@ when NEWTPAD_TESTS {
 			ht_tab_close(two)
 		}
 		{
-			// A reload keeps the consent (spec §6.1): the carry is the product's.
+			// A reload keeps the consent: the carry is the product's.
 			c := doc_reload_carry_take(tab)
 			re := ht_tab(HR_PAGE, PATH)
 			doc_reload_carry_put(re, &c)
@@ -856,7 +855,7 @@ when NEWTPAD_TESTS {
 
 	// --- htmlplaceholdertest: the action is clicked where it is drawn -------------
 	//
-	// THE SEAM (the project rules "one layout per widget"): the action's glyphs as the draw
+	// THE SEAM: the action's glyphs as the draw
 	// placed them (md_dump's copy of shaped_draw's positions) against
 	// md_preview_allow_at, the one producer the hand cursor, the click and the
 	// release read. Half a pixel inside each end of each line of the action hits it;

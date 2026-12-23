@@ -1,5 +1,5 @@
 // Layer: program -- NOTICES: the card above the footer that replaced the status
-// bar's message line (UI spec §11.6; Hearth batch 7, HANDOFF §6el).
+// bar's message line.
 //
 // The rules, from the spec:
 //   - Info and Success hide after NOTICE_SECONDS; the timer PAUSES while the
@@ -22,7 +22,7 @@ import rd "src:renderer"
 import plat "src:platform"
 import ui "src:ui"
 
-// A notice's stable identity, for the tests and the driver (spec §11.6: "tests
+// A notice's stable identity, for the tests and the driver (spec: "tests
 // that match notice strings move to Notice_Kind + a stable notice.id"). .None is
 // every note that has not been given one yet.
 Notice_Id :: enum u8 {
@@ -41,13 +41,16 @@ Notice_Id :: enum u8 {
 	License_Reminder, // license.odin: once a day, at a save, after 14 days
 	License_Result, // a key entered, refused or removed
 	More_Errors, // the waiting queue was full of Errors: the rest folded into one
+	Source_Reread, // commands.odin edit_may_begin: read again from disk, the key was not used
+	Source_Gone, // ...and there is nothing to read
+	File_Remade, // tail.odin disk_remade_notice: a deleted file is there again, another one
 	Backup_Failed, // session.odin backup_notice_settle: a tab's backup could not be written
 	Recovered_Opened, // session_start_restore: texts reopened from the Recovered folder
 	Recovered_Stuck, // ...and the ones there that could not be opened
 	Crash_Recovered, // session_start_restore: the last run crashed; its journal was adopted (D4)
 	Other_Session, // main.odin: Newtpad is open in another Windows session of this account (D8)
 	No_Store, // main.odin: no store could be locked for this window; its tabs are not backed up
-	Gfx_Software, // startup_gfx.odin: drawing in software, said once ever (owner decision D1)
+	Gfx_Software, // startup_gfx.odin: drawing in software, said once ever
 }
 
 // A link button on a notice: its label and the command it runs, on the tab the
@@ -74,8 +77,7 @@ Notice_Waiting :: struct {
 NOTICE_WAIT_MAX :: 8
 
 // The start-up notes that are said once and never again: the crash, the other
-// session, software drawing. An ordinary notice must not replace one (review
-// round 2, Z2: "Not opened: 1 file could not be read." used to take the crash
+// session, software drawing. An ordinary notice must not replace one (review: "Not opened: 1 file could not be read." used to take the crash
 // note's place); it waits behind it, and an Error goes first while the note
 // waits. Nor does one replace a notice that is showing: it waits for it. Its own
 // time starts again when it shows.
@@ -91,6 +93,12 @@ notice_is_once :: proc(id: Notice_Id) -> bool {
 // showing.
 notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.None, acts: []Notice_Action = nil, gen: u64 = 0) {
 	if a == nil {return}
+	// The same Error again while it still shows or waits (a link clicked five times)
+	// says nothing new, and each copy would have to be closed by itself.
+	if kind == .Error {
+		if app_error_active(a) && a.notice == msg && a.notice_id == id && a.notice_gen == gen {return}
+		for w in a.notice_wait {if w.kind == .Error && w.text == msg && w.id == id && w.gen == gen {return}}
+	}
 	once_showing := app_notice_active(a) && notice_is_once(a.notice_id)
 	if once_showing && kind == .Error {
 		// The Error shows now; the note goes back to the front of the queue.
@@ -252,7 +260,7 @@ notice_layout_for :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Lay
 }
 
 // Where the notice's first sentence ends (the byte after its period), or -1
-// when the notice is one sentence. Spec §11.6: "first sentence 600 Text_Primary
+// when the notice is one sentence. Spec the design: "first sentence 600 Text_Primary
 // when the notice has two parts". The layout's measure and the draw both ask it.
 notice_split :: proc(s: string) -> int {
 	if i := strings.index(s, ". "); i > 0 && i + 2 < len(s) {return i + 1}
@@ -355,7 +363,7 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 		hov, hk = ui.notice_hit(L, f32(mx), f32(my))
 	}
 	// The text: the first sentence semibold Text_Primary when the notice has two
-	// parts, the rest Text_Secondary (spec §11.6).
+	// parts, the rest Text_Secondary.
 	s := a.notice
 	split := notice_split(s)
 	lh := L.text.h / f32(max(L.n_lines, 1))

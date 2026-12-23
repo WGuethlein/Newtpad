@@ -1,4 +1,4 @@
-// Layer: program -- `orphanbackuptest` (data safety batch 1, spec A4): an
+// Layer: program -- `orphanbackuptest`: an
 // unsaved text whose backup cannot be restored at a start is never deleted. It
 // is moved to the Recovered folder and comes back as a "Recovered - <name>" tab.
 //
@@ -359,7 +359,7 @@ when NEWTPAD_TESTS {
 			body := ob_bytes(rtab) if rtab != nil else ""
 			can_sweep := !st.had_session || st.restored
 			// An edit (the revision moves, the text does not): an unedited Recovered
-			// tab writes no backup and keeps its file (review round 2, O1).
+			// tab writes no backup and keeps its file.
 			if rtab != nil {rtab.revision += 1}
 			session_save(&a, can_sweep)
 			acc, why := ob_accounted(&a, root, texts)

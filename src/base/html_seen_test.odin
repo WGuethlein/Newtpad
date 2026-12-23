@@ -2,7 +2,7 @@ package base
 
 import "core:testing"
 
-// Spec §6.6. Sabotage: html_seen_ok returning `found` alone (no throttle) fails
+// Spec the design. Sabotage: html_seen_ok returning `found` alone (no throttle) fails
 // the "typed now" and "999 ms" cases.
 @(test)
 html_seen_throttle :: proc(t: ^testing.T) {

@@ -1,6 +1,6 @@
 // Layer: program — incremental find & replace. Literal (case-insensitive,
-// ASCII-fold) or regex (core:text/regex over line-aligned blocks), scanned in
-// blocks over the piece table. Small buffers scan inline; larger ones scan on a
+// ASCII-fold) or regex (find_pattern.odin, find_machine.odin), scanned over the
+// piece table. Small buffers scan inline; larger ones scan on a
 // worker thread that publishes results incrementally, so a keystroke never waits
 // on the file size. Replace reuses the doc's public edit path (undo + nl-delta
 // handled). In regex mode the replacement understands .NET/JavaScript capture
@@ -10,10 +10,6 @@ package main
 import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
-import "core:text/regex"
-import rx_common "core:text/regex/common"
-import rx_parser "core:text/regex/parser"
-import rx_vm "core:text/regex/virtual_machine"
 import "core:strings"
 import "core:thread"
 import "core:unicode/utf8"
@@ -23,12 +19,10 @@ import ui "src:ui"
 
 MAX_MATCHES :: 100_000
 
-// Bytes read per block. Cancel is polled per block (and, for regex, per match),
-// so this also sets how long a cancel takes to land — which is paid on any edit
-// made while a search is running. 256 KB is ~5 ms of regex at the measured
-// 16-19 ms/MB, comfortably inside a frame.
+// Bytes read at a time, and between two publications of what was found. The
+// literal scan looks at its cancel once a block, which is under a millisecond;
+// the regex machine looks at it as it goes (MACHINE_POLL).
 SEARCH_BLOCK :: 256 << 10
-REGEX_LINE_SLACK :: 1 << 16 // extra bytes allowed to reach the block's line end
 
 // At or below this, scan inline and finish before returning: a worker would cost
 // a thread spawn and a pt_view (a tree clone) per keystroke to save well under a
@@ -40,7 +34,7 @@ SEARCH_SYNC_MAX :: 256 << 10
 // the head of the file contains. The worker resumes from the byte this stopped
 // on (Scan_State), so nothing is scanned or emitted twice.
 //
-// This is HANDOFF §6e's owed "pass 1" and the last thing owed against the project rules's
+// This is the project notes' owed "pass 1" and the last thing owed against the project rules
 // "no frame ever shows emptiness". The filter view is what needs it: it renders
 // filter_lines, so it has nothing at all to show until the search publishes, and
 // a viewport-scoped pass cannot help it because the filtered list is not
@@ -52,66 +46,44 @@ SEARCH_SYNC_MAX :: 256 << 10
 // for a sixtieth row. A partly filled first frame is the accepted outcome; a
 // frozen one is not.
 //
-// Bytes SCANNED, not bytes offered: a regex block runs on to the next newline,
-// and that run-on is scanned too, so on this bounded pass it is reserved out of
-// the budget rather than added on top of it (see scan_regex). It used to be added
-// on top, which made "64 KB" mean 131073 bytes on a file with no newline in it.
-// The regex path therefore covers ~48 KB of a first paint where the literal path
-// covers the whole 64 KB; the number is the cost, not the reach.
-//
-// **The number came from the measurement below, and the first number was wrong.**
 // `newtpad findtest`, section "--- the synchronous first-paint pass ---", times
 // find_recompute over two 8 MB buffers -- 60-byte lines, and the same filler with
 // no newline in it at all -- and fails the suite if any case exceeds a frame.
-// What it prints at this budget, -o:speed (the debug build is ~1.4x worse and
-// prints its own numbers from the same run):
+// What it prints at this budget, -o:speed (the debug build takes 2 to 3 times as
+// long for a regex):
 //
 //	                              60 B lines   no newlines
-//	literal, ordinary                0.10 ms       0.10 ms
-//	literal, matches constantly      0.11 ms       0.11 ms
-//	regex, ordinary                  0.29 ms       0.36 ms
-//	regex, scans every byte          2.39 ms       3.17 ms   <- [A-Za-z]+@[a-z]+
-//	regex, backtracks hard           7.80 ms      10.98 ms   <- (the|fox|dog)+x
+//	literal, ordinary                0.09 ms       0.09 ms
+//	literal, matches constantly      0.13 ms       0.13 ms
+//	regex, ordinary                  0.13 ms       0.10 ms
+//	regex, scans every byte          0.90 ms       0.88 ms   <- [A-Za-z]+@[a-z]+
+//	regex, backtracks hard           0.61 ms       0.34 ms   <- (the|fox|dog)+x
+//	regex, empty alternative         2.20 ms       2.21 ms   <- NEEDLE|
+//	regex, square of the line        1.03 ms       3.73 ms   <- q.*#z|o
 //
-// The rejected candidate was 256 KB -- the tidy answer, and the one this was
-// first written with, since it makes SEARCH_SYNC_MAX the only number in the file.
-// Set the constant to 256 KB and the same test reprints itself as (worst
-// fixture, -o:speed then debug):
+// It was chosen when a regex cost up to 11 ms here, and nothing asks for more.
 //
-//	regex, scans every byte         14.05 ms   /  20.89 ms
-//	regex, backtracks hard          47.19 ms   /  63.47 ms
+// What this is NOT is a bound on regex time: a pattern can follow hundreds of ways at
+// every byte, and look to the end of its line for every match. That is REGEX_WORK's.
 //
-// i.e. 84% of a frame for a pattern a person might plausibly type to find email
-// addresses, and nearly three frames for one that backtracks -- on every find
-// keystroke, on every file over 256 KB, and a held key delivers two or three
-// keystrokes into one frame.
-//
-// 64 KB is comfortable for the literal path (0.17 ms, 1% of a frame) and AT THE
-// EDGE for the regex one: a deliberately backtracking pattern is ~11 ms -o:speed
-// and ~15.5 ms in the debug build. If a first screen ever looks too thin in live
-// use, the two moves are opposite and both defensible -- raise the LITERAL budget
-// (it is nowhere near its own share), or cut the REGEX one (it is what sizes the
-// single number). Either one makes this a second, kind-dependent bound to keep
-// honest, which is why neither is here yet.
-//
-// What this is NOT is a bound on regex time in general: core:text/regex
-// backtracks, so a pathological pattern is slow per byte at any budget. That
-// exposure is pre-existing -- every buffer at or below SEARCH_SYNC_MAX is scanned
-// inline whole, and each of the worker's blocks costs the same per byte -- and
-// this deliberately does not widen it: below SEARCH_SYNC_MAX nothing changes, and
-// above it the inline share is a fraction of one block.
-//
-// The handoff is also one more BLOCK BOUNDARY per file, so HANDOFF 6d's "a
-// pattern spanning a block boundary won't match" gains one more instance. The
-// literal path cannot lose a match across it: the block is read with the
-// len(query)-1 overlap and the worker resumes at exactly the byte this pass
-// stopped issuing from (findtest plants a straddler at SEARCH_FIRST_PAINT - 4).
-// The regex path's boundary is a line end, so it carries the same caveat every
-// other block already does -- except on the no-newline shape above, where the
-// clamp puts it mid-line, which is what REGEX_LINE_SLACK has always meant on a
-// file whose lines are longer than the slack.
+// The handoff loses nothing. The literal path reads its block with the len(query)-1
+// overlap, and the worker resumes at exactly the byte this pass stopped issuing from
+// (findtest plants a straddler at SEARCH_FIRST_PAINT - 4). The regex path stops where
+// no match can have started before, and the worker goes on from there, in the middle of
+// a line too: a line is never cut (find_machine.odin).
 SEARCH_FIRST_PAINT :: 64 << 10
 #assert(SEARCH_FIRST_PAINT <= SEARCH_SYNC_MAX) // or a "small" buffer would be split
+
+// What a regex scan on the CALLING thread may cost, in ops of the machine
+// (Machine.work), whatever the size of the file. Past it a worker goes on. So a pattern
+// that follows many ways at once ([^,]{1,300};), or one that looks to the end of the
+// line for each match (x.*y|,), does not hold the window for longer than an ordinary
+// one. An ordinary pattern on SEARCH_SYNC_MAX bytes stays below it and is finished in
+// the call.
+REGEX_WORK :: 1 << 21
+
+// How much of it can pass before what was found is published.
+REGEX_PUBLISH_WORK :: 1 << 22
 
 // A background search over a private view of the buffer.
 //
@@ -137,9 +109,8 @@ SEARCH_FIRST_PAINT :: 64 << 10
 // the read-twice half by Search.swept -- a worker that starts over writes the
 // same values to the same indices and is invisible in the results.
 //
-// Both scans advance `pos` a whole block at a time and count newlines over
-// exactly the bytes they advance past, so `last_nl` and `nlines` are complete
-// for everything below `pos` and a resume needs nothing else. Plain fields, not
+// Both scans count newlines over exactly the bytes they advance `pos` past, so
+// `last_nl` and `nlines` are complete for everything below `pos`. Plain fields, not
 // atomics: the inline pass has returned before the worker is created, and
 // nothing on the main thread reads these while the worker runs.
 Scan_State :: struct {
@@ -147,7 +118,7 @@ Scan_State :: struct {
 	n:       int, // matches emitted so far (the worker's private count)
 	last_nl: int, // offset of the last newline before pos, -1 if there is none
 	nlines:  int, // newlines passed before pos
-	// The byte immediately before `pos`, carried across blocks.
+	// Literal only: the byte immediately before `pos`, carried across blocks.
 	//
 	// Whole-word needs the character on EITHER side of a match, and the one
 	// before a match at a block's first byte lives in the previous block -- the
@@ -155,13 +126,18 @@ Scan_State :: struct {
 	// boundary is found), never backward. Carrying one byte is cheaper than
 	// re-reading and cannot be got wrong by a budget that ends mid-block.
 	prev:    u8,
+	// Regex only: where the match before `pos` ended, -1 if there is none in this line.
+	// An empty match there is not a match. (`pos` can be inside a line: the machine
+	// goes on from there.)
+	last:    int,
 }
 
 // Word characters, for whole-word matching. ASCII only, deliberately: the
 // literal scanner works on bytes and folds with `lower`, so pretending to know
 // where a word boundary falls in UTF-8 would be a promise the rest of the path
 // does not keep. A non-ASCII byte is treated as a word character, which makes
-// "cafe" not match inside "café" -- the conservative direction.
+// "cafe" not match inside "café" -- the conservative direction. So the one byte on
+// either side of a match is enough, whichever byte of its character it is.
 @(private = "file")
 is_word_byte :: proc(c: u8) -> bool {
 	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 0x80
@@ -191,6 +167,7 @@ Search :: struct {
 	// block is the whole cost.
 	swept:      int,
 	total:      int,
+	cost:       int, // ops the calling thread's regex scan took (REGEX_WORK)
 	done:       bool, // atomic
 	cancel:     bool, // atomic
 	fault:      bool, // atomic: a read came back short (the file changed underneath a file source)
@@ -216,7 +193,7 @@ find_open :: proc(doc: ^Document, replace_mode: bool, no_jump := false) {
 	find_open_seeded(doc, replace_mode, seed, has, no_jump)
 }
 
-// What Ctrl+F puts in the field (ui-spec §12, "Selection seeds the search"): the
+// What Ctrl+F puts in the field (the UI design, "Selection seeds the search"): the
 // selection the user can SEE, through doc_view_sel_text -- in the filter view the
 // filter selection's visible text, never the hidden document selection (which
 // sits wherever it was when the filter engaged). Under FIND_SEED_MAX bytes only.
@@ -250,7 +227,7 @@ find_close :: proc(doc: ^Document) {
 }
 
 find_toggle_field :: proc(doc: ^Document) {doc.find.field = 1 - doc.find.field}
-// --- the find card (UI spec §12.1, Hearth batch 6) ---------------------------
+// --- the find card ---------------------------
 //
 // A floating card over the top right of the editor replaces the full-width find
 // bar. ONE producer for its geometry, ui.find_card_layout; find_card below feeds
@@ -307,7 +284,7 @@ find_card_metrics :: proc() -> ui.Find_Card_Metrics {
 }
 
 // The four options, in the menu's and the chips' order. The chip says the short
-// name (spec §12.1); the menu row says the sentence (owner's S2 picture).
+// name; the menu row says the sentence (owner's S2 picture).
 Find_Option :: struct {
 	chip, row: string,
 	cmd:       Command_Id,
@@ -333,7 +310,7 @@ find_option_on :: proc(doc: ^Document, scope: Find_Scope, k: int) -> bool {
 	return false
 }
 
-FIND_LINK_FILTER :: "Show only lines with this text" // spec §12.1 / the owner's picture
+FIND_LINK_FILTER :: "Show only lines with this text" // spec / the owner's picture
 FIND_LINK_ALL :: "Show all lines" // while the filter is on: the way back
 
 Find_Card_View :: struct {
@@ -762,14 +739,11 @@ find_absorb_append :: proc(doc: ^Document) {
 //     '\n' before it) and the byte after (on that line too, or in the new bytes),
 //     so every judgment the append can change is for a match at or past `ls`.
 //
-// The REGEX scan has none of those properties. A pattern can match across a '\n'
-// (`o\nb`), so a match can start lines before `ls`; and its matches depend on
-// where its blocks fall (findings 09-01), which a resumed scan cannot reproduce
-// -- a buffer that crosses SEARCH_SYNC_MAX by growing is even split differently
-// from its first byte. So regex mode, and a literal query that contains a '\n'
-// (find_open seeds the query from a selection), RE-RUN from the top instead,
-// behind a hold that keeps the current result set on screen until the new one is
-// complete (find_rerun_held). Slower on a big file, and equal by construction.
+// A literal query that contains a '\n' (find_open seeds the query from a selection)
+// RE-RUNS from the top instead, behind a hold that keeps the current result set on
+// screen until the new one is complete (find_rerun_held). So does a REGEX. It goes
+// line by line and could be resumed at `ls` like the literal scan; nothing has asked
+// for it yet.
 @(private = "file")
 find_extend :: proc(doc: ^Document) {
 	f, s := &doc.find, &doc.search
@@ -816,7 +790,7 @@ find_extend :: proc(doc: ^Document) {
 
 	// nlines counts every newline up to and including last_nl, which is exactly
 	// the newlines before `ls`.
-	s.at = {pos = ls, n = k, last_nl = ls - 1, nlines = s.at.nlines, prev = '\n' if ls > 0 else 0}
+	s.at = {pos = ls, n = k, last_nl = ls - 1, nlines = s.at.nlines, prev = '\n' if ls > 0 else 0, last = -1}
 	intrinsics.atomic_store(&s.count, k)
 	intrinsics.atomic_store(&s.scanned, ls)
 	intrinsics.atomic_store(&s.swept, ls) // so swept == length again once this is done
@@ -992,7 +966,7 @@ search_reset :: proc(doc: ^Document) {
 	// just typed, which is the moment it matters most.
 	intrinsics.atomic_store(&s.bad_pattern, false)
 	intrinsics.atomic_store(&s.truncated, false)
-	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0} // scan from the top again
+	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0, last = -1} // scan from the top again
 	s.total = doc.pt.length
 	s.regex = doc.find.regex
 	s.case_sens = doc.find.case_sens
@@ -1007,7 +981,8 @@ search_reset :: proc(doc: ^Document) {
 	f.current = -1
 	f.tail_owed = false // a restart scans the tail anyway
 	f.reselect = 0
-	f.hop = 0 // a new query is not the step that landed here
+	f.aim, f.aim_reveal = 0, false // a new query is not the step that waited here
+	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
 	filter_lines_reset(doc)
 	doc.filter_top, doc.filter_top_off = 0, 0
 	// Every restart makes the filter rows mean something new, so a filter
@@ -1136,13 +1111,14 @@ find_count_current :: proc(doc: ^Document, key: u64) -> bool {
 // Start counting `query` in `doc`. A buffer at or below SEARCH_SYNC_MAX is
 // counted here, inline, exactly as find_recompute scans one; a larger one gets
 // a worker and nothing inline (the count is not on screen until it is a number).
-// Returns whether a worker was started.
-find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens, whole_word: bool) -> (worker: bool) {
+// Returns whether a worker was started. `spawn` false: no worker is free. What is left to
+// count then waits for one (find_count_waiting, find_count_go).
+find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens, whole_word: bool, spawn := true) -> (worker: bool) {
 	find_count_stop(doc)
 	c := &doc.fcount
 	s := &c.s
 	s^ = {}
-	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0}
+	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0, last = -1}
 	s.total = doc.pt.length
 	s.regex, s.case_sens, s.whole_word = regex, case_sens, whole_word
 	s.query = make([]u8, len(query))
@@ -1150,14 +1126,28 @@ find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens
 	c.key, c.rev, c.length, c.live = key, doc.revision, doc.pt.length, true
 	if doc.pt.length <= SEARCH_SYNC_MAX {
 		scan_all(s, &doc.pt, max(int))
-		// A fault ends it: nothing more is coming (find_recompute_core's rule).
-		if !intrinsics.atomic_load(&s.done) {intrinsics.atomic_store(&s.done, true)}
-		return false
+		// A fault ends it: nothing more is coming (find_recompute_core's rule). A
+		// pattern that used up REGEX_WORK goes on in a worker.
+		if intrinsics.atomic_load(&s.fault) {intrinsics.atomic_store(&s.done, true)}
+		if intrinsics.atomic_load(&s.done) {return false}
 	}
+	if !spawn {return false}
+	find_count_go(doc)
+	return true
+}
+
+// A count that is for this document as it is now, and has no worker to finish it.
+find_count_waiting :: proc(doc: ^Document) -> bool {
+	c := &doc.fcount
+	return c.live && c.s.th == nil && !intrinsics.atomic_load(&c.s.done)
+}
+
+// Start the worker of a count, from where the calling thread left it.
+find_count_go :: proc(doc: ^Document) {
+	s := &doc.fcount.s
 	s.view = base.pt_view(&doc.pt)
 	s.fsrc = doc.fsrc
 	s.th = thread.create_and_start_with_data(s, search_worker)
-	return true
 }
 
 // Stop and forget the count: join the worker, drop its view and its query.
@@ -1188,6 +1178,13 @@ find_count_read :: proc(doc: ^Document) -> (n: int, done, truncated: bool) {
 	return
 }
 
+// This tab's part of the search, its own or its count, ended at bytes that could not be
+// read: its number is a floor, and no more is coming.
+find_tab_unread :: proc(doc: ^Document, front: bool, key: u64) -> bool {
+	if front {return search_faulted(doc)}
+	return find_count_current(doc, key) && intrinsics.atomic_load(&doc.fcount.s.fault)
+}
+
 // A finished worker is joined (its view dropped) once per frame, so a large tab
 // holds no clone of its tree after its count is in.
 find_count_reap :: proc(doc: ^Document) {
@@ -1205,7 +1202,10 @@ search_worker :: proc(data: rawptr) {
 	if s.fsrc != nil {plat.file_source_hold(s.fsrc)}
 	defer if s.fsrc != nil {plat.file_source_release(s.fsrc)}
 	// Unbounded: resumes at s.at.pos and runs to the end of the buffer.
-	scan_all(s, &s.view, max(int))
+	scan_all(s, &s.view, max(int), worker = true)
+	// A refused read ends the scan for good: nothing more is coming, and whoever waits
+	// for a match must not wait on.
+	if intrinsics.atomic_load(&s.fault) {intrinsics.atomic_store(&s.done, true)}
 }
 
 // Take whatever the worker has published into the document's view of the
@@ -1256,7 +1256,7 @@ find_merge :: proc(doc: ^Document) {
 	// it eligible may carry no new matches at all — a single match above the
 	// caret is published once and never again — so "no progress" is not on its
 	// own a reason to return while the jump is still pending.
-	if n == f.merged && f.jumped && f.reselect == 0 && f.hop == 0 {return}
+	if n == f.merged && f.jumped && f.reselect == 0 && f.aim == 0 {return}
 
 	if n != f.merged {
 		f.matches = s.matches[:n]
@@ -1285,52 +1285,20 @@ find_merge :: proc(doc: ^Document) {
 	// Ctrl+L) would pick the *next* match every time — the selection walked
 	// forward one match per keypress.
 	//
-	// And not until the scan has actually reached the caret. Matches publish in
-	// order, so a prefix that stops short of the caret CANNOT contain the match
-	// below it: firing there picks the last match above the caret and locks it
-	// in, which on screen is the viewport yanked to the top of a file the user
-	// had scrolled into. That used to be masked rather than handled — the first
-	// non-empty publication came from the worker's first 256 KB block — and the
-	// bounded first-paint pass (SEARCH_FIRST_PAINT) exposed it by publishing a
-	// 64 KB prefix first. So the wait is now explicit.
-	//
-	// Capped at SEARCH_BLOCK: a caret 200 MB down would otherwise hold the jump
-	// until the whole file had been scanned, and a jump that lands seconds after
-	// the keystroke is the very thing "once per query" exists to prevent. `done`
-	// is the other way out, for a scan that ended early (a fault): pick from
-	// whatever it managed to publish rather than never pick at all.
-	// A step from another tab landed here (Find in All Tabs): its first match as
-	// soon as one is published (matches publish in order), its last once the scan
-	// is done. Instead of the caret-nearest jump, which find_all_adopt spent.
-	// fsel.reveal: the main loop's ensure-visible otherwise skips the frame a tab
-	// switch happened in, and a small tab resolves the hop inside that frame.
-	if f.hop > 0 && n > 0 {
-		f.hop = 0
-		f.current = 0
-		find_select_current(doc)
-		doc.fsel.reveal = true
-	} else if f.hop < 0 && done {
-		f.hop = 0
-		if n > 0 {
-			f.current = n - 1
-			find_select_current(doc)
-			doc.fsel.reveal = true
+	// And not until the answer is known (find_aimed): the match below the caret is
+	// published, or the scan is done. Matches publish in the order of the text, so a
+	// list that stops short of the caret says nothing about the match below it. Taking
+	// the first of all then put the selection on a match ABOVE the caret, and the next
+	// Replace Match wrote over one the user had stepped past. There is no time limit
+	// on the wait: a caret that moves ends it, and until then nothing on screen moves.
+	if f.aim != 0 || !f.jumped && !doc.filter {
+		if doc.cursor != f.aim_cursor || doc.anchor != f.aim_anchor {
+			f.aim, f.jumped = 0, true
+		} else {
+			dir, at := f.aim, f.aim_at
+			if dir == 0 {dir, at = 1, min(doc.cursor, doc.anchor)}
+			find_aim_try(doc, dir, at, scanned, done)
 		}
-	} else if f.hop > 0 && done {
-		f.hop = 0 // the scan ended with nothing (its count was stale)
-	}
-	from := min(doc.cursor, doc.anchor)
-	reached := scanned >= min(from, SEARCH_BLOCK) || done
-	if !f.jumped && n > 0 && !doc.filter && reached {
-		f.jumped = true
-		f.current = 0
-		for m, i in f.matches {
-			if m >= from {
-				f.current = i
-				break
-			}
-		}
-		find_select_current(doc)
 	}
 
 	// Sticky copy for the status text. Guarded on n > 0, so a cleared array
@@ -1361,6 +1329,50 @@ find_merge :: proc(doc: ^Document) {
 		f.last_total = n
 		f.last_current = f.current
 	}
+}
+
+// Which match a step comes to. dir > 0: the first at or after `at`, and past the last
+// one the first of all. dir < 0: the last before `at`, and past the first one the last
+// of all. `scanned` and `done` are the search's. Not ok: a match that is not published
+// yet can be the answer. i = -1: there is no match at all.
+find_aimed :: proc(matches: []int, dir, at, scanned: int, done: bool) -> (i: int, ok: bool) {
+	n := len(matches)
+	k, hi := 0, n // the first match at or after `at`
+	for k < hi {
+		mid := (k + hi) / 2
+		if matches[mid] < at {k = mid + 1} else {hi = mid}
+	}
+	if dir > 0 {
+		if k < n {return k, true}
+		return 0 if n > 0 else -1, done
+	}
+	if k > 0 && (k < n || scanned >= at) {return k - 1, true}
+	return k - 1 if k > 0 else n - 1, done
+}
+
+// Select the match find_aimed names, now or as soon as it is published (find_merge).
+find_aim :: proc(doc: ^Document, dir, at: int, reveal := false) {
+	f, s := &doc.find, &doc.search
+	f.aim, f.aim_at, f.aim_reveal = dir, at, reveal
+	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
+	// What is merged is all there is only if the scan is done and merged to its end.
+	done := intrinsics.atomic_load(&s.done) && f.merged == intrinsics.atomic_load(&s.count) && !f.hold.on
+	find_aim_try(doc, dir, at, 0, done)
+}
+
+@(private = "file")
+find_aim_try :: proc(doc: ^Document, dir, at, scanned: int, done: bool) {
+	f := &doc.find
+	i, ok := find_aimed(f.matches, dir, at, scanned, done)
+	if !ok {return}
+	reveal := f.aim != 0 && f.aim_reveal
+	f.aim, f.jumped = 0, true
+	f.current = i
+	if i < 0 {return}
+	find_select_current(doc)
+	// The main loop's ensure-visible otherwise skips the frame a tab switch happened
+	// in, and a small tab resolves the step inside that frame.
+	if reveal {doc.fsel.reveal = true}
 }
 
 // Block until the running search finishes, merging as it goes. Headless-test
@@ -1417,18 +1429,20 @@ find_settled :: proc(doc: ^Document) -> bool {
 // start; that costs nothing here (the bytes are already in hand) and saves the
 // main thread an unbounded backward scan per match at merge time.
 //
+// `worker`: this is the search's own thread, so REGEX_WORK does not bound it.
+//
 // `done` is set only when the buffer really ran out, never when the budget did:
 // find_recompute reads it to decide whether a worker is still needed, and
 // find_wait spins on it.
 @(optimization_mode = "favor_size")
 @(private = "file")
-scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
+scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int, worker := false) {
 	if pt.length == 0 || len(s.query) == 0 {
 		intrinsics.atomic_store(&s.done, true)
 		return
 	}
 	if s.regex {
-		scan_regex(s, pt, upto)
+		scan_regex(s, pt, upto, max(int) if worker else REGEX_WORK)
 	} else {
 		scan_literal(s, pt, upto)
 	}
@@ -1543,7 +1557,7 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 		intrinsics.atomic_store(&s.count, n)
 		intrinsics.atomic_store(&s.scanned, min(pos, L))
 	}
-	s.at = {pos = pos, n = n, last_nl = last_nl, nlines = nlines, prev = prev}
+	s.at = {pos = pos, n = n, last_nl = last_nl, nlines = nlines, prev = prev, last = -1}
 	if halted {return}
 	intrinsics.atomic_store(&s.count, n)
 	if ended || pos >= L {
@@ -1554,185 +1568,134 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 	}
 }
 
-@(private = "file")
-scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
-	L := pt.length
-	heap := context.allocator
-	// One reusable block buffer: captures are slices into it, but the offsets are
-	// copied out before the next block overwrites it. Deliberately NOT from the
-	// arena below — it has to survive that arena's per-block reset.
-	buf := make([]u8, SEARCH_BLOCK + REGEX_LINE_SLACK + 1, heap)
-	defer delete(buf, heap)
+when NEWTPAD_TESTS {
+	// Added to each regex match's start and end before the scan's check that they are
+	// between two characters, so a test can offer it an edge that the machine never gives.
+	regex_edge_skew: [2]int
+	// The searches of a regex scan, so a test can hold them against the text's length.
+	regex_search_count: int
+}
 
-	// core:text/regex allocates its per-match `saved` arrays from the ambient
-	// context.allocator and never frees them. Give the scan a private arena and
-	// reset it per block, so that churn neither leaks nor hammers the process
-	// heap lock while the UI thread is trying to allocate. A private arena
-	// rather than context.temp_allocator because the inline path runs on the
+// Search the document for s.query's pattern from s.at on, line by line. `^` and `$` are
+// the ends of a line's text (no '\n', no '\r' before it), and no match goes past it.
+// find_subst_one asks the same machine for a match's groups, so find, filter and replace
+// see one answer.
+//
+// The scan can stop anywhere: s.at.pos is where the next search has to start, in the
+// middle of a line too, and every match before it is published.
+@(private = "file")
+scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto, work_max: int) {
+	L := pt.length
+	// One private arena, for the pattern and the machine: a scan takes nothing after
+	// they are made. Not context.temp_allocator, because the inline path runs on the
 	// main thread, where temp holds other live allocations for the frame.
 	arena: mem.Dynamic_Arena
 	mem.dynamic_arena_init(&arena)
 	defer mem.dynamic_arena_destroy(&arena)
-	ctx := context
-	ctx.allocator = mem.dynamic_arena_allocator(&arena)
-	ctx.temp_allocator = ctx.allocator
-	context = ctx
 
-	// Resume where the last pass stopped; see scan_literal for the same fields.
-	n, last_nl, nlines := s.at.n, s.at.last_nl, s.at.nlines
-	pos := s.at.pos
-	halted := false // cancel / fault / MAX_MATCHES: nothing more to publish here
-	ended := false // no bytes read, or an unusable pattern: the scan is over
-
-	// A block runs on past its end to the next newline so that a line is never
-	// split -- and THOSE BYTES ARE SCANNED TOO. On a bounded pass they therefore
-	// have to come OUT of the budget rather than sit on top of it: pt_line_end_cap
-	// returns pos+cap when it finds no '\n', so a file with no newline in its
-	// first 128 KB (minified JSON, a single-line log dump) made a 65536-byte
-	// budget read 131073 bytes -- twice the work the number was chosen against,
-	// and on a backtracking pattern twice a frame. The reservation is taken once,
-	// up front, so the loop keeps its whole-block shape instead of growing a tail
-	// of ever-smaller blocks at the budget's edge.
-	//
-	// A quarter of the budget, capped at REGEX_LINE_SLACK: enough for any line a
-	// log or a CSV has, and it scales if the budget is ever changed. The unbounded
-	// worker pass is untouched -- it has no budget to overrun, and leaving its
-	// block boundaries exactly where they were keeps every existing test's premise
-	// about them true.
-	slack := REGEX_LINE_SLACK
-	target := upto // where blocks stop being issued
-	if upto < L {
-		slack = min(REGEX_LINE_SLACK, (upto - pos) / 4)
-		target = upto - slack
+	pat, bad := pattern_compile(s.query, s.case_sens, mem.dynamic_arena_allocator(&arena))
+	if bad.kind != .None {
+		// Say so, rather than reporting "no matches" for a pattern that never
+		// compiled. Those two look identical from the find bar and mean
+		// completely different things: one is "your search found nothing",
+		// the other is "your search is not a search yet".
+		intrinsics.atomic_store(&s.bad_pattern, true)
+		intrinsics.atomic_store(&s.scanned, L)
+		intrinsics.atomic_store(&s.done, true) // no matches, and none are coming
+		return
 	}
-	scan: for pos < L && pos < target {
-		if intrinsics.atomic_load(&s.cancel) {
-			halted = true
-			break scan
-		}
-		// Shortened when the budget ends inside a block (scan_literal has the
-		// same line and the same reason). min(target, L) so max(int) can't
-		// overflow the addition below.
-		end := pos + min(SEARCH_BLOCK, min(target, L) - pos)
-		if end < L {
-			// Never split a line: run on to the next newline (bounded by the
-			// slack reserved above), and keep that newline with its line so
-			// end-of-line patterns still match. A partial line would give this
-			// block's pattern a different answer than the resumed one.
-			//
-			// The clamp to `upto` is what makes the budget exact, and it bites
-			// only on the no-newline shape -- where the block was ending mid-line
-			// whatever we did, because there is no line end to find.
-			end = min(base.pt_line_end_cap(pt, end, slack) + 1, L, upto)
-		}
-		got := base.pt_read(pt, pos, buf[:end - pos])
-		if got == 0 {
-			ended = true
-			break scan
-		}
-		if pt.fault {
-			pt.fault = false
-			intrinsics.atomic_store(&s.fault, true)
-			halted = true
-			break scan
-		}
+	m := machine_make(&pat, pt, min(SEARCH_BLOCK, L + 1), false, mem.dynamic_arena_allocator(&arena))
+	m.cancel = &s.cancel
+	m.work_max = work_max
+	defer if work_max != max(int) {s.cost = m.work}
 
-		// Recompiled per block: compilation scales with the pattern, not the
-		// file, so it stays negligible next to the scan itself.
-		// Case-insensitivity used to be hardcoded here, so the Aa toggle did
-		// nothing in regex mode -- a toggle that is drawn, labeled and inert.
-		flags: regex.Flags
-		if !s.case_sens {flags += {.Case_Insensitive}}
-		// The pattern runs PER LINE, never over the block (09-01). Odin's `.`
-		// matches '\n', and without .Multiline `^`/`$` are start/end of the
-		// string the VM is given -- so over a whole block `^ERROR` found only the
-		// block's first line, `ERROR$` only its last, and `ERROR.*` was one match
-		// to the end of the block (which Replace All then rewrote wholesale).
-		// .Multiline is NOT the fix: its `$` consumes the newline, so a match
-		// would include the line break and Replace would delete it. Instead the
-		// VM's memory is each line's text WITHOUT its '\n' (and without a '\r'
-		// before it, so `$` holds before a CRLF too and `.*` never eats the '\r'),
-		// compiled once per block and reset per line. find_subst_one builds the
-		// same line-local window, so find, filter and replace see one answer.
-		it, err := regex.create_iterator(string(buf[:0]), string(s.query), flags, context.temp_allocator, context.temp_allocator)
-		if err != nil {
-			// Say so, rather than reporting "no matches" for a pattern that never
-			// compiled. Those two look identical from the find bar and mean
-			// completely different things: one is "your search found nothing",
-			// the other is "your search is not a search yet".
-			intrinsics.atomic_store(&s.bad_pattern, true)
-			ended = true // invalid pattern -> no matches, and none are coming
-			break scan
+	at := s.at
+	// Everything before `at.pos` is final: publish it. The count first (find_merge).
+	publish :: proc(s: ^Search, at: Scan_State, shown: ^int) {
+		intrinsics.atomic_add(&s.swept, at.pos - shown^) // see Search.swept
+		intrinsics.atomic_store(&s.count, at.n)
+		intrinsics.atomic_store(&s.scanned, at.pos)
+		shown^ = at.pos
+	}
+	// The line whose text ends at `end` is done. False at the end of the document.
+	next_line :: proc(m: ^Machine, at: ^Scan_State, end: int) -> bool {
+		if end >= m.text.pt.length {
+			at.pos = end
+			return false
 		}
-		ls := 0 // start of the current line within buf
-		for {
-			if intrinsics.atomic_load(&s.cancel) {
-				halted = true
+		at.last_nl = end if window_byte(&m.text, end) == '\n' else end + 1 // past a "\r\n"'s '\r'
+		at.nlines += 1
+		at.pos = at.last_nl + 1
+		at.last = -1
+		return true
+	}
+	shown, shown_work := at.pos, 0
+	more := true
+	scan: for more && at.pos < upto {
+		line := at.last_nl + 1
+		found := machine_find(&m, line, at.pos, min(upto, shown + SEARCH_BLOCK) if upto - shown > SEARCH_BLOCK else upto)
+		when NEWTPAD_TESTS {regex_search_count += 1}
+		switch found {
+		case .Stopped:
+			at.pos = m.resume
+			if m.stop != .Until {break scan}
+		case .None:
+			more = next_line(&m, &at, m.end)
+		case .Match:
+			a, b := m.best[0], m.best[1]
+			// Go on from the match's END. After an empty match, from one whole character
+			// further, so every search starts later than the one before it and a line of
+			// k characters takes at most k + 1 of them.
+			_, n := window_rune(&m.text, b)
+			// An empty match where the match before it ended is not a match, as in Go
+			// and sed: `.*` is one match a line, and not one more at the line's end.
+			if a != b || a != at.last {
+				ms, me := a, b
+				when NEWTPAD_TESTS {ms, me = ms + regex_edge_skew[0], me + regex_edge_skew[1]}
+				// Never publish a match that cuts a character: Replace would write the
+				// other half into the file, and nothing would say so. The machine takes
+				// whole characters, so this is never true; it is here because the damage
+				// is silent.
+				ok := !window_inside_rune(&m.text, ms) && !window_inside_rune(&m.text, me)
+				// Whole word, applied to the regex path as a post-filter rather than by
+				// wrapping the pattern in \b: the user's pattern is their own, and splicing
+				// anchors into it changes what alternation and anchoring mean ("a|b" becomes
+				// "\ba|b\b", which is not what anyone typed). Filtering the RESULT asks the
+				// same question the literal path asks, with the same is_word_byte, so both
+				// modes agree by construction.
+				if ok && s.whole_word {
+					ok = !is_word_byte(window_byte(&m.text, ms - 1)) && !is_word_byte(window_byte(&m.text, me))
+				}
+				if ok && !emit(s, &at.n, ms, me - ms, line, at.nlines + 1) {return} // emit published count/done/truncated itself
+			}
+			at.last = b
+			switch {
+			case n == 0:
+				more = next_line(&m, &at, b) // nothing is left in the line but an empty match
+			case a == b:
+				at.pos = b + n
+			case:
+				at.pos = b
+			}
+			if m.text.fault {
+				m.stop = .Fault
 				break scan
 			}
-			le := ls // the line's '\n', or got when the block ends mid-line
-			for le < got && buf[le] != '\n' {le += 1}
-			if ls == got && got > 0 && buf[got - 1] == '\n' && pos + got < L {
-				break // nothing after the block's last newline: the next block owns it
-			}
-			te := le // end of the line's TEXT: a '\r' before the '\n' is not text
-			if te > ls && te < got && buf[te - 1] == '\r' {te -= 1}
-			regex.reset(&it)
-			it.vm.memory = string(buf[ls:te])
-			// reset() leaves next_rune alone, and run() refreshes it only for a
-			// non-empty string, so an empty line would otherwise start with the
-			// previous line's first byte as its "next" rune.
-			it.vm.next_rune, it.vm.next_rune_size = 0, 0
-			for {
-				if intrinsics.atomic_load(&s.cancel) {
-					halted = true
-					break scan
-				}
-				cap, _, ok := regex.match_iterator(&it)
-				if !ok || len(cap.pos) == 0 {
-					break
-				}
-				ms, me := ls + cap.pos[0][0], ls + cap.pos[0][1]
-				// Whole word, applied to the regex path as a post-filter rather than
-				// by wrapping the pattern in : the user's pattern is their own, and
-				// splicing anchors into it changes what alternation and anchoring mean
-				// ("a|b" becomes "a|b", which is not what anyone typed). Filtering
-				// the RESULT asks the same question the literal path asks, with the
-				// same is_word_byte, so both modes agree by construction.
-				if s.whole_word {
-					before: u8 = 0
-					if ms > 0 {before = buf[ms - 1]} else if pos > 0 {before = s.at.prev}
-					after: u8 = 0
-					if me < got {after = buf[me]}
-					if is_word_byte(before) || is_word_byte(after) {continue}
-				}
-				if !emit(s, &n, pos + ms, me - ms, last_nl + 1, nlines + 1) {
-					halted = true // emit published count/done/truncated itself
-					break scan
-				}
-			}
-			if le >= got {break}
-			last_nl = pos + le
-			nlines += 1
-			ls = le + 1
 		}
-		if got > 0 {s.at.prev = buf[got - 1]} // carried for whole-word at a block's first byte
-		was := pos
-		pos += got
-		intrinsics.atomic_add(&s.swept, min(pos, L) - was) // see Search.swept
-		intrinsics.atomic_store(&s.count, n)
-		intrinsics.atomic_store(&s.scanned, min(pos, L))
-		mem.dynamic_arena_free_all(&arena)
+		if at.pos - shown >= SEARCH_BLOCK || m.work - shown_work >= REGEX_PUBLISH_WORK {
+			publish(s, at, &shown)
+			shown_work = m.work
+		}
 	}
-	s.at = {pos = pos, n = n, last_nl = last_nl, nlines = nlines, prev = s.at.prev}
-	if halted {return}
-	intrinsics.atomic_store(&s.count, n)
-	if ended || pos >= L {
-		intrinsics.atomic_store(&s.scanned, L)
-		intrinsics.atomic_store(&s.done, true)
-	} else {
-		intrinsics.atomic_store(&s.scanned, pos) // budget spent; a worker resumes
+	s.at = at
+	if m.stop == .Cancel {return}
+	if m.text.fault {
+		pt.fault = false
+		intrinsics.atomic_store(&s.fault, true)
+		return
 	}
+	publish(s, at, &shown)
+	if !more {intrinsics.atomic_store(&s.done, true)}
 }
 
 // --- capture-group substitution in the replacement ---
@@ -1759,30 +1722,10 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 // How the captures are recovered, and why not by storing them: `Search` keeps
 // matches as parallel arrays with no capture data, and adding some would cost
 // MAX_MATCHES x groups x 2 ints on EVERY search whether or not a replacement
-// ever reads one. Instead the pattern is re-matched at replace time, and only
-// when the replacement actually references a group — find_subst_wanted decides
-// that once, before the loop, so a plain replacement takes the byte-for-byte
-// path it took before any of this existed.
-
-// How far past a match the re-match window may reach. Bounds the per-match cost
-// on a pathologically long line (a multi-GB single-line JSON dump); ordinary
-// text stops at the line end long before this.
-//
-// 64, NOT 4096, AND THE DIFFERENCE IS A SECOND AND A HALF OF FROZEN UI. This is
-// a per-match ceiling on a main-thread loop, and rx_vm.run walks the WHOLE window
-// for every match, not just up to the match end: the injected opening (a `.*?`
-// or a self-requeueing `Wait_For_*`) keeps a thread alive to the last byte, and
-// `case .Match` breaks the thread loop rather than returning. So the cost of one
-// substitution is O(window), and on a single-line file the window is always the
-// full cap. Measured on the debug build, 100k matches on one 480 KB line
-// (findtest's own fixture): 1423 ms at 4096, 362 ms at 64. The cap is the only
-// term that moves, because everything else is per-match.
-//
-// Nothing reads past the match end except `$` and the trailing `\b`/`\B`, and
-// both need exactly one byte — the newline the window now includes (see
-// find_subst_one (3)). 64 leaves that an order of magnitude of slack for a line
-// end that lands just past the match, at 1/64th of the ceiling.
-REGEX_SUBST_TAIL :: 64
+// ever reads one. Instead the machine goes over each match again at replace time
+// (machine_groups), and only when the replacement actually references a group —
+// find_subst_wanted decides that once, before the loop, so a plain replacement
+// takes the byte-for-byte path it took before any of this existed.
 
 // Does this replacement reference a capture group at all?
 //
@@ -1820,11 +1763,8 @@ find_subst_wanted :: proc(repl: []u8) -> bool {
 //
 // Pure: no document, no regex, no allocation beyond `out` — which is what lets
 // findtest drive it directly with hand-written capture positions and check the
-// token grammar on its own, separately from the re-match that produces those
-// positions. Hand-written positions are also the only way to express an UNSET
-// MIDDLE group: the engine's own `regex.Capture` compacts the -1 entries out and
-// silently renumbers everything after them, which is why find_subst_one drives
-// the VM directly rather than calling regex.match.
+// token grammar on its own, separately from the machine that produces those
+// positions. Hand-written positions also express an UNSET MIDDLE group directly.
 //
 // A group's own text is copied out verbatim and never re-scanned, so a capture
 // containing a `$` cannot introduce a second round of substitution.
@@ -1904,229 +1844,82 @@ find_subst_expand :: proc(repl: []u8, src: []u8, pos: [][2]int, out: ^[dynamic]u
 	}
 }
 
-// A compiled pattern plus the memory the re-matches run in, held across one
-// replace operation.
+// A compiled pattern and its machine, held across one replace operation.
 //
-// TWO arenas, and the split is the point. core:text/regex allocates its
-// per-match `saved` arrays from the ambient allocator and NEVER frees them
-// (scan_regex carries the same note and the same fix), so every re-match must
-// be able to drop its garbage — but the compiled program has to outlive all of
-// them, or the pattern would be recompiled once per match. `pat` owns the
-// program for the whole operation; `run` is reset before each match.
-//
-// Private arenas rather than context.temp_allocator because this runs on the
+// A private arena rather than context.temp_allocator because this runs on the
 // main thread, where temp holds other live allocations for the frame — and in
 // find_replace_all the expansions themselves live in temp across the whole loop.
 Subst :: struct {
-	live:    bool, // arenas initialized (find_subst_end is safe on a zero value)
-	pat:     mem.Dynamic_Arena, // owns `re` for the whole operation
-	run:     mem.Dynamic_Arena, // reset per match
-	re:      regex.Regular_Expression,
+	live:    bool, // the arena is initialized (find_subst_end is safe on a zero value)
 	ok:      bool, // the pattern compiled; false means fall back to a literal splice
-	ngroups: int, // capture groups the pattern declares, NOT counting the whole match
-}
-
-// How many capture groups the compiled pattern declares.
-//
-// This is the number find_subst_expand needs to tell `$2` against a two-group
-// pattern (a group that exists and happens not to have captured -> empty) from
-// `$5` against the same pattern (no such group -> the characters `$5`, literally,
-// which is what .NET and ECMA-262 both specify). Collapsing the two was a real
-// defect: a user typing `$5` had those two bytes silently deleted where VS Code,
-// .NET and JavaScript would all have written them.
-//
-// Read off the PROGRAM rather than counted from the query text, and the
-// difference matters: `\(` is not a group, `(?:` is not a group, and a query
-// scanner would have to reimplement the tokenizer to agree with the thing that
-// actually compiled. `compile` emits `Save 2*id` / `Save 2*id+1` per capturing
-// group (compiler.odin), wrapping the whole match as group 0, so the highest Save
-// operand halved IS the group count. `iterate_opcodes` is the engine's own walker
-// and knows every operand width, so an operand byte can never be mistaken for an
-// opcode.
-find_subst_groups :: proc(program: []rx_vm.Opcode) -> int {
-	hi := 0
-	iter := rx_vm.Opcode_Iterator{program, 0}
-	for op, pc in rx_vm.iterate_opcodes(&iter) {
-		if op != .Save || pc + 1 >= len(program) {continue}
-		if g := int(program[pc + 1]) / 2; g > hi {hi = g}
-	}
-	return min(hi, rx_common.MAX_CAPTURE_GROUPS - 1)
+	arena:   mem.Dynamic_Arena, // owns all of the below
+	re:      Pattern,
+	m:       Machine,
+	src:     [dynamic]u8, // the text of the match in hand
+	pos:     [][2]int, // its groups in `src`
+	// Capture groups the pattern declares, NOT counting the whole match. This is what
+	// find_subst_expand needs to tell `$2` against a two-group pattern (a group that
+	// exists and happens not to have captured -> empty) from `$5` against the same
+	// pattern (no such group -> the characters `$5`, literally, which is what .NET and
+	// ECMA-262 both specify).
+	ngroups: int,
 }
 
 // `query` must be search.query — the pattern the published matches were found
 // with, not whatever is in the find bar now.
 find_subst_begin :: proc(sub: ^Subst, query: []u8, case_sens: bool) {
-	mem.dynamic_arena_init(&sub.pat)
-	mem.dynamic_arena_init(&sub.run)
+	mem.dynamic_arena_init(&sub.arena)
 	sub.live = true
-	flags: regex.Flags
-	if !case_sens {flags += {.Case_Insensitive}} // exactly scan_regex's flags
-	a := mem.dynamic_arena_allocator(&sub.pat)
-	re, err := regex.create(string(query), flags, a, a)
-	if err != nil {return} // cannot happen with matches published; falls back to literal
+	a := mem.dynamic_arena_allocator(&sub.arena)
+	re, bad := pattern_compile(query, case_sens, a) // as the scan does
+	if bad.kind != .None {return} // cannot happen with matches published; falls back to literal
 	sub.re = re
-	sub.ngroups = find_subst_groups(re.program)
+	sub.ngroups = re.groups
+	sub.src = make([dynamic]u8, a)
+	sub.pos = make([][2]int, sub.ngroups + 1, a)
 	sub.ok = true
 }
 
 find_subst_end :: proc(sub: ^Subst) {
 	if !sub.live {return}
-	mem.dynamic_arena_destroy(&sub.run)
-	mem.dynamic_arena_destroy(&sub.pat)
+	mem.dynamic_arena_destroy(&sub.arena)
 	sub^ = {}
 }
 
-// Expand `repl` for the match at [m, m+mlen) of `pt`, appending to `out`.
+// Expand `repl` for the match at [m, m+mlen) of `pt`, appending to `out`. `pt` must not
+// change between two calls with the same `sub`: its machine reads through a window.
 //
-// THE ANCHOR TRAP, AND WHAT IS ACTUALLY DONE ABOUT IT. Re-matching a freshly
-// copied slice of the matched bytes changes what `^`, `$` and `\b` can see, so
-// a pattern like `\Bcat` would behave differently at replace time than it did
-// at search time and the user would get a replacement for a match that was
-// never really there. core:text/regex has no way to say "match starting exactly
-// at this offset": every compiled program is a forward SCAN from wherever the VM
-// is started, and the VM's `Assert_Start` is literally `sp == 0` of
-// `Machine.memory` — there is no notion of text before the string. (The scan is
-// spelled two ways, and it is worth being exact because the earlier version of
-// this comment was not: `compile` first tries `optimize_opening`, and a pattern
-// beginning with a literal byte/rune/class gets a `Wait_For_*` opcode instead —
-// which re-queues itself on a mismatch and so scans forward too. Only when the
-// opening is unpredictable, e.g. an alternation, is an unconditional `.*?`
-// injected; a pattern opening with `^` gets neither.)
-// So four things are done here instead, in descending order of how much they
-// matter:
+// The groups come from the machine that found the match, on the same text: the document,
+// with the real line and the real characters around the match, and not a copy of a part
+// of it. So `^`, `$`, `\b` and `\B` answer as they did in the scan, and the groups are
+// that match's (machine_groups).
 //
-//  1. The window is read FROM THE PIECE TABLE and runs on to the end of the
-//     match's line, so everything to the right of the match — which is what
-//     greedy quantifiers, `$` and the trailing `\b` read — is the real document,
-//     not a truncation at the match's last byte.
-//  2. The window STARTS ONE BYTE BEFORE the match (whenever there is one) and
-//     the VM is started at offset 1 inside it, with `current_rune` seeded to
-//     that byte and `current_rune_size` left at 0 — exactly the state add_thread
-//     reads when it seeds the first thread. That is what makes the LEADING `\b`
-//     / `\B` see the real preceding byte. Seeding `current_rune` alone is NOT
-//     enough and the test for it caught that: the VM's boundary check is
-//     `sp > 0 && is_word_class(current_rune)`, so at offset 0 it decides there
-//     is no left context whatever `current_rune` says. The byte has to actually
-//     be in the string. (The scan runs the VM in byte mode — no .Unicode flag —
-//     so the previous byte is the previous rune by construction.)
-//  3. The window RUNS ONE BYTE PAST the line's last text byte whenever there is
-//     one, i.e. it INCLUDES the '\n'. `$` compiles to `Assert_End`, which is
-//     `sp == len(memory)` — a pure window-relative test — so a window ending at
-//     the newline makes `$` TRUE at every ordinary line end, where the scan
-//     (reading a 256 KB block that runs on past that newline) had it FALSE.
-//     That is not the conservative direction and it is not rare: it fires on
-//     every line. See the residual note below for what this does and does not
-//     buy.
-//  4. The result is VERIFIED: the captures are used only if the re-match lands
-//     on exactly [at, at+mlen) of the window, i.e. reproduces the span the scan
-//     published. If it does not, every group substitutes empty and `$0`/`$&`
-//     still give the real matched bytes, which are known without matching
-//     anything. Nothing is ever spliced from a match that was not reproduced.
-//
-// WHAT REMAINS, stated rather than glossed — and stated carefully, because the
-// version of this comment that shipped claimed a safety property the code did
-// not have. (4) alone is NOT enough: a span check accepts any route to the same
-// span, so an alternation whose branches cover the same bytes — `(a)$|(a)` —
-// can be resolved differently by the scan and by the re-match and hand back a
-// DIFFERENT GROUP for a span that verified. (3) is what closes that for `$`;
-// nothing closes it for `^`.
-//
-//   - `^` agrees with the scan since 09-01: both are start-of-LINE, because the
-//     scan hands the VM one line at a time and this window starts at the match
-//     when the match starts a line. (Before, the scan's `^` was start-of-BLOCK.)
-//   - `$` is fixed for every line SHORT ENOUGH to reach its newline inside
-//     REGEX_SUBST_TAIL. On a longer line the window still ends at a synthetic
-//     cap break, so `$` is true there and the scan had it false. That cannot
-//     write a wrong group — reaching the false end costs REGEX_SUBST_TAIL more
-//     bytes than the published span, so (4) rejects it — but it does cost the
-//     groups (they all come out empty while `$0`/`$&` stay right). Ordinary
-//     text, source and config never see it; a minified single-line JSON with a
-//     `$` in the pattern can.
-//   - The engine has no lookaround at all, so that side of the trap does not
-//     arise.
+// If the machine does not find the match, its text stays as it is: empty groups in its
+// place would delete it. That can only be a document that is not the one that was
+// searched, or a read that was refused, and then nothing is replaced at all
+// (subst_fault_end).
 find_subst_one :: proc(sub: ^Subst, pt: ^base.Piece_Table, m, mlen: int, repl: []u8, out: ^[dynamic]u8) {
-	ctx := context
-	ctx.allocator = mem.dynamic_arena_allocator(&sub.run)
-	ctx.temp_allocator = ctx.allocator
-	context = ctx
-	defer mem.dynamic_arena_free_all(&sub.run)
-
-	// [w0, w1): one byte of left context (see (2)) and everything up to and
-	// INCLUDING the newline that ends the match's line (see (3)), bounded by
-	// REGEX_SUBST_TAIL so a multi-GB single-line file cannot turn one replacement
-	// into a whole-file scan.
-	//
-	// 09-01: the scan now matches each LINE's text (no '\n', no CR before it),
-	// so this window is that line's text too. At a line start the window starts
-	// AT the match and `^` is true, exactly as in the scan; anywhere else it keeps
-	// its one byte of left context and `^` is false, as in the scan.
-	at := 0
-	if m > 0 {
-		prev: [1]u8
-		if base.pt_read(pt, m - 1, prev[:]) == 1 && prev[0] != '\n' {at = 1}
+	if !sub.ok { 	// no pattern to match again: a literal splice, as the callers do
+		append(out, ..repl)
+		return
 	}
-	w0 := m - at
-	e := base.pt_line_end_cap(pt, m + mlen, REGEX_SUBST_TAIL)
-	w1 := max(e, m + mlen)
-	nlb: [1]u8
-	real_end := e >= pt.length || (base.pt_read(pt, e, nlb[:]) == 1 && nlb[0] == '\n')
-	if real_end {
-		// The window ends where the line's TEXT ends, so `$` is true there and
-		// nowhere else, as in the scan. A CR before the '\n' is not text.
-		cr: [1]u8
-		if e > m + mlen && e < pt.length && base.pt_read(pt, e - 1, cr[:]) == 1 && cr[0] == '\r' {w1 = e - 1}
-	} else if w1 < pt.length {
-		// A synthetic cap break: the line goes on, so `$` must be FALSE at the
-		// window's end. One byte past it does that (see (3)).
-		w1 += 1
+	if sub.m.p == nil {sub.m = machine_make(&sub.re, pt, SUBST_WINDOW, true, mem.dynamic_arena_allocator(&sub.arena))}
+	resize(&sub.src, mlen)
+	resize(&sub.src, base.pt_read(pt, m, sub.src[:]))
+	line_start := m == 0 || window_byte(&sub.m.text, m - 1) == '\n'
+	if len(sub.src) != mlen || !machine_groups(&sub.m, m, m + mlen, line_start) {
+		append(out, ..sub.src[:])
+		return
 	}
-	win := make([]u8, max(w1 - w0, 0))
-	win = win[:base.pt_read(pt, w0, win)]
-
-	// `pos` is sized to the groups the pattern ACTUALLY DECLARES, not to the
-	// engine's ceiling, because its length is what tells find_subst_expand a group
-	// apart from a typo: an index inside it that never captured expands empty, one
-	// past the end is not a group reference at all and stays literal. See
-	// find_subst_groups.
-	//
-	// Group 0 is seeded from the offsets the scan published, so `$&` and `$0`
-	// are right whatever the re-match does. Everything else starts unset.
-	pos := make([][2]int, sub.ngroups + 1)
-	for i in 0 ..< len(pos) {pos[i] = {-1, -1}}
-	pos[0] = {at, min(at + mlen, len(win))}
-
-	// `at < len(win)` is not belt and braces: rx_vm.run reads memory[sp] with
-	// bounds checking off, so starting it at the very end of the window would
-	// read past it. Only reachable from a zero-length match at end of buffer.
-	if sub.ok && at < len(win) && len(win) >= at + mlen {
-		vm := rx_vm.create(sub.re.program, string(win))
-		vm.class_data = sub.re.class_data
-		vm.string_pointer = at
-		if at > 0 {
-			vm.current_rune = rune(win[at - 1]) // see (2)
-			// The SECOND thing add_thread's seed carries, and free to get right
-			// while we are here. `Assert_Start_Multiline` is `sp == 0 ||
-			// last_rune == '\n' || last_rune == '\r'`, so leaving last_rune at
-			// zero would make `^` silently stop matching in the re-match the day
-			// anyone adds .Multiline to scan_regex's flags. It never fires today
-			// (the flag is never set, so the compiler emits Assert_Start), which
-			// is exactly why it is worth one line now rather than a bug later.
-			vm.last_rune = rune(win[at - 1])
-		}
-		// `false`, not a flag test: scan_regex never sets .Unicode, so the scan
-		// itself runs in byte mode and matching in rune mode here would be the
-		// divergence this whole procedure exists to avoid. UNICODE_MODE is a
-		// compile-time parameter, so this has to be a literal either way.
-		saved, ok := rx_vm.run(&vm, false)
-		if ok && saved != nil && saved[0] == at && saved[1] == at + mlen { // (4)
-			for g in 1 ..< len(pos) {
-				a, b := saved[2 * g], saved[2 * g + 1]
-				if a >= 0 && b >= a && b <= len(win) {pos[g] = {a, b}}
-			}
-		}
+	for &p, g in sub.pos {
+		a, b := sub.m.best[2 * g], sub.m.best[2 * g + 1]
+		p = {a - m, b - m} if a >= 0 && b >= a else {-1, -1}
 	}
-	find_subst_expand(repl, win, pos, out)
+	find_subst_expand(repl, sub.src[:], sub.pos, out)
 }
+
+@(private = "file")
+SUBST_WINDOW :: 64 << 10
 
 // --- navigation & replace ---
 
@@ -2148,7 +1941,7 @@ find_select_current :: proc(doc: ^Document) {
 	// rectangle the same way a plain caret move does.
 	if block_active(doc) {block_clear(doc)}
 	if doc.filter { // keep the current match's line in the filtered view
-		// By binary search over the row model (audit 09-13). This used to take an
+		// By binary search over the row model. This used to take an
 		// UNCAPPED pt_line_start of the match -- a backward scan of a whole
 		// multi-GB single line on the main thread -- and then walk filter_lines
 		// linearly to find it. The match's own line is listed by construction,
@@ -2160,7 +1953,7 @@ find_select_current :: proc(doc: ^Document) {
 			doc.filter_top = clamp(ri, 0, doc_filter_max_top(doc, doc.view_rows))
 			doc.filter_top_off = 0
 			// Stepping matches in the filter view selects the match in the LIST
-			// too (spec §8), focus unchanged, so Ctrl+C or Enter-to-jump after
+			// too, focus unchanged, so Ctrl+C or Enter-to-jump after
 			// F3/Enter acts on what is highlighted there.
 			focus := doc.fsel.focus
 			filter_sel_set(doc, m, false)
@@ -2170,18 +1963,39 @@ find_select_current :: proc(doc: ^Document) {
 	}
 }
 
+// The end of the published list is the end of the matches only when the scan is done.
+// So a step past it waits for the next match (find_aim) and does not turn round to the
+// first one: that one is above the user, and Replace Match would write over it.
 find_next :: proc(doc: ^Document) {
 	f := &doc.find
-	if len(f.matches) == 0 {return}
-	f.current = (f.current + 1) % len(f.matches)
-	find_select_current(doc)
+	stale := f.dirty
+	find_merge(doc) // what is published by now
+	if stale {return} // an edit landed: the search began again, and selects the match after the caret itself
+	if f.current >= 0 && f.current + 1 < len(f.matches) {
+		f.aim = 0
+		f.current += 1
+		find_select_current(doc)
+		return
+	}
+	at := 0 // no current match in the filter list: its first row
+	if f.current >= 0 && f.current < len(f.matches) {at = f.matches[f.current] + 1} else if !doc.filter {at = min(doc.cursor, doc.anchor)}
+	find_aim(doc, 1, at)
 }
 
 find_prev :: proc(doc: ^Document) {
 	f := &doc.find
-	if len(f.matches) == 0 {return}
-	f.current = (f.current - 1 + len(f.matches)) % len(f.matches)
-	find_select_current(doc)
+	stale := f.dirty
+	find_merge(doc)
+	if stale {return}
+	if f.current > 0 && f.current <= len(f.matches) {
+		f.aim = 0
+		f.current -= 1
+		find_select_current(doc)
+		return
+	}
+	at := 0
+	if f.current < 0 && !doc.filter {at = min(doc.cursor, doc.anchor)}
+	find_aim(doc, -1, at)
 }
 
 // Replace the current match with the replace text, then re-find.
@@ -2201,6 +2015,7 @@ find_prev :: proc(doc: ^Document) {
 find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	if block_active(doc) {block_clear(doc)}
 	f := &doc.find
+	if f.current < 0 {find_merge(doc)} // the last press's next match can be published by now
 	if f.current < 0 || f.current >= len(f.matches) {
 		return
 	}
@@ -2324,7 +2139,7 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 	f := &doc.find
 	s := &doc.search
 	n := len(f.matches)
-	complete = intrinsics.atomic_load(&doc.search.done) && !f.truncated
+	complete = intrinsics.atomic_load(&doc.search.done) && !f.truncated && !search_faulted(doc)
 	if n == 0 {return 0, complete, false}
 
 	// OVERLAPPING MATCHES ARE DROPPED BEFORE ANYTHING IS WRITTEN.
@@ -2358,9 +2173,9 @@ find_replace_all_ex :: proc(doc: ^Document) -> (replaced: int, complete: bool, f
 	// own sufficient:
 	//
 	//   - the apply loop below runs last->first, so by the time it reaches match
-	//     j every later match has already been rewritten -- and the re-match
-	//     window runs on to the end of the match's line, so a window read down
-	//     there would be reading text this very operation had just changed;
+	//     j every later match has already been rewritten -- and `$` and `\b` look
+	//     at the character after the match, which can be text this very operation
+	//     had just changed;
 	//   - doc_replace_sel ends in find_invalidate -> search_stop, which FREES
 	//     search.query. The pattern is gone after the first edit.
 	//
@@ -2435,7 +2250,7 @@ MATCH_MARK_H_96 :: f32(2)
 // scrollbar thumb uses (render_frame: CHROME_TOP + doc.top/total * sb_h),
 // including the same shape of clamp that keeps the thumb from running off the
 // bottom of the track. That is the whole reason this feature is cheap: the bar
-// is byte-proportional (HANDOFF 6b), so no line index is involved and a mark's
+// is byte-proportional, so no line index is involved and a mark's
 // position is a division. If the thumb's mapping ever changes, this must change
 // with it or a tick will sit somewhere the thumb never travels.
 //
@@ -2473,7 +2288,7 @@ find_mark_cap :: proc(doc: ^Document, track_h: f32) -> int {
 // One pixel on every display that exists: quads_draw clamps a call to
 // plat.MAX_QUADS (4096) instances, so a track taller than that would have its
 // last marks silently dropped -- a bounded pass reporting a confident wrong
-// answer, the shape that keeps recurring here (docs/development-loop.md 4).
+// answer, the shape that keeps recurring here.
 // Rather than leave that as a comment about how tall a window can be, the
 // bucket grows so the count cannot: at any real height this returns 1 and the
 // bucketing is exactly per-pixel-row, and past ~4000 px of track it coarsens
@@ -2495,7 +2310,7 @@ mark_bucket_h :: proc(track_h: f32) -> f32 {
 // compare against the last row emitted -- no set, no allocation.
 //
 // `partial` reports that the published set is a prefix (MAX_MATCHES saturated;
-// HANDOFF 6e). Nothing is drawn differently for it and that is a decision, not
+// the project notes). Nothing is drawn differently for it and that is a decision, not
 // an omission: the find bar's counter already appends "+" for exactly this
 // state (find_status_info), the bar is on screen whenever these marks are --
 // both require find.active -- and a second, wordless convention on the track
@@ -2590,7 +2405,7 @@ find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	doc.filter = on
 	doc.filter_top, doc.filter_top_off = 0, 0
 	if was != on && block_active(doc) {block_clear(doc)}
-	if was && !on {doc.find.jumped = true}
+	if was && !on {doc.find.jumped, doc.find.aim = true, 0}
 	if was != on {
 		// The two views pan over different rows, so neither's widest-row mark is
 		// the other's range; let the next frame's walk re-measure it.
@@ -2598,13 +2413,13 @@ find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	}
 	if !on {
 		// Leaving the list: it no longer owns the keyboard or a held press. The
-		// selection itself is kept (it is the return's to restore, spec §5).
+		// selection itself is kept (it is the return's to restore, spec).
 		doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false
 	}
 	if on && !was && restore {filter_return_apply(doc)} // Ctrl+L back after a jump: the same place
 }
 
-// --- jump and return (filter-selection spec §5) ---------------------------------
+// --- jump and return ---------------------------------
 //
 // Enter (or a double-click) leaves the filter for the full document; Ctrl+L
 // comes back to the same place. The place is saved at the jump as BYTE OFFSETS
@@ -2716,12 +2531,12 @@ filter_return_apply :: proc(doc: ^Document) {
 
 // .Filter_Jump's body: leave the filter view for the full document, with the
 // document caret on the filter caret's byte -- the same byte, so the column is
-// kept, not just the line (filter-selection spec §5). Enter with list focus and
+// kept, not just the line. Enter with list focus and
 // a double-click both arrive here through command_dispatch.
 //
-// This REPLACES the single-click jump (HANDOFF 6h item 2, find_filter_click):
+// This REPLACES the single-click jump (the project notes item 2, find_filter_click):
 // a single press now places the filter caret, and it is the double press that
-// jumps -- a behavior change Wyatt chose (owner decisions, 2026-12-09), not a
+// jumps -- a behavior change the owner chose, not a
 // fix. The find bar stays open. The main loop's ensure-visible brings the line
 // on screen: it fires on the caret moving OR on fsel.reveal, which is set here
 // because a jump to the byte the hidden caret already sat on moves nothing.
@@ -2738,7 +2553,7 @@ filter_jump :: proc(doc: ^Document) -> bool {
 // listed offset).
 filter_jump_to :: proc(doc: ^Document, at: int) {
 	live := filter_sel_live(doc)
-	// Remember the place for Ctrl+L to come back to (spec §5).
+	// Remember the place for Ctrl+L to come back to.
 	top_line, top_back, tok := filter_top_ref(doc)
 	if !tok {top_line = 0}
 	doc.filter_return = {
@@ -2777,57 +2592,45 @@ find_status_info :: proc(doc: ^Document) -> string {
 	case len(f.query) == 0:
 		return ""
 	case search_bad_pattern(doc):
-		// UI spec 12: "Invalid regex is inline. The field's ring goes danger and
+		// The UI design 12: "Invalid regex is inline. The field's ring goes danger and
 		// the reason replaces the count. Never a dialog, never silent." An
 		// invalid pattern and a pattern with no matches look identical otherwise,
-		// and they mean entirely different things. The card (Hearth batch 6, spec
-		// §12.1) says WHY: find_pattern_reason.
+		// and they mean entirely different things. The card says WHY: find_pattern_reason.
 		return find_pattern_reason(doc)
 	case len(f.matches) > 0:
-		// "+" marks a partial result: we stopped at the match limit, so there
-		// may be more further down the file. "3 of 26" (spec §12.1): the card's
-		// count sits inside the field, where "3 / 26" read as a fraction.
-		return fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), "+" if f.truncated else "")
-	case search_running(doc) && f.last_total > 0:
+		// "+": the number is not final, because the scan is still running (in a small
+		// file too, REGEX_WORK) or stopped at the match limit. "3 of 26":
+		// the card's count sits inside the field, where "3 / 26" read as a fraction.
+		return fmt.tprintf("%d of %d%s", f.current + 1, len(f.matches), "" if find_settled(doc) && !f.truncated && !search_faulted(doc) else "+")
+	case !find_settled(doc) && f.last_total > 0:
 		// Mid-restart after an edit: the matches are cleared but the search is
 		// still running, so the last published figure is the honest one. Saying
 		// "(no matches)" here made every replace flicker to zero.
-		return fmt.tprintf("%d of %d%s", f.last_current + 1, f.last_total, "+" if f.truncated else "")
-	case search_running(doc):
-		return ""
+		return fmt.tprintf("%d of %d+", f.last_current + 1, f.last_total)
+	case !find_settled(doc):
+		return FIND_SEARCHING
+	case search_faulted(doc):
+		return FIND_UNREADABLE // not "No matches": part of the text was never looked at
 	}
-	// Spec §12.1's no-results state: the words, in Danger, with a Danger edge on
+	// Spec the design's no-results state: the words, in Danger, with a Danger edge on
 	// the field. (It was "0 / 0" while the count sat in a column of its own.)
 	return "No matches"
 }
 
-// Why the pattern does not compile, in words (spec §12.1: "the reason, in
+// Nothing is found yet and the scan is still running. Not blank: a card with no count
+// looked like one whose search had found nothing.
+FIND_SEARCHING :: "Searching…"
+
+// The scan met a part of the file that cannot be read any more (another program
+// replaced it), and found nothing before that.
+FIND_UNREADABLE :: "Could not read the file"
+
+// Why the pattern does not compile, in words (spec: "the reason, in
 // Danger"). The worker only says THAT it failed (search.bad_pattern); this
 // compiles the same pattern with the same flags on the main thread, into the
 // frame's scratch memory, and only while the bad flag is up -- a pattern is
 // short and compiling it is microseconds, so there is nothing to cache.
 find_pattern_reason :: proc(doc: ^Document) -> string {
-	flags: regex.Flags
-	if !doc.find.case_sens {flags += {.Case_Insensitive}}
-	_, err := regex.create_iterator("", string(doc.find.query[:]), flags, context.temp_allocator, context.temp_allocator)
-	#partial switch e in err {
-	case regex.Parser_Error:
-		switch p in e {
-		case rx_parser.Expected_Token:
-			return "Pattern: a ( or [ is not closed"
-		case rx_parser.Invalid_Repetition:
-			return "Pattern: nothing to repeat"
-		case rx_parser.Invalid_Token:
-			return fmt.tprintf("Pattern: unexpected character at %d", p.pos + 1)
-		case rx_parser.Invalid_Unicode:
-			return "Pattern: bad \\u escape"
-		case rx_parser.Too_Many_Capture_Groups:
-			return "Pattern: too many groups"
-		case rx_parser.Unexpected_EOF:
-			return "Pattern: ends too soon"
-		}
-	case regex.Compiler_Error:
-		return "Pattern: too large"
-	}
-	return "Pattern: not valid"
+	_, fault := pattern_compile(doc.find.query[:], doc.find.case_sens, context.temp_allocator)
+	return pattern_fault_text(doc.find.query[:], fault)
 }

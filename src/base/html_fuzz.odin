@@ -1,7 +1,7 @@
 // Layer: base -- the HTML reader's document generator, for the program's
-// `htmlfuzztest` mode (HTML reader spec §8.4). Pure: it only writes HTML.
+// `htmlfuzztest` mode. Pure: it only writes HTML.
 //
-// Grammar-aware, like lang_fuzz.odin: every tag of §3.3, attributes the converter
+// Grammar-aware, like lang_fuzz.odin: every tag, attributes the converter
 // reads (and quoting forms it must survive), every character-reference form,
 // comments, doctypes and stray `<`, and text drawn from a pool that holds every
 // base.md_escapable byte plus the Obsidian constructs the shadow must keep as

@@ -3,7 +3,7 @@ package base
 import "core:strings"
 import "core:testing"
 
-// lex_c's Prism kinds (HANDOFF 6du): what an extended theme (Obsidian Dark and
+// lex_c's Prism kinds: what an extended theme (Obsidian Dark and
 // Light) draws, each case read off the reference dumps in
 // tools/obsidian-ref/ref/*/code-*.json. The pre-6du kinds stay asserted in
 // lex_c_test.odin through legacy_view; these are the other half.

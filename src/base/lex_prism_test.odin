@@ -2,7 +2,7 @@ package base
 
 import "core:testing"
 
-// The data formats' Prism kinds (HANDOFF 6du), read off
+// The data formats' Prism kinds, read off
 // tools/obsidian-ref/ref/*/code-{json,yaml,toml,ini,css}.json. Their pre-6du
 // kinds are asserted by each lexer's own tests through legacy_view.
 
