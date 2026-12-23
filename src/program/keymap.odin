@@ -230,7 +230,7 @@ Keymap_Reject :: enum u8 {
 	Shift,
 	Unmodified, // "k" -- see rule 3
 	Reserved, // "ctrl+s" -- see keymap_chord_reserved
-	Os_Owned, // "alt+f4", "f10" -- see plat.key_chord_belongs_to_windows
+	Os_Owned, // "alt+f4" -- see plat.key_chord_belongs_to_windows
 	Unknown_Command, // "ctrl+k = Frobnicate"
 }
 
@@ -439,7 +439,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 		if plat.key_chord_belongs_to_windows(key, alt) {
 			km.rejects[.Os_Owned] += 1
 			base.log_warn(
-				"keys.txt:%d: %q refused -- Windows owns that chord (Alt+F4 closes the window, F10 opens the system menu), so it never reaches Newtpad",
+				"keys.txt:%d: %q refused -- Windows owns that chord (Alt+F4 closes the window), so it never reaches Newtpad",
 				line_no + 1,
 				lhs,
 			)

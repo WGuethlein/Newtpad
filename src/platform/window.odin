@@ -4,6 +4,7 @@ package platform
 
 import "base:runtime"
 import "core:strings"
+import "core:time"
 import win "core:sys/windows"
 
 // Not present in core:sys/windows; hand-declare (used for click-count timing).
@@ -18,6 +19,8 @@ foreign kernel32_extra {
 @(default_calling_convention = "system")
 foreign user32_extra {
 	GetDoubleClickTime :: proc() -> u32 ---
+	InSendMessage :: proc() -> win.BOOL ---
+	GetMessageTime :: proc() -> i32 ---
 	ShutdownBlockReasonCreate :: proc(hwnd: win.HWND, reason: win.LPCWSTR) -> win.BOOL ---
 	ShutdownBlockReasonDestroy :: proc(hwnd: win.HWND) -> win.BOOL ---
 	FlashWindowEx :: proc(info: ^FLASHWINFO) -> win.BOOL ---
@@ -236,7 +239,8 @@ click_now :: proc "contextless" () -> (now, dbl: u32) {
 	when NEWTPAD_TESTS {
 		if g_drive.on {return g_drive.clock_ms, 500}
 	}
-	return GetTickCount(), GetDoubleClickTime()
+	// The click's own time: a window that was busy takes two clicks of two seconds in one go.
+	return message_ms(), GetDoubleClickTime()
 }
 
 // The non-client hit-test, pure: client coordinates in, HT_* out. wnd_proc's
@@ -244,7 +248,7 @@ click_now :: proc "contextless" () -> (now, dbl: u32) {
 // before every press so a click is non-client exactly when the OS would say so.
 window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int {
 	W, H := w.width, w.height
-	if !zoomed {
+	if !zoomed && !w.full.on {
 		rb := window_resize_border(w)
 		top, bot, lft, rgt := y < rb, y >= H - rb, x < rb, x >= W - rb
 		switch {
@@ -292,8 +296,9 @@ window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int
 			if x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1 {return HT_CLIENT}
 		}
 		// Everything else -- the mark, the gaps between tabs, the drag area: the
-		// OS drags, double-click maximizes, right-click is the system menu.
-		return HT_CAPTION
+		// OS drags, double-click maximizes, right-click is the system menu. A full
+		// screen has none of the three.
+		return HT_CLIENT if w.full.on else HT_CAPTION
 	}
 	return HT_CLIENT
 }
@@ -336,9 +341,8 @@ Key :: enum u16 {
 	// feature re-discovers: before this, VK_F2 fell through vk_to_key to .None
 	// and every function key was silently swallowed by the message pump.
 	// F10 is the one to know about: Windows treats a bare F10 as the menu-bar
-	// activation key and delivers it as WM_SYSKEYDOWN, so key_belongs_to_windows
-	// below hands it straight back to DefWindowProc. It is translated but never
-	// queued, and keys.txt refuses to bind it for that reason.
+	// activation key and delivers it as WM_SYSKEYDOWN. wnd_proc takes it all the
+	// same, down and up: our own menu answers it, not the system menu.
 	F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
 	Apps, // VK_APPS, the context-menu key
 	// The /? key (VK_OEM_2) and numpad /, for Ctrl+/ (Toggle Line Comment). Last,
@@ -352,7 +356,7 @@ Key :: enum u16 {
 
 // Chords the OS owns, which must reach DefWindowProc instead of the key queue.
 // `sys` is "this arrived as WM_SYSKEYDOWN", which is how Windows delivers a
-// key pressed with Alt held, and a bare F10.
+// key pressed with Alt held.
 //
 // This exists because adding F1–F12 to `Key` above SILENTLY BROKE Alt+F4. The
 // pump's rule is "translate and queue what we recognize, let DefWindowProc
@@ -366,29 +370,22 @@ Key :: enum u16 {
 // so the rule can be asserted from a headless test (keytest) — the pump itself
 // needs a real HWND and a message loop, which this environment cannot drive.
 //
-// Only the two: Alt+Space is VK_SPACE, which has no Key at all, and Alt+Tab
+// Only the one: Alt+Space is VK_SPACE, which has no Key at all, and Alt+Tab
 // and Ctrl+Alt+Del never reach an application window.
 key_belongs_to_windows :: proc "contextless" (key: Key, sys: bool) -> bool {
-	if !sys {return false} // a bare F4 or F10 is ordinary and stays bindable
-	return key == .F4 || key == .F10 // Alt+F4 closes; F10 opens the system menu
+	return sys && key == .F4 // Alt+F4 closes; a bare F4 is ordinary and stays bindable
 }
 
 // The same question asked from a CHORD rather than from a message, for callers
 // that never see a WM_ at all -- the keys.txt parser, which has to refuse
-// `alt+f4 = ...` and `f10 = ...` rather than accept a binding the pump will
-// swallow before the lookup ever runs.
-//
-// The translation is one fact the parser cannot know: Alt held means
-// WM_SYSKEYDOWN by definition, and Windows also delivers a BARE F10 that way
-// because it is the menu-bar activation key. Kept here, next to the pump that
-// relies on it, so there is still exactly one list of the keys Windows owns.
+// `alt+f4 = ...` rather than accept a binding the pump will swallow before the
+// lookup ever runs. Alt held means WM_SYSKEYDOWN by definition.
 key_chord_belongs_to_windows :: proc "contextless" (key: Key, alt: bool) -> bool {
-	return key_belongs_to_windows(key, alt || key == .F10)
+	return key_belongs_to_windows(key, alt)
 }
 
 // Is this key-down the keyboard's context-menu request in its Shift+F10 form?
-// Shift alone: Ctrl+Shift+F10 is an ordinary chord, and with Alt held F10 is the
-// OS's (key_belongs_to_windows).
+// Shift alone: with Ctrl or Alt too it is an ordinary chord.
 is_shift_f10 :: proc "contextless" (key: Key, ctrl, shift, alt: bool) -> bool {
 	return key == .F10 && shift && !ctrl && !alt
 }
@@ -402,11 +399,8 @@ is_shift_f10 :: proc "contextless" (key: Key, ctrl, shift, alt: bool) -> bool {
 // and (for F10) arm the SC_KEYMENU menu-bar loop on the up.
 @(private)
 context_key :: proc "contextless" (w: ^Window) {
-	if w.key_count < len(w.key_events) {
-		w.kbd_nav = true
-		w.key_events[w.key_count] = {.Apps, false, false, false}
-		w.key_count += 1
-	}
+	w.kbd_nav = true
+	window_input_push(w, {ev = {key = .Apps}, kind = .Key})
 }
 
 // The window's system menu (Restore, Move, Size, Minimize, Maximize, Close), the
@@ -465,7 +459,7 @@ window_system_menu :: proc "contextless" (w: ^Window, sx, sy: i32) {
 	zoomed := bool(win.IsZoomed(w.hwnd))
 	// The menu's own loop eats the Alt up of an Alt+Space: forget the Alt so the
 	// next tap still enters menu mode.
-	w.alt_down, w.alt_used, w.alt_tapped = false, false, false
+	w.alt_down, w.alt_used = false, false
 	when NEWTPAD_TESTS {
 		if g_sysmenu_probe.on || g_drive.on {
 			g_sysmenu_probe.count += 1
@@ -601,9 +595,8 @@ Window :: struct {
 	// makes the app unusable without one. Latched at the platform seam because
 	// this is the only place that sees both event kinds arrive.
 	kbd_nav:      bool,
-	// Is this window the ACTIVE one? Distinct from `focus_lost`, which is a
-	// one-shot edge the program consumes to close a menu; this is the standing
-	// state.
+	// Is this window the ACTIVE one? Distinct from the .Focus_Lost event, a one-shot
+	// edge that closes a menu; this is the standing state.
 	//
 	// It exists for the caret blink and it is not decoration: the blink is a timer,
 	// and a timer that keeps running while the app is in the background wakes the
@@ -669,37 +662,37 @@ Window :: struct {
 	// a sign-out would lose for a reason known now. The reason is then given to
 	// Windows before the writes, which can take a while.
 	end_session_block: bool,
-	// input, drained once per frame by the program
+	// The keyboard, in the order it was used (input.odin). The program takes the
+	// events one at a time.
+	input:         Input_Queue,
+	pump_more:     bool, // the pump stopped at a press: more messages may wait
+	// Whose character a WM_CHAR is (input.odin): the last key-down whose key-up has not
+	// come (0 = none), its lParam and its time; how many returns, tabs ... key-downs still owe,
+	// without and with a scan code; and whether the last text was a return.
+	down_vk:       win.WPARAM,
+	down_lp:       win.LPARAM,
+	down_at:       time.Tick,
+	owed:          [2][14]u16,
+	text_cr:       bool,
+	// The wheel (wheel.odin), settled once per frame. `page_lines` is the program's: the
+	// lines of a page, for Windows' "one screen at a time".
+	wheel:         Wheel,
+	page_lines:    int,
 	scroll_delta:  int, // mouse-wheel lines this frame (+down / -up)
-	key_events:    [64]Key_Event,
-	key_count:     int,
-	chars:         [64]rune, // printable characters typed this frame
-	char_count:    int,
-	char_repeat:   u64, // bit i: chars[i] came from an auto-repeating key
-	// Bit i: key_events[i] is an auto-repeat (WM_KEYDOWN lParam bit 30, the key was
-	// already down). A question never takes a repeat as an answer.
-	key_repeat:    u64,
+	hscroll_delta: int, // ...and columns (+right / -left)
 	// Cursor the program wants over the client area this frame. The window class
 	// set one IDC_ARROW for the process lifetime and handled no WM_SETCURSOR, so
 	// the pointer never changed shape over anything.
 	cursor:        Cursor_Kind,
 	cursors:       [Cursor_Kind]win.HCURSOR,
-	// High surrogate awaiting its low half across two WM_CHAR messages. Persists
-	// between messages, not between frames — the pair arrives back to back.
+	// High surrogate awaiting its low half across two WM_CHAR messages. Another key's
+	// character can land between the two, so only the low half or a new high one ends it.
 	pending_high:  u16,
-	// Alt+&lt;char&gt; this frame, layout-translated (menu mnemonics; see WM_SYSCHAR)
-	sys_chars:      [16]rune,
-	sys_char_count: int,
-	sys_char_repeat: u16, // bit i: sys_chars[i] came from an auto-repeating key
-	// Alt gesture tracking. alt_tapped is set on release of a bare Alt press —
-	// the "enter menu mode" gesture — and cleared by the program once consumed.
+	// Alt gesture tracking. The release of a bare Alt press is the "enter menu mode"
+	// gesture, an .Alt_Tap event.
 	alt_down:       bool,
 	alt_used:       bool, // another key was pressed while Alt was held
-	alt_tapped:     bool,
-	// A Shift+F10 down was taken as the context-menu key; its F10 up is ours too,
-	// so DefWindowProc never sees half of an F10 press (see context_key).
-	f10_ctx:        bool,
-	focus_lost:     bool, // activation lost this frame; close transient UI
+	full:           Full_Screen, // F11 (fullscreen.odin)
 	// mouse (client coords)
 	mouse_x:       i32,
 	mouse_y:       i32,
@@ -715,6 +708,8 @@ Window :: struct {
 	// does -- a right press that lands where nothing reads it has no terminal
 	// consumer to fall through to.
 	mouse_right_pressed:  bool,
+	press_at:      time.Tick, // when the last button went down (message_tick)
+	held:          Held_Press, // a press that waits for the text before it (input.odin)
 	// Paths to open, dropped or handed over by other instances (instance.odin): one
 	// block of the process heap, each path as its length (u32) and its bytes
 	// (window_open_push). open_taken of the open_count are with the program now.
@@ -743,6 +738,7 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 	// still behave as the foreground one rather than as a background window whose
 	// caret never blinks.
 	w.active = true
+	wheel_settings_read(w)
 
 	hinstance := win.HINSTANCE(win.GetModuleHandleW(nil))
 
@@ -1186,18 +1182,6 @@ drop_path_convert :: proc "contextless" (wide: []u16, out: []u8) -> (path: strin
 	return string(out[:got]), true
 }
 
-// Drain the message queue once. Called at the top of each frame.
-window_pump_events :: proc(w: ^Window) {
-	msg: win.MSG
-	for win.PeekMessageW(&msg, nil, 0, 0, win.PM_REMOVE) {
-		if msg.message == win.WM_QUIT {
-			w.should_close = true
-		}
-		win.TranslateMessage(&msg)
-		win.DispatchMessageW(&msg)
-	}
-}
-
 @(private)
 wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lparam: win.LPARAM) -> win.LRESULT {
 	// Stash the Window pointer in GWLP_USERDATA on creation, then recover it.
@@ -1214,12 +1198,30 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 
 	// Driven: real input never lands. Only what drive_send injects does.
 	when NEWTPAD_TESTS {
-		if g_drive.on && !g_drive.injecting && drive_is_input_msg(msg) {
+		if msg == WM_DRIVE_POST_END {
+			drive_post_end(hwnd)
+			return 0
+		}
+		if drive_post_fake(msg, wparam, lparam) {return 0}
+		if g_drive.on && !g_drive.injecting && drive_is_input_msg(msg) && !drive_post_takes(msg) {
 			return drive_swallow(hwnd, msg, wparam, lparam)
 		}
 	}
 
 	switch msg {
+	case win.WM_SYSCOMMAND:
+		// Restore or Maximize asked of a full screen (Win+Down, Win+Up): it goes back to
+		// what it was. Done by Windows, it would leave the size of one and the state of
+		// the other. A minimized one is only shown again.
+		sc := wparam & 0xFFF0
+		if w.full.on && (sc == win.SC_RESTORE || sc == win.SC_MAXIMIZE) && !bool(win.IsIconic(hwnd)) {
+			window_full_screen_toggle(w)
+			return 0
+		}
+		// Driven: Windows' own Restore, Maximize and Minimize show a hidden window.
+		when NEWTPAD_TESTS {
+			if g_drive.on && g_drive.hidden && (sc == win.SC_RESTORE || sc == win.SC_MAXIMIZE || sc == win.SC_MINIMIZE) {return 0}
+		}
 	case win.WM_CLOSE, win.WM_DESTROY:
 		w.should_close = true
 		if msg == win.WM_DESTROY {w.destroyed = true}
@@ -1283,7 +1285,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 		// Remove the caption: leave the client rect = full window rect. When
 		// maximized, inset by the frame so we don't overflow the monitor/taskbar.
-		if bool(win.IsZoomed(hwnd)) {
+		// A full screen has no frame, also when it was maximized before.
+		if bool(win.IsZoomed(hwnd)) && !w.full.on {
 			p := (^NCCALCSIZE_PARAMS)(uintptr(lparam))
 			// ...ForDpi: the plain GetSystemMetrics returns primary-monitor values
 			// once the process is per-monitor aware, so a window maximized on a
@@ -1314,6 +1317,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// High contrast is announced with SPI_SETHIGHCONTRAST in wParam; any
 		// setting change re-reads it (one SystemParametersInfo, cheap and rare).
 		w.contrast_changed = true
+		wheel_settings_read(w)
 	case win.WM_SYSCOLORCHANGE:
 		w.contrast_changed = true
 	case win.WM_DPICHANGED:
@@ -1360,6 +1364,10 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			win.ShowWindow(hwnd, win.SW_MINIMIZE)
 			return 0
 		case HT_MAXBUTTON:
+			if w.full.on {
+				window_full_screen_toggle(w) // the way back with the mouse
+				return 0
+			}
 			// Driven: a no-op. SW_MAXIMIZE is documented to activate and would show
 			// a hidden window (spec risk R1, unmeasured); drive_button refuses the
 			// press, and this is the second line.
@@ -1404,11 +1412,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			win.SetCursor(w.cursors[w.cursor])
 			return 1
 		}
-	case win.WM_MOUSEWHEEL:
-		// signed wheel delta lives in the high word of wParam
-		raw := int(wparam >> 16) & 0xFFFF
-		if raw >= 0x8000 {raw -= 0x10000}
-		w.scroll_delta -= (raw / 120) * 3 // wheel-up scrolls up
+	case win.WM_MOUSEWHEEL, win.WM_MOUSEHWHEEL:
+		wheel_message(w, wparam, lparam, msg == win.WM_MOUSEHWHEEL)
 		return 0
 	case win.WM_CHAR:
 		r := rune(wparam)
@@ -1427,15 +1432,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 			}
 			r = 0x10000 + (rune(w.pending_high) - 0xD800) << 10 + (r - 0xDC00)
 			w.pending_high = 0
-		case:
-			w.pending_high = 0 // a normal character cancels a dangling high half
 		}
-		if r >= 32 && r != 0x7F && w.char_count < len(w.chars) {
-			w.chars[w.char_count] = r
-			bit := u64(1) << u64(w.char_count)
-			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.char_repeat |= bit} else {w.char_repeat &~= bit}
-			w.char_count += 1
-		}
+		if r < 32 || r == 0x7F {input_control_char(w, r, lparam)} else {input_text_char(w, r, lparam)}
 		return 0
 	case win.WM_SYSCHAR:
 		// Alt+Space: the system menu, at the window's top-left under the title row,
@@ -1454,14 +1452,10 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// the CHARACTER, not the virtual key: VK codes are layout-dependent (the
 		// key printed "A" sends VK_Q on AZERTY), so a VK-based mnemonic would
 		// silently address the wrong menu on non-US keyboards.
-		if r := rune(wparam); r >= 32 && w.sys_char_count < len(w.sys_chars) {
-			w.sys_chars[w.sys_char_count] = r
-			sbit := u16(1) << u16(w.sys_char_count)
-			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.sys_char_repeat |= sbit} else {w.sys_char_repeat &~= sbit}
-			w.sys_char_count += 1
-		}
+		if r := rune(wparam); r >= 32 {window_input_push(w, input_char_event(w, .Sys_Char, r, lparam))}
 		return 0
 	case win.WM_SYSKEYUP:
+		w.down_vk = 0
 		// A bare Alt press-and-release is the "enter menu mode" gesture. It only
 		// counts if no other key was pressed while Alt was held, which is what
 		// separates it from Alt+Z. Returning 0 (rather than falling through)
@@ -1469,19 +1463,16 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// the OS enters its own system-menu keyboard mode at the same time as
 		// ours and eats the next letter (e.g. "n" = Minimize).
 		if wparam == win.WPARAM(win.VK_MENU) {
-			if !w.alt_used {w.alt_tapped = true}
+			if !w.alt_used {window_input_push(w, {kind = .Alt_Tap})}
 			w.alt_down = false
 			return 0
 		}
-		if wparam == win.WPARAM(win.VK_F10) && w.f10_ctx {
-			w.f10_ctx = false
-			return 0 // the up of a Shift+F10 we took: never SC_KEYMENU
-		}
+		if wparam == win.WPARAM(win.VK_F10) {return 0} // its down was ours: never SC_KEYMENU
 	case win.WM_KEYUP:
-		if wparam == win.WPARAM(win.VK_F10) && w.f10_ctx {
-			w.f10_ctx = false
-			return 0
-		}
+		w.down_vk = 0
+		// Alt let go while Ctrl is held (an AltGr can end so): no tap, and Alt is up.
+		if wparam == win.WPARAM(win.VK_MENU) {w.alt_down = false}
+		if wparam == win.WPARAM(win.VK_F10) {return 0}
 		// The Apps key opens on RELEASE, as Windows' own WM_CONTEXTMENU does; the
 		// down is swallowed below. Not passed on, so DefWindowProc does not raise
 		// a second request as WM_CONTEXTMENU(-1).
@@ -1505,7 +1496,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// matching WM_LBUTTONUP goes there, not here, so without this mouse_down
 		// stays true forever and the caret is dragged to the last known position
 		// every frame — recoverable only by clicking again.
-		w.mouse_down = false
+		w.mouse_down, w.held.down = false, false
 		return 0
 	case win.WM_ACTIVATE:
 		// Losing activation must close any open menu. Without this, Alt+Tabbing
@@ -1513,16 +1504,19 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// cursor that is now driving a different window.
 		w.active = (wparam & 0xFFFF) != 0
 		if !w.active {
-			w.focus_lost = true
-			w.alt_down, w.alt_used, w.alt_tapped = false, false, false
-			w.mouse_down = false // a drag cannot continue into another window
+			window_input_push(w, {kind = .Focus_Lost})
+			w.alt_down, w.alt_used = false, false
+			w.down_vk = 0 // its key-up goes to the other window
+			w.mouse_down, w.held.down = false, false // a drag cannot continue into another window
 		}
 		return 0
 	case win.WM_KEYDOWN, win.WM_SYSKEYDOWN:
 		// WM_SYSKEYDOWN carries Alt combos (e.g. Alt+Z). Translate and queue keys
-		// we recognize; let DefWindowProc handle the rest (Alt+F4, Alt+Space, F10).
+		// we recognize; let DefWindowProc handle the rest (Alt+F4, Alt+Space).
+		input_key_down(w, wparam, lparam)
 		if wparam == win.WPARAM(win.VK_MENU) {
-			if !w.alt_down {w.alt_used = false} // fresh press
+			// A fresh press. With Ctrl held it is AltGr or a chord, never a tap.
+			if !w.alt_down {w.alt_used = mod_down(win.VK_CONTROL)}
 			w.alt_down = true
 			return 0 // see WM_SYSKEYUP
 		}
@@ -1538,7 +1532,6 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// reopen: only the first down (bit 30 clear) asks.
 		if is_shift_f10(key, ctrl, shift, alt) {
 			if (u32(uintptr(lparam)) >> 30) & 1 == 0 {context_key(w)}
-			w.f10_ctx = true
 			return 0
 		}
 		// The Apps key acts on its up (WM_KEYUP above); its down is only swallowed.
@@ -1546,13 +1539,8 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		if key == .None || key_belongs_to_windows(key, msg == win.WM_SYSKEYDOWN) {
 			break
 		}
-		if w.key_count < len(w.key_events) {
-			w.kbd_nav = true
-			w.key_events[w.key_count] = {key, ctrl, shift, alt}
-			kbit := u64(1) << u64(w.key_count)
-			if (u32(uintptr(lparam)) >> 30) & 1 != 0 {w.key_repeat |= kbit} else {w.key_repeat &~= kbit}
-			w.key_count += 1
-		}
+		w.kbd_nav = true
+		window_input_push(w, input_event(.Key, key, 0, lparam))
 		return 0
 	case win.WM_LBUTTONDOWN:
 		lp := u32(uintptr(lparam))
@@ -1570,6 +1558,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		w.mouse_x = x;w.mouse_y = y
 		w.kbd_nav = false
 		w.mouse_pressed = true
+		w.press_at = message_tick()
 		w.mouse_count = w.click_count
 		w.mouse_shift = mod_down(win.VK_SHIFT)
 		w.mouse_down = true
@@ -1601,6 +1590,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		yi := int(lp >> 16);if yi >= 0x8000 {yi -= 0x10000}
 		w.mouse_x = i32(xi);w.mouse_y = i32(yi)
 		w.mouse_middle_pressed = true
+		w.press_at = message_tick()
 		return 0
 	case win.WM_RBUTTONDOWN:
 		// Same shape as the middle button above: record where it happened and set
@@ -1621,6 +1611,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// supposed to survive ANY click.
 		w.kbd_nav = false
 		w.mouse_right_pressed = true
+		w.press_at = message_tick()
 		return 0
 	}
 	return win.DefWindowProcW(hwnd, msg, wparam, lparam)

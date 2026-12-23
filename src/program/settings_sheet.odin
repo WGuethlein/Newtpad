@@ -3,8 +3,8 @@
 // Settings is a centered sheet over the dimmed editor, not a tab. It is modal to
 // the editor (it takes every key, character and press while it shows) but it is
 // NOT a question: a question raised while it is open draws over it, and the
-// question's input guard runs first (question_take_input), so the sheet sees
-// nothing while one shows.
+// question's input guard runs first (frame_input), so the sheet sees nothing while
+// one shows.
 //
 // ONE PRODUCER: ui.settings_sheet_layout (src/ui/sheet.odin). sheet_layout_for
 // builds its input from the settings -- one row per setting, each with its
@@ -511,7 +511,7 @@ sheet_open :: proc(app: ^App, font: bool) {
 	font_scan_kick()
 	// The family list is built HERE, once per open, and nowhere else: a row the
 	// user sees must set the family it names. It used to be rebuilt at the top of
-	// sheet_take_input the frame the scan landed, BEFORE that frame's press was
+	// the sheet's input the frame the scan landed, BEFORE that frame's press was
 	// resolved, so a press on the Font screen's row k set whatever row k had
 	// become. Families the scan finds after this show at the
 	// next open.
@@ -1160,30 +1160,38 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 	return
 }
 
-// Everything this frame's window collected, taken by the sheet: called right
-// after question_take_input (which leaves nothing when a question shows). With a
-// select's panel open, the panel's keys and presses are left for the menu code
-// and the rest are eaten; a press outside the panel closes it.
-sheet_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: Command_Id) {
+// One input event while the sheet shows (frame_input asks the question first). A button
+// that opens a tab (Edit…) comes back as `cmd`. Not `taken`: it is for a select's open
+// panel, which the menu code handles -- its keys, and characters for its type-ahead.
+sheet_event :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Input_Event) -> (cmd: Command_Id, taken: bool) {
+	if !app.sheet.open {return}
+	if sheet_menu_open(app) {
+		#partial switch ev.kind {
+		case .Key:
+			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu, ev.shift)
+			return .None, c == .None || !is_menu_cmd(c)
+		case .Char:
+			return .None, false
+		}
+		return .None, true
+	}
+	#partial switch ev.kind {
+	case .Key:
+		cmd = sheet_key(app, text, W, H, ev.ev, ev.repeat)
+	case .Char:
+		cmd = sheet_char(app, ev.r)
+	}
+	return cmd, true
+}
+
+// This frame's mouse, taken by the sheet: called after the frame's events, and not
+// while a question shows. With a select's panel open, a press on the panel is left for
+// the menu code and the rest are eaten; a press outside the panel closes it.
+sheet_take_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: Command_Id) {
 	st := &app.sheet
 	if !st.open || question_active(app) {return}
 	W, H := f32(window.width), f32(window.height)
-	window.sys_char_count = 0
-	window.alt_tapped = false
 	if sheet_menu_open(app) {
-		n := 0
-		mask: u64 = 0
-		for i in 0 ..< window.key_count {
-			ev := window.key_events[i]
-			c := resolve_key(ev.key, ev.ctrl, ev.alt, .Menu, ev.shift)
-			if c == .None || !is_menu_cmd(c) {continue}
-			window.key_events[n] = ev
-			if (window.key_repeat >> u64(i)) & 1 != 0 {mask |= u64(1) << u64(n)}
-			n += 1
-		}
-		window.key_count = n
-		window.key_repeat = mask
-		// Characters are left for the menu's type-ahead (main.odin's char loop).
 		mx, my := f32(window.mouse_x), f32(window.mouse_y)
 		on_menu := menu_dropdown_hit(text, app, mx, my, W, H)
 		if (window.mouse_pressed || window.mouse_right_pressed || window.mouse_middle_pressed) && !on_menu {
@@ -1196,26 +1204,7 @@ sheet_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (
 		if !on_menu {window.scroll_delta = 0}
 		return
 	}
-	for i in 0 ..< window.key_count {
-		if !st.open {break}
-		if c := sheet_key(app, text, W, H, window.key_events[i], (window.key_repeat >> u64(i)) & 1 != 0); c != .None {cmd = c}
-	}
-	window.key_count = 0
-	for i in 0 ..< window.char_count {
-		if !st.open || sheet_menu_open(app) {break}
-		if c := sheet_char(app, window.chars[i]); c != .None {cmd = c}
-	}
-	window.char_count = 0
-	if st.open && !sheet_menu_open(app) {
-		if c := sheet_mouse(app, window, text); c != .None {cmd = c}
-	} else {
-		window.mouse_pressed = false
-		window.mouse_middle_pressed = false
-		window.mouse_right_pressed = false
-		window.scroll_delta = 0
-		window.mouse_down = false
-	}
-	return
+	return sheet_mouse(app, window, text)
 }
 
 // After the menus' hit-test (main.odin): while the sheet shows, nothing under it

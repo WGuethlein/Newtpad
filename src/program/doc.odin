@@ -1926,9 +1926,33 @@ Filter_Sel :: struct {
 	gen:              u64, // doc.filter_gen when written; a mismatch discards it
 	drag, dragging:   bool, // the press is held (Drag_Latches.filter_sel) / past the slop
 	press_x, press_y: i32,
-	// One-shot: the next update phase scrolls the filter caret into view even if
-	// its offset did not change (a click on the row it already sat on, a restore).
+	// One-shot: the next update phase scrolls the caret into view even if its offset
+	// did not change (a click on the row it already sat on, a restore, a caret command).
+	// Read for the document's caret too.
 	reveal:           bool,
+	goal:             Goal_Col, // the filter caret's, as Document.goal
+}
+
+// The cell column that the vertical moves keep while they cross shorter rows: from
+// column 40 over an empty line, the next row is at column 40 again. It holds only while
+// the caret is where such a move left it, in the same text and the same row layout; any
+// other move, a click or an edit ends it.
+Goal_Col :: struct {
+	on, wraps: bool,
+	col, at:   int,
+	rev:       u64,
+	cols:      int,
+}
+
+@(private = "file")
+goal_col :: proc(doc: ^Document, t: ^plat.Text, g: ^Goal_Col, row_start, caret: int) -> int {
+	if g.on && g.at == caret && g.rev == doc.revision && g.cols == doc.view_cols && g.wraps == doc_wraps(doc) {return g.col}
+	return line_cell_col(doc, t, row_start, caret)
+}
+
+@(private = "file")
+goal_keep :: proc(doc: ^Document, g: ^Goal_Col, col, caret: int) {
+	g^ = {on = true, wraps = doc_wraps(doc), col = col, at = caret, rev = doc.revision, cols = doc.view_cols}
 }
 
 // The filter view is a live, selectable list: filtering, with the find bar up,
@@ -1982,6 +2006,7 @@ filter_sel_set :: proc(doc: ^Document, off: int, extend: bool) {
 		doc.fsel.anchor, doc.fsel.caret = lo, hi
 	}
 	if !extend || !live {doc.fsel.anchor = off}
+	doc.fsel.goal = {}
 	doc.fsel.caret = off
 	doc.fsel.on, doc.fsel.all, doc.fsel.moved = true, false, true
 	doc.fsel.gen = doc.filter_gen
@@ -2980,6 +3005,7 @@ Document :: struct {
 	status_col_len:    int,
 	status_col:        int, // 1-based column (0 = beyond the cap / unknown)
 	status_col_valid:  bool,
+	goal:              Goal_Col, // the column that Up, Down and the page keys keep
 	// The text is not what the file holds. Set by every edit, cleared by a save and
 	// a load, and computed by doc_modified_settle when the document moves to a state
 	// it was in before (undo, redo, a history jump). Read by about 40 places, one of
@@ -6162,22 +6188,18 @@ doc_has_sel :: proc(doc: ^Document) -> bool {return doc.anchor != doc.cursor}
 
 @(private = "file")
 set_cursor :: proc(doc: ^Document, pos: int, select: bool) {
+	// A caret move ends a live column rectangle, extending or not: only one of the
+	// two selections is drawn, so the other must not exist. With Shift the new
+	// selection begins at the caret, which was the rectangle's moving corner.
+	// (block_extend writes its own fields and does not come through here.)
+	if block_active(doc) {
+		doc.anchor = doc.cursor
+		block_clear(doc)
+	}
+	doc.goal = {}
 	if pos != doc.cursor {doc.last_edit = .None} // the caret moved: a run is over, also when it comes back
 	doc.cursor = pos
-	if !select {
-		doc.anchor = pos
-		// A plain (non-extending) caret move collapses a normal selection --
-		// and it must drop a live column rectangle the same way, or an
-		// unrelated arrow key (Home, a click, Ctrl+Right...) would leave a
-		// stale block behind describing a rectangle the caret has already
-		// left. block_extend never reaches this branch itself (it only ever
-		// touches the block_* fields directly, not doc.cursor/anchor), so
-		// this cannot clear a block out from under the gesture that is
-		// actively building it.
-		if block_active(doc) {
-			block_clear(doc)
-		}
-	}
+	if !select {doc.anchor = pos}
 }
 
 // Replace the selection (possibly empty) with `text` (possibly empty) as ONE
@@ -7217,10 +7239,53 @@ doc_cursor_up :: proc(doc: ^Document, t: ^plat.Text, select: bool) {
 		set_cursor(doc, 0, select) // already the first row: clamp to the start
 		return
 	}
-	col := line_cell_col(doc, t, vs, doc.cursor)
-	pv := eff_prev_row(doc, t, vs, doc.view_cols)
-	pe := eff_row_end(doc, t, pv, doc.view_cols)
-	set_cursor(doc, line_offset_at_cell(doc, t, pv, pe, col), select)
+	col := goal_col(doc, t, &doc.goal, vs, doc.cursor)
+	cursor_to_row(doc, t, eff_prev_row(doc, t, vs, doc.view_cols), col, select)
+}
+
+// The caret on the row that starts at `row`, in cell column `col` or at the row's end
+// when it is shorter, with the column kept for the next vertical move.
+@(private = "file")
+cursor_to_row :: proc(doc: ^Document, t: ^plat.Text, row, col: int, select: bool) {
+	off := line_offset_at_cell(doc, t, row, eff_row_end(doc, t, row, doc.view_cols), col)
+	// The end of a softly wrapped row IS the start of the next one, so a column past a
+	// short row stops one character before it. Otherwise Down skips a row, and Up lands
+	// on the row it left and never gets away.
+	if off > row && eff_row_start(doc, t, off, doc.view_cols) != row {off = base.pt_char_prev(&doc.pt, off)}
+	set_cursor(doc, off, select)
+	goal_keep(doc, &doc.goal, col, off)
+}
+
+// Page Up (`dir` -1) and Page Down (1): the caret moves by a page of rows, one less than
+// the `rows` that fit, and the view with it, so the caret keeps its place on the screen.
+// Where the view cannot go on, only the caret moves, to the first or last row; from
+// there to the start or the end of the text, as Up and Down do. A caret that is off
+// the screen moves from where it is, and the frame then shows it.
+doc_cursor_page :: proc(doc: ^Document, t: ^plat.Text, dir, rows: int, select: bool) {
+	n := max(rows - 1, 1)
+	vs := eff_row_start(doc, t, doc.cursor, doc.view_cols)
+	col := goal_col(doc, t, &doc.goal, vs, doc.cursor)
+	row := vs
+	for _ in 0 ..< n {
+		to, more := row, row > 0
+		if dir > 0 {to, more = eff_next_row(doc, t, row, doc.view_cols)} else if more {to = eff_prev_row(doc, t, row, doc.view_cols)}
+		if !more || to == row {break}
+		row = to
+	}
+	if row == vs {
+		set_cursor(doc, 0 if dir < 0 else doc.pt.length, select)
+		return
+	}
+	// On screen: its row is one of the `rows` from the top.
+	p := doc.top
+	for _ in 0 ..< rows {
+		if p >= vs {break}
+		np, more := eff_next_row(doc, t, p, doc.view_cols)
+		if !more {break}
+		p = np
+	}
+	if p == vs {doc_scroll(doc, t, dir * n, rows)}
+	cursor_to_row(doc, t, row, col, select)
 }
 
 doc_cursor_down :: proc(doc: ^Document, t: ^plat.Text, select: bool) {
@@ -7230,14 +7295,13 @@ doc_cursor_down :: proc(doc: ^Document, t: ^plat.Text, select: bool) {
 		set_cursor(doc, doc.pt.length, select) // clamp to the doc end, mirroring Up
 		return
 	}
-	col := line_cell_col(doc, t, vs, doc.cursor)
+	col := goal_col(doc, t, &doc.goal, vs, doc.cursor)
 	nv, more := eff_next_row(doc, t, vs, doc.view_cols)
 	if !more {
 		set_cursor(doc, doc.pt.length, select)
 		return
 	}
-	ne := eff_row_end(doc, t, nv, doc.view_cols)
-	set_cursor(doc, line_offset_at_cell(doc, t, nv, ne, col), select)
+	cursor_to_row(doc, t, nv, col, select)
 }
 
 // --- word boundaries, word nav, click selection, hit-test ---
@@ -7276,6 +7340,15 @@ filter_row_span :: proc(doc: ^Document, ri: int) -> (ls, ve: int) {
 	return r.line_start, base.pt_row_vis_end(&doc.pt, r.line_start, le, true)
 }
 
+// cursor_to_row's place in the filter list: column `col` of the visual row at `vs`, and
+// never past the end of a softly wrapped one.
+@(private = "file")
+filter_row_offset :: proc(doc: ^Document, t: ^plat.Text, vs, col: int) -> int {
+	off := line_offset_at_cell(doc, t, vs, filter_vrow_end(doc, t, vs), col)
+	if off > vs && filter_vrow_start(doc, t, off) != vs {off = base.pt_char_prev(&doc.pt, off)}
+	return off
+}
+
 filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select: bool) {
 	n := filter_row_count(doc)
 	if n == 0 {return}
@@ -7303,6 +7376,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 	c = clamp(c, ls, ve)
 	lo, hi := min(doc.fsel.anchor, doc.fsel.caret), max(doc.fsel.anchor, doc.fsel.caret)
 	target := c
+	keep := -1 // the column that a vertical step keeps
 	#partial switch cmd {
 	case .Cursor_Left:
 		if !select && lo != hi {
@@ -7356,20 +7430,22 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 			// By VISUAL rows, keeping the cell column measured from the row start
 			// -- doc_cursor_up/down's exact steps over the filter's rows (F7).
 			vs := filter_vrow_start(doc, t, c)
-			col := line_cell_col(doc, t, vs, c)
+			col := goal_col(doc, t, &doc.fsel.goal, vs, c)
+			keep = col
 			if up {
 				pv := filter_prev_row(doc, t, vs)
 				if pv == vs {
-					target = ls // the first row: clamp to its start
+					target, keep = ls, -1 // the first row: clamp to its start
 				} else {
-					target = line_offset_at_cell(doc, t, pv, filter_vrow_end(doc, t, pv), col)
+					target = filter_row_offset(doc, t, pv, col)
 				}
 			} else {
 				nv, more := filter_next_row(doc, t, vs)
 				if !more {
 					_, target = filter_row_span(doc, last) // the last row: its visible end
+					keep = -1
 				} else {
-					target = line_offset_at_cell(doc, t, nv, filter_vrow_end(doc, t, nv), col)
+					target = filter_row_offset(doc, t, nv, col)
 				}
 			}
 		} else if up && ri <= first {
@@ -7377,7 +7453,8 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		} else if !up && ri >= last {
 			target = ve // already the last row: clamp to its visible end
 		} else {
-			col := line_cell_col(doc, t, ls, c)
+			col := goal_col(doc, t, &doc.fsel.goal, ls, c)
+			keep = col
 			step, _ := filter_caret_row(doc, ri - 1 if up else ri + 1, -1 if up else 1)
 			nls, nve := filter_row_span(doc, step)
 			target = line_offset_at_cell(doc, t, nls, nve, col)
@@ -7386,6 +7463,30 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		return
 	}
 	filter_sel_set(doc, target, select)
+	if keep >= 0 {goal_keep(doc, &doc.fsel.goal, keep, target)}
+}
+
+// Page Up and Page Down in the filter list: doc_cursor_page's rule over the listed
+// rows, in single steps, because a step is what crosses a Gap and keeps the column.
+filter_caret_page :: proc(doc: ^Document, t: ^plat.Text, dir, rows: int, select: bool) {
+	n := max(rows - 1, 1)
+	if !filter_sel_live(doc) {
+		filter_scroll(doc, t, dir * n, rows)
+		filter_caret_move(doc, t, .Cursor_Down, false) // the first key shows a caret
+		return
+	}
+	on_screen := filter_screen_row_of(doc, t, doc.fsel.caret, rows) >= 0
+	cmd := Command_Id.Cursor_Down if dir > 0 else .Cursor_Up
+	for k in 0 ..< n {
+		was := doc.fsel
+		filter_caret_move(doc, t, cmd, select)
+		if doc.fsel.goal.on {continue}
+		// That step was the clamp on the last row. A page ends ON the row; only a page
+		// that began there goes to its end.
+		if k > 0 {doc.fsel = was}
+		break
+	}
+	if on_screen {filter_scroll(doc, t, dir * n, rows)}
 }
 
 // --- copying the filter selection -------------------------------------
@@ -7579,6 +7680,28 @@ doc_delete_word_back :: proc(doc: ^Document) {
 	doc.nl_delta -= count_newlines(doc, p, doc.cursor - p)
 	pt_edit_delete(doc, p, doc.cursor - p)
 	set_cursor(doc, p, false)
+	doc.last_edit_at = doc.cursor
+}
+
+// Ctrl+Delete: to where Ctrl+Right goes, so a word and the space after it -- but not
+// over a line break, which is a delete of its own. Otherwise deleting the last word of
+// a line would join the next line to it.
+doc_delete_word_fwd :: proc(doc: ^Document) {
+	if doc_has_sel(doc) {
+		doc_backspace(doc)
+		return
+	}
+	p := word_right_of(doc, doc.cursor)
+	if p == doc.cursor {return}
+	if e := base.pt_line_end_cap(&doc.pt, doc.cursor, p - doc.cursor); e < p {
+		end := base.pt_row_vis_end(&doc.pt, doc.cursor, e, true) // before the CR of a CRLF
+		p = end if end > doc.cursor else e + 1
+	}
+	if _, ok := edit_begin(doc, .Delete, nil); !ok {return}
+	doc.nl_delta -= count_newlines(doc, doc.cursor, p - doc.cursor)
+	pt_edit_delete(doc, doc.cursor, p - doc.cursor)
+	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
 }
 
@@ -8143,6 +8266,8 @@ doc_ensure_cursor_visible :: proc(doc: ^Document, t: ^plat.Text, rows, drawn: in
 	if !doc_wraps(doc) && !doc.filter {
 		if lstart, exact := base.pt_line_start_cap(&doc.pt, doc.cursor, RENDER_LINE_CAP); exact && !line_wrap_decision(doc, t, lstart) {
 			ccol := line_cell_col(doc, t, lstart, doc.cursor)
+			// A column rectangle's moving corner can lie past the end of its row.
+			if block_active(doc) {ccol = doc.block_cursor_cell}
 			vc := max(1, doc.view_cols)
 			if ccol < doc.h_scroll {
 				doc.h_scroll = ccol

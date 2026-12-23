@@ -76,6 +76,15 @@ lang_fuzz :: proc(defs, lines_per: int, roles: Lang_Roles, report: proc(msg: str
 					best = min(best, i64(time.tick_since(t0)))
 				}
 				bound := i64(100_000 + 60 * len(line) + 150 * lang_last_steps)
+				// Beside other work a run is interrupted, and three in a row can be. What is
+				// slow by itself is slow in every one of them.
+				for _ in 0 ..< 40 {
+					if best <= bound {break}
+					time.sleep(time.Millisecond)
+					t0 := time.tick_now()
+					lex_lang(&d, line, state, toks[:])
+					best = min(best, i64(time.tick_since(t0)))
+				}
 				if best > bound {
 					bad += 1
 					if report != nil {report(fmt.tprintf("a %d-byte row took %d ns (bound %d ns, %d steps)\n%s", len(line), best, bound, lang_last_steps, src))}

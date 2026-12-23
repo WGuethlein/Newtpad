@@ -561,6 +561,15 @@ block_extend :: proc(doc: ^Document, t: ^plat.Text, dline, dcell: int) -> Block_
 	// document by construction, so it can never hand back an offset outside
 	// the buffer.
 	doc.block_cursor_cell = max(0, cursor_cell + dcell)
+	// The caret goes with the moving corner, as it does under the mouse, so the view
+	// follows a rectangle that leaves the window and a later arrow key starts from
+	// where the user sees the gesture. On a row too short for the column, its end.
+	doc.last_edit = .None // the caret moves, so a run of typing is over
+	if at, _, _, ok := block_row_range(doc, t, stepped, doc.block_cursor_cell, doc.block_cursor_cell); ok {
+		doc.cursor = at
+	} else {
+		doc.cursor = stepped
+	}
 	// A rectangle now exists, so no linear selection may -- see
 	// block_collapse_linear. Shift-select some text and then press
 	// Alt+Shift+Right and, before this, the invisible linear span survived

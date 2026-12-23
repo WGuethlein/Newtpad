@@ -311,6 +311,29 @@ Command_Id :: enum u8 {
 	// HTML reader spec (T8): what a click on a remote image's placeholder does,
 	// for the active tab: allow images from the internet for this session.
 	Html_Show_Remote_Images,
+	// Alt+Shift+Page Up and Page Down: the column rectangle, a page of rows at a time.
+	Block_Extend_Page_Up,
+	Block_Extend_Page_Down,
+	// The footer's Following cell: a page up for the view alone, which ends the
+	// following. Not Page_Up, which takes the caret along.
+	Stop_Following,
+	// The standard keys of every editor: Ctrl+Del, Ctrl+1 to Ctrl+9, F5, F10, F11, F1
+	// and Ctrl+Shift+N.
+	Delete_Word_Fwd,
+	Tab_1, // in this order: app_switch_to's number is the distance from here
+	Tab_2,
+	Tab_3,
+	Tab_4,
+	Tab_5,
+	Tab_6,
+	Tab_7,
+	Tab_8,
+	Tab_Last,
+	Insert_Time_Date,
+	Menu_Mode,
+	Toggle_Full_Screen,
+	Keyboard_Shortcuts,
+	New_Window,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -550,6 +573,24 @@ command_table := [Command_Id]Command {
 	.Region_Item_Next         = {"Focus: Next Item", "View", .Active},
 	.Region_Activate          = {"Focus: Open Item", "View", .Active},
 	.Html_Show_Remote_Images  = {"Show Images from the Internet", "View", .Active},
+	.Block_Extend_Page_Up     = {"Extend Column Selection a Page Up", "Edit", .Active},
+	.Block_Extend_Page_Down   = {"Extend Column Selection a Page Down", "Edit", .Active},
+	.Stop_Following           = {"Stop Following the End of the File", "View", .Active},
+	.Delete_Word_Fwd          = {"Delete Word Forward", "Edit", .Active},
+	.Tab_1                    = {"Go to Tab 1", "Tabs", .Active},
+	.Tab_2                    = {"Go to Tab 2", "Tabs", .Active},
+	.Tab_3                    = {"Go to Tab 3", "Tabs", .Active},
+	.Tab_4                    = {"Go to Tab 4", "Tabs", .Active},
+	.Tab_5                    = {"Go to Tab 5", "Tabs", .Active},
+	.Tab_6                    = {"Go to Tab 6", "Tabs", .Active},
+	.Tab_7                    = {"Go to Tab 7", "Tabs", .Active},
+	.Tab_8                    = {"Go to Tab 8", "Tabs", .Active},
+	.Tab_Last                 = {"Go to Last Tab", "Tabs", .Active},
+	.Insert_Time_Date         = {"Insert Time and Date", "Edit", .Active},
+	.Menu_Mode                = {"Menu Bar", "View", .Active},
+	.Toggle_Full_Screen       = {"Full Screen", "View", .Active},
+	.Keyboard_Shortcuts       = {"Keyboard Shortcuts", "Help", .Active},
+	.New_Window               = {"New Window", "File", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl, alt) within a context. A
@@ -616,7 +657,7 @@ default_bindings := []Binding {
 	{.Z, true, false, .Editor, .Redo, true}, // Ctrl+Shift+Z
 	// VS Code's Shift+Alt+F, shown as Alt+Shift+F: command_chord writes the
 	// modifiers in one order everywhere (Ctrl, Alt, Shift). Alt+F alone is still
-	// the File menu's mnemonic (main.odin's mnemonic loop asks alt_char_claimed).
+	// the File menu's mnemonic (input.odin asks alt_char_claimed).
 	{.F, false, true, .Editor, .Format_Document, true}, // was Ctrl+Alt+F
 	// The two replace verbs, declared in .Editor and NOT in .Find, deliberately.
 	// resolve_key falls the Find context back to the editor keymap for modified
@@ -637,6 +678,9 @@ default_bindings := []Binding {
 	// key did before this task.
 	{.Left, false, true, .Editor, .Block_Extend_Left, false}, // Alt+Left / Alt+Shift+Left
 	{.Right, false, true, .Editor, .Block_Extend_Right, false}, // Alt+Right / Alt+Shift+Right
+	// With the Shift bit: Alt+Page Up without Shift stays free.
+	{.Page_Up, false, true, .Editor, .Block_Extend_Page_Up, true},
+	{.Page_Down, false, true, .Editor, .Block_Extend_Page_Down, true},
 	{.Z, false, true, .Editor, .Toggle_Wrap, false}, // Alt+Z
 	// Alt+Shift+Z beside Alt+Z: a row of its own, so the menu and the
 	// palette can show it (spec is why it was never a shift read in the action).
@@ -785,6 +829,32 @@ default_bindings := []Binding {
 	{.Right, false, false, .Region, .Region_Item_Next, false},
 	{.Tab, false, false, .Region, .Region_Item_Next, false}, // Shift+Tab goes back
 	{.Enter, false, false, .Region, .Region_Activate, false},
+	// --- the standard keys ---
+	{.Delete, true, false, .Editor, .Delete_Word_Fwd, false}, // Ctrl+Del
+	{.F3, false, false, .Editor, .Find_Step_Next, false}, // with the card closed: the last search again
+	{.F5, false, false, .Editor, .Insert_Time_Date, false},
+	{.N, true, false, .Editor, .New_Window, true}, // Ctrl+Shift+N
+	// Ctrl+0 is the zoom, as in every program with one.
+	{.Num1, true, false, .Editor, .Tab_1, false},
+	{.Num2, true, false, .Editor, .Tab_2, false},
+	{.Num3, true, false, .Editor, .Tab_3, false},
+	{.Num4, true, false, .Editor, .Tab_4, false},
+	{.Num5, true, false, .Editor, .Tab_5, false},
+	{.Num6, true, false, .Editor, .Tab_6, false},
+	{.Num7, true, false, .Editor, .Tab_7, false},
+	{.Num8, true, false, .Editor, .Tab_8, false},
+	{.Num9, true, false, .Editor, .Tab_Last, false},
+	// Without Ctrl or Alt a key does not fall back to the editor's rows, so these three
+	// have one where they must work.
+	{.F1, false, false, .Editor, .Keyboard_Shortcuts, false},
+	{.F1, false, false, .Find, .Keyboard_Shortcuts, false},
+	{.F11, false, false, .Editor, .Toggle_Full_Screen, false},
+	{.F11, false, false, .Find, .Toggle_Full_Screen, false},
+	{.F10, false, false, .Editor, .Menu_Mode, false},
+	{.F10, false, false, .Find, .Menu_Mode, false},
+	{.F10, false, false, .Menu, .Menu_Mode, false},
+	{.F10, false, false, .Footer, .Menu_Mode, false},
+	{.F10, false, false, .Region, .Menu_Mode, false},
 }
 
 // Human-readable chord for a command, e.g. "Ctrl+S", or "" if unbound. The first
@@ -1495,17 +1565,12 @@ shift_fallback_refused :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-// Is an Alt+<letter> character (WM_SYSCHAR) already a key binding, so main.odin's
-// menu mnemonic loop must leave it alone? The character carries no Shift state,
-// so the key events of the same frame are asked: Shift+Alt+F is Format Document
-// (D15), and the File menu must not ALSO open on it. A plain Alt+F, with no key
-// event that resolves, still opens the File menu.
-alt_char_claimed :: proc(k: plat.Key, events: []plat.Key_Event) -> bool {
-	if resolve_key(k, false, true, .Editor) != .None {return true}
-	for ev in events {
-		if ev.key == k && ev.alt && !ev.ctrl && resolve_key(ev.key, false, true, .Editor, ev.shift) != .None {return true}
-	}
-	return false
+// Is an Alt+<letter> character (WM_SYSCHAR) already a key binding, so the menu
+// mnemonics (input.odin) must leave it alone? With the Shift it was typed with:
+// Shift+Alt+F is Format Document (D15), and the File menu must not ALSO open on it. A
+// plain Alt+F still opens the File menu.
+alt_char_claimed :: proc(k: plat.Key, shift: bool) -> bool {
+	return resolve_key(k, false, true, .Editor) != .None || (shift && resolve_key(k, false, true, .Editor, true) != .None)
 }
 
 // May a chord the FIND context did not claim reach the editor keymap? Composed
@@ -1861,6 +1926,14 @@ block_refusal_note :: proc(r: Block_Refusal) -> string {
 	return ""
 }
 
+// A step of the find card, with its match shown: also when it is the only one and the
+// caret is on it already. With no match the view stays where the user put it.
+@(private = "file")
+find_step_shown :: proc(app: ^App, doc: ^Document, forward: bool) {
+	find_step(app, doc, forward)
+	if d := app_active(app); d != nil && len(d.find.matches) > 0 {d.fsel.reveal = true}
+}
+
 // The single path for both replace verbs, from every surface that can run them:
 // the two buttons on the replace row, the palette, and Ctrl+Enter /
 // Ctrl+Alt+Enter (which reach here from the document as well as from the bar,
@@ -2179,7 +2252,7 @@ command_edits_text :: proc(cmd: Command_Id) -> bool {
 // only writes are the controlled cell-edit splice (table_edit_commit).
 command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
-	case .Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Undo, .Redo, .Cut, .Paste,
+	case .Backspace, .Delete_Fwd, .Delete_Word_Back, .Delete_Word_Fwd, .Insert_Newline, .Insert_Tab, .Insert_Time_Date, .Undo, .Redo, .Cut, .Paste,
 	     .Move_Line_Up, .Move_Line_Down,
 	     // One replace over a whole-line region -- the same kind of edit
 	     // Alt+Up/Down already is, and for the same reasons it has to be listed
@@ -2223,18 +2296,6 @@ command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 		return true
 	// The line commands (linecmd.odin): each one region replace, like a sort.
 	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
-		return true
-	}
-	return false
-}
-
-// The line commands of the project notes, plus the older Move Line pair: the set that
-// says so when a read-only view or a live rectangle refuses it, rather than
-// doing nothing in silence.
-command_is_line_edit :: proc(cmd: Command_Id) -> bool {
-	#partial switch cmd {
-	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace,
-	     .Move_Line_Up, .Move_Line_Down:
 		return true
 	}
 	return false
@@ -2569,7 +2630,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Doc_Start, .Doc_End, .Word_Left, .Word_Right,
 	     .Page_Up, .Page_Down, .Select_All, .Copy, .Clear_Selection, .Bookmark_Toggle, .Bookmark_Cycle:
 		return .List
-	case .Backspace, .Delete_Fwd, .Delete_Word_Back, .Insert_Newline, .Insert_Tab, .Undo, .Redo, .Cut, .Paste,
+	case .Backspace, .Delete_Fwd, .Delete_Word_Back, .Delete_Word_Fwd, .Insert_Newline, .Insert_Tab, .Insert_Time_Date, .Undo, .Redo, .Cut, .Paste,
 	     .Move_Line_Up, .Move_Line_Down, .Sort_Lines, .Sort_Lines_Desc, .Unwrap_Lines, .Reflow_Paragraph, .Remove_Duplicate_Lines,
 	     // Not on command_mutates_doc (its own path rewrites the whole buffer).
 	     .Format_Document,
@@ -2586,7 +2647,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// Column select refuses under the filter itself (block_extend's .Filter_On),
 	// with its own note, before it reads the caret.
-	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down:
+	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down, .Block_Extend_Page_Up, .Block_Extend_Page_Down:
 		return .Pass
 	// View toggles: they move doc.top or the mode, never the caret or a byte.
 	case .Toggle_Wrap, .Toggle_Field_Wrap, .Toggle_Table, .Toggle_Preview, .Set_File_Type:
@@ -2659,6 +2720,12 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .List
 	case .Reopen_Closed_Tab, .Open_Recent:
 		return .Pass
+	// It scrolls the list, or the text, and moves no caret.
+	case .Stop_Following:
+		return .Pass
+	// Tabs, windows and the menu bar.
+	case .Tab_1, .Tab_2, .Tab_3, .Tab_4, .Tab_5, .Tab_6, .Tab_7, .Tab_8, .Tab_Last, .New_Window, .Toggle_Full_Screen, .Menu_Mode, .Keyboard_Shortcuts:
+		return .Pass
 	}
 	return .Pass
 }
@@ -2709,11 +2776,18 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 	}
 	#partial switch cmd {
 	case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Word_Left, .Word_Right, .Doc_Start, .Doc_End:
-		if focus {filter_caret_move(doc, t, cmd, ev.shift)}
-	case .Page_Up:
-		filter_scroll(doc, t, -(rows - 1), rows) // visual rows, so wrap pages too
-	case .Page_Down:
-		filter_scroll(doc, t, rows - 1, rows)
+		if focus {
+			filter_caret_move(doc, t, cmd, ev.shift)
+			doc.fsel.reveal = true
+		}
+	case .Page_Up, .Page_Down:
+		dir := 1 if cmd == .Page_Down else -1
+		if focus {
+			filter_caret_page(doc, t, dir, rows, ev.shift)
+			doc.fsel.reveal = true
+		} else {
+			filter_scroll(doc, t, dir * (rows - 1), rows) // visual rows, so wrap pages too
+		}
 	case .Select_All:
 		filter_select_all(doc)
 	case .Copy:
@@ -2731,7 +2805,9 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 	case .Bookmark_Cycle:
 		// Over the LISTED marks, moving the filter caret; ev.shift is the
 		// direction, as in the editor.
-		if !filter_bookmark_cycle(doc, ev.shift) {
+		if filter_bookmark_cycle(doc, ev.shift) {
+			doc.fsel.reveal = true
+		} else {
 			app_note(app, "No bookmarks on the lines shown.")
 		}
 	case .Select_Next_Occurrence:
@@ -2787,10 +2863,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Except Undo and Redo in the grid with no cell open:
 	// table_undo_allowed carries why that is safe.
 	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) {
-		// The line commands are run BY NAME (Ctrl+/, Ctrl+J, the palette, the Edit
-		// menu), so a silent refusal reads as a dead command. The rest stay silent,
-		// as before: Backspace in a grid is not a request anyone is waiting on.
-		if command_is_line_edit(cmd) {app_note(app, "This view is read-only. Go back to the text to edit.")}
+		view_read_only_note(app, doc)
 		return
 	}
 	// The filter view is a read-only editor over the filtered lines (filter-
@@ -2800,8 +2873,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// bypass resolve_key's fallback refusal. One interception, so the hidden
 	// document caret cannot be moved or written at from any route.
 	if filter_list_owns(doc) && filter_command(app, doc, cmd, ev, w, t, rows) {return}
+	// The table and Read view draw no caret: its keys move the view.
+	if view_key(app, doc, t, cmd, rows) {return}
 	// Enter in the search field finds; in the replace field it replaces.
 	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && doc.find.field == 0) && !edit_may_begin(app, doc) {return}
+	// Every caret command ends with the caret on screen (the frame reads the request).
+	if doc != nil && command_shows_caret(cmd) {doc.fsel.reveal = true}
 	// A live rectangle is only meaningful to the handful of commands that know
 	// about it. Every OTHER document-mutating command edits at doc.cursor
 	// through a path that writes doc.cursor directly rather than via set_cursor
@@ -2837,7 +2914,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// but it does silently change WHICH paragraph they act on -- the rectangle's
 	// caret row rather than the rows the user drew. Refusing is the honest answer
 	// to a gesture that means a column and a command that only speaks paragraphs.
-	if doc != nil && block_active(doc) && command_mutates_doc(cmd) {
+	//
+	// Alt+Shift+Up and Down run the Move Line commands, and with Shift those move the
+	// rectangle's corner and no line. Ending the rectangle here is why it never grew
+	// past two rows.
+	extends := ev.shift && (cmd == .Move_Line_Up || cmd == .Move_Line_Down)
+	if doc != nil && block_active(doc) && command_mutates_doc(cmd) && !extends {
 		#partial switch cmd {
 		case .Backspace, .Delete_Fwd, .Cut, .Undo, .Redo, .Insert_Tab,
 		     .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph,
@@ -2877,9 +2959,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Word_Right:
 		doc_word_right(doc, ev.shift)
 	case .Page_Up:
-		doc_scroll(doc, t, -(rows - 1), rows)
+		doc_cursor_page(doc, t, -1, rows, ev.shift)
 	case .Page_Down:
-		doc_scroll(doc, t, rows - 1, rows)
+		doc_cursor_page(doc, t, 1, rows, ev.shift)
 	case .Backspace:
 		// A live rectangle takes priority, exactly as it does for Copy and Cut
 		// below. At zero width it is N carets and this deletes one cell to the
@@ -2897,6 +2979,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 	case .Delete_Word_Back:
 		doc_delete_word_back(doc)
+	case .Delete_Word_Fwd:
+		doc_delete_word_fwd(doc)
+	case .Insert_Time_Date:
+		doc_insert_text(doc, transmute([]u8)plat.clock_text(context.temp_allocator))
 	case .Insert_Newline:
 		// Deliberate choice, not an oversight: a live rectangle is cleared
 		// above (command_mutates_doc's block-clear branch) rather than
@@ -3214,6 +3300,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		block_extend_dispatch(app, doc, t, -1, 0)
 	case .Block_Extend_Down:
 		block_extend_dispatch(app, doc, t, 1, 0)
+	case .Block_Extend_Page_Up:
+		block_extend_dispatch(app, doc, t, -max(rows - 1, 1), 0)
+	case .Block_Extend_Page_Down:
+		block_extend_dispatch(app, doc, t, max(rows - 1, 1), 0)
+	case .Stop_Following:
+		if doc_filtering(doc) {filter_scroll(doc, t, -(rows - 1), rows)} else {doc_scroll(doc, t, -(rows - 1), rows)}
 	case .Bookmark_Toggle:
 		// No note on success: the mark appears in the margin on the caret's own
 		// row, which is on screen by definition, so a status line saying the
@@ -3825,6 +3917,24 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Tab_Prev:
 		app.kbd_tab_focus = true
 		app_switch_relative(app, -1)
+	case .Tab_1, .Tab_2, .Tab_3, .Tab_4, .Tab_5, .Tab_6, .Tab_7, .Tab_8:
+		app.kbd_tab_focus = true
+		app_switch_to(app, int(cmd) - int(Command_Id.Tab_1) + 1)
+	case .Tab_Last:
+		app.kbd_tab_focus = true
+		app_switch_to(app, 0)
+	case .New_Window:
+		new_window(app, w)
+	case .Toggle_Full_Screen:
+		plat.window_full_screen_toggle(w)
+	case .Menu_Mode:
+		menu_mode_toggle(app)
+	case .Keyboard_Shortcuts:
+		// The command list, each command with its key: nothing to keep in step with the
+		// keymap, and a person can search it and run what they find.
+		menu_close(app)
+		palette_open(app)
+		palette_input_rune(app, '>')
 	case .Enc_UTF8:
 		doc_set_encoding(doc, .UTF8)
 	case .Enc_UTF16LE:
@@ -4073,9 +4183,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// splices the buffer, and these two never can.
 		// Shift reverses it: F3 / Shift+F3 are one row. Through find_step, which
 		// moves to the next tab with matches when Find in All Tabs is on.
-		if doc.find.active {find_step(app, doc, !ev.shift)}
+		if doc.find.active {find_step_shown(app, doc, !ev.shift)} else {find_again(app, doc, !ev.shift)}
 	case .Find_Step_Prev:
-		if doc.find.active {find_step(app, doc, false)}
+		if doc.find.active {find_step_shown(app, doc, false)} else {find_again(app, doc, false)}
 	case .Find_Confirm:
 		if doc.find.field == 1 {
 			// Replace is a buffer write, and this is the one that got away: it
@@ -4092,7 +4202,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if doc_read_only_view(doc) {return}
 			replace_next(app, doc)
 		} else {
-			find_step(app, doc, !ev.shift)
+			find_step_shown(app, doc, !ev.shift)
 		}
 	case .Find_Field_Toggle:
 		// Tab, from a field or from the list: one place on in the round of Find --

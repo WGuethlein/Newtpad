@@ -227,6 +227,7 @@ when NEWTPAD_TESTS {
 		add(&ops, "Backspace on a selection", proc(w: ^Nm_World) {nm_at(w.d, 5, 40)}, proc(w: ^Nm_World) {doc_backspace(w.d)})
 		add(&ops, "Delete", nil, proc(w: ^Nm_World) {doc_delete_fwd(w.d)})
 		add(&ops, "Ctrl+Backspace", nil, proc(w: ^Nm_World) {doc_delete_word_back(w.d)})
+		add(&ops, "Ctrl+Delete", nil, proc(w: ^Nm_World) {doc_delete_word_fwd(w.d)})
 		add(&ops, "a paste", proc(w: ^Nm_World) {
 			nm_at(w.d, 5, 40)
 			plat.clipboard_set_text(nil, "pasted\r\ntext\r\n")

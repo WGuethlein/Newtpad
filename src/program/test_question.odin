@@ -522,13 +522,12 @@ when NEWTPAD_TESTS {
 			before := doc_debug_string(d)
 			// A frame's worth of input: a typed character, Ctrl+W, Ctrl+S, a press.
 			w.width, w.height = 800, 600
-			w.chars[0] = 'x';w.char_count = 1
-			w.key_events[0] = plat.Key_Event{key = .W, ctrl = true}
-			w.key_events[1] = plat.Key_Event{key = .S, ctrl = true}
-			w.key_count = 2
+			test_char(&w, 'x')
+			test_key(&w, .W, ctrl = true)
+			test_key(&w, .S, ctrl = true)
 			w.mouse_pressed = true;w.mouse_x, w.mouse_y = 5, 5
-			question_take_input(&a, &w, &t)
-			qt_chk(&bad, w.char_count == 0 && w.key_count == 0 && !w.mouse_pressed && doc_debug_string(d) == before && qt_disk(p) == "m\n" && a.question.answer == .None, "a typed x, Ctrl+W, Ctrl+S and a press on the scrim: all taken, nothing typed, saved or answered")
+			test_frame_input(&a, &w, &t)
+			qt_chk(&bad, !plat.window_input_pending(&w) && !w.mouse_pressed && doc_debug_string(d) == before && qt_disk(p) == "m\n" && a.question.answer == .None, "a typed x, Ctrl+W, Ctrl+S and a press on the scrim: all taken, nothing typed, saved or answered")
 			app_destroy(&a)
 		}
 		// Esc is Cancel for every kind, and the default never loses data where a

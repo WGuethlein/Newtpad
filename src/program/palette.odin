@@ -189,7 +189,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
 	case .None,
 	     .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End,
-	     .Word_Left, .Word_Right, .Page_Up, .Page_Down, .Backspace, .Delete_Fwd, .Delete_Word_Back,
+	     .Word_Left, .Word_Right, .Page_Up, .Page_Down, .Backspace, .Delete_Fwd, .Delete_Word_Back, .Delete_Word_Fwd,
 	     .Insert_Newline, .Insert_Tab, .Clear_Selection,
 	     .Palette_Open, .Palette_Close, .Palette_Confirm, .Palette_Next, .Palette_Prev, .Palette_Backspace,
 	     .Find_Close, .Find_Backspace, .Find_Paste, .Find_Confirm, .Find_Field_Toggle,
@@ -210,6 +210,8 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     // Filter_Open supersedes it here: same key, but it opens find first
 	     // instead of silently toggling a mode with no visible UI.
 	     .Find_Toggle_Filter,
+	     // The footer cell's: it is there only while a file is followed.
+	     .Stop_Following,
 	     // The install offer's answer, not a command anyone looks for.
 	     .Install_Decline,
 	     // The button of the "Replaced" notice, likewise; Undo is the command. And the
@@ -1118,7 +1120,10 @@ palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 		if n, ok := strconv.parse_int(string(p.query[1:])); ok && n > 0 {
 			// Through the view: in the filter view `:N` is the filter caret on a
 			// listed line, or the Enter-style jump out for a hidden one.
-			if d := app_active(app); d != nil {doc_view_goto_line(d, n)}
+			if d := app_active(app); d != nil {
+				doc_view_goto_line(d, n)
+				d.fsel.reveal = true // also when the caret was on that line already
+			}
 		}
 	case .Help:
 	// Enter just dismisses the help list.

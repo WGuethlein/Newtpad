@@ -313,7 +313,7 @@ main :: proc() {
 	// A torn-off tab is in memory only: handover_read has deleted the file it
 	// came in. Its first backup is written on the first frame, not ~2 s later.
 	handed_over := false
-	if detach {
+	if detach && path != "" { // no path: Ctrl+Shift+N's window, which starts empty
 		// A torn-off tab: the whole document arrived in a file, because it may be
 		// dirty or untitled and a path alone could not carry it. `path` is the
 		// HANDOVER's path here, not the document's -- the document's own path is
@@ -498,7 +498,9 @@ main :: proc() {
 		// open), and what the frame typed after it must be judged too. The gate says
 		// whether the window may go; when it asked instead, the question is drawn now.
 		asked := false
-		if window.should_close {
+		// Not while input waits that came before it (input.odin's time budget): that text
+		// is part of what the gate has to keep.
+		if window.should_close && !plat.window_input_pending(window) {
 			if !window_close_request(&app, window, owns_store, session_can_sweep) {break}
 			asked = true
 		}
@@ -509,9 +511,10 @@ main :: proc() {
 		// a short timeout while a worker is publishing (so indexing/search/autosave
 		// still tick), and a long one when there is nothing to poll (so a file changed
 		// on disk still surfaces within the watcher's own ~1 s cadence).
+		open_waits := window.open_count > 0 && !question_active(&app) // for the first frame with no input
 		drive_busy := false // a driven command in flight spins like a held drag
 		when NEWTPAD_TESTS {drive_busy = drive_wants_frame(&g_driver)}
-		if !first_frame && !redraw_now && !asked && !(window.mouse_down || app.tab_drag) && !drive_busy {
+		if !first_frame && !redraw_now && !asked && !(window.mouse_down || app.tab_drag) && !plat.window_input_waiting(window) && !open_waits && !drive_busy {
 			d0 := app_active(&app)
 			// update_running is in here so a finished check is picked up within
 			// 200 ms rather than sitting until the next keypress -- the app is
@@ -547,7 +550,7 @@ main :: proc() {
 			plat.window_wait_message(window, u32(max(1, idle)))
 		} else {
 			// gfxlosttest: the wait was skipped for the recovery and nothing else.
-			when NEWTPAD_TESTS {if redraw_now && !first_frame && !asked && !(window.mouse_down || app.tab_drag) && !drive_busy {g_test_recover_redraws += 1}}
+			when NEWTPAD_TESTS {if redraw_now && !first_frame && !asked && !(window.mouse_down || app.tab_drag) && !plat.window_input_waiting(window) && !open_waits && !drive_busy {g_test_recover_redraws += 1}}
 		}
 		redraw_now = false
 		plat.window_pump_events(window)
@@ -577,8 +580,9 @@ main :: proc() {
 
 		// Read before anything drains the queues: a key, a press or the wheel
 		// hides the tooltip (tooltip_update, below).
-		tip_input := window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed || window.scroll_delta != 0
-		if window.char_count > 0 || window.key_count > 0 || window.mouse_pressed || window.mouse_middle_pressed || window.mouse_right_pressed {
+		had_input := plat.window_input_typed(window) || plat.window_pressed(window)
+		tip_input := had_input || plat.window_wheel_turned(window)
+		if had_input {
 			session_dirty = true
 			last_input = app_now()
 		}
@@ -593,7 +597,10 @@ main :: proc() {
 		// window's queue until the last question is answered, as it waited in the
 		// message box's modal loop -- a tab must not open, and take the active slot,
 		// under a dialog about another one.
-		if window.open_count > 0 && !question_active(&app) {
+		//
+		// Nor while input waits: what was typed before the file came belongs to the tab
+		// it was typed in, and a click to what was on screen.
+		if window.open_count > 0 && !question_active(&app) && !plat.window_input_waiting(window) && !plat.window_pressed(window) {
 			reqs: [plat.OPEN_QUEUE]string
 			app_consume_open_requests(&app, reqs[:plat.window_open_requests(window, reqs[:])])
 			plat.window_clear_open_requests(window)
@@ -611,6 +618,7 @@ main :: proc() {
 		// the frame never hit-tests the new tab with the old tab's numbers.
 		fdoc: Frame_Doc
 		rows, drawn, trows, srows := frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+		window.page_lines = max(srows - 1, 1) // a wheel notch, when Windows says "one screen at a time"
 		// Unconditionally, and here, while mouse_pressed is still the platform's
 		// own: see frame_sel_settle.
 		frame_sel_settle(window, doc)
@@ -623,172 +631,23 @@ main :: proc() {
 		// (An error used to be dismissed here by the next keystroke, because it held
 		// the whole status bar. It is a card since Hearth batch 7 and, per spec, stays until it is closed or acted on: it covers nothing you type.)
 		//
-		// THE QUESTION DIALOG IS MODAL (Hearth batch 7, question.odin): while one
-		// shows it takes every key, character and press this frame collected, and
-		// zeroes them, so nothing below dispatches a command, types, or clicks
-		// behind the scrim. Workers, the watcher and the autosave below still run.
-		question_take_input(&app, window, &text)
-		// THE SETTINGS SHEET IS MODAL TOO (Hearth batch 8, settings_sheet.odin), and
-		// below the question: it takes what the question left (nothing, while one
-		// shows). A button that opens a tab (Edit…) comes back as a command, run
-		// here through frame_command like every other dispatch in this loop.
-		if scmd := sheet_take_input(&app, window, &text); scmd != .None {
-			doc = frame_command(scmd, {}, &app, window, &text, srows)
-			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
-		}
-		// Drain input once per frame: typed characters route to the find field or
-		// the document; key chords resolve to a command in the active context.
-		for i in 0 ..< window.char_count {
-			// A question queued by an earlier key this frame owns the rest of them.
-			if question_active(&app) {
-				question_char(&app, window.chars[i], false, (window.char_repeat >> u64(i)) & 1 != 0)
-				continue
-			}
-			// A FILTER DROPDOWN TAKES TYPING FIRST. *"there should also be a search
-			// bar of sorts in this menu of the column choices... it's annoying to
-			// scroll to find the one you need"*. It is checked
-			// ahead of every other consumer because the dropdown is on top of all of
-			// them and, unlike a bar menu, it has a field to type into.
-			if menu_filter_query_rune(&app, window.chars[i]) {
-				continue
-			}
-			// ...and any other CONTEXT menu swallows typing. It is on top of the
-			// document, and a character typed at a menu must not edit the text (or
-			// the find query) behind it -- which is what this loop did before.
-			if app.menu.ctx {
-				menu_type_ahead(&app, window.chars[i])
-				continue
-			}
-			// ...and so does an open bar menu: a letter moves its keyboard row to the
-			// next row starting with it instead of typing behind it.
-			if menu_type_ahead(&app, window.chars[i]) {
-				continue
-			}
-			if app.palette.active {
-				palette_input_rune(&app, window.chars[i])
-			} else if app.footer.focus || focus_chrome(&app, doc) {
-				// The footer, the title row or the band has the keyboard (F6): none
-				// is a field, and a character typed at it must not edit the text
-				// behind it. Space opens the focused control, as Enter does (the design;
-				// VK_SPACE has no Key, so it arrives here and not as a chord).
-				if window.chars[i] == ' ' {
-					doc = frame_command(.Footer_Activate if app.footer.focus else .Region_Activate, {}, &app, window, &text, srows)
-				}
-			} else if doc.find.active && !find_text_has_keys(doc) {
-				find_input_rune(doc, window.chars[i])
-			} else if doc_read_only_view(doc) {
-				// A rendered view, not an editable one. Table view is read-only
-				// text; typing only does something once a cell is being edited
-				// (click a cell to start), and then it feeds the in-cell field, not
-				// the underlying document. Markdown Preview has no field at all --
-				// markdown_draw replaces the text pass, so there is not even a caret
-				// on screen -- so every character is swallowed.
-				//
-				// Preview reached this loop unguarded until 2026-07-28: `doc.table`
-				// was open-coded here, so typing in the rendered view ran
-				// editor_input_rune and edited the file blind, with nothing drawn to
-				// show where. The owner, live use. The keys that edit without producing a
-				// character (Backspace, Enter, Paste, Undo) come through
-				// command_dispatch and are stopped by the guard there.
-				if doc.table && doc.table_editing {table_edit_rune(doc, window.chars[i])}
-			} else {
-				// Typing goes to the DOCUMENT, so the rail no longer holds focus.
-				app.kbd_tab_focus = false
-				// Not doc_insert_rune directly: with a column rectangle live
-				// one keystroke is an edit on every row it spans.
-				editor_input_rune(&app, doc, &text, window.chars[i])
-			}
-		}
-		window.char_count = 0
-
-		// Losing activation closes transient UI — otherwise Alt+Tab leaves a
-		// dropdown drawn and the app in menu mode over another window.
-		if window.focus_lost {
-			window.focus_lost = false
-			menu_close(&app)
-		}
-		// A bare Alt tap toggles menu-bar keyboard mode (no dropdown), matching
-		// Windows. Alt+<key> sets alt_used in the platform layer, so Alt+Z never
-		// reaches here.
-		if window.alt_tapped {
-			window.alt_tapped = false
-			if menu_is_active(&app) {
-				menu_close(&app)
-			} else {
-				app.menu.mode = true
-			}
-		}
-		// Every hit-test below this point reads CHROME_TOP, and the menu row's
-		// setting can have changed since the last frame. Apply before them.
+		// The menu row's setting can have changed since the last frame, and every
+		// hit-test reads CHROME_TOP.
 		menu_bar_apply(&app, f32(window.width))
-		// Alt+<char> mnemonics, matched on the layout-translated character.
-		// Explicit Alt bindings (Alt+Z) already consumed their press via the key
-		// path, so this only sees letters no binding claimed -- Shift+Alt ones
-		// included (Shift+Alt+F is Format Document, not the File menu).
-		for i in 0 ..< window.sys_char_count {
-			r := window.sys_chars[i]
-			if alt_char_claimed(char_key(r), window.key_events[:window.key_count]) {continue} // an explicit binding owns it
-			for m, mi in menus {
-				if lower_rune(r) == m.mnemonic {
-					menu_open_at(&app, mi)
-					break
-				}
-			}
-		}
-		window.sys_char_count = 0
-
-		for i in 0 ..< window.key_count {
-			ev := window.key_events[i]
-			// The cell-edit intercept, the context priority, resolve_key and both
-			// menu_close rules all live in key_route (commands.odin) as of
-			// 2026-08-05 -- see the comment there for why they moved. The short
-			// version: none of it could be reached from a headless mode while it sat
-			// inline here, and an earlier change's stuck Alt reveal was a bug in exactly that
-			// wiring. This loop now decides only whether to dispatch.
-			//
-			// PER ITERATION, and that is a use-after-free fix, not tidiness. `doc` is
-			// captured once per frame and was re-read only AFTER this loop, while
-			// command_dispatch derives its own (`doc := app_active(app)`) and never
-			// touches this one -- so key_route was the single consumer of a pointer a
-			// command run one keystroke earlier may have freed. Ctrl+W reaches
-			// app_close, which does `free(a.docs[slot])`; the next event in the SAME
-			// frame then hit `doc.table` on that box, and if the freed bytes read true
-			// with an unmodified key, table_edit_commit WROTE through it. Two events in
-			// one frame is ordinary -- holding Ctrl+W on auto-repeat is enough.
-			// Pre-existing and unchanged by the extraction; found by the review of it,
-			// because moving the deref into one named proc is what made it visible.
-			doc = app_active(&app)
-			// A question queued by an earlier key this frame (Ctrl+W on a dirty
-			// tab) owns the keys after it: a second Ctrl+W, or a typed Enter, goes
-			// to the dialog, never to the document behind it.
-			if question_active(&app) {
-				question_key(&app, ev, (window.key_repeat >> u64(i)) & 1 != 0)
-				continue
-			}
-			r := key_route(&app, doc, ev, trows)
-			// The cell editor took it. Defensive rather than load-bearing as things
-			// stand -- command_dispatch(.None, ...) is a no-op today, every one of its
-			// prologue's side effects being gated on `cmd != .None` -- but the first
-			// unconditional statement added to that prologue makes this line matter
-			// overnight, so it stays and this note explains what it is protecting.
-			if r.consumed {continue}
-			// srows, not rows: .Page_Up/.Page_Down (commands.odin) scroll by
-			// `rows - 1` and clamp against doc_max_top(rows) -- the vertical
-			// SCROLL MODEL's count, which is the grid's own budget in a grid and
-			// the editor's everywhere else (see doc_scroll_rows). Passing the
-			// editor's `rows` here reaches the grid every time a page key is
-			// pressed, which is the one route batch 18's srows split did not
-			// cover: the wheel and the scrollbar already went through
-			// doc_scroll_rows, and this call site still had the old rows.
-			doc = frame_command(r.cmd, ev, &app, window, &text, srows)
-			// Ctrl+Tab then Page Down in one frame: the second key pages the new
-			// tab, so it needs the new tab's srows/trows.
-			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
-		}
-		window.key_count = 0
-		// ...and a press in the same frame as the key that queued a question is the
-		// question's too (it is on screen from this frame's draw on).
+		// THE KEYBOARD, in the order it was used: each event goes to what is on top at
+		// that moment -- the question, the Settings sheet, a menu ... the text (input.odin).
+		doc = frame_input(&app, window, &text, &fdoc, line_h, px, char_w)
+		plat.window_mouse_settle(window) // a press or the wheel waits while input before it waits
+		// ...AND THEN THE MOUSE. A question owns every press of the frame it shows in,
+		// one that a key queued in this frame included: it is on screen from this
+		// frame's draw on. The sheet is modal below it; a button there that opens a tab
+		// (Edit…) comes back as a command.
 		if question_active(&app) {question_mouse(&app, window, &text)}
+		if scmd := sheet_take_mouse(&app, window, &text); scmd != .None {
+			doc = frame_command(scmd, {}, &app, window, &text, fdoc.srows)
+		}
+		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
+		menu_bar_apply(&app, f32(window.width)) // the sheet can have changed it now
 
 		// The palette is modal: clicking a result runs it, clicking elsewhere
 		// dismisses, and either way the click is consumed so it never reaches the
@@ -1522,6 +1381,7 @@ main :: proc() {
 				doc_select_line_at(doc, mp)
 			case:
 				doc.cursor = mp
+				doc.goal = {} // a click ends the column that Up and Down keep
 				if !window.mouse_shift {
 					doc.anchor = mp
 				}
@@ -1535,7 +1395,7 @@ main :: proc() {
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
-		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {
+		} else if window.mouse_down && window.mouse_count == 1 && !scrollbar_drag && !hscrollbar_drag && !app.tab_drag && !divider_drag && !md_preview_drag && table_resize_col < 0 && !app.menu.scroll_drag && !md_pdoc(doc).md_sel_drag && !doc.fsel.drag && g_field_drag == .None && !g_html_act.on {
 			// g_field_drag: a drag-select inside a chrome text field holds the button too, and must not also drag-select the document.
 			// doc.fsel.drag: the filter view's selection drag owns the held button
 			// (frame_filter_select); the hidden document caret must not follow it.
@@ -1680,6 +1540,7 @@ main :: proc() {
 		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
 		find_all_tick(&app) // Find in All Tabs: the other tabs' counts (find_all.odin)
+		find_again_tick(&app) // an F3 whose search took longer than its key press
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 		// Rebuild a lex index an edit made stale, once the buffer has been still
 		// for LEX_REBUILD_DEBOUNCE_MS (lex_index.odin). Never per keystroke.
@@ -2375,6 +2236,10 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 	// An open dropdown takes the wheel before the document does -- it is on top
 	// of the content and the pointer is over it. Without this the list under the
 	// cursor sat still while the file behind it scrolled.
+	if window.hscroll_delta != 0 {
+		frame_pan(app, text, window, doc, char_w)
+		window.hscroll_delta = 0
+	}
 	if window.scroll_delta != 0 && menu_wheel(app, text, int(window.scroll_delta), f32(window.width), f32(window.height)) {
 		window.scroll_delta = 0
 	}
@@ -2383,8 +2248,9 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 		// not by mode -- md_pane_owns, the same producer the link hit-test uses
 		// -- so in Split the wheel over the left half still moves the editor's
 		// rows and the wheel over the right half moves the preview's pixels,
-		// each carrying the other along by block.
-		if doc.kind == .Text && doc.md_mode != .Off && md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.mouse_x)) {
+		// each carrying the other along by block. By the wheel message's own point:
+		// mouse_x is where the last press or drag was.
+		if doc.kind == .Text && doc.md_mode != .Off && md_pane_owns(doc, f32(window.width), f32(window.height), app.settings.split_frac, f32(window.wheel.x)) {
 			if c, ok := md_scroll_ctx(gfx, text, md_pdoc(doc), px, f32(window.width), f32(window.height), app.settings.split_frac); ok {
 				md_preview_scroll(doc, &c, text, md_scroll_px(&c, c.doc.md_top, f32(window.scroll_delta) * md_wheel_px(&c)), rows)
 			}
@@ -2428,6 +2294,29 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 		}
 		window.scroll_delta = 0
 	}
+}
+
+// A sideways swipe or a tilted wheel: pan the view under the pointer by hscroll_delta
+// columns. hscroll_model says what can pan and by which field -- the text without wrap,
+// the filter list, the table -- so the wheel and the scrollbar move one thing. The
+// preview lays its text out to its width and has nothing to pan, and nothing pans under
+// a menu or a dialog.
+@(private = "file")
+frame_pan :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, char_w: f32) {
+	if doc == nil || menu_is_active(app) || app.palette.active || question_active(app) || sheet_is_open(app) {return}
+	W, H, split := f32(window.width), f32(window.height), app.settings.split_frac
+	if md_pane_owns(doc, W, H, split, f32(window.wheel.x)) {return}
+	m := hscroll_model(doc, text, doc_editor_right(doc, W, split), char_w)
+	step := window.hscroll_delta
+	switch m.kind {
+	case .None:
+		return
+	case .Cells:
+	case .Grid_Px:
+		if doc.table_editing {table_edit_commit(doc)} // the cell moves out from under its field
+		step *= int(char_w + 0.5)
+	}
+	hscroll_set(doc, m, m.pos + step)
 }
 
 // Everything render_frame needs; built once in main and handed to the resize

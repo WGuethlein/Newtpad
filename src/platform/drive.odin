@@ -51,6 +51,9 @@ when NEWTPAD_TESTS {
 	Drive_Input :: struct {
 		on, hidden:       bool,
 		injecting:        bool, // true only inside drive_send's SendMessageW
+		posting:          bool, // a post runs (drive_post.odin): posted keys land too
+		post_made:        [2]u16, // DRIVE_POST_MADE
+		post_board:       bool,
 		ns:               string, // [a-z0-9-]{1,32}, validated by the program
 		class_name:       string, // NewtpadWindowClass.drive.<ns>
 		mutex_name:       string, // Local\NewtpadSingleInstance.drive.<ns>
@@ -240,6 +243,12 @@ when NEWTPAD_TESTS {
 			msg = win.WM_KEYDOWN if down else win.WM_KEYUP
 		}
 		drive_send(w, msg, vk, key_lparam(down, g_drive.alt))
+	}
+
+	// A key that has no Key (the number pad's digits), down and up.
+	drive_test_vk :: proc(w: ^Window, vk: uintptr) {
+		drive_vk(w, win.WPARAM(vk), true)
+		drive_vk(w, win.WPARAM(vk), false)
 	}
 
 	Drive_Mod :: enum u8 {
@@ -624,14 +633,13 @@ when NEWTPAD_TESTS {
 		return hit, true
 	}
 
-	// One wheel notch (or several) at a client point. WM_MOUSEWHEEL and
-	// WM_MOUSEHWHEEL carry SCREEN coordinates and the signed delta in the high
-	// word; positive is away from the user (scroll up) and, horizontally, right.
-	drive_wheel :: proc(w: ^Window, notches: i32, horizontal: bool, x, y: i32) {
+	// One wheel step at a client point: `delta` is 120 for a notch, less for a touchpad.
+	// WM_MOUSEWHEEL and WM_MOUSEHWHEEL carry SCREEN coordinates and the signed delta in
+	// the high word; positive is away from the user (scroll up) and, horizontally, right.
+	drive_wheel :: proc(w: ^Window, delta: i32, horizontal: bool, x, y: i32) {
 		g_drive.px, g_drive.py = x, y
 		sx, sy := drive_client_to_screen(w, x, y)
-		delta := u32(u16(i16(notches * 120)))
-		wp := win.WPARAM(uintptr(u32(mk_flags()) | delta << 16))
+		wp := win.WPARAM(uintptr(u32(mk_flags()) | u32(u16(i16(delta))) << 16))
 		drive_send(w, win.WM_MOUSEHWHEEL if horizontal else win.WM_MOUSEWHEEL, wp, client_lparam(sx, sy))
 	}
 

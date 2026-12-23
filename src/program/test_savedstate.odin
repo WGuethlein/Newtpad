@@ -2825,7 +2825,7 @@ when NEWTPAD_TESTS {
 			if !command_edits_text(c) {continue}
 			edits += 1
 			if c == .Find_Replace_One || c == .Find_Replace_All || c == .Find_Confirm || c == .Md_Toggle_Task {continue} // above, and part 21
-			append(&routes, Route{cmd = c, sure = c == .Paste || c == .Insert_Newline || c == .Insert_Tab || c == .Delete_Fwd || c == .Duplicate_Line || c == .Delete_Line})
+			append(&routes, Route{cmd = c, sure = c == .Paste || c == .Insert_Newline || c == .Insert_Tab || c == .Delete_Fwd || c == .Duplicate_Line || c == .Delete_Line || c == .Delete_Word_Fwd || c == .Insert_Time_Date})
 		}
 		// Named here, one by one: a loop over the list cannot miss what is not in it.
 		unknown := 0
@@ -2834,6 +2834,7 @@ when NEWTPAD_TESTS {
 			.Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph, .Eol_LF, .Eol_CRLF, .History_Jump,
 			.Find_Replace_One, .Find_Replace_All, .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case,
 			.Trim_Trailing_Whitespace, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Format_Document, .Md_Toggle_Task, .Find_Confirm, .Replace_Undo,
+			.Delete_Word_Fwd, .Insert_Time_Date,
 		}) {
 			if !command_edits_text(c) {
 				unknown += 1
@@ -2872,7 +2873,7 @@ when NEWTPAD_TESTS {
 			os.remove(p)
 			free_all(context.temp_allocator)
 		}
-		ss_chk(bad, shown == 0 && edits == 36 && unknown == 0, fmt.tprintf("20 every way to edit (%d commands and the rest; a new one goes into the list above), the file replaced before it: %d of them left gaps, landed in the other text or said nothing", edits, shown))
+		ss_chk(bad, shown == 0 && edits == 38 && unknown == 0, fmt.tprintf("20 every way to edit (%d commands and the rest; a new one goes into the list above), the file replaced before it: %d of them left gaps, landed in the other text or said nothing", edits, shown))
 		ss_chk(bad, g_edit_unchecked == 0, fmt.tprintf("20 ...and no edit of an unsecured text began unchecked (%d)", g_edit_unchecked))
 	}
 

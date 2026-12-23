@@ -196,7 +196,7 @@ when NEWTPAD_TESTS {
 		Activate,
 		Pointer, // move the virtual pointer to x, y
 		Button, // button down/up at x, y
-		Wheel, // `notches` of the wheel at x, y
+		Wheel, // one step of the wheel at x, y: `delta`, 120 for a notch
 		Clock_Tick, // 1 ms of the click clock, between the presses of one multi-click
 	}
 
@@ -211,7 +211,7 @@ when NEWTPAD_TESTS {
 		x, y:             i32, // client px, for the mouse kinds
 		button:           plat.Drive_Button,
 		down:             bool,
-		notches:          i32,
+		delta:            i32,
 		horizontal:       bool,
 	}
 
@@ -250,6 +250,10 @@ when NEWTPAD_TESTS {
 		// `wait`: real time (ms) or idle, after any frames. Pending while set.
 		wait_ms:   i64,
 		wait_idle: bool,
+		posting:   bool, // `post`: a thread posts keys while real frames run
+		frame_ms:  i64, // `post`: each frame takes at least this long (a 60 Hz screen: 16)
+		frame_t0:  time.Tick,
+		frames:    int, // `post`: frames it took
 		timeout:   i64, // ms, for wait idle
 		wait_t0:   time.Tick, // real time the wait began
 		wait_v0:   i64, // vclock_ms when it began (wait ms moves the clock with it)
@@ -312,6 +316,7 @@ when NEWTPAD_TESTS {
 		// which moves only when a command advances it.
 		epoch:       time.Tick,
 		vclock_ms:   i64,
+		real_from:   time.Tick, // `clock real`: since then the real time is added
 		// The last presented frame's context, for resolving `on:` names at accept
 		// time against what the agent last saw. rc is main()'s Render_Ctx, which
 		// lives for the whole loop.
@@ -448,7 +453,8 @@ when NEWTPAD_TESTS {
 
 	// The virtual clock's reading, for app_now.
 	drive_now :: proc(d: ^Driver) -> time.Tick {
-		return time.tick_add(d.epoch, time.Duration(d.vclock_ms) * time.Millisecond)
+		now := time.tick_add(d.epoch, time.Duration(d.vclock_ms) * time.Millisecond)
+		return time.tick_add(now, time.tick_since(d.real_from)) if d.real_from != {} else now
 	}
 
 	// After the pump, before the frame reads its input: take a request off the
@@ -612,7 +618,7 @@ when NEWTPAD_TESTS {
 			// which is nothing to deliver.
 			_, _ = plat.drive_button(w, a.button, a.down, a.x, a.y)
 		case .Wheel:
-			plat.drive_wheel(w, a.notches, a.horizontal, a.x, a.y)
+			plat.drive_wheel(w, a.delta, a.horizontal, a.x, a.y)
 		case .Clock_Tick:
 			plat.drive_clock_tick(1)
 		}
@@ -664,8 +670,8 @@ when NEWTPAD_TESTS {
 	// Parse a chord in keys.txt's grammar (ctrl+/alt+/shift+ prefixes, then a key
 	// name from keymap.odin's table) -- but NOT keys.txt's refusal rules: Alt+F4
 	// and Shift chords must be drivable. "space" is accepted as the space bar.
-	// Refused: anything that would start DefWindowProc's system-menu modal loop
-	// (bare F10, Alt+F10, Alt+Space), which takes the keyboard.
+	// Refused: what would start DefWindowProc's system-menu modal loop (Alt+Space),
+	// which takes the keyboard. F10 does not: wnd_proc keeps it.
 	drive_parse_chord :: proc(s: string) -> (a: Drive_Act, code: string, msg: string) {
 		a.kind = .Chord
 		rest := strings.trim_space(s)
@@ -693,15 +699,6 @@ when NEWTPAD_TESTS {
 				strings.write_string(&sb, name)
 			}
 			return a, "bad_chord", fmt.tprintf("unknown key %q in %q; the key names are: space %s", rest, s, strings.to_string(sb))
-		}
-		// Shift+F10 (no Alt, no Ctrl) is allowed: wnd_proc takes it as the
-		// context-menu key and never hands it to DefWindowProc. Bare F10 and any
-		// Alt+F10 still go to DefWindowProc and are refused. An Alt already held by
-		// a `mod` command would make Shift+F10 a SYS chord, so that is refused too.
-		if k == .F10 {
-			_, _, held_alt := plat.drive_mods_held()
-			shift_f10 := a.shift && !a.alt && !a.ctrl && !held_alt
-			if !a.ctrl && !shift_f10 {return a, "refused_modal_chord", fmt.tprintf("%q enters the menu-bar modal loop, which takes the keyboard", s)}
 		}
 		a.key = k
 		return a, "", ""
@@ -805,6 +802,68 @@ when NEWTPAD_TESTS {
 				append(&c.acts, Drive_Act{kind = .Rune, r = r, frame = 0 if burst else i})
 				i += 1
 			}
+		case "post":
+			// Keys and characters POSTED by another thread at a chosen pace while the
+			// real frames run (platform/drive_post.odin): what a text expander does.
+			//   {"text":..., "form":"chars"|"keys"|"unicode", "gap_us":N, "frame_ms":N,
+			//    "x":N, "y":N}
+			// or {"form":"raw", "msgs":[[gap_us, message, wParam, lParam], ...], "open":path}.
+			// "one_a_frame": true handles one event in each frame, as after a slow save.
+			// The reply comes after the frame that handled the last of them.
+			text, tok := jstring(obj, "text")
+			fname, fok := jstring(obj, "form")
+			gap, gok := jint(obj, "gap_us", 0)
+			fms, mok := jint(obj, "frame_ms", 0)
+			px, xok := jint(obj, "x", 0)
+			py, yok := jint(obj, "y", 0)
+			if (!tok && fname != "raw") || !gok || !mok || !xok || !yok || gap < 0 || gap > 1_000_000 || fms < 0 || fms > 1000 {
+				drive_fail(c, "bad_args", "post needs \"text\"; gap_us 0..1000000, frame_ms 0..1000")
+				break
+			}
+			form := plat.Drive_Post_Form.Chars
+			switch fname {
+			case "keys":
+				form = .Keys
+			case "unicode":
+				form = .Unicode
+			case "raw":
+				form = .Raw
+			case "chars":
+			case:
+				if fok {drive_fail(c, "bad_args", "form is chars, keys, unicode or raw")}
+			}
+			msgs := make([dynamic]plat.Drive_Post_Msg, context.temp_allocator)
+			if mv, hm := jget(obj, "msgs"); hm {
+				rows, rok := mv.(json.Array)
+				for row in rows {
+					v, vok := row.(json.Array)
+					n: [4]i64
+					for i in 0 ..< min(len(v), 4) {
+						#partial switch x in v[i] {
+						case json.Integer:
+							n[i] = i64(x)
+						case json.Float:
+							n[i] = i64(x)
+						case:
+							vok = false
+						}
+					}
+					if !vok || len(v) != 4 {rok = false;break}
+					append(&msgs, plat.Drive_Post_Msg{n[0], u32(n[1]), uintptr(n[2]), int(n[3])})
+				}
+				if !rok {drive_fail(c, "bad_args", "msgs is a list of [gap_us, message, wParam, lParam]")}
+			}
+			open, _ := jstring(obj, "open")
+			if c.err_code != "" {break}
+			if !plat.drive_post_start(w, text, form, gap, i32(px), i32(py), msgs[:], open) {
+				drive_fail(c, "refused", "post needs a hidden instance with no post running")
+				break
+			}
+			if v, ho := jget(obj, "one_a_frame"); ho {
+				if on, _ := v.(json.Boolean); on {input_budget = 0}
+			}
+			c.posting, c.waiting = true, true
+			c.frame_ms, c.frame_t0 = fms, time.tick_now()
 		case "mods":
 			for which in ([2]string{"down", "up"}) {
 				lv, ok := jget(obj, which)
@@ -924,7 +983,12 @@ when NEWTPAD_TESTS {
 		case "clock":
 			// Advance the virtual clock (app_now). The frame this command is
 			// answered after already runs on the new time: an autosave debounce,
-			// a notice's expiry, a caret phase.
+			// a notice's expiry, a caret phase. {"real":true}: it runs with the real one
+			// from now on, for input whose own time counts (question.odin).
+			if rv, hr := jget(obj, "real"); hr {
+				if on, _ := rv.(json.Boolean); on {d.real_from = time.tick_now()}
+				break
+			}
 			ms, ok := jint(obj, "advance_ms", -1)
 			if !ok || ms < 0 || ms > 86_400_000 {drive_fail(c, "bad_args", "clock needs \"advance_ms\": 0..86400000");break}
 			d.vclock_ms += ms
@@ -956,6 +1020,14 @@ when NEWTPAD_TESTS {
 			c.wait_v0 = d.vclock_ms
 		case "mouse":
 			drive_mouse_accept(d, c, obj, w)
+		case "wheel_settings":
+			// Windows' lines and characters for a notch, as WM_SETTINGCHANGE would bring
+			// them; lines -1 is "one screen at a time". A driven instance never reads the
+			// machine's.
+			lines, lok := jint(obj, "lines", 3)
+			chars, cok := jint(obj, "chars", 3)
+			if !lok || !cok || lines < plat.WHEEL_PAGE || chars < 0 || lines > 100 || chars > 100 {drive_fail(c, "bad_args", "lines -1..100, chars 0..100");break}
+			w.wheel.lines, w.wheel.chars = int(lines), int(chars)
 		case "system_theme":
 			// Windows' light/dark app mode changed: what
 			// WM_SETTINGCHANGE "ImmersiveColorSet" does in a real instance, with the
@@ -1100,6 +1172,10 @@ when NEWTPAD_TESTS {
 		if !sok || steps < 1 || steps > 200 {drive_fail(c, "bad_args", "steps must be 1..200");return}
 		if !dyok || !dxok || abs(dy) > 100 || abs(dx) > 100 {drive_fail(c, "bad_args", "dy and dx must be -100..100 notches");return}
 		if op == "wheel" && dy == 0 && dx == 0 {drive_fail(c, "bad_args", "wheel needs dy or dx");return}
+		// A touchpad's step is a part of a notch; `together` puts every step in one frame.
+		delta, dok := jint(obj, "delta", plat.WHEEL_NOTCH)
+		together, tgok := jbool(obj, "together", false)
+		if !dok || !tgok || delta < 1 || delta > 1200 {drive_fail(c, "bad_args", "delta must be 1..1200, together a bool");return}
 
 		mods: [dynamic]plat.Drive_Mod
 		mods.allocator = context.temp_allocator
@@ -1197,14 +1273,14 @@ when NEWTPAD_TESTS {
 		case "wheel":
 			append(&c.acts, Drive_Act{kind = .Pointer, x = x, y = y, frame = 0})
 			for i in 0 ..< int(abs(dy)) {
-				append(&c.acts, Drive_Act{kind = .Wheel, notches = 1 if dy > 0 else -1, x = x, y = y, frame = f})
-				f += 1
+				append(&c.acts, Drive_Act{kind = .Wheel, delta = i32(delta if dy > 0 else -delta), x = x, y = y, frame = f})
+				if !together {f += 1}
 			}
 			for i in 0 ..< int(abs(dx)) {
-				append(&c.acts, Drive_Act{kind = .Wheel, notches = 1 if dx > 0 else -1, horizontal = true, x = x, y = y, frame = f})
-				f += 1
+				append(&c.acts, Drive_Act{kind = .Wheel, delta = i32(delta if dx > 0 else -delta), horizontal = true, x = x, y = y, frame = f})
+				if !together {f += 1}
 			}
-			f -= 1
+			if !together {f -= 1}
 		}
 		for m in mods {append(&c.acts, Drive_Act{kind = .Mod_Up, mod = m, frame = f + 1})}
 
@@ -1219,12 +1295,6 @@ when NEWTPAD_TESTS {
 		if op == "drag" {
 			fmt.sbprintf(&b, ",\"to\":[%d,%d]", x1, y1)
 			if to_target != "" {jkv_s(&b, "to_target", to_target)}
-		}
-		if op == "wheel" && dx != 0 {
-			// Reported, not papered over: the product has no WM_MOUSEHWHEEL case, so
-			// a tilt reaches DefWindowProc and nothing scrolls. Shift+wheel is the
-			// product's horizontal scroll.
-			jkv_s(&b, "note", "WM_MOUSEHWHEEL was delivered; the product has no handler for it (Shift+wheel is its horizontal scroll)")
 		}
 		c.extra = strings.clone(strings.to_string(b))
 	}
@@ -1964,7 +2034,23 @@ when NEWTPAD_TESTS {
 				drive_fail(c, "timeout", fmt.tprintf("not idle after %d ms; still busy: %v", c.timeout, blockers[:]))
 			}
 		}
+		if c != nil && c.err_code == "" && c.posting {
+			c.frames += 1
+			if c.frame_ms > 0 {
+				el := i64(time.duration_milliseconds(time.tick_since(c.frame_t0)))
+				if el < c.frame_ms {time.sleep(time.Duration(c.frame_ms - el) * time.Millisecond)}
+				c.frame_t0 = time.tick_now()
+			}
+			if !plat.drive_posting() && !plat.window_input_waiting(rc.window) {
+				c.posting, c.waiting = false, false
+				input_budget = INPUT_BUDGET
+				c.extra = fmt.aprintf(",\"frames\":%d,\"posted\":%d", c.frames, plat.drive_posted())
+			}
+		}
 		if c == nil || (c.err_code == "" && (c.next < c.n_frames || c.waiting)) {return}
+		// A burst over the frame's input budget: the reply is for the frame that handled
+		// the last of it.
+		if c.err_code == "" && plat.window_input_pending(rc.window) {return}
 
 		if c.err_code == "" && c.name == "preview" {
 			// The preview's box tree from the REAL pass (md_preview_dump rides md_pass);
@@ -2232,6 +2318,8 @@ when NEWTPAD_TESTS {
 			mc, ms, ma := plat.drive_mods_held()
 			fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"scale\":%v", x, y, w.width, w.height, w.dpi, plat.window_scale(w))
 			fmt.sbprintf(b, ",\"visible\":%v,\"maximized\":%v,\"active\":%v,\"kbd_nav\":%v", plat.window_is_visible(w), w.maximized, w.active, w.kbd_nav)
+			mx, my, mw, mh := plat.window_monitor_rect(w)
+			fmt.sbprintf(b, ",\"full_screen\":%v,\"monitor\":[%d,%d,%d,%d]", w.full.on, mx, my, mw, mh)
 			jkv_s(b, "cursor", fmt.tprintf("%v", w.cursor))
 			fmt.sbprintf(b, ",\"pointer\":[%d,%d],\"mods\":{{\"ctrl\":%v,\"shift\":%v,\"alt\":%v}},\"mouse_down\":%v", px, py, mc, ms, ma, w.mouse_down)
 			// T4: what the pointer is over (the first `layout` widget containing it,
@@ -2330,8 +2418,15 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"table\":%v,\"table_editing\":%v,\"filter\":%v,\"read_only_view\":%v", doc.table, doc.table_editing, doc.filter, doc_read_only_view(doc))
 			if doc.table_editing {fmt.sbprintf(b, ",\"table_edit\":[%d,%d]", doc.table_edit_row, doc.table_edit_col)}
 			fmt.sbprintf(b, ",\"block\":%v", doc.block)
-			if doc.block {fmt.sbprintf(b, ",\"block_cells\":[%d,%d]", doc.block_anchor_cell, doc.block_cursor_cell)}
+			if doc.block {
+				fmt.sbprintf(b, ",\"block_cells\":[%d,%d]", doc.block_anchor_cell, doc.block_cursor_cell)
+				// The two corners' rows, by the offset of each row's first byte.
+				fmt.sbprintf(b, ",\"block_rows\":[%d,%d]", doc.block_anchor_line_start, doc.block_cursor_line_start)
+			}
+			// Whole rows on screen: the text's, and the grid's.
+			fmt.sbprintf(b, ",\"view_rows\":%d,\"grid_rows\":%d", doc.view_rows, f.trows)
 			pd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
+			fmt.sbprintf(b, ",\"md_top\":[%d,%.1f]", pd.md_top.block, pd.md_top.px)
 			fmt.sbprintf(b, ",\"md_sel\":{{\"on\":%v,\"drag\":%v", pd.md_sel_on, pd.md_sel_drag)
 			jkv_s(b, "a", fmt.tprintf("%v", pd.md_sel_a))
 			jkv_s(b, "b", fmt.tprintf("%v", pd.md_sel_b))

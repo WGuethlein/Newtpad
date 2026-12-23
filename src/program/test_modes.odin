@@ -764,6 +764,7 @@ when NEWTPAD_TESTS {
 			{.T, true, false, .Editor, .Reopen_Closed_Tab}, // Ctrl+Shift+T: Table view -> Reopen
 			{.Z, false, true, .Editor, .Toggle_Field_Wrap}, // Alt+Shift+Z: word wrap -> field wrap
 			{.Z, true, false, .Editor, .Redo}, // Ctrl+Shift+Z: Undo -> Redo
+			{.N, true, false, .Editor, .New_Window}, // Ctrl+Shift+N: New tab -> New window
 		}
 		name :: proc(key: plat.Key, ctrl, alt, shift: bool) -> string {
 			return fmt.tprintf("%s%s%s%s", "Ctrl+" if ctrl else "", "Alt+" if alt else "", "Shift+" if shift else "", key_name(key))
@@ -840,13 +841,10 @@ when NEWTPAD_TESTS {
 			key_chk(bad, r2.cmd, .Save, "key_route Ctrl+S")
 		}
 		// The menu mnemonic loop (main.odin) leaves a Shift+Alt letter a row owns.
-		no_ev := []plat.Key_Event{}
-		f_ev := []plat.Key_Event{{key = .F, alt = true, shift = true}}
-		e_ev := []plat.Key_Event{{key = .E, alt = true, shift = true}}
-		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, f_ev) else .None, .Save, "Shift+Alt+F claims its F (no File menu)")
-		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, no_ev) else .None, .None, "Alt+F leaves F to the File menu")
-		key_chk(bad, Command_Id.Save if alt_char_claimed(.E, e_ev) else .None, .None, "Shift+Alt+E leaves E to the Edit menu")
-		key_chk(bad, Command_Id.Save if alt_char_claimed(.Z, no_ev) else .None, .Save, "Alt+Z claims its Z")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, true) else .None, .Save, "Shift+Alt+F claims its F (no File menu)")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.F, false) else .None, .None, "Alt+F leaves F to the File menu")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.E, true) else .None, .None, "Shift+Alt+E leaves E to the Edit menu")
+		key_chk(bad, Command_Id.Save if alt_char_claimed(.Z, false) else .None, .Save, "Alt+Z claims its Z")
 		// What the menus and the palette teach.
 		for p in ([]struct {
 				cmd:   Command_Id,
@@ -1211,19 +1209,17 @@ when NEWTPAD_TESTS {
 			freed := ka.docs[slot] == nil && app_active(&ka) != held
 			if !freed {bad^ += 1}
 			fmt.printfln("  %-6s %-46s -> slot=%v now=%v", "ok" if freed else "FAIL", "Ctrl+W frees the doc a frame-long capture holds", ka.docs[slot] == nil, app_active(&ka) != held)
-			// ...and the loop re-reads BEFORE routing. main.odin's frame loop has no
-			// message pump under test, so this is a source check for the same reason
-			// tablegridtest's F1 is one -- and it is written as an ORDER between two
-			// landmarks rather than one literal line, so a rename inside the loop does
-			// not break it while a re-read moved back out of the loop does.
+			// ...and each event re-reads it BEFORE routing (input.odin). A source check:
+			// the freed box still reads like a document, so no behavior shows the bug
+			// every time. Written as an ORDER between two landmarks.
 			{
-				src := #load("main.odin", string)
-				loop := strings.index(src, "for i in 0 ..< window.key_count {")
+				src := #load("input.odin", string)
+				loop := strings.index(src, "frame_event :: proc(")
 				route := strings.index(src[loop:], "key_route(") if loop >= 0 else -1
-				reread := strings.index(src[loop:], "doc = app_active(&app)") if loop >= 0 else -1
+				reread := strings.index(src[loop:], "doc := app_active(app)") if loop >= 0 else -1
 				ordered := loop >= 0 && route > 0 && reread > 0 && reread < route
 				if !ordered {bad^ += 1}
-				fmt.printfln("  %-6s %-46s -> loop=%d reread=+%d route=+%d", "ok" if ordered else "FAIL", "...and the loop re-reads it before it routes", loop, reread, route)
+				fmt.printfln("  %-6s %-46s -> loop=%d reread=+%d route=+%d", "ok" if ordered else "FAIL", "...and each event re-reads it before it routes", loop, reread, route)
 			}
 		}
 		kr_cases(&bad)
@@ -3191,8 +3187,10 @@ when NEWTPAD_TESTS {
 	// the next one -- goes through frame_command or this fails.
 	@(private = "file")
 	stale_focus_source_part :: proc(bad: ^int) {
-		fmt.println("-- main.odin: every tab-changing phase hands its document back --")
-		src := #load("main.odin", string)
+		fmt.println("-- main.odin and input.odin: every tab-changing phase hands its document back --")
+		// The frame loop's keyboard half is input.odin; the rules hold for both files as
+		// one text (a line number past main.odin's end is input.odin's).
+		src := strings.concatenate({#load("main.odin", string), #load("input.odin", string)}, context.temp_allocator)
 		Rule :: struct {
 			call, wrapper: string, // wrapper "" = allowed nowhere in main.odin
 		}
@@ -3239,10 +3237,6 @@ when NEWTPAD_TESTS {
 			for r in rules {
 				if !calls(code, r.call) {continue}
 				if r.wrapper != "" && proc_name == r.wrapper {continue}
-				// The one non-routing mention: the loop's "did any input arrive"
-				// probe (session_dirty / last_input), which reads every press flag
-				// to keep the idle wait honest and acts on none of them.
-				if r.call == "mouse_right_pressed" && strings.contains(code, "window.char_count > 0 || window.key_count > 0 || window.mouse_pressed") {continue}
 				li_chk(bad, false, fmt.tprintf("main.odin:%d calls %s outside %s (in %s): %s", ln, r.call, r.wrapper if r.wrapper != "" else "<nowhere>", proc_name, strings.trim_space(code)))
 			}
 			for p, k in phases {
@@ -3292,6 +3286,51 @@ when NEWTPAD_TESTS {
 	// owner's Newtpad, and that showing one does not activate it. Then fidelity:
 	// injected chords carry the virtual modifiers, surrogates pair, and the click
 	// counter counts what the script says.
+	// The events that a layout, an input method or an Alt code makes, message by
+	// message, as Windows sends them.
+	@(private = "file")
+	drive_test_events_part :: proc(bad: ^int, w: ^plat.Window, reset: proc(w: ^plat.Window), got: proc(w: ^plat.Window) -> string) {
+		row :: proc(bad: ^int, w: ^plat.Window, got: proc(w: ^plat.Window) -> string, want, label: string) {
+			li_chk(bad, got(w) == want, fmt.tprintf("%s (%s)", label, got(w)) if got(w) == want else fmt.tprintf("%s -- got %s, want %s", label, got(w), want))
+			plat.window_input_clear(w)
+		}
+		reset(w)
+		for r in "a\nb\tc" {plat.drive_type_rune(w, r)}
+		row(bad, w, got, "[Key A][Char 'a'][Key Enter][Key B][Char 'b'][Key Tab][Key C][Char 'c']", "text, Enter and Tab in one order, their control characters dropped")
+		plat.drive_char(w, 'é', false) // a dead key's or an input method's: no key of its own
+		row(bad, w, got, "[Char 'é']", "a character without a key")
+		// AltGr+7 on a German keyboard: Ctrl and Alt down, the key, its character.
+		plat.drive_mod(w, .Ctrl, true)
+		plat.drive_mod(w, .Alt, true)
+		plat.drive_chord(w, .Num7, false, false, false)
+		plat.drive_char(w, '{', false)
+		plat.drive_mod(w, .Ctrl, false)
+		plat.drive_mod(w, .Alt, false)
+		row(bad, w, got, "[Key Num7 ctrl alt][Char '{' ctrl alt]", "AltGr and a key: the character, no Alt tap")
+		plat.drive_mod(w, .Ctrl, true)
+		plat.drive_mod(w, .Alt, true)
+		plat.drive_mod(w, .Ctrl, false)
+		plat.drive_mod(w, .Alt, false)
+		row(bad, w, got, "", "AltGr alone: no Alt tap")
+		plat.drive_mod(w, .Alt, true)
+		plat.drive_mod(w, .Alt, false)
+		row(bad, w, got, "[Alt_Tap]", "Alt alone: a tap")
+		plat.drive_mod(w, .Alt, true)
+		plat.drive_chord(w, .F, false, false, false)
+		plat.drive_mod(w, .Alt, false)
+		row(bad, w, got, "[Key F alt][Sys_Char 'f' alt]", "Alt+F: the key, its Alt character, no tap")
+		// Alt+0233 on the number pad: the digits have no Key, and the character comes
+		// after Alt is up.
+		plat.drive_mod(w, .Alt, true)
+		for vk in ([]uintptr{0x60, 0x62, 0x63, 0x63}) {plat.drive_test_vk(w, vk)}
+		plat.drive_mod(w, .Alt, false)
+		plat.drive_char(w, 'é', false)
+		row(bad, w, got, "[Char 'é']", "an Alt code: one character, no tap")
+		plat.drive_activate(w, false)
+		plat.drive_activate(w, true)
+		row(bad, w, got, "[Focus_Lost]", "the focus lost is in the queue too")
+	}
+
 	@(private = "file")
 	drive_test_platform_part :: proc(bad: ^int, visible: bool) {
 		fmt.printfln("-- platform: drive mode on a real window (%s) --", "VISIBLE at 2560,32, never activated" if visible else "hidden: nothing is ever shown")
@@ -3313,11 +3352,25 @@ when NEWTPAD_TESTS {
 		w.caption_controls[0] = {0, 0, 200, 32}
 		w.caption_count = 1
 		reset :: proc(w: ^plat.Window) {
-			w.key_count, w.char_count = 0, 0
+			plat.window_input_clear(w)
 			w.mouse_pressed, w.mouse_down, w.mouse_count = false, false, 0
 			w.mouse_x, w.mouse_y = 0, 0
-			w.focus_lost, w.alt_tapped = false, false
 			w.scroll_delta = 0
+		}
+		// The events that wait, without their times: what the program would see.
+		got :: proc(w: ^plat.Window) -> string {
+			b := strings.builder_make(context.temp_allocator)
+			for e in plat.window_input_list(w) {
+				fmt.sbprintf(&b, "[%v", e.kind)
+				if e.key != .None {fmt.sbprintf(&b, " %v", e.key)}
+				if e.r != 0 {fmt.sbprintf(&b, " '%r'", e.r)}
+				if e.ctrl {strings.write_string(&b, " ctrl")}
+				if e.shift {strings.write_string(&b, " shift")}
+				if e.alt {strings.write_string(&b, " alt")}
+				if e.repeat {strings.write_string(&b, " repeat")}
+				strings.write_string(&b, "]")
+			}
+			return strings.to_string(b)
 		}
 
 		fg := plat.drive_foreground_snapshot(w)
@@ -3330,8 +3383,7 @@ when NEWTPAD_TESTS {
 		// Ctrl+S, injected: the key event carries the VIRTUAL Ctrl.
 		reset(w)
 		plat.drive_chord(w, .S, true, false, false)
-		li_chk(bad, w.key_count == 1 && w.key_events[0] == plat.Key_Event{.S, true, false, false}, fmt.tprintf("injected Ctrl+S -> key_events[0] == (.S, ctrl) (count %d, got %v)", w.key_count, w.key_events[0]))
-		li_chk(bad, w.char_count == 0, "...and its control character (0x13) is dropped, as for real")
+		li_chk(bad, got(w) == "[Key S ctrl]", fmt.tprintf("injected Ctrl+S -> one key with Ctrl, its control character (0x13) dropped (%s)", got(w)))
 		plat.drive_mod(w, .Ctrl, true)
 		li_chk(bad, plat.key_ctrl_down(), "key_ctrl_down() reads the virtual Ctrl while the driver holds it")
 		plat.drive_mod(w, .Ctrl, false)
@@ -3340,10 +3392,11 @@ when NEWTPAD_TESTS {
 		// A surrogate pair is one rune; Shift+A types 'A' with a shifted key event.
 		reset(w)
 		plat.drive_char(w, 0x1F600, false)
-		li_chk(bad, w.char_count == 1 && w.chars[0] == 0x1F600, fmt.tprintf("an injected WM_CHAR surrogate pair -> one rune U+1F600 (count %d, got %X)", w.char_count, w.chars[0]))
+		li_chk(bad, len(plat.window_input_list(w)) == 1 && plat.window_input_list(w)[0].r == 0x1F600, fmt.tprintf("an injected WM_CHAR surrogate pair -> one rune U+1F600 (%s)", got(w)))
 		reset(w)
 		plat.drive_type_rune(w, 'A')
-		li_chk(bad, w.char_count == 1 && w.chars[0] == 'A' && w.key_count == 1 && w.key_events[0] == plat.Key_Event{.A, false, true, false}, fmt.tprintf("type 'A' -> WM_CHAR 'A' plus (.A, shift) (chars %d, keys %d %v)", w.char_count, w.key_count, w.key_events[0]))
+		li_chk(bad, got(w) == "[Key A shift][Char 'A' shift]", fmt.tprintf("type 'A' -> its key, then its character, both with Shift (%s)", got(w)))
+		drive_test_events_part(bad, w, reset, got)
 
 		// REAL input -- posted through the queue as the OS would deliver it -- lands
 		// nowhere. This is the test that keeps the owner's mouse out of a run.
@@ -3351,9 +3404,9 @@ when NEWTPAD_TESTS {
 		reset(w)
 		for m in plat.Drive_Real {plat.drive_test_post_real(w, m)}
 		plat.window_pump_events(w)
-		li_chk(bad, w.key_count == 0 && w.char_count == 0, fmt.tprintf("real WM_KEYDOWN / WM_CHAR, pumped: no key or char queued (keys %d, chars %d)", w.key_count, w.char_count))
+		li_chk(bad, !plat.window_input_pending(w), fmt.tprintf("real WM_KEYDOWN / WM_CHAR, pumped: nothing queued (%s)", got(w)))
 		li_chk(bad, !w.mouse_pressed && !w.mouse_down && w.mouse_x == 0 && w.mouse_y == 0, "real WM_LBUTTONDOWN / WM_MOUSEMOVE, pumped: no press, no drag, no position")
-		li_chk(bad, w.active && !w.focus_lost, "real WM_ACTIVATE(WA_INACTIVE), pumped: still active, no focus_lost")
+		li_chk(bad, w.active, "real WM_ACTIVATE(WA_INACTIVE), pumped: still active, no lost focus")
 		cx, cy := plat.window_cursor_client(w)
 		li_chk(bad, cx == 123 && cy == 45, fmt.tprintf("window_cursor_client is the virtual pointer (123,45), not the real cursor (got %d,%d)", cx, cy))
 		ht := plat.drive_test_real_nchittest(w, w.width - 10, 16)
@@ -5029,6 +5082,12 @@ when NEWTPAD_TESTS {
 				case:
 					nr := row - 1 if up else row + 1
 					want = line_offset_at_cell(b.doc, t, drawn[nr], ends[nr], col)
+					// The end of a softly wrapped row is drawn at the start of the next one:
+					// ON the row is one character before it.
+					if nr + 1 < len(drawn) && want >= drawn[nr + 1] {
+						want -= 1
+						for want > drawn[nr] && doc_byte(b.doc, want) & 0xC0 == 0x80 {want -= 1}
+					}
 				}
 				filter_sel_set(b.doc, s, false)
 				b.doc.fsel.focus = true
@@ -11207,12 +11266,12 @@ when NEWTPAD_TESTS {
 				append(&a.docs, d)
 				a.active = 0
 				dummy: plat.Window
-				top0 := d.top
+				top0, cur0 := d.top, d.cursor
 				cmd := footer_activate(&a, d, c, seg, W, false)
 				command_dispatch(cmd, {}, &a, &dummy, &t, d.view_rows)
 				clear(&a.docs)
 				L4 := doc_footer_layout(&a, d, &t, W, H)
-				tf_chk(&bad, cmd == .Page_Up && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(&L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
+				tf_chk(&bad, cmd == .Stop_Following && d.cursor == cur0 && !d.fsel.reveal && d.top < top0 && !doc_tail_pinned(d, &t) && find_cell(&L4) < 0, fmt.tprintf("a click runs %v: the view moved up a page (%d -> %d), unpinned, and the cell is gone", cmd, top0, d.top))
 			} else {
 				tf_chk(&bad, false, "precondition: the cell is there to click")
 			}
@@ -31546,6 +31605,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// question in front of it.
 						case .Install_Decline:
 							continue
+						// Delete_Word_Back's twin, and the footer's Following cell.
+						case .Delete_Word_Fwd, .Stop_Following:
+							continue
 						// The Undo of the "Replaced" notice: that replace only, so it is the
 						// notice's button and nothing else's. Undo is the command.
 						case .Replace_Undo:
@@ -37869,7 +37931,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//    Enter key already was.
 				{
 					src := #load("main.odin", string)
-					nkey := strings.count(src, "doc = frame_command(r.cmd, ev, &app, window, &text, srows)")
+					nkey := strings.count(#load("input.odin", string), "doc = frame_command(r.cmd, ev.ev, app, window, text, fd.srows)")
 					npal := strings.count(src, "doc = frame_command(.Palette_Confirm, {}, &app, window, &text, srows)")
 					chk(&bad, nkey == 1, fmt.tprintf("the keyboard path dispatches with the scroll model's count (%d matches for srows)", nkey))
 					chk(&bad, npal == 1, fmt.tprintf("...and so does the command palette (%d matches for srows)", npal))
@@ -45333,7 +45395,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				kd.wrap = false
 				kd.anchor, kd.cursor = 2, 7
 				key_refusal := block_extend(&kd, t, 0, 1)
-				key_collapsed := kd.anchor == kd.cursor && kd.cursor == 7
+				// The caret goes with the rectangle's moving corner: row 1, cell 3.
+				key_collapsed := kd.anchor == kd.cursor && kd.cursor == 8
 
 				cAH :=
 					mouse_refusal == .None &&
@@ -45344,7 +45407,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					block_active(&kd) &&
 					key_collapsed
 				fmt.printfln(
-					"  %-6s HIGH 1: a block gesture leaves no linear selection, so Enter inserts instead of replacing: mouse_refusal=%v anchor==cursor=%v content=%q (want %q) key_refusal=%v key_anchor=%d key_cursor=%d (want 7,7)",
+					"  %-6s HIGH 1: a block gesture leaves no linear selection, so Enter inserts instead of replacing: mouse_refusal=%v anchor==cursor=%v content=%q (want %q) key_refusal=%v key_anchor=%d key_cursor=%d (want 8,8)",
 					"ok" if cAH else "FAIL",
 					mouse_refusal,
 					mouse_collapsed,
@@ -52798,8 +52861,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// the frame's input before anything drains it.
 				{
 					msrc := #load("main.odin", string)
-					take_at := strings.index(msrc, "question_take_input(&app, window, &text)")
-					drain_at := strings.index(msrc, "for i in 0 ..< window.char_count {")
+					isrc := #load("input.odin", string)
+					take_at := strings.index(isrc, "question_event(app, ev)")
+					drain_at := strings.index(isrc, "sheet_event(app, text")
 					sb_chk(&bad, !strings.contains(msrc, "app_error_dismiss(&app)") && take_at > 0 && drain_at > 0 && take_at < drain_at, fmt.tprintf("no keystroke dismisses an error; a question takes input before it drains (take=%d drain=%d)", take_at, drain_at))
 				}
 
@@ -55978,11 +56042,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// NOTHING else: binding ctrl+k from a `ctrl+shift+k` line would give
 				// the user a chord they never asked for on a key they still use.
 				fmt.println("--- a shift+ chord binds the Shift chord, and only it (D14) ---")
-				k = load("ctrl+shift+k = Undo\nshift+f5 = Redo\nalt+shift+j = Join_Lines\n")
+				k = load("ctrl+shift+k = Undo\nshift+f7 = Redo\nalt+shift+j = Join_Lines\n")
 				chk(&bad, len(k.entries) == 3 && keymap_reject_total(k) == 0 && k.rejects[.Shift] == 0, fmt.tprintf("3 bindings, 0 refusals, 0 shift refusals (got %d / %d / %d)", len(k.entries), keymap_reject_total(k), k.rejects[.Shift]))
 				chk(&bad, resolve_key(.K, true, false, .Editor, true) == .Undo, fmt.tprintf("ctrl+shift+k -> %v (want Undo; the default is Delete_Line)", resolve_key(.K, true, false, .Editor, true)))
 				chk(&bad, resolve_key(.K, true, false, .Editor) == .None, fmt.tprintf("ctrl+k is NOT bound behind the user's back -> %v (want None)", resolve_key(.K, true, false, .Editor)))
-				chk(&bad, resolve_key(.F5, false, false, .Editor, true) == .Redo && resolve_key(.F5, false, false, .Editor) == .None, "shift+f5 binds Shift+F5, and bare F5 stays free")
+				chk(&bad, resolve_key(.F7, false, false, .Editor, true) == .Redo && resolve_key(.F7, false, false, .Editor) == .None, "shift+f7 binds Shift+F7, and bare F7 stays free")
 				chk(&bad, resolve_key(.J, false, true, .Editor, true) == .Join_Lines && command_chord(.Join_Lines) == "Ctrl+J", fmt.tprintf("alt+shift+j binds; the menus keep teaching Ctrl+J (%q)", command_chord(.Join_Lines)))
 				chk(&bad, command_chord(.Delete_Line) == "", fmt.tprintf("Delete Line lost its only chord to the line, so it teaches none (%q)", command_chord(.Delete_Line)))
 				// The order of the modifiers is free, and shift counts as one only with
@@ -56105,11 +56169,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					with_bit += 1
 					#partial switch b.cmd {
 					case .Duplicate_Line, .Delete_Line, .Reopen_Closed_Tab, .Save_As, .Format_Document, .Toggle_Field_Wrap, .Redo:
+					case .Block_Extend_Page_Up, .Block_Extend_Page_Down, .New_Window: // the standard keys, 2026-12-23
 					case:
 						with_bit += 100 // a Shift row the owner did not decide
 					}
 				}
-				chk(&bad, with_bit == 7, fmt.tprintf("exactly the owner's seven default rows set the Shift bit (%d)", with_bit))
+				chk(&bad, with_bit == 10, fmt.tprintf("only the owner's seven default rows and the standard keys' three set the Shift bit (%d)", with_bit))
 				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
 				{
 					saved := default_bindings
@@ -56164,8 +56229,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// same failure the unmodified-printable rule below refuses.
 				fmt.println("--- chords Windows owns ---")
 				k = load("alt+f4 = Undo\nf10 = Undo\nalt+f10 = Undo\n")
-				chk(&bad, k.rejects[.Os_Owned] == 3, fmt.tprintf("3 OS-owned refusals -- alt+f4, bare f10, alt+f10 (got %d)", k.rejects[.Os_Owned]))
-				chk(&bad, len(k.entries) == 0, fmt.tprintf("nothing bound (%d entries)", len(k.entries)))
+				chk(&bad, k.rejects[.Os_Owned] == 1, fmt.tprintf("1 OS-owned refusal -- alt+f4; F10 is ours (got %d)", k.rejects[.Os_Owned]))
+				chk(&bad, len(k.entries) == 2, fmt.tprintf("f10 and alt+f10 bound (%d entries)", len(k.entries)))
 				// A BARE F4 is ordinary -- the reservation is on the chord, not the
 				// key, and this is the pair that shows the parser asks the pump's own
 				// predicate rather than carrying a second list of function keys.
@@ -56912,8 +56977,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// exhaustive switch still compiled. The rule lives in one
 				// predicate that the pump asks and this asserts, since driving the
 				// real wnd_proc needs an HWND and a message loop.
-				bm_chk(bad, plat.key_belongs_to_windows(.F4, true) && plat.key_belongs_to_windows(.F10, true), "Alt+F4 and F10 are handed back to Windows")
-				bm_chk(bad, !plat.key_belongs_to_windows(.F4, false) && !plat.key_belongs_to_windows(.F10, false), "...but a bare F4 / F10 is ordinary and stays bindable")
+				bm_chk(bad, plat.key_belongs_to_windows(.F4, true), "Alt+F4 is handed back to Windows")
+				bm_chk(bad, !plat.key_belongs_to_windows(.F4, false) && !plat.key_belongs_to_windows(.F10, true), "...but a bare F4 is ordinary, and F10 is our menu's, though it comes as a system key")
 				bm_chk(bad, !plat.key_belongs_to_windows(.F2, true) && !plat.key_belongs_to_windows(.Z, true), "...and Alt+F2 / Alt+Z are ours")
 
 				a: App
@@ -59586,10 +59651,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				up_chk(&bad, cmd == .Update_Install && lbl == "Update to 9.9.9", fmt.tprintf("About's button is %q -> %v", lbl, cmd))
 				// Typing goes on: the frame's input is not taken (main.odin's modal gate).
 				win: plat.Window
-				win.chars[0] = 'x'
-				win.char_count = 1
-				question_take_input(&app, &win, nil)
-				up_chk(&bad, win.char_count == 1, "a typed character is left for the text with the notice up")
+				test_char(&win, 'x')
+				test_frame_input(&app, &win, nil)
+				up_chk(&bad, doc_debug_string(app_active(&app)) == "x", "a typed character goes to the text with the notice up")
 				app_destroy(&app)
 			}
 			{
@@ -60179,6 +60243,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "windowclosetest" {
 			if !require_scratch_session("windowclosetest") {return true}
 			return mode_done("windowclosetest", window_close_test())
+		}
+		// `newtpad inputtest` -- one-argument, sweepable: keys and characters are
+		// handled one at a time in the order they came, each by what is on top at that
+		// moment, within a time budget. The body is in test_input.odin.
+		if os.args[1] == "inputtest" {
+			require_scratch_session("inputtest")
+			return mode_done("inputtest", input_test())
 		}
 		// `newtpad undomemtest` -- one-argument, sweepable: the memory and time of
 		// typed text and its undo history. The body is in test_undomem.odin.

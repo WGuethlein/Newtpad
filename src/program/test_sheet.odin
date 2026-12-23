@@ -508,27 +508,24 @@ when NEWTPAD_TESTS {
 		w.mouse_x, w.mouse_y = i32(x), i32(y)
 		w.mouse_pressed = true
 		w.mouse_down = true
-		cmd := sheet_take_input(&g.a, w, &g.h.text)
+		cmd := test_frame_input(&g.a, w, &g.h.text)
 		w.mouse_down = false
-		sheet_take_input(&g.a, w, &g.h.text) // the release
+		test_frame_input(&g.a, w, &g.h.text) // the release
 		return cmd
 	}
 
 	@(private = "file")
 	st_key :: proc(g: ^St_Gpu, key: plat.Key, ctrl := false, shift := false) {
 		w := &g.h.window
-		w.key_events[0] = {key = key, ctrl = ctrl, shift = shift}
-		w.key_count = 1
-		w.key_repeat = 0
-		sheet_take_input(&g.a, w, &g.h.text)
+		test_key(w, key, ctrl, shift)
+		test_frame_input(&g.a, w, &g.h.text)
 	}
 
 	@(private = "file")
 	st_char :: proc(g: ^St_Gpu, r: rune) {
 		w := &g.h.window
-		w.chars[0] = r
-		w.char_count = 1
-		sheet_take_input(&g.a, w, &g.h.text)
+		test_char(w, r)
+		test_frame_input(&g.a, w, &g.h.text)
 	}
 
 	@(private = "file")
@@ -739,7 +736,7 @@ when NEWTPAD_TESTS {
 
 		// --- 2. a real press on every control moves its key -------------------------
 		{
-			fmt.println("-- a press on each control, through sheet_take_input --")
+			fmt.println("-- a press on each control, through the frame's input --")
 			wrong, n := 0, 0
 			for kc in SHEET_KEY_CTL {
 				if kc.ctl == .More_Themes || kc.ctl == .Text_Font || kc.ctl == .Links {continue} // selects: below
@@ -913,7 +910,7 @@ when NEWTPAD_TESTS {
 			w := &g.h.window
 			w.mouse_x, w.mouse_y = i32(L.sheet.x - 10), i32(H - 60)
 			w.mouse_pressed, w.mouse_down = true, true
-			sheet_take_input(&g.a, w, &g.h.text)
+			test_frame_input(&g.a, w, &g.h.text)
 			sheet_after_menus(&g.a, w)
 			st_chk(&bad, !w.mouse_pressed && !w.mouse_down && w.scroll_delta == 0 && (d == nil || d.cursor == c0), "...and that press is used up: nothing under the sheet sees it")
 		}
@@ -963,10 +960,8 @@ when NEWTPAD_TESTS {
 			}
 			st_chk(&bad, QL.shown && last_in_card, "the question draws over the sheet")
 			w := &g.h.window
-			w.key_events[0] = {key = .Escape}
-			w.key_count = 1
-			question_take_input(&g.a, w, &g.h.text)
-			sheet_take_input(&g.a, w, &g.h.text)
+			test_key(w, .Escape)
+			test_frame_input(&g.a, w, &g.h.text)
 			answered := g.a.question.answer != .None
 			question_pump(&g.a, w)
 			st_chk(&bad, answered && g.a.sheet.open && !question_active(&g.a), "Esc answers the question, and the sheet under it stays open")

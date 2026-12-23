@@ -227,6 +227,12 @@ is_table :: proc(app: ^App, _: Menu_Item) -> bool {
 	return d != nil && d.table
 }
 
+@(private = "file")
+is_full_screen :: proc(_: ^App, _: Menu_Item) -> bool {
+	rc := active_render_ctx
+	return rc != nil && rc.window != nil && rc.window.full.on
+}
+
 // Gray the toggles out on a file whose type doesn't fit the view (a new/untitled
 // buffer always fits — see doc_can_*).
 @(private = "file")
@@ -570,6 +576,8 @@ menus := []Menu {
 		'f',
 		[]Menu_Item {
 			{cmd = .Tab_New, text = "New tab", icon = ui.Icon_Id.Plus},
+			{cmd = .New_Window, text = "New window"},
+			sep,
 			{cmd = .Tab_Open, text = "Open…", icon = ui.Icon_Id.Open},
 			// Opens the palette's Recent Files list, not a 30-row submenu.
 			{cmd = .Open_Recent, text = "Open recent…"},
@@ -640,6 +648,7 @@ menus := []Menu {
 		'v',
 		[]Menu_Item {
 			{cmd = .Palette_Open, text = "Search commands…", icon = ui.Icon_Id.Search},
+			{cmd = .Keyboard_Shortcuts, text = "Keyboard shortcuts"},
 			sep,
 			{cmd = .Toggle_Wrap, text = "Word wrap", checked = is_wrapped, enabled = has_doc, icon = ui.Icon_Id.Wrap},
 			// Field wrap splits ANY file at its delimiters (fields.odin), so it is not
@@ -653,6 +662,7 @@ menus := []Menu {
 			{cmd = .Menu_Sub, text = "Line endings", sub = .Line_Endings, enabled = has_doc},
 			sep,
 			{cmd = .Menu_Sub, text = "Zoom", sub = .Zoom},
+			{cmd = .Toggle_Full_Screen, text = "Full screen", checked = is_full_screen},
 			sep,
 			{cmd = .Menu_Sub, text = "Theme", sub = .Theme, icon = ui.Icon_Id.Theme},
 			{cmd = .Settings_Open, text = "Settings", icon = ui.Icon_Id.Settings},
@@ -1683,6 +1693,10 @@ Menu_State :: struct {
 	// `item = -1` sets this too, or row 0 draws as hovered before the pointer has
 	// been anywhere near it.
 	hover: int,
+	// A key was pressed and the pointer has not moved since. A pointer at rest must not
+	// take back what the key did: the title it lies on would open its menu again, and
+	// the row it lies on its submenu.
+	keyed: bool,
 	// First visible row when the dropdown is taller than the window. Without
 	// scrolling, items past the clip were simply unreachable — on a short window
 	// the last entries of the Edit menu could not be seen or selected at all.
@@ -1914,9 +1928,15 @@ menu_is_active :: proc(app: ^App) -> bool {return app.menu.mode || app.menu.open
 @(private = "file")
 menu_dropdown_active :: proc(app: ^App) -> bool {return app.menu.open >= 0 || app.menu.ctx}
 
+// The menus' keyboard mode on and off, as a tap of Alt or F10 does in every Windows
+// program.
+menu_mode_toggle :: proc(app: ^App) {
+	if menu_is_active(app) {menu_close(app)} else {app.menu.mode = true}
+}
+
 is_menu_cmd :: proc(c: Command_Id) -> bool {
 	#partial switch c {
-	case .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Menu_First, .Menu_Last:
+	case .Menu_Mode, .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Menu_First, .Menu_Last:
 		return true
 	}
 	return false
@@ -1933,6 +1953,17 @@ char_key :: proc(r: rune) -> plat.Key {
 	return .None
 }
 
+// Open the bar menu whose access letter is `r` (Alt+F, or F after a tap of Alt).
+menu_open_mnemonic :: proc(app: ^App, r: rune) -> bool {
+	for m, mi in menus {
+		if lower_rune(r) == m.mnemonic {
+			menu_open_at(app, mi)
+			return true
+		}
+	}
+	return false
+}
+
 // Once a dropdown is open, moving the pointer across the bar switches to the
 // menu under it -- how every native menu behaves. Without it the bar feels dead:
 // you open File, slide to Edit, and nothing happens until you click again.
@@ -1943,7 +1974,8 @@ menu_hover_update :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window) {
 	cx, cy := title_pointer(win)
 	// The quiet title wakes when the pointer moves off the point it closed at.
 	if app.menu.quiet_title && (cx != app.menu.quiet_at.x || cy != app.menu.quiet_at.y) {app.menu.quiet_title = false}
-	if app.menu.open < 0 || app.menu.ctx || app.menu.root {return}
+	if app.menu.ptr != {f32(cx), f32(cy)} {app.menu.keyed = false} // before menu_hover_item records it
+	if app.menu.open < 0 || app.menu.ctx || app.menu.root || app.menu.keyed {return}
 	B := title_bar(app, win, t, f32(win.width))
 	if h := ui.title_hit(B.lay, f32(cx), f32(cy)); h.kind == .Title && h.index != app.menu.open {
 		menu_open_at(app, h.index)
@@ -2022,6 +2054,7 @@ menu_pointer :: proc(app: ^App, t: ^plat.Text, x, y, W, H: f32, now: time.Tick) 
 	} else if lv < 0 && !in_tri {
 		m.pend = false
 	}
+	if m.keyed {m.pend = false}
 	if m.pend && time.duration_milliseconds(time.tick_diff(m.pend_since, now)) >= MENU_SUB_DELAY_MS {
 		m.pend = false
 		if m.pend_level < C.n && m.pend_level == lv && m.pend_row == row {

@@ -165,13 +165,13 @@ when NEWTPAD_TESTS {
 		// Alt+Space: under the row's left end; no key, no character, no Alt tap.
 		{
 			probe.count = 0
-			w.key_count, w.char_count, w.sys_char_count = 0, 0, 0
+			plat.window_input_clear(w)
 			ALT_UP_BIT :: 1 << 29
 			plat.window_test_send(w, plat.WM_SYSKEYDOWN_, uintptr(plat.VK_SPACE_), ALT_UP_BIT | 1)
 			plat.window_test_send(w, plat.WM_SYSCHAR_, uintptr(' '), ALT_UP_BIT | 1)
 			ax, ay := plat.window_test_to_screen(w, 0, w.caption_row_h)
 			sm_chk(&bad, probe.count == 1 && probe.x == ax && probe.y == ay, fmt.tprintf("Alt+Space opens the system menu once, at the row's bottom-left (count %d, at %d,%d, want %d,%d)", probe.count, probe.x, probe.y, ax, ay))
-			sm_chk(&bad, w.key_count == 0 && w.char_count == 0 && w.sys_char_count == 0 && !w.alt_tapped, fmt.tprintf("...and queues no key, character or mnemonic (keys %d, chars %d, sys %d, alt tap %v)", w.key_count, w.char_count, w.sys_char_count, w.alt_tapped))
+			sm_chk(&bad, !plat.window_input_pending(w), fmt.tprintf("...and queues no key, character, mnemonic or Alt tap (%v)", plat.window_input_list(w)))
 		}
 
 		// The items live in each state.

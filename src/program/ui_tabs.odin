@@ -394,6 +394,17 @@ tab_can_detach :: proc(doc: ^Document) -> bool {
 	return true
 }
 
+// Ctrl+Shift+N: a window of its own, with one empty tab. It is started as a torn-off tab's
+// is, with no document to hand over, so it is a process with a store of its own: its
+// unsaved text is backed up, and the next start brings it back (session.odin).
+new_window :: proc(app: ^App, win: ^plat.Window) {
+	if win == nil || win.hwnd == nil {return} // headless: a test opens no window on the desktop
+	x, y, w, h := plat.window_next_place(win)
+	args := []string{"--detach", fmt.tprintf("%d", x), fmt.tprintf("%d", y), fmt.tprintf("%d", w), fmt.tprintf("%d", h), ""}
+	exe := plat.exe_path()
+	if exe == "" || !plat.process_spawn(exe, args) {app_note(app, "Could not open a new window.")}
+}
+
 // Open the dragged tab in a window of its own and close it here.
 //
 // ORDER IS LOAD-BEARING: the process is spawned FIRST and the tab is closed only
@@ -675,6 +686,6 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 
 	// The caption buttons: non-client, so drawn here and clicked by the platform.
 	caption_btn(dl, B.caps[0], .Minimize, hot.kind == .Cap_Min, act)
-	caption_btn(dl, B.caps[1], .Maximize, hot.kind == .Cap_Max, act, win.maximized)
+	caption_btn(dl, B.caps[1], .Maximize, hot.kind == .Cap_Max, act, win.maximized || win.full.on)
 	caption_btn(dl, B.caps[2], .Close, hot.kind == .Cap_Close, act)
 }

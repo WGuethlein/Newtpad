@@ -37,6 +37,7 @@ App :: struct {
 	// Find in All Tabs (find_all.odin): the find bar's scope chip. Per window,
 	// off at launch, never saved -- find_scope is the only reader.
 	find_all:   bool,
+	again:      Find_Again, // an F3 that waits for its search (find_again.odin)
 	// Monotonic id stamped on each Document. The file watcher is the job the
 	// header note anticipated — it re-resolves a slot across frames, so a slot
 	// index alone is no longer enough to prove a result belongs to the document
@@ -524,6 +525,18 @@ app_switch_relative :: proc(a: ^App, dir: int) {
 		}
 	}
 	app_activate(a, live[(cur + dir + len(live)) % len(live)])
+}
+
+// Switch to the `n`th tab of the strip, from 1; 0 is the last one. No such tab: nothing.
+app_switch_to :: proc(a: ^App, n: int) {
+	k, last := 0, -1
+	for d, i in a.docs {
+		if d == nil {continue}
+		k += 1
+		last = i
+		if k == n {break}
+	}
+	if last >= 0 && (n == 0 || k == n) {app_activate(a, last)}
 }
 
 // Commit every tab's open grid cell, for the paths that end the window: the

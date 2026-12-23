@@ -394,7 +394,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	// `Following`: the view is pinned to the bottom of a file that grew while open.
 	// A click scrolls a page up, which is what stops following.
 	if doc.tail_grown && doc_tail_pinned(doc, text) && doc_tail_scrollable(doc, text) {
-		add(&cells, &ins, text, {kind = .Following, label = "Following", role = .Text_Muted, cmd = .Find_Filter_Page_Up if doc_filtering(doc) else .Page_Up}, .Left, false, false)
+		add(&cells, &ins, text, {kind = .Following, label = "Following", role = .Text_Muted, cmd = .Stop_Following}, .Left, false, false)
 	}
 	// Field wrap names itself while it is on, and says when it found no fields to
 	// break at -- the old bar's view name, which was the only place that said so.

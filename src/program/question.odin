@@ -136,6 +136,8 @@ Question_State :: struct {
 	opened_at: time.Tick,
 	held:      plat.Held_Keys,
 	armed:     bool,
+	// ...and in real time, which input events carry (question_event).
+	opened_real: time.Tick,
 	// Answers question_pump acted on, for the tests: the kind and the answer.
 	last_kind:   Question_Kind,
 	last_answer: Question_Answer,
@@ -231,6 +233,7 @@ question_opened :: proc(app: ^App) {
 	// The guard starts again for every question shown, the next in the queue too:
 	// the Enter that answered the first is still down when the second appears.
 	st.opened_at = app_now()
+	st.opened_real = time.tick_now()
 	st.held = plat.held_keys_now()
 	st.armed = false
 	if q := question_head(app); q != nil {
@@ -597,7 +600,7 @@ question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 	st.hover, _ = ui.question_hit(L, f32(cx), f32(cy))
 	// A press in the guard's first QUESTION_GUARD is not an answer either: the
 	// second click of a double-click on the close glyph, already on its way.
-	if window.mouse_pressed && b >= 0 && b < v.n && app_since(st.opened_at) >= QUESTION_GUARD {
+	if window.mouse_pressed && b >= 0 && b < v.n && app_since(st.opened_at) >= QUESTION_GUARD && !question_too_early(app, window.press_at) {
 		st.focus = b
 		st.answer = v.answers[b]
 	}
@@ -610,22 +613,37 @@ question_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
 	window.scroll_delta = 0
 }
 
-// Everything this frame's window collected, taken by the question: called at the
-// top of the frame's input phase while one shows, and the counts are zeroed so
-// nothing after it sees a key, a character or a press.
-question_take_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) {
-	if !question_active(app) {return}
-	for i in 0 ..< window.char_count {question_char(app, window.chars[i], false, (window.char_repeat >> u64(i)) & 1 != 0)}
-	window.char_count = 0
-	for i in 0 ..< window.key_count {question_key(app, window.key_events[i], (window.key_repeat >> u64(i)) & 1 != 0)}
-	window.key_count = 0
-	// Alt+letter: every button's letter, and the only way a letter reaches a
-	// destructive one.
-	for i in 0 ..< window.sys_char_count {question_char(app, window.sys_chars[i], true, (window.sys_char_repeat >> u16(i)) & 1 != 0)}
-	window.sys_char_count = 0
-	window.alt_tapped = false
-	question_mouse(app, window, text)
+// Was the key or the button pressed before the question was there, or in the guard's time?
+// Then it was meant for something else, however late it is handled: a window that hangs,
+// or a backlog of input, can keep it for longer than the guard.
+question_too_early :: proc(app: ^App, at: time.Tick) -> bool {
+	return at != {} && time.tick_diff(app.question.opened_real, at) < QUESTION_GUARD
 }
+
+// One input event while a question shows: all of them are its own, and nothing goes on
+// to what is behind it (frame_input asks this first).
+//
+// Esc is taken at any time: it only cancels.
+question_event :: proc(app: ^App, ev: plat.Input_Event) {
+	if !question_active(app) {return}
+	if question_too_early(app, ev.at) && !(ev.kind == .Key && ev.key == .Escape) {return}
+	switch ev.kind {
+	case .Key:
+		question_key(app, ev.ev, ev.repeat)
+	case .Char:
+		question_char(app, ev.r, false, ev.repeat)
+	case .Sys_Char:
+		// Alt+letter: every button's letter, and the only way a letter reaches a
+		// destructive one.
+		question_char(app, ev.r, true, ev.repeat)
+	case .Alt_Tap, .Focus_Lost:
+	}
+}
+
+// Has the question shown its answer already? The answer runs at the frame's one point
+// for it (question_pump); until then no further input may change it, or reach what
+// the answer is about to change.
+question_answered :: proc(app: ^App) -> bool {return question_active(app) && app.question.answer != .None}
 
 // Answer the question shown, as a test or the driver would. The answer is acted
 // on by the next question_pump.
