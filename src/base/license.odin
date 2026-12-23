@@ -200,6 +200,12 @@ license_until_for :: proc(issued: [3]int, years: int) -> [3]int {
 	return d
 }
 
+// The same for a renewal: the years count from the LATER of the renewal day and the
+// old key's last day, so a customer who renews early loses nothing.
+license_renew_until :: proc(renewed, old_until: [3]int, years: int) -> [3]int {
+	return license_until_for(old_until if license_date_cmp(old_until, renewed) > 0 else renewed, years)
+}
+
 // How many years of updates a key gives: license_until_for's inverse. 0 when its
 // two dates are not a whole number of years apart.
 license_years :: proc(issued, until: [3]int) -> int {

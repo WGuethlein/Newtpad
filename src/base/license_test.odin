@@ -630,6 +630,17 @@ license_format_caps :: proc(t: ^testing.T) {
 }
 
 @(test)
+license_renewal_from_the_later_day :: proc(t: ^testing.T) {
+	OLD :: [3]int{2029, 12, 20}
+	testing.expect_value(t, license_renew_until({2029, 11, 1}, OLD, 3), [3]int{2032, 12, 20}) // early
+	testing.expect_value(t, license_renew_until({2029, 12, 19}, OLD, 3), [3]int{2032, 12, 20}) // the day before
+	testing.expect_value(t, license_renew_until({2029, 12, 20}, OLD, 3), [3]int{2032, 12, 20}) // the last day
+	testing.expect_value(t, license_renew_until({2029, 12, 21}, OLD, 3), [3]int{2032, 12, 21}) // the day after
+	testing.expect_value(t, license_renew_until({2031, 1, 5}, OLD, 1), [3]int{2032, 1, 5}) // late, one year
+	testing.expect_value(t, license_renew_until({2027, 6, 1}, {2028, 2, 29}, 3), [3]int{2031, 2, 28}) // a leap day
+}
+
+@(test)
 license_years_from_the_dates :: proc(t: ^testing.T) {
 	for y in 1 ..= 10 {
 		for d in ([][3]int{{2026, 12, 20}, {2027, 1, 1}, {2028, 2, 29}, {2030, 12, 31}}) {

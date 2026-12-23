@@ -60491,6 +60491,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !require_scratch_session("crashboxtest") {return true}
 			return mode_done("crashboxtest", crash_box_test())
 		}
+		// Which release key may sign an update: the first, the spare (test_updatekeys.odin).
+		if os.args[1] == "updatekeystest" {
+			if !require_scratch_session("updatekeystest") {return true}
+			return mode_done("updatekeystest", update_keys_test())
+		}
 		// The way through an update: failures with a next step, other terms said
 		// first, the daily check in a window that stays open (test_updateway.odin).
 		// Runs updateapplytest's cases too. `updatewaytest hold` is its own child.

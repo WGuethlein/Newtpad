@@ -272,7 +272,7 @@ when NEWTPAD_TESTS {
 		ua_reset()
 		ua_publish(next, ua_sign(UA_SEED, next, neu), neu)
 		ok, why, _ = update_apply_run(target, next, &cancel)
-		_, has_real := base.release_pubkey_parse(RELEASE_PUBKEY_TEXT)
+		_, has_real := base.release_pubkeys_parse(RELEASE_PUBKEY_TEXT)
 		if !has_real {
 			ua_chk(bad, !ok && why == base.release_verdict_text(.No_Key), fmt.tprintf("release_pubkey.txt says none: every update refused (%q)", why))
 		} else {

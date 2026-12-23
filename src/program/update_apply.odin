@@ -13,7 +13,7 @@
 //   - The download URLs are built from THREE INTEGERS (the API's tag_name after
 //     version_parse) and constants. Nothing else from the API reaches them.
 //   - The bytes reach the disk only after base.release_check said .Ok: the
-//     signature by the compiled-in public key, the signed version equal to the
+//     signature by a compiled-in public key, the signed version equal to the
 //     announced one, newer than this build, and the exe's size and SHA-256 the
 //     signed ones.
 //   - With no key compiled in (release_pubkey.txt says "none"), every update is
@@ -43,21 +43,24 @@ UPDATE_EXE_WALL_MS :: 120_000
 UPDATE_SIG_WALL_MS :: 30_000
 UPDATE_ACCEPT :: "Accept: application/octet-stream"
 
-// The release public key: 64 lowercase hex characters, or "none". Written once
-// by `newtpad-sign keygen` (tools/sign); the private half never enters the repo.
+// The release public keys: one or two lines of 64 lowercase hex characters (the
+// second is the spare), or "none". Written by `newtpad-sign keygen` (tools/sign);
+// the private halves never enter the repo.
 RELEASE_PUBKEY_TEXT :: #load("release_pubkey.txt", string)
 
 when NEWTPAD_TESTS {
 	// updateapplytest's key (a fixed test seed's). Test builds only: a release
 	// exe has no way to verify against anything but RELEASE_PUBKEY_TEXT.
 	g_update_test_key: [32]u8
+	g_update_test_spare: [32]u8 // zero: this copy knows one key
 	g_update_test_key_on: bool
 }
 
-// The key every download is checked against.
-update_pubkey :: proc() -> (key: [32]u8, ok: bool) {
-	when NEWTPAD_TESTS {if g_update_test_key_on {return g_update_test_key, true}}
-	return base.release_pubkey_parse(RELEASE_PUBKEY_TEXT)
+// The keys every download is checked against: the first one and, when there is one,
+// the spare.
+update_pubkey :: proc() -> (keys: base.Release_Keys, ok: bool) {
+	when NEWTPAD_TESTS {if g_update_test_key_on {return {keys = {g_update_test_key, g_update_test_spare}, n = 1 if g_update_test_spare == {} else 2}, true}}
+	return base.release_pubkeys_parse(RELEASE_PUBKEY_TEXT)
 }
 
 // The URL of a release asset, from the version's three integers. Temp-allocated.

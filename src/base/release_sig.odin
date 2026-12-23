@@ -14,11 +14,17 @@
 // everything before "ed25519 ". The first line is a domain and format tag, so a
 // signature this key made over anything else can never pass as a release.
 //
+// TWO KEYS MAY BE TRUSTED: the first one, and a spare that is kept away from the
+// build machine, so that a lost or stolen key does not end the updates. The file
+// carries ONE signature, by either key, and does not say which: the copies from
+// 0.138 to 0.143 know one key and accept these six lines only, so a seventh line
+// would end their updates. A release signed with the first key is good for them too.
+//
 // release_check is the whole decision, in a fixed order, first failure wins:
 //
 //     1. no public key compiled in                 -> .No_Key
 //     2. the .sig does not parse (strictly)         -> .Bad_Format
-//     3. the Ed25519 signature does not verify      -> .Bad_Signature
+//     3. no trusted key made the Ed25519 signature  -> .Bad_Signature
 //     4. the signed version is not the announced one -> .Wrong_Version
 //     5. the signed version is not newer than ours  -> .Not_Newer
 //     6. the exe's size / SHA-256 is not the signed -> .Bad_Size / .Bad_Hash
@@ -41,6 +47,7 @@ import "core:crypto/sha2"
 import "core:strings"
 
 RELEASE_SIG_MAX :: 512
+RELEASE_KEYS_MAX :: 2 // the first key and the spare
 RELEASE_FORMAT_LINE :: "newtpad-release 1"
 
 Release_Verdict :: enum u8 {
@@ -177,13 +184,31 @@ release_two_digits :: proc(s: string) -> (int, bool) {
 	return int(s[0] - '0') * 10 + int(s[1] - '0'), true
 }
 
-// The public key compiled into the product: 64 lowercase hex characters, with
-// surrounding whitespace (a trailing newline in the file) ignored. "none", or
-// anything else, is no key.
-release_pubkey_parse :: proc(text: string) -> (key: [32]u8, ok: bool) {
-	t := strings.trim_space(text)
-	if !release_hex_decode(t, key[:]) {return {}, false}
-	return key, true
+// The public keys this build trusts: the first key and, beside it, a spare.
+Release_Keys :: struct {
+	keys: [RELEASE_KEYS_MAX][32]u8,
+	n:    int,
+}
+
+// The public keys compiled into the product (program/release_pubkey.txt): one or
+// two lines of 64 lowercase hex characters. White space around a line and empty
+// lines are ignored. "none", or anything else, is no key AT ALL, also when one line
+// of it is good: a damaged list must stop the release, not lose the spare silently.
+release_pubkeys_parse :: proc(text: string) -> (ks: Release_Keys, ok: bool) {
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		t := strings.trim_space(line)
+		if t == "" {continue}
+		if ks.n == RELEASE_KEYS_MAX {return {}, false}
+		if !release_hex_decode(t, ks.keys[ks.n][:]) {return {}, false}
+		// A wrong digit makes most lines no point of the curve. A point of small order is
+		// no key: anybody can sign for it (_is_valid is the library's word for that).
+		pk: ed25519.Public_Key
+		if !ed25519.public_key_set_bytes(&pk, ks.keys[ks.n][:]) || !pk._is_valid {return {}, false}
+		ks.n += 1
+	}
+	if ks.n == 0 || (ks.n == 2 && ks.keys[0] == ks.keys[1]) {return {}, false}
+	return ks, true
 }
 
 // --- the file ----------------------------------------------------------------
@@ -233,13 +258,13 @@ release_sha256 :: proc(data: []u8) -> (sum: [32]u8) {
 	return
 }
 
-// THE DECISION. `pub` is the compiled-in key (ok=false: none). `expected` is the
+// THE DECISION. `keys` are the compiled-in ones (ok=false: none). `expected` is the
 // version the API announced, `running` this build's. See the file header for
 // the order; it matters (a replayed old release must fail on its version before
 // anything compares hashes, so the reason is the true one).
 release_check :: proc(
-	pub: [32]u8,
-	pub_ok: bool,
+	keys: Release_Keys,
+	keys_ok: bool,
 	sig_file: []u8,
 	exe: []u8,
 	expected: [3]int,
@@ -248,7 +273,7 @@ release_check :: proc(
 	verdict: Release_Verdict,
 	m: Release_Manifest,
 ) {
-	verdict, m = release_check_sig(pub, pub_ok, sig_file, expected, running)
+	verdict, m = release_check_sig(keys, keys_ok, sig_file, expected, running)
 	if verdict != .Ok {return}
 	if len(exe) != m.size {return .Bad_Size, m}
 	sum := release_sha256(exe)
@@ -259,15 +284,24 @@ release_check :: proc(
 
 // Steps 1 to 5: everything the signature file says by itself. .Ok here is not a
 // verdict on any exe.
-release_check_sig :: proc(pub: [32]u8, pub_ok: bool, sig_file: []u8, expected, running: [3]int) -> (verdict: Release_Verdict, m: Release_Manifest) {
-	if !pub_ok {return .No_Key, {}}
-	pk: ed25519.Public_Key
-	pub_bytes := pub
-	if !ed25519.public_key_set_bytes(&pk, pub_bytes[:]) {return .No_Key, {}}
+release_check_sig :: proc(keys: Release_Keys, keys_ok: bool, sig_file: []u8, expected, running: [3]int) -> (verdict: Release_Verdict, m: Release_Manifest) {
+	if !keys_ok || keys.n < 1 {return .No_Key, {}}
+	pks: [RELEASE_KEYS_MAX]ed25519.Public_Key
+	for i in 0 ..< keys.n {
+		pub := keys.keys[i]
+		if !ed25519.public_key_set_bytes(&pks[i], pub[:]) {return .No_Key, {}}
+	}
 	ok: bool
 	m, ok = release_manifest_parse(sig_file)
 	if !ok {return .Bad_Format, {}}
-	if !ed25519.verify(&pk, m.signed, m.sig[:]) {return .Bad_Signature, m}
+	signed := false
+	for i in 0 ..< keys.n {
+		if ed25519.verify(&pks[i], m.signed, m.sig[:]) {
+			signed = true
+			break
+		}
+	}
+	if !signed {return .Bad_Signature, m}
 	if m.version != expected {return .Wrong_Version, m}
 	if !release_version_newer(m.version, running) {return .Not_Newer, m}
 	return .Ok, m

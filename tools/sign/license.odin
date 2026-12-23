@@ -13,14 +13,6 @@ import base "src:base"
 LICENSE_PUBKEY_FILE :: "src\\program\\license_pubkey.txt"
 LICENSE_REVOKED_FILE :: "src\\program\\license_revoked.txt"
 
-license_key_path :: proc() -> string {
-	if p := os.get_env("NEWTPAD_LICENSE_KEY", context.allocator); p != "" {return p}
-	home := os.get_env("USERPROFILE", context.allocator)
-	if home == "" {die("newtpad-sign: USERPROFILE is not set; set NEWTPAD_LICENSE_KEY to the license key file's path")}
-	p, _ := filepath.join({home, ".newtpad-release", "license-ed25519.key"}, context.allocator)
-	return p
-}
-
 // The public file's text and the keys it trusts. A file that is not "none" and
 // trusts no key is damaged: stop, a person fixes it.
 license_read_pubkeys :: proc() -> (text: string, ks: base.License_Keys) {
@@ -47,63 +39,12 @@ license_read_revoked :: proc() -> string {
 	return string(data)
 }
 
-// "<key-id> <64 hex>" -> the ID and the seed. Never printed.
-license_read_seed :: proc(path: string) -> (id: string, seed: [32]u8) {
-	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil {die("newtpad-sign: no license key at %s (run `license-keygen` once)", path)}
-	defer crypto.zero_explicit(raw_data(data), len(data))
-	line := strings.trim_space(string(data))
-	sp := strings.index_byte(line, ' ')
-	if sp < 0 || !base.release_hex_decode(strings.trim_space(line[sp + 1:]), seed[:]) {die("newtpad-sign: %s is not a license key (\"<key-id> <64 lowercase hex>\")", path)}
-	return strings.clone(line[:sp]), seed
-}
-
-// Whether `path` is inside %TEMP% / %TMP%. A key made there is lost to the next
-// clean-up, and every key it signed can then never be renewed: keygen refuses it
-// unless --allow-temp (the tests) says so.
-key_path_in_temp :: proc(path: string) -> bool {
-	norm :: proc(s: string) -> string {
-		fwd, _ := strings.replace_all(s, "/", "\\", context.temp_allocator)
-		full, aerr := filepath.abs(fwd, context.temp_allocator)
-		p := full if aerr == nil else fwd
-		return strings.to_lower(strings.trim_right(p, "\\"), context.temp_allocator)
-	}
-	p := norm(path)
-	for name in ([]string{"TEMP", "TMP"}) {
-		t := os.get_env(name, context.temp_allocator)
-		if t == "" {continue}
-		tn := norm(t)
-		if p == tn || strings.has_prefix(p, strings.concatenate({tn, "\\"}, context.temp_allocator)) {return true}
-	}
-	return false
-}
-
-// keygen's and license-keygen's flags: --rotate and --allow-temp, in any order.
-keygen_flags :: proc(args: []string, usage: string) -> (rotate, allow_temp: bool) {
-	for a in args[2:] {
-		switch a {
-		case "--rotate":
-			rotate = true
-		case "--allow-temp":
-			allow_temp = true
-		case:
-			die("usage: %s", usage)
-		}
-	}
-	return
-}
-
-keygen_refuse_temp :: proc(kp: string, allow_temp: bool) {
-	if !allow_temp && key_path_in_temp(kp) {
-		die("newtpad-sign: %s is in the temp folder, which Windows cleans. Refusing to put a key there.\nPoint the key path somewhere kept and backed up (tests: add --allow-temp).", kp)
-	}
-}
-
 license_keygen :: proc(args: []string) {
-	rotate, allow_temp := keygen_flags(args, "newtpad-sign license-keygen [--rotate] [--allow-temp]")
-	kp := license_key_path()
-	keygen_refuse_temp(kp, allow_temp)
-	if os.exists(kp) {die("newtpad-sign: %s already exists. Refusing to replace a license key.\nTo rotate, move that file somewhere safe first, then run: newtpad-sign license-keygen --rotate", kp)}
+	f := keygen_flags(args, "usage: newtpad-sign license-keygen [--rotate]", false)
+	rotate := f.rotate
+	kp := key_path(true)
+	keygen_refuse_temp(kp, f.allow_temp)
+	if there := key_in_use(true); os.exists(there) {die("newtpad-sign: %s already exists. Refusing to replace a license key.\nTo rotate, move that file somewhere safe first, then run: newtpad-sign license-keygen --rotate", there)}
 	text, ks := license_read_pubkeys()
 	if ks.n > 0 && !rotate {
 		die("newtpad-sign: %s already trusts a license key. Refusing to add another.\nIf its private key is lost, find the backup: every license sold was signed by it.\nTo add a new key anyway: newtpad-sign license-keygen --rotate", LICENSE_PUBKEY_FILE)
@@ -117,16 +58,10 @@ license_keygen :: proc(args: []string) {
 		}
 	}
 	id := fmt.aprintf("k%d", next)
-	if !crypto.HAS_RAND_BYTES {die("newtpad-sign: no system entropy source")}
-	seed: [32]u8
-	crypto.rand_bytes(seed[:])
+	seed, pub := new_seed()
 	defer crypto.zero_explicit(&seed, size_of(seed))
-	pub, ok := base.release_public_key(seed[:])
-	if !ok {die("newtpad-sign: key derivation failed")}
 	os.make_directory_all(filepath.dir(kp))
-	if os.write_entire_file(kp, transmute([]u8)strings.concatenate({id, " ", base.release_hex_encode(seed[:]), "\n"})) != nil {
-		die("newtpad-sign: could not write %s", kp)
-	}
+	write_new_key(kp, plain_key_text(seed, id))
 	line := strings.concatenate({id, " ", base.release_hex_encode(pub[:]), "\n"})
 	out: string
 	if ks.n == 0 {
@@ -154,14 +89,20 @@ license_date_arg :: proc(s: string) -> [3]int {
 	return d
 }
 
-LICENSE_USAGE :: "usage: newtpad-sign license --name \"Jane Example\" --order txn_123 [--org \"Acme Corp\"] [--seats N] [--date YYYY-MM-DD] [--years 3]"
+LICENSE_USAGE :: "usage: newtpad-sign license --name \"Jane Example\" --order txn_123 [--org \"Acme Corp\"] [--seats N] [--date YYYY-MM-DD] [--years 3]\n       newtpad-sign license --renews <old key file> --order txn_456 [--date YYYY-MM-DD] [--years 3] [--yes]"
 
 license_issue :: proc(args: []string) {
-	name, order, date, org: string
+	name, order, date, org, renews: string
+	yes := false
 	seats := 0 // no seats line: one seat
 	years := base.LICENSE_YEARS
 	i := 2
 	for i < len(args) {
+		if args[i] == "--yes" {
+			yes = true
+			i += 1
+			continue
+		}
 		if i + 1 >= len(args) {die("newtpad-sign: %s needs a value", args[i])}
 		v := args[i + 1]
 		switch args[i] {
@@ -171,6 +112,8 @@ license_issue :: proc(args: []string) {
 			order = v
 		case "--date":
 			date = v
+		case "--renews":
+			renews = v
 		case "--years":
 			n, ok := strconv.parse_int(v)
 			if !ok || n < 1 || n > 10 {die("newtpad-sign: --years is 1 to 10")}
@@ -188,10 +131,7 @@ license_issue :: proc(args: []string) {
 		}
 		i += 2
 	}
-	if name == "" || order == "" {die(LICENSE_USAGE)}
-	// Stricter than the parser: only the vendor signs, so this is the gate.
-	if why := base.license_signer_text_refused(name, true); why != "" {die("newtpad-sign: --name refused: %s", why)}
-	if why := base.license_signer_text_refused(org, false); why != "" {die("newtpad-sign: --org refused: %s", why)}
+	if order == "" || (name == "" && renews == "") || (yes && renews == "") {die(LICENSE_USAGE)}
 	issued: [3]int
 	if date != "" {
 		issued = license_date_arg(date)
@@ -202,15 +142,38 @@ license_issue :: proc(args: []string) {
 	until := base.license_until_for(issued, years)
 	_, ks := license_read_pubkeys()
 	revoked := license_read_revoked()
-	id, seed := license_read_seed(license_key_path())
-	defer crypto.zero_explicit(&seed, size_of(seed))
-	// The key file's key must be one this build trusts, or the block is useless.
-	pub, _ := base.release_public_key(seed[:])
-	trusted := false
-	for k in 0 ..< ks.n {
-		if string(ks.keys[k].id[:ks.keys[k].id_len]) == id && ks.keys[k].pub == pub {trusted = true}
+	old: base.License
+	if renews != "" {
+		data, err := os.read_entire_file(renews, context.allocator)
+		if err != nil {die("newtpad-sign: cannot read %s", renews)}
+		v: base.License_Verdict
+		// The product's own check: a forged, changed or refunded key is not renewed.
+		v, old = base.license_check(&ks, revoked, string(data))
+		if v != .Ok {die("newtpad-sign: the old key in %s is refused: %v. Nothing was signed.", renews, v)}
+		if order == base.license_order(&old) {die("newtpad-sign: --order %s is the order of the old key. A renewal is an order of its own.", order)}
+		if base.license_date_cmp(issued, old.issued) < 0 {die("newtpad-sign: the renewal day is before the day the old key was issued. Check --date.")}
+		if name == "" {name = strings.clone(base.license_name(&old))}
+		if org == "" {org = strings.clone(base.license_org(&old))}
+		if seats == 0 {seats = old.seats}
+		until = base.license_renew_until(issued, old.until, years)
 	}
-	if !trusted {die("newtpad-sign: the key file's key %q is not in %s with the same public key -- a build would refuse what it signs", id, LICENSE_PUBKEY_FILE)}
+	// Stricter than the parser: only the vendor signs, so this is the gate.
+	if why := base.license_signer_text_refused(name, true); why != "" {die("newtpad-sign: --name refused: %s", why)}
+	if why := base.license_signer_text_refused(org, false); why != "" {die("newtpad-sign: --org refused: %s", why)}
+	if renews != "" {
+		renewal_show(&old, name, org, seats, order, issued, until, years)
+		if !yes {
+			fmt.eprintln("Nothing is signed yet. Check it, then run the same command again with --yes at the end.")
+			return
+		}
+	}
+	path := key_in_use(true)
+	k, seed := key_open(path)
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	id := k.id
+	if id == "" {die("newtpad-sign: %s is a release key, not a license key", path)}
+	// The key file's key must be one this build trusts, or the block is useless.
+	if listed, _ := key_listed(&k); listed == "" {die("newtpad-sign: the key file's key %q is not in %s with the same public key -- a build would refuse what it signs", id, LICENSE_PUBKEY_FILE)}
 	l, ok := base.license_sign(seed[:], id, name, order, issued, until, org, seats)
 	if !ok {die("newtpad-sign: a field is not allowed. The name and the org: 1 to 70 bytes, no control characters. The order: 1 to 64 of A-Z a-z 0-9 _ - . :")}
 	block := base.license_block(&l)
@@ -219,6 +182,21 @@ license_issue :: proc(args: []string) {
 	if v != .Ok {die("newtpad-sign: the signed block does NOT check: %v", v)}
 	if base.license_name(&back) != base.license_name(&l) || base.license_org(&back) != base.license_org(&l) || back.seats != seats || back.until != until {die("newtpad-sign: the block does not read back")}
 	fmt.print(block)
+}
+
+// What a renewal gives, before it is signed. On standard error: standard output is the
+// key that goes to the buyer.
+@(private = "file")
+renewal_show :: proc(old: ^base.License, name, org: string, seats: int, order: string, issued, until: [3]int, years: int) {
+	a, b, c, d: [10]u8
+	early := base.license_date_cmp(old.until, issued) > 0
+	fmt.eprintln("RENEWAL")
+	fmt.eprintfln("  name           %s", name)
+	if org != "" {fmt.eprintfln("  organization   %s", org)}
+	if seats != 0 {fmt.eprintfln("  seats          %d", seats)}
+	fmt.eprintfln("  old key        order %s, issued %s, updates until %s", base.license_order(old), base.license_date_text(old.issued, a[:]), base.license_date_text(old.until, b[:]))
+	fmt.eprintfln("  new key        order %s, issued %s, updates until %s", order, base.license_date_text(issued, c[:]), base.license_date_text(until, d[:]))
+	fmt.eprintfln("  counted        %d year%s from the %s", years, "" if years == 1 else "s", "last day of the old key, because that is later than the renewal day" if early else "renewal day, because the old key has no day left after it")
 }
 
 // revoked-lint <file>: every line not a comment or blank must be EXACTLY
