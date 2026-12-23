@@ -71,18 +71,6 @@ url_must_escape :: proc(c: u8) -> bool {
 	return c <= 0x20 || c >= 0x7F
 }
 
-// The letters Windows' conversion maps to another name than a browser does
-// (`straße` becomes `strasse`), and the two joiners it drops. Converted, the
-// address would open another site.
-@(private = "file")
-host_letter_differs :: proc(r: rune) -> bool {
-	switch r {
-	case '\u00df', '\u1e9e', '\u03c2', '\u200c', '\u200d':
-		return true
-	}
-	return false
-}
-
 // May this character stand in a host that is handed over? Not a control
 // character, a quote mark, a space or `< > \ ^ |` and the backtick, nor one that
 // Windows gives an older program as one of those (its text in the PC's own code
@@ -180,11 +168,9 @@ url_shell_text :: proc(url: string, to_ascii: Host_To_Ascii, allocator := contex
 			}
 		}
 		for r in u[host:end] {if !host_letter_ok(r) {return "", false}}
-		ascii, same := true, true
-		for r in h {
-			if r >= 0x80 {ascii = false}
-			if host_letter_differs(r) {same = false}
-		}
+		// Converted, such a name would open another site (host_rules.odin).
+		ascii, same := true, !host_name_differs(h)
+		for r in h {if r >= 0x80 {ascii = false}}
 		buf: [256]u8
 		if !ascii && same {
 			// Used only if it is a plain name: a conversion that brings in a `/` has

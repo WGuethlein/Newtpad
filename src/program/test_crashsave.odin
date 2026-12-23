@@ -639,7 +639,7 @@ when NEWTPAD_TESTS {
 		}
 
 		fmt.println("-- the source guard --")
-		cs_guard(&bad, "crash.odin", CRASH_SRC, {"crash_filter", "crash_silent", "crash_helper_has_window", "crash_note", "crash_note_int"})
+		cs_guard(&bad, "crash.odin", CRASH_SRC, {"crash_filter", "crash_report_and_tell", "crash_save_fault", "crash_silent", "crash_helper_has_window", "crash_note", "crash_note_int"})
 		cs_guard(&bad, "emergency.odin", EMERG_SRC, {"emergency_write", "emerg_keeps", "emerg_record", "emerg_walk", "emerg_put", "emerg_put_val", "emerg_flush", "fnv1a"})
 		cs_guard(&bad, "diag.odin", DIAG_SRC, {"diag_on_fatal"})
 		cs_guard(&bad, "session.odin", SESSION_SRC, {"session_store_base"})

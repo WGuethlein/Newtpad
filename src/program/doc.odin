@@ -738,7 +738,7 @@ doc_wraps :: proc(doc: ^Document) -> bool {
 // nobody did. Consumed by the typed-character loop (main.odin) and the
 // mutating-command guard plus the Replace All arm (commands.odin).
 doc_read_only_view :: proc(doc: ^Document) -> bool {
-	return doc != nil && doc.kind == .Text && (doc.table || doc.md_mode == .Preview)
+	return doc != nil && doc.kind == .Text && (doc.table || doc.md_mode == .Preview || about_tab(doc))
 }
 
 eff_wrap_at :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (wrap: bool, ls: int) {
@@ -3077,6 +3077,7 @@ Document :: struct {
 	// (heap), which doc_display_name shows while the tab has no path.
 	recovered_file:  string,
 	recovered_title: string,
+	about:           About_Doc, // a text of the exe's own, in a tab with no file (about_docs.odin)
 	// The Recovered file as it was read (size, mtime, file ID): it is deleted only
 	// while it is still that exact file (recovered_release).
 	recovered_stamp: plat.File_Stamp,

@@ -348,11 +348,11 @@ FOOTER_TABLE_SEGS :: [2]string{"Text", "Table"}
 // that is IN a view keeps its switch whatever its type: an untitled tab put in
 // Split by Ctrl+M shows Write | Split | Read, so the way back is on screen.
 footer_offers_md_views :: proc(doc: ^Document) -> bool {
-	if !doc_can_markdown(doc) {return false}
+	if about_tab(doc) || !doc_can_markdown(doc) {return false}
 	return doc.md_mode != .Off || FILE_TYPES[doc_file_type(doc)].reader != .None
 }
 footer_offers_table :: proc(doc: ^Document) -> bool {
-	if !doc_can_table(doc) {return false}
+	if about_tab(doc) || !doc_can_table(doc) {return false}
 	return doc.table || FILE_TYPES[doc_file_type(doc)].delim != 0
 }
 

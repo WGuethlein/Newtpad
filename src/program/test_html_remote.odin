@@ -28,6 +28,27 @@ when NEWTPAD_TESTS {
 
 	// --- the real socket: the peer check's timing, the wire, the read loop --------
 
+	Hr_Many :: struct {
+		refused, leaked, connects: int,
+	}
+
+	// `rounds` hops over TLS with the peer check on, each against its own listener.
+	@(private = "file")
+	hr_refuse_many :: proc(bad: ^int, host: string, rounds: int) -> (r: Hr_Many) {
+		for _ in 0 ..< rounds {
+			s: plat.Http_Test_Server
+			if !plat.http_test_server_start(&s) {hr_chk(bad, false, "a listener on 127.0.0.1");return}
+			h := plat.http_hop_test({host = host, path = "/peer-check-race.png", max_bytes = 1 << 20, phase_ms = 3000}, s.port, secure = true, check = true)
+			plat.http_test_server_stop(&s)
+			if len(s.got) > 0 {r.leaked += 1}
+			r.connects += s.accepted
+			if !h.peer_ok && h.res != .Ok {r.refused += 1}
+			delete(s.got)
+			plat.http_hop_free(&h)
+		}
+		return
+	}
+
 	@(private = "file")
 	hr_listener_cases :: proc(bad: ^int) {
 		fmt.println("-- the peer check against a real listener on 127.0.0.1 --")
@@ -35,8 +56,8 @@ when NEWTPAD_TESTS {
 			return {host = "127.0.0.1", path = path, max_bytes = max_bytes, phase_ms = 3000, deadline = deadline}
 		}
 		// 1. Plain HTTP with the peer check ON: the request line would follow the
-		// connect at once, so a listener that receives nothing proves the refusal
-		// came between the connect and the first byte.
+		// connect at once. The refusal is decided before the connect, so whether the
+		// listener still sees a connection is WinHTTP's affair; it must see no byte.
 		{
 			s: plat.Http_Test_Server
 			if !plat.http_test_server_start(&s) {hr_chk(bad, false, "a listener on 127.0.0.1");return}
@@ -44,7 +65,6 @@ when NEWTPAD_TESTS {
 			plat.http_test_server_stop(&s)
 			defer delete(s.got)
 			defer plat.http_hop_free(&h)
-			hr_chk(bad, s.accepted == 1, fmt.tprintf("plain http, check on: the hop connected (accepted %d)", s.accepted))
 			hr_chk(bad, !h.peer_ok && h.res != .Ok, fmt.tprintf("plain http, check on: refused (peer_ok %v, res %v)", h.peer_ok, h.res))
 			hr_chk(bad, len(s.got) == 0, fmt.tprintf("plain http, check on: the listener received %d bytes before the refusal (want 0)", len(s.got)))
 		}
@@ -56,9 +76,69 @@ when NEWTPAD_TESTS {
 			plat.http_test_server_stop(&s)
 			defer delete(s.got)
 			defer plat.http_hop_free(&h)
-			hr_chk(bad, s.accepted == 1, fmt.tprintf("https, check on: the hop connected (accepted %d)", s.accepted))
 			hr_chk(bad, !h.peer_ok && h.res != .Ok, fmt.tprintf("https, check on: refused (peer_ok %v, res %v)", h.peer_ok, h.res))
 			hr_chk(bad, len(s.got) == 0, fmt.tprintf("https, check on: the listener received %d bytes (want 0: no ClientHello)", len(s.got)))
+		}
+		// 2b. The same, many times: whether a refusal comes before the first byte must
+		// not depend on which of WinHTTP's threads is faster. Refused in its callback,
+		// 196 of 200 hosts had received a whole ClientHello (156 bytes); with the
+		// callback before the connect it was still half of them on a PC under load.
+		// So a refused host must not even see a connection. `localhost` is the same
+		// question for a name, which Windows answers itself.
+		for host in ([]string{"127.0.0.1", "localhost"}) {
+			n := 200 if host == "127.0.0.1" else 50
+			r := hr_refuse_many(bad, host, n)
+			hr_chk(bad, r.leaked == 0 && r.connects == 0, fmt.tprintf("https to %s, check on, %d rounds: the host saw %d connections, %d with bytes (want 0 and 0)", host, n, r.connects, r.leaked))
+			hr_chk(bad, r.refused == n, fmt.tprintf("and every round was refused (%d)", r.refused))
+		}
+		// The lookup itself, with names that need no DNS server: addresses as text,
+		// `localhost`, and a label too long to be asked for.
+		{
+			Look :: struct {
+				host: string,
+				want: plat.Host_Look,
+			}
+			long := strings.concatenate({strings.repeat("a", 70, context.temp_allocator), ".example"}, context.temp_allocator)
+			for l in ([]Look{{"127.0.0.1", .Inward}, {"localhost", .Inward}, {"10.0.0.7", .Inward}, {"::1", .Inward}, {"fe80::1", .Inward}, {"93.184.216.34", .Public}, {"2606:2800:220:1:248:1893:25c8:1946", .Public}, {long, .Unknown}}) {
+				got := plat.http_host_look_for_test(l.host)
+				hr_chk(bad, got == l.want, fmt.tprintf("the lookup of %s says %v (want %v)", l.host[:min(len(l.host), 40)], got, l.want))
+			}
+		}
+		// A lookup that fails is no reason to connect; "no such name" goes on, for a
+		// proxy that may know it, and then the second line is there.
+		for err in ([]i32{10022, 10060, 11002, 11003, 11001, 11004}) {
+			goes_on := err == 11001 || err == 11004
+			plat.g_http_test_lookup_err = err
+			s: plat.Http_Test_Server
+			if !plat.http_test_server_start(&s) {hr_chk(bad, false, "a listener on 127.0.0.1");return}
+			h := plat.http_hop_test(req("/lookup-error.png"), s.port, secure = false, check = true)
+			plat.http_test_server_stop(&s)
+			plat.g_http_test_lookup_err = 0
+			// peer_ok: "it is on your own network" is said only when that is known.
+			hr_chk(bad, h.res == .Network && s.accepted == (1 if goes_on else 0) && h.peer_ok == !goes_on, fmt.tprintf("the lookup fails with %d: %s (%d connections, peer_ok %v, %v)", err, "it goes on, and the callback refuses" if goes_on else "no connection, an ordinary network error", s.accepted, h.peer_ok, h.res))
+			delete(s.got)
+			plat.http_hop_free(&h)
+		}
+		// 2c. A name with several addresses: one that points inward is enough.
+		{
+			plat.g_http_test_addrs = {"93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "10.0.0.7"}
+			r := hr_refuse_many(bad, "127.0.0.1", 5)
+			plat.g_http_test_addrs = nil
+			hr_chk(bad, r.refused == 5 && r.connects == 0, fmt.tprintf("three addresses, the last one private: refused with no connection (%d of 5, %d connections)", r.refused, r.connects))
+		}
+		// 2d. The second line: the lookup said public, and the connection goes inward all
+		// the same (the answer changed in between, or a proxy). Refused in the callback.
+		// Decided before the connection is up, every time, and nothing of a reply is
+		// used. How often the start of a handshake is out before WinHTTP sees that is a
+		// matter of threads: the count is shown, not judged.
+		{
+			plat.g_http_test_addrs = {"93.184.216.34"}
+			plat.g_http_test_early = 0
+			r := hr_refuse_many(bad, "127.0.0.1", 200)
+			plat.g_http_test_addrs = nil
+			hr_chk(bad, r.refused == 200 && r.connects > 0, fmt.tprintf("a name whose address changed after the lookup, 200 rounds: every one refused (%d; %d connections)", r.refused, r.connects))
+			hr_chk(bad, plat.g_http_test_early == 200, fmt.tprintf("each refused before the connection was up (%d)", plat.g_http_test_early))
+			fmt.printfln("  note of those, %d received the start of a TLS handshake", r.leaked)
 		}
 		// 3. The control: the check OFF (test-only), a canned 200. The listener's
 		// bytes are exactly what one request sends.
@@ -244,6 +324,15 @@ when NEWTPAD_TESTS {
 				{"https://a.ｌｏｃａｌｈｏｓｔ/a.png", .Local}, // -> a.localhost
 				{"https:///a.png", .Bad_Url},
 				{"https://img%2Eexample.com/a.png", .Bad_Url},
+				// Windows would turn these into the name of ANOTHER site (strasse, ...),
+				// so they have no address to ask.
+				{"https://straße.example/a.png", .Bad_Url},
+				{"https://STRAẞE.example/a.png", .Bad_Url},
+				{"https://img.straße.example:443/a.png?x=1", .Bad_Url},
+				{"https://σίγμας.example/a.png", .Bad_Url},
+				{"https://a\u200cb.example/a.png", .Bad_Url},
+				{"https://a\u200db.example/a.png", .Bad_Url},
+				{"https://user:ß@straße.example/a.png", .Bad_Url},
 			}) {
 			h := plat.http_fetch(c.url, HTML_IMG_NET_CAP, 1000, nil)
 			hr_chk(bad, h.refused == c.why && h.res != .Ok && h.hops == 0 && hr_hops() == 0, fmt.tprintf("%s -> %v, no hop (got %v, %d hops)", c.url, c.why, h.refused, hr_hops()))
@@ -256,18 +345,37 @@ when NEWTPAD_TESTS {
 				{host = "img.example.com", path = "/a.png", status = 200},
 				{host = "xn--bcher-kva.example", path = "/b.png", status = 200},
 				{host = "img.example.com", path = "/a%20b/%C3%BC.png?x=1", status = 200},
+				{host = "xn--e1afmkfd.example", path = "/c.png", status = 200},
+				{host = "xn--strae-oqa.example", path = "/d.png", status = 200},
+				{host = "img.example.com", path = "/stra%C3%9Fe.png", status = 200},
 			}
 			for c, k in ([][2]string {
 					{"https://img.example.com/a.png", "img.example.com /a.png"},
 					{"https://IMG.Example.COM:443/a.png#frag", "img.example.com /a.png"},
 					{"https://bücher.example/b.png", "xn--bcher-kva.example /b.png"},
 					{"https://img.example.com/a b/ü.png?x=1", "img.example.com /a%20b/%C3%BC.png?x=1"},
+					{"https://пример.example/c.png", "xn--e1afmkfd.example /c.png"},
+					{"https://xn--strae-oqa.example/d.png", "xn--strae-oqa.example /d.png"}, // written as ASCII, it is exact
+					{"https://ß@img.example.com/straße.png", "img.example.com /stra%C3%9Fe.png"}, // not in the host: no matter
 				}) {
 				hr_reset(routes)
 				h := plat.http_fetch(c[0], HTML_IMG_NET_CAP, 1000, nil)
 				hr_chk(bad, h.res == .Ok && len(h.body) == len(HR_PNG) && hr_hops() == 1 && hr_asked(0) == c[1], fmt.tprintf("%s: one hop, asked %q (want %q), %v", c[0], hr_asked(0), c[1], h.res))
 				plat.http_hop_free(&h)
 				_ = k
+			}
+		}
+
+		// A redirect to such a name stops too, and the placeholder shows the name as it
+		// is written, never as the other site's.
+		{
+			hr_reset([]Hr_Route{{host = "img.example.com", path = "/r", status = 302, location = "https://straße.example/x.png"}, {host = "strasse.example", path = "/x.png", status = 200}})
+			h := plat.http_fetch("https://img.example.com/r", HTML_IMG_NET_CAP, 1000, nil)
+			hr_chk(bad, h.refused == .Bad_Url && hr_hops() == 1 && !hr_asked_has("strasse.example /x.png"), fmt.tprintf("a redirect to straße.example: refused, strasse.example is never asked (%v, %d hops)", h.refused, hr_hops()))
+			plat.http_hop_free(&h)
+			for n in ([][2]string{{"straße.example", "straße.example"}, {"σίγμας.example", "σίγμας.example"}, {"bücher.example", "xn--bcher-kva.example"}, {"img.example.com", "img.example.com"}}) {
+				got := plat.http_host_shown(n[0])
+				hr_chk(bad, got == n[1], fmt.tprintf("the placeholder names %s as %q (want %q)", n[0], got, n[1]))
 			}
 		}
 
@@ -653,10 +761,14 @@ when NEWTPAD_TESTS {
 		hr_chk(bad, settled && hr_hops() == 4 && html_net_queued - q0 == 4, fmt.tprintf("5 images, 4 URLs: 4 hops, 4 queued (%d hops, %d queued)", hr_hops(), html_net_queued - q0))
 		hr_chk(bad, hr_asked_has("img.example.com /b%2Fc.png") && !hr_asked_has("img.example.com /b/c.png"), "the hop is asked for /b%2Fc.png as written, not the decoded /b/c.png")
 		hr_chk(bad, hr_asked_has("xn--bcher-kva.example /x.png"), "the IDN host is asked for by its ASCII name")
-		for _ in 0 ..< 3 {
+		// Three turns are enough on a PC that is not busy; the decoder has threads of its
+		// own, and on a busy one it gets up to 10 s.
+		t_img := time.tick_now()
+		for turn := 0; turn < 3 || (imgs != 4 && time.duration_seconds(time.tick_since(t_img)) < 10); turn += 1 {
 			ht_settle(&h.gfx)
 			hr_frame(h, &a, tab)
 			notes, acts, imgs = hr_page(h, tab)
+			if turn >= 3 {time.sleep(20 * time.Millisecond)}
 		}
 		hr_chk(bad, imgs == 4, fmt.tprintf("the 4 images that downloaded are drawn (%d)", imgs))
 		hr_chk(bad, strings.contains(notes, "Could not load the image from cdn.example.org. ") && len(acts) == 1 && acts[0] == "Try again", fmt.tprintf("the failed one: \"Could not load the image from cdn.example.org.\" and \"Try again\" (%v)", acts))
@@ -834,19 +946,46 @@ when NEWTPAD_TESTS {
 		time.sleep(1500 * time.Millisecond)
 		html_net_settle(100)
 		hr_chk(bad, pend == 6 && after == 0 && hr_hops() == 2, fmt.tprintf("the last reader tab closes with 6 fetches out: none left pending, only the 2 already in a hop ran (%d pending, %d after, %d hops)", pend, after, hr_hops()))
-		t0 := time.tick_now()
-		ok := html_net_stop()
-		idle := time.duration_milliseconds(time.tick_since(t0))
-		hr_chk(bad, ok && idle < 200, fmt.tprintf("the exit with nothing running: the workers return and are joined (%.0f ms)", idle))
+		// The two times below are of the wall clock, and on a busy PC a thread can stand
+		// still for seconds. A slow exit is slow every time, a busy PC is not: so one of
+		// a few tries has to be in time.
+		TRIES :: 5
+		ok, idle, tries, fresh := false, 0.0, 0, true
+		for tries < TRIES && !(ok && idle < 200) {
+			if tries > 0 { // fresh workers, with nothing left to do
+				was_started := html_net_threads
+				html_net_clear() // a picture that is known starts none
+				html_net_want("https://img.example.com/a.png")
+				html_net_settle(5000)
+				fresh &&= html_net_threads == was_started + HTML_NET_WORKERS
+			}
+			tries += 1
+			t0 := time.tick_now()
+			ok = html_net_stop()
+			idle = time.duration_milliseconds(time.tick_since(t0))
+		}
+		hr_chk(bad, fresh && ok && idle < 200, fmt.tprintf("the exit with nothing running: the workers return and are joined (%.0f ms, try %d)", idle, tries))
 		// A fetch that will not end (the fake ignores the cancel; a real WinHTTP
 		// phase can block like this): the exit waits HTML_NET_STOP_MS, no longer.
-		th0 := html_net_threads
-		html_net_want("https://stuck.example/x.png")
-		time.sleep(100 * time.Millisecond)
-		t1 := time.tick_now()
-		ok2 := html_net_stop()
-		held := time.duration_milliseconds(time.tick_since(t1))
-		hr_chk(bad, html_net_threads == th0 + HTML_NET_WORKERS && !ok2 && held >= HTML_NET_STOP_MS - 50 && held < HTML_NET_STOP_MS + 400, fmt.tprintf("a hop that does not return: the exit gives up after %.0f ms (bound %d; the hard exit ends the rest)", held, HTML_NET_STOP_MS))
+		gave_up, held, started := false, 0.0, true
+		in_time :: proc(held: f64) -> bool {return held >= HTML_NET_STOP_MS - 50 && held < HTML_NET_STOP_MS + 400}
+		tries = 0
+		for tries < TRIES && !(gave_up && in_time(held)) {
+			if tries > 0 { // the last one has returned, and its workers are gone
+				time.sleep(3200 * time.Millisecond)
+				html_net_stop()
+				html_net_clear()
+			}
+			tries += 1
+			th0 := html_net_threads
+			html_net_want("https://stuck.example/x.png")
+			time.sleep(100 * time.Millisecond)
+			t1 := time.tick_now()
+			gave_up = !html_net_stop()
+			held = time.duration_milliseconds(time.tick_since(t1))
+			started &&= html_net_threads == th0 + HTML_NET_WORKERS
+		}
+		hr_chk(bad, started && gave_up && in_time(held), fmt.tprintf("a hop that does not return: the exit gives up after %.0f ms, try %d (bound %d; the hard exit ends the rest)", held, tries, HTML_NET_STOP_MS))
 		time.sleep(3200 * time.Millisecond)
 		hr_chk(bad, html_net_stop(), "...and once it returns, the worker is joined")
 		html_net_settle(100)

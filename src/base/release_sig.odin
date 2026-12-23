@@ -26,6 +26,11 @@
 //
 // Only .Ok may let the bytes reach the disk (program/update_apply.odin).
 //
+// Steps 1 to 5 need the .sig only (release_check_sig). The updater runs them
+// before it downloads the exe, so a release it would refuse costs 400 bytes and
+// not the whole file, and the signed date is known in time to say what it means
+// for the user's license. release_check runs all seven on what then arrived.
+//
 // The signing half (release_sign) is here too so the tool (tools/sign) and the
 // tests make the file with the same code the product reads it with.
 package base
@@ -243,6 +248,18 @@ release_check :: proc(
 	verdict: Release_Verdict,
 	m: Release_Manifest,
 ) {
+	verdict, m = release_check_sig(pub, pub_ok, sig_file, expected, running)
+	if verdict != .Ok {return}
+	if len(exe) != m.size {return .Bad_Size, m}
+	sum := release_sha256(exe)
+	if crypto.compare_constant_time(sum[:], m.sha256[:]) != 1 {return .Bad_Hash, m}
+	if len(exe) < 2 || exe[0] != 'M' || exe[1] != 'Z' {return .Not_Exe, m}
+	return .Ok, m
+}
+
+// Steps 1 to 5: everything the signature file says by itself. .Ok here is not a
+// verdict on any exe.
+release_check_sig :: proc(pub: [32]u8, pub_ok: bool, sig_file: []u8, expected, running: [3]int) -> (verdict: Release_Verdict, m: Release_Manifest) {
 	if !pub_ok {return .No_Key, {}}
 	pk: ed25519.Public_Key
 	pub_bytes := pub
@@ -253,10 +270,6 @@ release_check :: proc(
 	if !ed25519.verify(&pk, m.signed, m.sig[:]) {return .Bad_Signature, m}
 	if m.version != expected {return .Wrong_Version, m}
 	if !release_version_newer(m.version, running) {return .Not_Newer, m}
-	if len(exe) != m.size {return .Bad_Size, m}
-	sum := release_sha256(exe)
-	if crypto.compare_constant_time(sum[:], m.sha256[:]) != 1 {return .Bad_Hash, m}
-	if len(exe) < 2 || exe[0] != 'M' || exe[1] != 'Z' {return .Not_Exe, m}
 	return .Ok, m
 }
 

@@ -60324,6 +60324,37 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "licensetest" {
 			return mode_done("licensetest", license_test_run())
 		}
+		// The updater behind a proxy on 127.0.0.1 in this process, and the document
+		// route, which stays refused there (test_updateproxy.odin).
+		if os.args[1] == "updateproxytest" {
+			if !require_scratch_session("updateproxytest") {return true}
+			return mode_done("updateproxytest", update_proxy_test())
+		}
+		// The installer, the uninstaller and the start's refresh of the Apps entry
+		// against a registry in memory (test_installfake.odin).
+		if os.args[1] == "installfaketest" {
+			if !require_scratch_session("installfaketest") {return true}
+			return mode_done("installfaketest", install_fake_test())
+		}
+		// The license terms and the third-party notices: inside the exe, right, and
+		// opened from About (test_aboutdocs.odin).
+		if os.args[1] == "aboutdocstest" {
+			if !require_scratch_session("aboutdocstest") {return true}
+			return mode_done("aboutdocstest", about_docs_test())
+		}
+		// What the crash message says about the user's work, against what the crash
+		// saved (test_crashbox.odin). Its crash children are this mode again.
+		if os.args[1] == "crashboxtest" {
+			if !require_scratch_session("crashboxtest") {return true}
+			return mode_done("crashboxtest", crash_box_test())
+		}
+		// The way through an update: failures with a next step, other terms said
+		// first, the daily check in a window that stays open (test_updateway.odin).
+		// Runs updateapplytest's cases too. `updatewaytest hold` is its own child.
+		if os.args[1] == "updatewaytest" {
+			if !require_scratch_session("updatewaytest") {return true}
+			return mode_done("updatewaytest", update_way_test())
+		}
 		// T8: the placeholder's action is clicked where it is drawn, and the gesture
 		// that does it (test_html_remote.odin). No fetch.
 		if os.args[1] == "htmlplaceholdertest" {

@@ -72,6 +72,8 @@ Winhttp_Status_Callback :: #type proc "system" (hInternet: HINTERNET, dwContext:
 @(private = "file")
 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY :: 0
 @(private = "file")
+WINHTTP_ACCESS_TYPE_NAMED_PROXY :: 3 // a test's stand-in proxy only
+@(private = "file")
 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY :: 4 // Win 8.1+; honors WPAD/system proxy
 @(private = "file")
 WINHTTP_FLAG_SECURE :: 0x0080_0000
@@ -94,9 +96,11 @@ ERROR_WINHTTP_TIMEOUT :: 12002
 @(private = "file")
 WINHTTP_DISABLE_KEEP_ALIVE :: 0x0000_0008
 @(private = "file")
+WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER :: 0x0000_0004
+@(private = "file")
 WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER :: 0x0000_0008
 @(private = "file")
-WINHTTP_CALLBACK_FLAG_CONNECTED_TO_SERVER :: 0x0000_0008
+WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER :: WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER | WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER
 @(private = "file")
 WINHTTP_QUERY_LOCATION :: 33
 @(private = "file")
@@ -244,22 +248,15 @@ http_get :: proc(
 
 	whost: [256]u16
 	wpath: [2049]u16
-	wagent: [64]u16
 	hw, hok := ascii_wide(host, whost[:])
 	pw, pok := ascii_wide(path, wpath[:])
-	aw, aok := ascii_wide(HTTP_USER_AGENT, wagent[:])
-	if !hok || !pok || !aok {return nil, 0, .Network}
+	if !hok || !pok {return nil, 0, .Network}
 
 	// Handles are closed in reverse order of acquisition on EVERY exit below,
 	// including the error returns -- `defer` is what makes that true without a
 	// goto ladder, and a missed close here leaks WinHTTP's thread pool for the
 	// life of the process.
-	session := WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0)
-	if session == nil {
-		// AUTOMATIC_PROXY needs Win 8.1. Fall back rather than tell the user their
-		// network is broken when it is only an old OS.
-		session = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0)
-	}
+	session := session_open_agent()
 	if session == nil {
 		return nil, 0, http_result_for_error(u32(win.GetLastError()))
 	}
@@ -367,16 +364,39 @@ http_get :: proc(
 // used): nothing is written to disk. htmlremotetest records the bytes a local
 // listener receives, which is how this list was checked.
 //
-// THE PEER CHECK (review #11). WinHTTP calls the status callback with
-// CONNECTED_TO_SERVER and the peer's address once the TCP connection is up. If
-// that address is inward (base.peer_is_inward) the callback closes the request
-// handle, and the send fails. htmlremotetest shows, against a listener on
-// 127.0.0.1, that the listener then receives NO byte -- no request line, and over
-// TLS no ClientHello either: the callback runs before WinHTTP writes anything to
-// the socket. Keep-alive is off so every hop makes its own connection, and the
-// callback fires on every hop; a hop whose request went out with no callback is
+// THE PEER CHECK (review #11), in two lines.
+//
+//   1. THE LOOKUP (host_look), before WinHTTP gets the request at all: the name is
+//      looked up, and if ANY of its addresses is inward (base.peer_is_inward) the
+//      hop is refused. The private host sees nothing, not even a connection. A
+//      lookup that fails stops the hop too, except for "no such name". Windows
+//      keeps the answer for its time, so WinHTTP's own lookup right after it
+//      normally gets the same one.
+//   2. THE CALLBACK, for what the lookup cannot see: an answer that changed in
+//      between (DNS rebinding), and a proxy. WinHTTP names the address before it
+//      connects (CONNECTING_TO_SERVER) and again when the connection is up; if it
+//      is inward the callback closes the request handle, and the send fails.
+//
+// The callback alone is not enough. WinHTTP connects all the same after the handle
+// is closed, and starts TLS on a thread of its own: refused when the connection was
+// up, 196 of 200 private hosts had received a whole ClientHello with the name they
+// were asked by; refused before the connect, between none and half of them, by how
+// busy the PC was. So with the second line alone, the start of a
+// handshake can go out; a request never does, and nothing that comes back is used.
+// Known, and accepted: how long it takes until the page's next picture is asked for can
+// tell its owner whether something answers on port 443 of that private address.
+//
+// Keep-alive is off so every hop makes its own connection, and the callback fires
+// on every hop; a hop whose request went out with no connected address reported is
 // refused anyway (fail closed). Behind a proxy the connected address is the
 // proxy's, so a proxy on a private address refuses every image (fail closed).
+//
+// THE ONE EXCEPTION is the updater (Http_Peer.Release): it fetches fixed GitHub
+// addresses that no document can name, and what it gets is used only after the
+// signature check. Without the exception nobody behind a company proxy could
+// update, because the proxy's own address is private. It covers GitHub's hosts
+// only (base.host_is_release_source); a redirect to any other host is checked
+// like a document's. Every rule that runs BEFORE the connection stays.
 
 HTTP_IMG_ACCEPT :: "Accept: image/png,image/jpeg,image/gif,image/webp;q=0.9,*/*;q=0.1"
 HTTP_PHASE_MS :: 5000 // each WinHTTP phase: resolve, connect, send, receive
@@ -389,6 +409,13 @@ Http_Refusal :: enum u8 {
 	Not_Https, // http://, first or after a redirect
 	Local, // a port other than 443, a local or dotless name, an IP literal, an inward peer
 	Redirects, // more than HTTP_MAX_REDIRECTS
+}
+
+// Which connected addresses a hop accepts. The zero value is the strict one, so
+// a caller that says nothing gets it.
+Http_Peer :: enum u8 {
+	Public, // a public address only: everything a document names
+	Release, // any address for GitHub's own hosts: the updater (update_apply.odin) and nothing else
 }
 
 // One WinHTTP session (its proxy settings and connection pool), reused by a
@@ -405,6 +432,7 @@ Http_Request :: struct {
 	cancel:     ^bool, // atomic; checked between reads
 	session:    ^Http_Session, // nil: the hop opens and closes its own
 	accept:     string, // the one Accept header; "" = HTTP_IMG_ACCEPT (the updater's downloads set their own)
+	peer:       Http_Peer, // zero: public addresses only
 }
 
 Http_Hop :: struct {
@@ -431,13 +459,43 @@ http_hop_free :: proc(h: ^Http_Hop, allocator := context.allocator) {
 	h.body, h.location = nil, ""
 }
 
+when NEWTPAD_TESTS {
+	// What the lookup answers in place of Windows, for every host: a test asks no
+	// DNS server, and can give a name another address than the one it connects to.
+	g_http_test_addrs: []string
+	g_http_test_lookup_err: i32 // or: the lookup fails with this error
+	g_http_test_early: int // refusals made before the connection was up
+
+	// updateproxytest: "127.0.0.1:<port>" of a stand-in proxy in this process.
+	// Every session both routes open then uses it, the way they use the one
+	// Windows names; empty in every other test.
+	g_http_test_proxy: string
+}
+
 @(optimization_mode = "favor_size")
 http_session_open :: proc() -> (s: Http_Session, ok: bool) {
+	s.h = session_open_agent()
+	return s, s.h != nil
+}
+
+// The one place a session is opened, for http_get and http_fetch alike: the proxy
+// Windows is set to use. AUTOMATIC_PROXY needs Windows 8.1; fall back rather than
+// tell the user the network is broken when it is only an old Windows.
+@(private = "file")
+@(optimization_mode = "favor_size")
+session_open_agent :: proc() -> HINTERNET {
 	wagent: [64]u16
 	aw, _ := ascii_wide(HTTP_USER_AGENT, wagent[:])
-	s.h = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0)
-	if s.h == nil {s.h = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0)}
-	return s, s.h != nil
+	when NEWTPAD_TESTS {
+		if g_http_test_proxy != "" {
+			wproxy: [64]u16
+			if pw, ok := ascii_wide(g_http_test_proxy, wproxy[:]); ok {return WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_NAMED_PROXY, pw, nil, 0)}
+			return nil
+		}
+	}
+	h := WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nil, nil, 0)
+	if h == nil {h = WinHttpOpen(aw, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nil, nil, 0)}
+	return h
 }
 
 @(optimization_mode = "favor_size")
@@ -457,12 +515,14 @@ Hop_Peer :: struct {
 	n:      int,
 }
 
-// WinHTTP calls this on the hop's own thread, inside WinHttpSendRequest.
+// WinHTTP calls this twice for each connection: with the address it is about to
+// connect to, and again when it has connected (THE PEER CHECK, above).
 @(private = "file")
 hop_peer_callback :: proc "system" (h: HINTERNET, ctx: uintptr, status: u32, info: rawptr, info_len: u32) {
-	if status != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER || ctx == 0 {return}
+	if (status != WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER && status != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER) || ctx == 0 {return}
 	context = runtime.default_context()
 	p := (^Hop_Peer)(ctx)
+	if p.closed {return} // refused already; the request is gone
 	// The peer as a NUL-terminated wide string ("93.184.215.14", "2606:2800::1").
 	w := ([^]u16)(info)
 	p.n = 0
@@ -471,17 +531,140 @@ hop_peer_callback :: proc "system" (h: HINTERNET, ctx: uintptr, status: u32, inf
 		p.addr[p.n] = u8(c) if c < 0x80 else '?'
 		p.n += 1
 	}
-	p.seen = true
+	if status == WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER {p.seen = true}
 	p.inward = base.peer_is_inward(string(p.addr[:p.n]))
 	if p.check && p.inward {
+		when NEWTPAD_TESTS {if status == WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER {intrinsics.atomic_add(&g_http_test_early, 1)}}
 		p.closed = true
 		WinHttpCloseHandle(p.req)
 	}
 }
 
+// What a lookup says about a host, before anything connects to it.
+Host_Look :: enum u8 {
+	Failed, // the lookup itself failed or took too long: do not connect
+	Inward, // one of its addresses is on this PC or its network
+	Public, // it has addresses, and none is inward
+	Unknown, // no such name here: behind a proxy only the proxy may know it
+}
+
+foreign import ws2_32 "system:Ws2_32.lib"
+
+@(private = "file")
+@(default_calling_convention = "system")
+foreign ws2_32 {
+	GetAddrInfoExOverlappedResult :: proc(lpOverlapped: ^win.OVERLAPPED) -> i32 ---
+	GetAddrInfoExCancel :: proc(lpHandle: ^win.HANDLE) -> i32 ---
+}
+
+// Look `host` up and judge every address. Blocks for about `timeout_ms` at most,
+// and less when `cancel` is set. Overlapped, because Windows takes a timeout only
+// then: a synchronous call that has one fails at once (WSAEINVAL).
+@(private = "file")
+@(optimization_mode = "favor_size")
+host_look :: proc(host: string, whost: win.wstring, timeout_ms: int, cancel: ^bool) -> Host_Look {
+	when NEWTPAD_TESTS {
+		if g_http_test_lookup_err != 0 {return host_look_error(g_http_test_lookup_err)}
+		if g_http_test_addrs != nil {
+			for a in g_http_test_addrs {if base.peer_is_inward(a) {return .Inward}}
+			return .Public
+		}
+	}
+	d: win.WSADATA
+	if win.WSAStartup(2 << 8 | 2, &d) != 0 {return .Failed}
+	defer win.WSACleanup()
+	ov: win.OVERLAPPED
+	ov.hEvent = win.CreateEventW(nil, true, false, nil)
+	if ov.hEvent == nil {return .Failed}
+	defer win.CloseHandle(ov.hEvent)
+	NS_ALL :: 0
+	hints := win.ADDRINFOEXW {
+		ai_family   = 0, // IPv4 and IPv6
+		ai_socktype = 1, // SOCK_STREAM: each address once
+	}
+	tv := win.timeval {
+		tv_sec  = i32(timeout_ms / 1000),
+		tv_usec = i32((timeout_ms % 1000) * 1000),
+	}
+	list: ^win.ADDRINFOEXW
+	query: win.HANDLE
+	err := win.GetAddrInfoExW(cast(win.PCWSTR)whost, nil, NS_ALL, nil, &hints, &list, &tv, &ov, nil, &query)
+	if err == win.WSA_IO_PENDING {
+		// Windows writes into this frame until the event is set, so nothing may
+		// return before that: a cancel asks the lookup to end, and still waits.
+		asked := false
+		for win.WaitForSingleObject(ov.hEvent, 50) == win.WAIT_TIMEOUT {
+			if !asked && cancel != nil && intrinsics.atomic_load(cancel) {
+				asked = true
+				GetAddrInfoExCancel(&query)
+			}
+		}
+		err = GetAddrInfoExOverlappedResult(&ov)
+	}
+	defer if list != nil {win.FreeAddrInfoExW(list)}
+	if err != 0 {return host_look_error(err)}
+	if list == nil {return .Unknown}
+	for a := list; a != nil; a = a.ai_next {
+		buf: [48]u8
+		if s := sockaddr_text(a.ai_addr, int(a.ai_addrlen), buf[:]); s == "" || base.peer_is_inward(s) {
+			base.log_warn("http: %s has an inward address (%s); refused", host, s)
+			return .Inward
+		}
+	}
+	return .Public
+}
+
+// Only "no such name" and "a name without an address" let the hop go on. Any other
+// error says nothing about the host, and is no reason to connect to it.
+@(private = "file")
+host_look_error :: proc "contextless" (err: i32) -> Host_Look {
+	WSAHOST_NOT_FOUND :: 11001
+	WSANO_DATA :: 11004
+	return .Unknown if err == WSAHOST_NOT_FOUND || err == WSANO_DATA else .Failed
+}
+
+when NEWTPAD_TESTS {
+	// htmlremotetest: the lookup itself. For names that Windows answers without
+	// asking a DNS server.
+	http_host_look_for_test :: proc(host: string) -> Host_Look {
+		w: [256]u16
+		hw, ok := ascii_wide(host, w[:])
+		return host_look(host, hw, 3000, nil) if ok else .Failed
+	}
+}
+
+// An address as base.peer_is_inward reads it: "10.0.0.7", or the eight groups of an
+// IPv6 one. "" for any other family, which the caller refuses.
+@(private = "file")
+@(optimization_mode = "favor_size")
+sockaddr_text :: proc(sa: rawptr, size: int, out: []u8) -> string {
+	if sa == nil || size < 8 {return ""}
+	b := ([^]u8)(sa)
+	c := Crash_Buf{b = out}
+	switch u16(b[0]) | u16(b[1]) << 8 {
+	case 2: // AF_INET: port, then the address
+		for i in 0 ..< 4 {
+			if i > 0 {crash_buf_byte(&c, '.')}
+			crash_buf_dec(&c, i64(b[4 + i]))
+		}
+	case 23: // AF_INET6: port, flow, then the address
+		if size < 24 {return ""}
+		for i in 0 ..< 8 {
+			if i > 0 {crash_buf_byte(&c, ':')}
+			crash_buf_hex(&c, u64(b[8 + 2 * i]) << 8 | u64(b[9 + 2 * i]))
+		}
+	}
+	return crash_buf_string(&c)
+}
+
 // ONE network hop to https://<host>:443<path>. Never from the UI thread.
 http_hop :: proc(r: Http_Request, allocator: runtime.Allocator) -> Http_Hop {
-	return hop_at(r, WINHTTP_DEFAULT_HTTPS_PORT, true, true, allocator)
+	return hop_at(r, WINHTTP_DEFAULT_HTTPS_PORT, true, http_peer_checked(r.peer, r.host), allocator)
+}
+
+// Whether the connected address of a hop to `host` must be a public one.
+http_peer_checked :: proc(peer: Http_Peer, host: string) -> bool {
+	return !(peer == .Release && base.host_is_release_source(host))
 }
 
 @(private = "file")
@@ -503,6 +686,16 @@ hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runti
 	pw, pok := ascii_wide(r.path, wpath[:])
 	aw, aok := ascii_wide(r.accept if r.accept != "" else HTTP_IMG_ACCEPT, whead[:])
 	if !hok || !pok || !aok {return}
+	if check {
+		switch host_look(r.host, hw, r.phase_ms, r.cancel) {
+		case .Inward:
+			h.peer_ok = false
+			return
+		case .Failed:
+			return
+		case .Public, .Unknown:
+		}
+	}
 
 	own: Http_Session
 	sess := r.session
@@ -537,7 +730,7 @@ hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runti
 	// set one refuses the hop rather than sending without it.
 	feat := u32(WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION | WINHTTP_DISABLE_KEEP_ALIVE)
 	if WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &feat, size_of(feat)) == win.FALSE {return}
-	prev := WinHttpSetStatusCallback(req, hop_peer_callback, WINHTTP_CALLBACK_FLAG_CONNECTED_TO_SERVER, 0)
+	prev := WinHttpSetStatusCallback(req, hop_peer_callback, WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER, 0)
 	if transmute(uintptr)prev == ~uintptr(0) {return} // WINHTTP_INVALID_STATUS_CALLBACK
 	sent := WinHttpSendRequest(req, aw, ~u32(0), nil, 0, 0, uintptr(&peer))
 	err := u32(win.GetLastError())
@@ -659,7 +852,8 @@ lower_prefix :: proc(s, p: string) -> bool {
 //     userinfo dropped; an IPv6 literal is Local.
 //   - a host with any non-ASCII byte goes through IdnToAscii, and the rules run on
 //     the RESULT: fullwidth `ｌｏｃａｌｈｏｓｔ` or `１２７。０。０。１` is refused as what
-//     it becomes. ASCII is lowercased.
+//     it becomes. ASCII is lowercased. A name that Windows would turn into another
+//     site's (`straße`) is refused before that (base.host_name_differs).
 //   - base.host_is_literal_or_local: localhost in every spelling, dotless names,
 //     IPv4 in every inet_aton form.
 //   - the path: the fragment dropped, `\` -> `/`, bytes outside printable ASCII
@@ -693,6 +887,7 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 		}
 		host = string(host_buf[:len(hraw)])
 	} else {
+		if base.host_name_differs(hraw) {return}
 		host = idn_to_ascii(hraw, host_buf)
 		if host == "" {return}
 	}
@@ -729,11 +924,13 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 
 // A host as the HTML reader's placeholder names it: the ASCII
 // (punycode) form of a Unicode name, so a look-alike cannot pass for another
-// site. A name Windows refuses is shown as written: the fetch refuses it too.
+// site. A name Windows refuses, or would turn into another site's, is shown as
+// written: the fetch refuses it too.
 @(optimization_mode = "favor_size")
 http_host_shown :: proc(h: string, allocator := context.temp_allocator) -> string {
 	for i in 0 ..< len(h) {
 		if h[i] < 0x80 {continue}
+		if base.host_name_differs(h) {return h}
 		buf := make([]u8, 256, allocator)
 		if a := idn_to_ascii(h, buf); a != "" {return a}
 		return h
@@ -809,7 +1006,7 @@ http_url_join :: proc(cur, loc: string, out: []u8) -> string {
 // The hop's own cap holds the body to `max_bytes` inside its read loop. Caller
 // frees with http_hop_free. Never from the UI thread.
 @(optimization_mode = "favor_size")
-http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator, accept := "") -> (h: Http_Hop) {
+http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator, accept := "", peer := Http_Peer.Public) -> (h: Http_Hop) {
 	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
 	cur_buf, next_buf: [HTTP_URL_MAX]u8
 	hb: [256]u8
@@ -823,7 +1020,7 @@ http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, sessi
 		if cancel != nil && intrinsics.atomic_load(cancel) {return {res = .Network, hops = redirects}}
 		left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
 		if left <= 0 {return {res = .Timeout, hops = redirects}}
-		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session, accept}
+		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session, accept, peer}
 		when NEWTPAD_TESTS {h = g_http_hop(req, allocator)} else {h = http_hop(req, allocator)}
 		h.hops = redirects + 1
 		if !h.peer_ok {

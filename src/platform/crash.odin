@@ -4,7 +4,7 @@
 // dies: save the user's unsaved work, drop a .dmp minidump for offline analysis,
 // and write a human-readable .txt report that folds in the log breadcrumb trail
 // so a "random" crash arrives with the sequence that led to it. Then it tells
-// the user their work was saved and where the report is.
+// the user what was saved, what was not, and where the report is.
 //
 // THE FILTER RUNS IN A BROKEN PROCESS, and is split in two for that reason. The SAVE runs on the faulting thread and must succeed whatever
 // state the process is in: it takes no lock, calls no allocator (neither the
@@ -48,11 +48,68 @@ foreign user32_crash {
 @(private = "file")
 CRASH_PATH_MAX :: 1024
 
+// What the crash save kept, in the words the box needs. `on_work` (diag.odin)
+// fills it on the helper thread, after the report is on disk.
+Crash_Work_State :: enum u8 {
+	Unknown, // it could not be read back
+	Starting, // no tabs yet: nothing was typed
+	Written, // the save is on disk; `lost` names what is not in it
+	Not_Written, // no save; `lost` names every tab with unsaved changes
+}
+
+Crash_Lost_Why :: enum u8 {
+	Unsaved,
+	Too_Large, // over the size a crash save holds
+	Old_Backup, // the last automatic backup of it is on disk
+}
+
+// Lines the box shows before "and N more tabs".
+CRASH_LOST_SHOWN :: 5
+CRASH_NAME_MAX :: 80 // bytes of a file name
+
+Crash_Lost :: struct {
+	name: [CRASH_NAME_MAX]u8, // "" for a tab that never had a file
+	n:    int,
+	why:  Crash_Lost_Why,
+}
+
+Crash_Work :: struct {
+	state:     Crash_Work_State,
+	tabs_back: bool, // the open tabs come back too, not only their unsaved text
+	later:     bool, // a torn-off window: its store is only read by a start with no Newtpad open
+	lost:      [CRASH_LOST_SHOWN]Crash_Lost,
+	n_lost:    int, // all of them, also past the shown ones
+	n_backup:  int, // how many of them have an automatic backup
+}
+
+// Name one tab whose newest changes were not saved. A long name is cut between
+// two characters.
+crash_lost_add :: proc "contextless" (w: ^Crash_Work, name: string, why: Crash_Lost_Why) {
+	if why == .Old_Backup {w.n_backup += 1}
+	if w.n_lost < CRASH_LOST_SHOWN {
+		l := &w.lost[w.n_lost]
+		l.why = why
+		n := len(name)
+		cut := n > CRASH_NAME_MAX
+		if cut {
+			n = CRASH_NAME_MAX - 3
+			for n > 0 && name[n] & 0xC0 == 0x80 {n -= 1}
+		}
+		for i in 0 ..< n {l.name[i] = name[i]}
+		if cut {
+			for _ in 0 ..< 3 {l.name[n] = '.';n += 1}
+		}
+		l.n = n
+	}
+	w.n_lost += 1
+}
+
 @(private = "file")
 Crash_State :: struct {
 	dir:      string, // where .dmp/.txt land (heap-cloned, lives for the process)
 	version:  string,
 	on_fatal: proc(), // save-the-user's-work hook: must not allocate or lock
+	on_work:  proc(w: ^Crash_Work), // what that save kept, for the box; the same rules, on the helper
 	installed: bool,
 	// CRASH-08: the thread id that handles the crash, 0 while none does. Taken
 	// with a compare-and-swap; a plain bool let two threads that faulted at once
@@ -88,10 +145,17 @@ Crash_State :: struct {
 	dir_w_len: int,
 	dir_show:  [CRASH_PATH_MAX]u16,
 	dir_show_len: int,
+	// The crash save's own file, in the form an open uses: read back for the box.
+	journal_w: [CRASH_PATH_MAX]u16,
+	journal_w_len: int,
 	// The main thread, so a worker that faults can stop it before the save reads
 	// the documents it edits.
 	main_tid:    u32,
 	main_thread: win.HANDLE,
+	window_store: bool, // Crash_Work.later, for every message this process shows
+	named:     bool, // the report's two files are open under a name (crash_open_pair)
+	saving:    bool, // the filter is inside on_fatal (crash_save_fault)
+	helper_fault: bool, // the helper has gone wrong once already
 	// The helper thread and its two events: `go` wakes it, `reported` says the
 	// dump and the report are written.
 	helper:     win.HANDLE,
@@ -113,6 +177,7 @@ Crash_State :: struct {
 	dump_err:  u32, // 0: written
 	// The report's full path, as the helper named it, for the message box.
 	txt_w:     [CRASH_PATH_MAX + 64]u16,
+	box_dump:  bool, // crashboxtest: write the box's text to <crashes>\box.txt
 }
 
 // The exe's image base, size and PE timestamp, read from its own headers.
@@ -283,6 +348,16 @@ wbuf_wide :: proc "contextless" (b: []u16, n: ^int, w: []u16) {
 	}
 }
 
+// Append UTF-8 text (it holds file names). All of it or, when it does not fit,
+// nothing; no heap.
+@(private = "file")
+wbuf_utf8 :: proc "contextless" (b: []u16, n: ^int, s: string) {
+	room := len(b) - 1 - n^
+	if len(s) == 0 || room <= 0 {return}
+	k := win.MultiByteToWideChar(win.CP_UTF8, 0, raw_data(s), i32(len(s)), raw_data(b[n^:]), i32(room))
+	if k > 0 {n^ += int(k)}
+}
+
 // Copy a NUL-terminated wide string into fixed storage; its length, or -1 if it
 // did not fit.
 @(private = "file")
@@ -303,13 +378,15 @@ wcopy_fixed :: proc(dst: []u16, src: win.wstring) -> int {
 // caller); `version` is stamped into every report; `on_fatal` saves open work
 // and must follow the filter's rules (no allocation, no lock). Call once, early,
 // ON THE MAIN THREAD -- before the window exists is fine. A second call updates
-// the directory, the version and the hook (tests re-arm).
-crash_install :: proc(crash_dir: string, version: string, on_fatal: proc()) {
+// the directory, the version and the hooks (tests re-arm). `on_work` says what
+// on_fatal's save kept (Crash_Work); with none the box says that it cannot tell.
+crash_install :: proc(crash_dir: string, version: string, on_fatal: proc(), on_work: proc(w: ^Crash_Work) = nil) {
 	delete(g_crash.dir)
 	delete(g_crash.version)
 	g_crash.dir = clone_str(crash_dir) // must outlive every frame's temp arena
 	g_crash.version = clone_str(version)
 	g_crash.on_fatal = on_fatal
+	g_crash.on_work = on_work
 
 	// The two things the issue URL needs that the filter should not have to go
 	// and get: the OS version, and a URL-safe copy of the product version. Doing
@@ -374,8 +451,43 @@ crash_install :: proc(crash_dir: string, version: string, on_fatal: proc()) {
 			g_crash.helper_tid = u32(tid)
 		}
 		win.SetUnhandledExceptionFilter(crash_filter)
+		win.AddVectoredExceptionHandler(1, crash_save_fault)
 	}
 	base.log_info("crash handler armed; reports -> %s", crash_dir)
+}
+
+// The file the crash save writes, set while the process is healthy: the box's
+// text is made from what is IN it, and a crashed process converts no path. "":
+// this process has none.
+crash_journal_path :: proc(path: string) {
+	g_crash.journal_w_len = 0
+	if path != "" {g_crash.journal_w_len = max(wcopy_fixed(g_crash.journal_w[:], wide_path(path)), 0)}
+}
+
+// Read that file back, on the helper thread: no heap of ours, no lock. nil when
+// there is none or it does not open.
+crash_journal_open :: proc "contextless" () -> rawptr {
+	if g_crash.journal_w_len == 0 {return nil}
+	h := win.CreateFileW(cast(win.wstring)&g_crash.journal_w[0], win.GENERIC_READ, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
+	return nil if h == win.INVALID_HANDLE_VALUE else rawptr(h)
+}
+
+crash_journal_size :: proc "contextless" (h: rawptr) -> i64 {
+	n: win.LARGE_INTEGER
+	return i64(n) if win.GetFileSizeEx(win.HANDLE(h), &n) else 0
+}
+
+// All of `size` bytes at `off`, into `p`. False when they are not there.
+crash_journal_read :: proc "contextless" (h: rawptr, off: i64, p: rawptr, size: int) -> bool {
+	if off < 0 || size < 0 {return false}
+	if size == 0 {return true}
+	if !win.SetFilePointerEx(win.HANDLE(h), win.LARGE_INTEGER(off), nil, win.FILE_BEGIN) {return false}
+	got: win.DWORD
+	return bool(win.ReadFile(win.HANDLE(h), p, u32(size), &got, nil)) && int(got) == size
+}
+
+crash_journal_close :: proc "contextless" (h: rawptr) {
+	if h != nil {win.CloseHandle(win.HANDLE(h))}
 }
 
 @(private = "file")
@@ -477,9 +589,21 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	//    first one's save. This thread already handling it: a fault inside the
 	//    filter; die, and the journal's trailer (written last) says whether the
 	//    save got that far.
+	//
+	//    A second fault while a crash is handled must not cost the user the report
+	//    and the message, because the crash may have damaged the very tabs that both
+	//    read. In the save: crash_save_fault goes on without it. In the helper: it
+	//    gives the message itself, without the part it was reading.
 	me := u32(win.GetCurrentThreadId())
 	if prev, won := intrinsics.atomic_compare_exchange_strong(&g_crash.owner, 0, me); !won {
 		if prev == me {return win.EXCEPTION_EXECUTE_HANDLER}
+		if me == g_crash.helper_tid && !g_crash.helper_fault {
+			g_crash.helper_fault = true
+			context = runtime.default_context()
+			g_crash.on_work = nil
+			crash_helper_tell()
+			win.TerminateProcess(win.GetCurrentProcess(), g_crash.code) // what the filter does next
+		}
 		for {win.Sleep(win.INFINITE)}
 	}
 	context = runtime.default_context()
@@ -504,36 +628,59 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	if me != g_crash.main_tid && g_crash.main_thread != nil {win.SuspendThread(g_crash.main_thread)}
 
 	// 3. Save the user's work (the journal). Bounded, no lock, no heap.
-	if g_crash.on_fatal != nil {g_crash.on_fatal()}
+	if g_crash.on_fatal != nil {
+		g_crash.saving = true
+		g_crash.on_fatal()
+		g_crash.saving = false
+	}
 
-	// 4. The dump, the report and the message, on the helper, time-boxed.
-	if g_crash.helper != nil {
-		win.SetEvent(g_crash.go)
-		if win.WaitForSingleObject(g_crash.reported, CRASH_HELPER_BUDGET_MS) != win.WAIT_OBJECT_0 {
-			// 5. The helper hangs (dbghelp, the loader, the heap). The user sees
-			//    nothing, but the work is on disk and the next start says so.
-			win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
-		}
-		if !crash_silent() {
-			// The box: waited for as long as the user reads it, but only once it
-			// is really up -- a box stuck before it appears is a hang, not a
-			// question.
-			waited := 0
-			for {
-				if win.WaitForSingleObject(g_crash.helper, 100) == win.WAIT_OBJECT_0 {break}
-				waited += 100
-				if crash_helper_has_window() {
-					win.WaitForSingleObject(g_crash.helper, win.INFINITE)
-					break
-				}
-				if waited >= CRASH_BOX_APPEAR_MS {
-					win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
-				}
+	crash_report_and_tell()
+	// 6. Windows ends the process next (NtTerminateProcess: no lock, no DLL code).
+	return win.EXCEPTION_EXECUTE_HANDLER
+}
+
+// A fault inside the save. Windows does not call the filter again for a thread that
+// is already in it: the process would end there, with no report and no message. A
+// vectored handler does see the fault. Registered at arm time, because that
+// allocates; it answers for nothing but an error of the crashed thread while the
+// filter saves.
+@(private = "file")
+crash_save_fault :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
+	if !g_crash.saving || win.GetCurrentThreadId() != win.DWORD(g_crash.owner) || info == nil || info.ExceptionRecord == nil {return win.EXCEPTION_CONTINUE_SEARCH}
+	if u32(info.ExceptionRecord.ExceptionCode) >> 30 != 3 {return win.EXCEPTION_CONTINUE_SEARCH}
+	g_crash.saving = false
+	crash_report_and_tell()
+	win.TerminateProcess(win.GetCurrentProcess(), g_crash.code) // as after the filter
+	return win.EXCEPTION_CONTINUE_SEARCH
+}
+
+// 4. The dump, the report and the message, on the helper, time-boxed.
+@(private = "file")
+crash_report_and_tell :: proc "contextless" () {
+	if g_crash.helper == nil {return}
+	win.SetEvent(g_crash.go)
+	if win.WaitForSingleObject(g_crash.reported, CRASH_HELPER_BUDGET_MS) != win.WAIT_OBJECT_0 {
+		// 5. The helper hangs (dbghelp, the loader, the heap). The user sees
+		//    nothing, but the work is on disk and the next start says so.
+		win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
+	}
+	if !crash_silent() {
+		// The box: waited for as long as the user reads it, but only once it
+		// is really up -- a box stuck before it appears is a hang, not a
+		// question.
+		waited := 0
+		for {
+			if win.WaitForSingleObject(g_crash.helper, 100) == win.WAIT_OBJECT_0 {break}
+			waited += 100
+			if crash_helper_has_window() {
+				win.WaitForSingleObject(g_crash.helper, win.INFINITE)
+				break
+			}
+			if waited >= CRASH_BOX_APPEAR_MS {
+				win.TerminateProcess(win.GetCurrentProcess(), g_crash.code)
 			}
 		}
 	}
-	// 6. Windows ends the process next (NtTerminateProcess: no lock, no DLL code).
-	return win.EXCEPTION_EXECUTE_HANDLER
 }
 
 // A driven process never shows the box -- and so never reaches the browser or
@@ -574,6 +721,7 @@ crash_helper :: proc "system" (_: rawptr) -> win.DWORD {
 crash_helper_run :: proc() {
 	code, addr, info := g_crash.code, g_crash.addr, g_crash.info
 	txt, dmp, named := crash_open_pair()
+	g_crash.named = named
 	if named {
 		// The report without symbol names first: dbghelp is the part most likely
 		// to hang (it allocates and is not thread-safe), so it runs last, over a
@@ -585,6 +733,15 @@ crash_helper_run :: proc() {
 		win.CloseHandle(txt)
 		win.CloseHandle(dmp)
 	}
+	crash_helper_tell()
+}
+
+// The message, after the report. Again, without the tabs, when the first try
+// faulted (crash_filter).
+@(private = "file")
+crash_helper_tell :: proc() {
+	code, addr, named := g_crash.code, g_crash.addr, g_crash.named
+	when NEWTPAD_TESTS {if g_crash.box_dump {crash_box_dump(named)}}
 	win.SetEvent(g_crash.reported)
 	if crash_silent() {return}
 
@@ -596,18 +753,8 @@ crash_helper_run :: proc() {
 	// labels: the task dialog needs a comctl32 v6 activation context and a
 	// 30-field struct, and this is an exception filter. The three buttons are
 	// labeled in the body text instead.
-	msg: [CRASH_PATH_MAX + 1024]u16
-	n := 0
-	wbuf_ascii(msg[:], &n, "Newtpad hit a problem and has to close.\n\n" +
-		"Your open tabs and unsaved changes have been saved and will be restored next launch.\n\n" +
-		"A crash report was written to:\n")
-	if named {wbuf_wide(msg[:], &n, g_crash.txt_w[:])} else {wbuf_ascii(msg[:], &n, "(the report could not be written)")}
-	wbuf_ascii(msg[:], &n, "\n\n" +
-		"The .txt report can be attached to an issue (your user folder is written as %USERPROFILE%). The .dmp file next to it can hold text from your open files: do not attach it to a public issue.\n\n" +
-		"Yes\t- report this on GitHub (opens your browser; nothing is sent automatically)\n" +
-		"No\t- open the folder containing the report\n" +
-		"Cancel\t- just close")
-	msg[n] = 0
+	msg: [CRASH_BOX_MAX]u16
+	crash_box_text(msg[:], named)
 	switch win.MessageBoxW(nil, cast(win.wstring)&msg[0], win.L("Newtpad"), MB_YESNOCANCEL | win.MB_ICONERROR) {
 	case ID_YES:
 		// The URL carries the version, the OS build and the exception -- and
@@ -620,6 +767,27 @@ crash_helper_run :: proc() {
 	case ID_NO:
 		shell_open_folder(g_crash.dir)
 	}
+}
+
+// The message box's text, NUL-terminated, into `msg`: its length. No heap, as
+// everything the helper does before the box.
+@(private = "file")
+CRASH_BOX_MAX :: CRASH_PATH_MAX + 2048
+
+@(private = "file")
+crash_box_text :: proc(msg: []u16, named: bool) -> int {
+	n := 0
+	wbuf_ascii(msg[:], &n, "Newtpad hit a problem and has to close.\n\n")
+	crash_box_work(msg, &n)
+	wbuf_ascii(msg[:], &n, "\n\nA crash report was written to:\n")
+	if named {wbuf_wide(msg[:], &n, g_crash.txt_w[:])} else {wbuf_ascii(msg[:], &n, "(the report could not be written)")}
+	wbuf_ascii(msg[:], &n, "\n\n" +
+		"The .txt report can be attached to an issue (your user folder is written as %USERPROFILE%). The .dmp file next to it can hold text from your open files: do not attach it to a public issue.\n\n" +
+		"Yes\t- report this on GitHub (opens your browser; nothing is sent automatically)\n" +
+		"No\t- open the folder containing the report\n" +
+		"Cancel\t- just close")
+	msg[n] = 0
+	return n
 }
 
 // MessageBoxW constants; file.odin's copies are @(private="file").
@@ -981,7 +1149,116 @@ exception_name :: proc "contextless" (code: u32) -> string {
 	return "EXCEPTION"
 }
 
+// Copy `n` bytes from `from`, which may be any number at all: false when it is not
+// readable memory, where a plain read would fault. For what a crash may have
+// damaged. No heap, no lock.
+mem_peek :: proc "contextless" (from: rawptr, to: rawptr, n: int) -> bool {
+	got: win.SIZE_T
+	if n < 0 {return false}
+	if n == 0 {return true}
+	return win.ReadProcessMemory(win.GetCurrentProcess(), from, to, win.SIZE_T(n), &got) != win.FALSE && int(got) == n
+}
+
+// This process owns a torn-off window's store: Crash_Work.later in every message.
+crash_window_store :: proc "contextless" (on: bool) {g_crash.window_store = on}
+
+// Ask what the save kept, and put the words into the box's text.
+@(private = "file")
+crash_box_work :: proc(msg: []u16, n: ^int) {
+	w: Crash_Work
+	if g_crash.on_work != nil {g_crash.on_work(&w)}
+	w.later = g_crash.window_store
+	buf: [CRASH_WORK_MAX]u8
+	wbuf_utf8(msg, n, crash_work_text(&w, buf[:]))
+}
+
+// THE WORDS about the user's work, for the crash box and for the message of a
+// graphics device that is lost for good (diag.odin device_lost_text). They must be
+// true in every state, because a person acts on them: "all saved" is why someone
+// does not look for the one copy of a change that was not. Into `out`, UTF-8; no
+// heap and no lock, as the crash box needs it. CRASH_WORK_MAX bytes always do.
+CRASH_WORK_MAX :: 1024
+
+crash_work_text :: proc "contextless" (w: ^Crash_Work, out: []u8) -> string {
+	c := Crash_Buf{b = out}
+	// A torn-off window has a store of its own, and a start reads such stores only
+	// when no other Newtpad runs. "The next time you start" would be false there: a
+	// second start only brings the window that is open to the front.
+	back := " when you close every Newtpad window and start Newtpad again." if w.later else " the next time you start Newtpad."
+	switch w.state {
+	case .Unknown:
+		crash_buf_str(&c, "Newtpad could not check which of your unsaved changes were saved. What was saved comes back")
+		crash_buf_str(&c, back)
+		return crash_buf_string(&c)
+	case .Starting:
+		crash_buf_str(&c, "Newtpad was still starting, so there were no changes to save.")
+		return crash_buf_string(&c)
+	case .Written:
+		crash_buf_str(&c, "Your open tabs and your unsaved changes were saved" if w.tabs_back else "Your unsaved changes were saved")
+		if w.n_lost == 0 {
+			crash_buf_str(&c, ". They come back")
+			crash_buf_str(&c, back)
+			return crash_buf_string(&c)
+		}
+		crash_buf_str(&c, ", except the changes in:")
+	case .Not_Written:
+		if w.n_lost == 0 {
+			crash_buf_str(&c, "No tab had unsaved changes.")
+			return crash_buf_string(&c)
+		}
+		crash_buf_str(&c, "Newtpad could not save the changes in:")
+	}
+	for i in 0 ..< min(w.n_lost, CRASH_LOST_SHOWN) {
+		l := &w.lost[i]
+		crash_buf_str(&c, "\n    ")
+		crash_buf_str(&c, string(l.name[:l.n]) if l.n > 0 else "an untitled tab")
+		switch l.why {
+		case .Unsaved:
+		case .Too_Large:
+			crash_buf_str(&c, " (too large to save this way)")
+		case .Old_Backup:
+			crash_buf_str(&c, " (its last automatic backup is kept)")
+		}
+	}
+	if more := w.n_lost - CRASH_LOST_SHOWN; more > 0 {
+		crash_buf_str(&c, "\n    and ")
+		crash_buf_dec(&c, i64(more))
+		crash_buf_str(&c, " more tab" if more == 1 else " more tabs")
+	}
+	if w.state == .Written {
+		crash_buf_str(&c, "\nThe rest comes back")
+		crash_buf_str(&c, back)
+	} else if w.n_backup > 0 {
+		crash_buf_str(&c, "\nThe automatic backup comes back" if w.n_backup == 1 else "\nThe automatic backups come back")
+		crash_buf_str(&c, back)
+	}
+	return crash_buf_string(&c)
+}
+
 when NEWTPAD_TESTS {
+	// crashboxtest: the box itself never shows in a test, so its text goes to a file
+	// (UTF-16) the parent reads.
+	crash_box_dump_for_test :: proc(on: bool) {g_crash.box_dump = on}
+	// crashboxtest: the hook that reads the tabs goes wrong itself.
+	crash_on_work_for_test :: proc(on_work: proc(w: ^Crash_Work)) {g_crash.on_work = on_work}
+
+	@(private = "file")
+	crash_box_dump :: proc(named: bool) {
+		msg: [CRASH_BOX_MAX]u16
+		n := crash_box_text(msg[:], named)
+		p: [CRASH_PATH_MAX + 64]u16
+		pn := 0
+		wbuf_wide(p[:], &pn, g_crash.dir_w[:g_crash.dir_w_len])
+		wbuf_ascii(p[:], &pn, "\\box.txt")
+		p[pn] = 0
+		h := win.CreateFileW(cast(win.wstring)&p[0], win.GENERIC_WRITE, 0, nil, win.CREATE_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
+		if h == win.INVALID_HANDLE_VALUE {return}
+		wrote: win.DWORD
+		win.WriteFile(h, &msg[0], u32(n * 2), &wrote, nil)
+		if g_crash.helper_fault {win.WriteFile(h, &([1]u16{0xFFFF}), 2, &wrote, nil)} // made in a second try
+		win.CloseHandle(h)
+	}
+
 	// crashsavetest: two report pairs opened at once must get two names, and
 	// neither may overwrite the other (CRASH-10). Returns each pair's report
 	// path as the message would show it; the handles are closed.

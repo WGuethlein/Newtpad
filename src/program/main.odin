@@ -1834,13 +1834,12 @@ main :: proc() {
 			reason := plat.gfx_lost_reason(&gfx)
 			app_settle_cell_edits(&app) // an open cell's text is unsaved work too
 			// No question can be drawn, so every text that can be written is
-			// (session_keep, forced), and the message says "saved" only when all of
-			// them were. owns_store, as the autosave below: a torn-off window owns a
+			// (session_keep, forced), and the message looks at each tab itself
+			// (device_lost_text). owns_store, as the autosave below: a torn-off window owns a
 			// store of its own, and `primary` skipped its save.
-			lost := session_keep(&app, owns_store, session_can_sweep, forced = true)
-			saved := owns_store && session_save(&app, session_can_sweep) && len(lost) == 0
-			tail :=
-				"Your open tabs and unsaved changes have been saved, and will be restored when you start Newtpad again." if saved else "Newtpad could not save your session, so unsaved changes may be lost."
+			session_keep(&app, owns_store, session_can_sweep, forced = true)
+			saved := owns_store && session_save(&app, session_can_sweep)
+			tail := device_lost_text(&app, owns_store, saved)
 			plat.message_error(window.hwnd, fmt.tprintf("Newtpad has to close because %s.\n\n%s", reason, tail))
 			break
 		}

@@ -14,6 +14,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:sync"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -42,6 +43,7 @@ g_diag: struct {
 	app:     ^App, // for the save-on-crash hook
 	primary: bool,
 	sweep:   bool,
+	written: bool, // atomic: the crash save is on disk, whole (diag_on_fatal)
 }
 
 // Set up logging + crash handling. Call once at startup, after session_dir is
@@ -64,7 +66,8 @@ diag_init :: proc() {
 		crashes := djoin(dir, "crashes")
 		plat.dir_create(crashes)
 		diag_open_log(djoin(logs, "newtpad.log"))
-		plat.crash_install(crashes, NEWTPAD_VERSION, diag_on_fatal)
+		plat.crash_install(crashes, NEWTPAD_VERSION, diag_on_fatal, diag_crash_work)
+		diag_sweep_crashes(crashes)
 	}
 
 	base.log_set_sink(diag_sink)
@@ -74,6 +77,23 @@ diag_init :: proc() {
 	// here, not in an @(init), so its complaint reaches the log file -- see
 	// file_types_check (highlight.odin).
 	file_types_check()
+}
+
+// Delete the crash reports that are old (base.crash_files_old has the rule: the
+// newest always stays, and only files with our own names count). At each start:
+// one listing of a folder that is almost always empty.
+@(private = "file")
+diag_sweep_crashes :: proc(dir: string) {
+	// Regular files only, and nothing at all when the folder is a link.
+	found, ok := plat.dir_files(dir, "crash-*")
+	if !ok || len(found) < 2 {return}
+	files := make([]base.Crash_File, len(found), context.temp_allocator)
+	for e, i in found {files[i] = {e.name, i64(e.mtime / 10_000_000) - 11_644_473_600}} // FILETIME to Unix
+	n := 0
+	for f in base.crash_files_old(files, time.to_unix_seconds(time.now())) {
+		if plat.file_delete(djoin(dir, f)) {n += 1}
+	}
+	if n > 0 {base.log_info("removed %d old crash report file(s)", n)}
 }
 
 // Give the crash handler what it needs to save the user's work. Called from main
@@ -87,6 +107,11 @@ diag_bind_app :: proc(app: ^App, primary, sweep: bool) {
 	g_diag.primary = primary
 	g_diag.sweep = sweep
 	if primary {emergency_prepare(app)}
+	// Where the crash message reads back what the save kept.
+	journal := ""
+	if dir, ok := session_dir(); ok && primary {journal = djoin(dir, EMERG_FILE)}
+	plat.crash_journal_path(journal)
+	plat.crash_window_store(session_owns_window_store())
 }
 
 @(private = "file")
@@ -132,8 +157,143 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 @(private = "file")
 diag_on_fatal :: proc() {
 	if g_diag.primary && g_diag.app != nil {
-		emergency_write(g_diag.app)
+		if emergency_write(g_diag.app) {intrinsics.atomic_store(&g_diag.written, true)}
 	}
+}
+
+// --- what the crash message says about the user's work ---------------------------
+//
+// Run by the crash reporter's helper thread, after the report is on disk and just
+// before the box: the main thread is stopped or is the one that faulted. The
+// save's own rules hold here too: no heap, no fmt, no log, no lock, no path made.
+
+// The answer comes from the journal itself, read back: the records that hold no
+// text are exactly the tabs whose changes were not saved, whatever the reason was.
+@(private = "file")
+diag_crash_work :: proc(w: ^plat.Crash_Work) {
+	a := g_diag.app
+	if a == nil {
+		w.state = .Starting
+		return
+	}
+	if !plat.mem_peek(&a.settings.restore_session, &w.tabs_back, size_of(bool)) {return}
+	if intrinsics.atomic_load(&g_diag.written) {
+		w.state = .Written
+		if !diag_work_from_journal(w) {w^ = {}}
+		return
+	}
+	w.state = .Not_Written
+	if !diag_work_from_tabs(w, a) {w^ = {}}
+}
+
+// Walk the journal's records by their fixed heads; the texts are stepped over.
+// False when the file is not what emergency_write leaves.
+@(private = "file")
+diag_work_from_journal :: proc(w: ^plat.Crash_Work) -> bool {
+	h := plat.crash_journal_open()
+	if h == nil {return false}
+	defer plat.crash_journal_close(h)
+	tr: Emerg_Trailer
+	end := plat.crash_journal_size(h) - size_of(tr)
+	if !plat.crash_journal_read(h, end, &tr, size_of(tr)) || i64(tr.total) != end {return false}
+	off := i64(size_of(Emerg_Header))
+	for _ in 0 ..< tr.count {
+		r: Emerg_Rec
+		if !plat.crash_journal_read(h, off, &r, size_of(r)) {return false}
+		if r.nbook > SESSION_BOOKMARKS_MAX || r.text_len < 0 || r.text_len > BACKUP_MAX {return false}
+		path_at := off + size_of(r) + i64(r.nbook) * 8
+		off = path_at + i64(r.path_len) + r.text_len + 8 // and the record's own hash
+		if off > end {return false}
+		if r.flags & (EMERG_TEXT | EMERG_CLEAN) != 0 {continue}
+		// The end of the path holds the file's name.
+		buf: [512]u8
+		n := min(int(r.path_len), len(buf))
+		if !plat.crash_journal_read(h, path_at + i64(r.path_len) - i64(n), &buf, n) {return false}
+		why := plat.Crash_Lost_Why.Unsaved
+		switch {
+		case r.flags & EMERG_BACKUP_GOOD != 0:
+			why = .Old_Backup
+		case r.flags & EMERG_UNAVAILABLE == 0:
+			why = .Too_Large // needed, and past the size a backup holds
+		}
+		plat.crash_lost_add(w, diag_file_name(string(buf[:n])), why)
+	}
+	return off == end
+}
+
+// No save: every tab with unsaved changes, from the tabs themselves.
+@(private = "file")
+diag_work_from_tabs :: proc(w: ^plat.Crash_Work, a: ^App) -> bool {
+	docs: runtime.Raw_Dynamic_Array
+	if !plat.mem_peek(&a.docs, &docs, size_of(docs)) || docs.len < 0 || docs.len > docs.cap {return false}
+	for i in 0 ..< docs.len {
+		at: rawptr
+		if !plat.mem_peek(rawptr(uintptr(docs.data) + uintptr(i * size_of(rawptr))), &at, size_of(at)) {return false}
+		if at == nil {continue}
+		d := &g_diag_tab
+		if !plat.mem_peek(at, d, size_of(Document)) {return false}
+		if !diag_has_unsaved(d) {continue}
+		// The end of the path holds the file's name.
+		p := transmute(runtime.Raw_String)d.path
+		if p.len < 0 || p.len > 1 << 20 {return false}
+		buf: [512]u8
+		n := min(p.len, len(buf))
+		if n > 0 && !plat.mem_peek(rawptr(uintptr(p.data) + uintptr(p.len - n)), &buf, n) {return false}
+		kept := g_diag.primary && d.backup_good && d.backup_slot > 0
+		plat.crash_lost_add(w, diag_file_name(string(buf[:n])), .Old_Backup if kept else .Unsaved)
+	}
+	return true
+}
+
+// One tab, copied out of what the crash may have damaged.
+@(private = "file")
+g_diag_tab: Document
+
+// The same words for the other way Newtpad ends by itself: the graphics device is
+// lost for good, no question can be drawn, and the window closes after a last save
+// (main.odin). `saved` is that session_save's own answer, which is only about
+// session.txt: it is true also when a tab was over the limit or its backup could
+// not be written. So each tab with unsaved text is looked at, and it counts as kept
+// only when the next start shows it: its Recovered file holds it, or the
+// session.txt on disk names a backup of exactly this text and the next start reads
+// it. Temp-allocated.
+device_lost_text :: proc(a: ^App, owns, saved: bool) -> string {
+	w: plat.Crash_Work
+	kept := 0
+	reads := owns && a.settings.restore_session // the next start reads this store's session.txt
+	for d in a.docs {
+		if !diag_has_unsaved(d) {continue}
+		if recovered_holds(d) {kept += 1;continue}
+		backup := false
+		if reads && d.backup_good && d.backup_slot > 0 {
+			for n in session_store().committed {if n == d.backup_slot - 1 {backup = true}}
+		}
+		if backup && d.backup_rev == d.revision {kept += 1;continue}
+		why := plat.Crash_Lost_Why.Unsaved
+		if d.pt.length > BACKUP_MAX {why = .Too_Large} else if backup {why = .Old_Backup}
+		plat.crash_lost_add(&w, diag_file_name(d.path), why)
+	}
+	session := reads && saved
+	w.later = session_owns_window_store()
+	w.state = .Written if session || kept > 0 || (owns && saved && w.n_lost == 0) else .Not_Written
+	w.tabs_back = session
+	return plat.crash_work_text(&w, make([]u8, plat.CRASH_WORK_MAX, context.temp_allocator))
+}
+
+// Whether a tab holds text that is in no file of the user's. An untitled tab that
+// was typed into and emptied again holds nothing.
+@(private = "file")
+diag_has_unsaved :: proc "contextless" (d: ^Document) -> bool {
+	if d == nil || about_tab(d) || (d.path == "" && d.pt.length == 0) {return false}
+	return doc_unsaved(d) || d.path == ""
+}
+
+@(private = "file")
+diag_file_name :: proc "contextless" (path: string) -> string {
+	for i := len(path) - 1; i >= 0; i -= 1 {
+		if path[i] == '\\' || path[i] == '/' {return path[i + 1:]}
+	}
+	return path
 }
 
 when NEWTPAD_TESTS {

@@ -584,6 +584,39 @@ last_error :: proc() -> u32 {
 	return u32(win.GetLastError())
 }
 
+// A folder's regular files whose names match `pattern` (as FindFirstFile reads one).
+//
+// For a clean-up, which must never reach what is not the caller's: folders and links
+// of every kind are left out, and a folder that is itself a link (a junction to
+// somebody's documents) answers false. `through_link` allows that last one, for a
+// folder that a person may well have moved, %TEMP%, when the name alone says whose
+// the file is.
+Dir_File :: struct {
+	name:  string,
+	mtime: u64, // FILETIME
+}
+
+dir_files :: proc(path, pattern: string, through_link := false, allocator := context.temp_allocator) -> ([]Dir_File, bool) {
+	attr := win.GetFileAttributesW(wide_path(path))
+	if attr == win.INVALID_FILE_ATTRIBUTES || attr & win.FILE_ATTRIBUTE_DIRECTORY == 0 {return nil, false}
+	if attr & win.FILE_ATTRIBUTE_REPARSE_POINT != 0 && !through_link {return nil, false}
+	full := strings.concatenate({path, "\\", pattern}, context.temp_allocator)
+	fd: win.WIN32_FIND_DATAW
+	h := win.FindFirstFileW(wide_path(full), &fd)
+	if h == win.INVALID_HANDLE_VALUE {return nil, win.GetLastError() == 2} // ERROR_FILE_NOT_FOUND: none matches
+	defer win.FindClose(h)
+	out := make([dynamic]Dir_File, 0, 8, allocator)
+	for {
+		if fd.dwFileAttributes & (win.FILE_ATTRIBUTE_DIRECTORY | win.FILE_ATTRIBUTE_REPARSE_POINT) == 0 {
+			if name, err := win.wstring_to_utf8(win.wstring(&fd.cFileName[0]), -1, allocator); err == nil && name != "" {
+				append(&out, Dir_File{name, u64(fd.ftLastWriteTime.dwHighDateTime) << 32 | u64(fd.ftLastWriteTime.dwLowDateTime)})
+			}
+		}
+		if !win.FindNextFileW(h, &fd) {break}
+	}
+	return out[:], true
+}
+
 // An environment variable, with "not set" and "could not be read" kept apart. The
 // caller that has a fallback needs to know which one it is. An empty value counts as
 // not set, as Windows' own tools treat it. Reads into the stack; only the result is

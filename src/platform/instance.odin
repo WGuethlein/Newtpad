@@ -44,7 +44,7 @@ MUTEX_NAME :: "Local\\NewtpadSingleInstance"
 // mutex, or a Newtpad started meanwhile would come up without its tabs. (The
 // release gate runs the shipped exe on a scratch store on the owner's machine.)
 // Unset, which is every normal start, the name is unchanged.
-@(private = "file")
+@(private)
 store_scoped :: proc(name: string) -> string {
 	dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
 	if dir == "" {return name}
@@ -59,16 +59,33 @@ instance_mutex: win.HANDLE
 // the session file; false = another instance is already live. Windows releases
 // the mutex on process exit, so a crash doesn't wedge the next launch.
 instance_claim :: proc() -> bool {
-	// A driven instance (drive.odin) claims a namespaced mutex, so it can never
-	// collide with -- or be mistaken for -- the owner's real Newtpad.
+	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(claim_name()))
+	if instance_mutex == nil {return true} // can't tell; behave as primary
+	return win.GetLastError() != win.ERROR_ALREADY_EXISTS
+}
+
+@(private = "file")
+claim_name :: proc() -> string {
 	name := store_scoped(MUTEX_NAME)
 	when NEWTPAD_TESTS {
+		// A driven instance (drive.odin) claims a namespaced mutex, so it can never
+		// collide with -- or be mistaken for -- the owner's real Newtpad.
 		if g_drive.on {name = g_drive.mutex_name}
 		if instance_test_mutex != "" {name = instance_test_mutex}
 	}
-	instance_mutex = CreateMutexW(nil, win.BOOL(false), win.utf8_to_wstring(name))
-	if instance_mutex == nil {return true} // can't tell; behave as primary
-	return win.GetLastError() != win.ERROR_ALREADY_EXISTS
+	return name
+}
+
+// Would a Newtpad that starts now hand over to ANOTHER process than this one, and end?
+// True in a torn-off window while the main window is open: only that one holds the
+// mutex.
+instance_elsewhere :: proc() -> bool {
+	if instance_mutex != nil {return false}
+	SYNCHRONIZE :: 0x0010_0000
+	h := OpenMutexW(SYNCHRONIZE, win.FALSE, win.utf8_to_wstring(claim_name()))
+	if h == nil {return false}
+	win.CloseHandle(h)
+	return true
 }
 
 // Is any Newtpad window open, in any process? A torn-off window runs in its own
@@ -213,6 +230,9 @@ when NEWTPAD_TESTS {
 	// instancetest's own mutex name, so its two processes can never touch the
 	// owner's (and without drive mode, which refuses to spawn a process).
 	instance_test_mutex: string
+
+	// updatewaytest: another process has the mutex. The handle, for the matching close.
+	instance_other_for_test :: proc() -> rawptr {return rawptr(CreateMutexW(nil, win.FALSE, win.utf8_to_wstring(claim_name())))}
 
 	// instancetest's handles on this file's private state.
 	instance_release_for_test :: proc() {

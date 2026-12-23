@@ -99,8 +99,8 @@ Settings :: struct {
 	// When on, toggling a view updates the defaults above; off turns them into a
 	// pin instead of a running average of what you last did.
 	remember_views:  bool,
-	// About > "Check at start": once a day, at
-	// start, ask GitHub for the latest version. On by default; the manual "Check for updates" works either way.
+	// About > "Check once a day": at a start, or when the window becomes active,
+	// ask GitHub for the latest version. On by default; the manual "Check for updates" works either way.
 	update_auto:     bool,
 	// The one-time "drawing without graphics acceleration" note has been shown
 	// (owner decision D1, gfx_software_note). No settings row: over Remote Desktop

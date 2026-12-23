@@ -61,6 +61,7 @@ exit_restart_arm :: proc(exe: string) -> bool {
 	return true
 }
 
+exit_restart_waits :: proc() -> bool {return intrinsics.atomic_load(&restart_armed)}
 exit_restart_disarm :: proc() {intrinsics.atomic_store(&restart_armed, false)}
 
 when NEWTPAD_TESTS {

@@ -83,6 +83,7 @@ link_tip_text :: proc(doc: ^Document, h: ^Md_Link_Hit) -> string {
 		if site := link_tip_site(url); site != "" {return fmt.tprintf("%s: %s%s", site, url, HOW)}
 		return fmt.tprintf("%s%s", url, HOW)
 	}
+	if about_tab_target(doc, raw) {return "Opens the notices" + HOW}
 	path, ok := link_target_path(doc, raw)
 	if !ok {return fmt.tprintf("Could not find %s", raw)}
 	return fmt.tprintf("%s%s", path, HOW)

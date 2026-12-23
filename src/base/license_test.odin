@@ -628,3 +628,16 @@ license_format_caps :: proc(t: ^testing.T) {
 		return strings.to_string(b)
 	}
 }
+
+@(test)
+license_years_from_the_dates :: proc(t: ^testing.T) {
+	for y in 1 ..= 10 {
+		for d in ([][3]int{{2026, 12, 20}, {2027, 1, 1}, {2028, 2, 29}, {2030, 12, 31}}) {
+			testing.expect_value(t, license_years(d, license_until_for(d, y)), y)
+		}
+	}
+	testing.expect_value(t, license_years({2026, 12, 20}, {2027, 6, 30}), 0)
+	testing.expect_value(t, license_years({2026, 12, 20}, {2026, 12, 20}), 0)
+	testing.expect_value(t, license_years({2026, 12, 20}, {2025, 12, 20}), 0)
+	testing.expect_value(t, license_years({2026, 12, 20}, {2027, 12, 19}), 0)
+}

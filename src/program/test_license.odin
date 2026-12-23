@@ -619,6 +619,34 @@ when NEWTPAD_TESTS {
 		lt_clean()
 	}
 
+	// The renewal's length is the key's own: a business key can be for one year.
+	@(private = "file")
+	lt_renew_length :: proc(bad: ^int) {
+		fmt.println("-- the renewal reminder offers the length the key had --")
+		app: App
+		lt_app(&app)
+		defer app_destroy(&app)
+		lt_clean()
+		Row :: struct {
+			issued, until: [3]int,
+			want:          string,
+		}
+		for r in ([]Row {
+				{{2026, 12, 20}, {2027, 12, 20}, "Your license covers versions released until 2027-12-20. Renew for 1 more year of updates."},
+				{{2026, 12, 20}, {2028, 12, 20}, "Your license covers versions released until 2028-12-20. Renew for 2 more years of updates."},
+				{{2026, 12, 20}, {2029, 12, 20}, "Your license covers versions released until 2029-12-20. Renew for 3 more years of updates."},
+				{{2028, 2, 29}, {2029, 2, 28}, "Your license covers versions released until 2029-02-28. Renew for 1 more year of updates."},
+				{{2026, 12, 20}, {2027, 6, 30}, "Your license covers versions released until 2027-06-30. Renew it to cover newer versions."},
+			}) {
+			// A key as the tool signs it, entered as a user enters it.
+			app.license = {}
+			license_enter(&app, license_test_block("Dana Smith", "txn_10years", r.issued, r.until, org = "Acme Corp", seats = 25))
+			got := license_reminder_text(&app.license)
+			lt_chk(bad, app.license.have && got == r.want, fmt.tprintf("a key from %04d-%02d-%02d: %q", r.issued[0], r.issued[1], r.issued[2], got))
+		}
+		lt_clean()
+	}
+
 	// The quiet days start when selling starts: a 0.x build
 	// records nothing, and a first_run written by 0.141.0 to 0.142.1 is not read.
 	@(private = "file")
@@ -732,6 +760,7 @@ when NEWTPAD_TESTS {
 		lt_before_sales(&bad, dir)
 		lt_expired(&bad, dir)
 		lt_quiet_from(&bad, dir)
+		lt_renew_length(&bad)
 		lt_no_price(&bad)
 		return bad
 	}

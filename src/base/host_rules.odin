@@ -202,6 +202,33 @@ peer_is_inward :: proc(addr: string) -> bool {
 	return false
 }
 
+// Does this host name another site once Windows has made it ASCII? Its conversion
+// still turns the German sharp s into `ss` and the Greek final sigma into the
+// other one, and drops the two joiners, while a browser keeps all of them: for
+// `straße.example` Windows asks `strasse.example`, which somebody else may own.
+// So such a name is never converted here: a picture is not fetched from it, and a
+// link hands it to the browser as it is written. Every other script has one ASCII
+// form. `host` as written, UTF-8.
+@(optimization_mode = "favor_size")
+host_name_differs :: proc(host: string) -> bool {
+	for r in host {
+		switch r {
+		case '\u00df', '\u1e9e', '\u03c2', '\u200c', '\u200d':
+			return true
+		}
+	}
+	return false
+}
+
+// GitHub's hosts for a release: the download address, and the host it redirects
+// to for the file itself. `host` is lowercase (http_url_split made it so).
+@(optimization_mode = "favor_size")
+host_is_release_source :: proc(host: string) -> bool {
+	SUFFIX :: ".githubusercontent.com"
+	if host == "github.com" {return true}
+	return len(host) > len(SUFFIX) && host[len(host) - len(SUFFIX):] == SUFFIX
+}
+
 // Refuse a URL host before any connection: `localhost` in every spelling, a
 // name with no dot, and anything that parses as an IP address.
 @(optimization_mode = "favor_size")

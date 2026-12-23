@@ -441,7 +441,16 @@ license_notice_busy :: proc(app: ^App) -> bool {
 license_reminder_text :: proc(st: ^License_State) -> string {
 	if st.have {
 		ub: [10]u8
-		return fmt.tprintf("Your license covers versions released until %s. Renew for 3 more years of updates.", base.license_date_text(st.lic.until, ub[:]))
+		until := base.license_date_text(st.lic.until, ub[:])
+		// The key's own length: not every key is for three years.
+		switch n := base.license_years(st.lic.issued, st.lic.until); n {
+		case 0:
+			return fmt.tprintf("Your license covers versions released until %s. Renew it to cover newer versions.", until)
+		case 1:
+			return fmt.tprintf("Your license covers versions released until %s. Renew for 1 more year of updates.", until)
+		case:
+			return fmt.tprintf("Your license covers versions released until %s. Renew for %d more years of updates.", until, n)
+		}
 	}
 	return "If you keep using Newtpad, buy a license."
 }

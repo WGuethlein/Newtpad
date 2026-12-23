@@ -1595,6 +1595,22 @@ when NEWTPAD_TESTS {
 			plat.exit_restart_disarm()
 			wc_leave(a)
 		}
+		// Another launch hands over a file in the same frame: the window stays for it, and
+		// the user, who asked for a restart, is told why there was none.
+		for restart in ([]bool{true, false}) {
+			a := wc_start()
+			w: plat.Window
+			wc_open(a, fmt.tprintf("%s\\small.log", store), "text\n")
+			a.update.stage = .Ready
+			if restart {update_restart(a, nil)}
+			w.should_close, w.open_count = true, 1
+			closed := wc_frame(a, &w)
+			said := strings.has_prefix(a.notice, "Newtpad did not restart, because a file was opened.")
+			wc_chk(bad, !closed && said == restart && plat.exit_restart_command_for_test() == "", fmt.tprintf("a file is handed over (restart asked for: %v): the window stays, no restart is left waiting, and it says %q", restart, a.notice))
+			w.open_count = 0
+			plat.exit_restart_disarm()
+			wc_leave(a)
+		}
 	}
 
 	// "Restart now" over two tabs, the first answered "Close without saving".

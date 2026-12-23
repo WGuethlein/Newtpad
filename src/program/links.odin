@@ -595,6 +595,7 @@ link_cache_sync :: proc(doc: ^Document) {
 @(private = "file")
 link_gate :: proc(doc: ^Document, text: string, l: Link) -> bool {
 	raw := text[l.start:l.start + l.target_len]
+	if about_tab_target(doc, raw) {return true} // a text of the exe's, not a file to look for
 	if v, hit := link_cache.entries[raw]; hit {return v}
 	if link_cache.budget <= 0 {return false}
 	link_cache.budget -= 1
@@ -1054,6 +1055,7 @@ link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, t
 	// any other asks first. Before everything else, so no branch below can hand a
 	// UNC path to the shell without the question.
 	if link_net_route(app, doc, text, l) {return}
+	if about_tab_link(app, doc, text[l.start:l.start + l.target_len]) {return}
 	if abs, want := link_bare_reveal_target(doc, text, l); want {
 		if !plat.shell_reveal(abs) {
 			notice_error(app, fmt.tprintf("Could not open %s.", abs), .Link_Failed)

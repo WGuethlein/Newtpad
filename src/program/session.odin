@@ -1474,7 +1474,7 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 	// file in the Recovered folder goes once session.txt is on disk.
 	settled := make([dynamic]^Document, 0, 4, context.temp_allocator)
 	for d, slot in a.docs {
-		if d == nil {continue}
+		if d == nil || about_tab(d) {continue}
 		// skip the empty untitled scratch — nothing to restore
 		if d.path == "" && !d.modified && d.pt.length == 0 {continue}
 

@@ -555,6 +555,10 @@ doc_display_name :: proc(d: ^Document) -> string {
 	}
 	// A text reopened from the Recovered folder (session.odin recovered_open).
 	if d.recovered_title != "" {return d.recovered_title}
+	if about_tab(d) {
+		name, _ := about_doc_name(d.about)
+		return name
+	}
 	return "Untitled"
 }
 

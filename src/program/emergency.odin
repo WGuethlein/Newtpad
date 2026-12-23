@@ -376,7 +376,7 @@ emergency_write :: proc(a: ^App) -> bool #no_bounds_check {
 // program, or the user from the note's "Open folder", deleted it.
 @(private = "file")
 emerg_keeps :: proc "contextless" (d: ^Document, ti: int) -> bool {
-	if d == nil {return false}
+	if d == nil || about_tab(d) {return false}
 	if d.path == "" && !d.modified && d.pt.length == 0 {return false}
 	needs := doc_unsaved(d) || (d.path == "" && d.pt.length > 0)
 	if ti >= MAX_SESSION_TABS && !needs {return false}

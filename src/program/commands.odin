@@ -1315,6 +1315,7 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 		// ends here, before anything is thrown away, and the file opens in the next
 		// frame. The user asked for it after they asked to close.
 		if w.open_count > 0 {
+			if plat.exit_restart_waits() {app_note(app, "Newtpad did not restart, because a file was opened. Restart again when you are ready.")}
 			window_close_stop(app, app.active)
 			w.should_close = false
 			return true
@@ -2231,6 +2232,7 @@ command_needs_menu_target :: proc(cmd: Command_Id) -> bool {
 // arms that can meet a nil doc already handle one. This proc answers only the
 // question the two routes disagreed about -- what KIND of document it is.
 command_allowed_on :: proc(cmd: Command_Id, doc: ^Document) -> bool {
+	if about_tab_refuses(cmd, doc) {return false}
 	if doc == nil || doc.kind == .Text {return true}
 	if command_mutates_doc(cmd) {return false}
 	#partial switch cmd {

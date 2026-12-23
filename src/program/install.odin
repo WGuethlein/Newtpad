@@ -16,8 +16,8 @@
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
+import "core:thread"
 import base "src:base"
 import plat "src:platform"
 
@@ -39,7 +39,7 @@ Install_Paths :: struct {
 	exe:        string, // dir\newtpad.exe
 	start_menu: string, // ...\Start Menu\Programs\Newtpad.lnk
 	data:       string, // %APPDATA%\Newtpad: settings, themes, the session
-	trash:      string, // where a running exe is moved to by the uninstall (%TEMP%)
+	trash:      string, // %TEMP%: where the uninstall moves the running exe first (install_trash_dirs)
 }
 
 when NEWTPAD_TESTS {
@@ -54,17 +54,70 @@ install_paths :: proc() -> (p: Install_Paths, ok: bool) {
 		if !g_install_test_on {return {}, false}
 		return g_install_test_paths, true
 	}
-	local := plat.folder_local_appdata()
-	progs := plat.folder_start_menu_programs()
-	roam := plat.folder_roaming_appdata()
-	tmp := os.get_env("TEMP", context.temp_allocator)
-	if local == "" || progs == "" || roam == "" {return {}, false}
-	p.dir = fmt.tprintf("%s\\Newtpad", local)
-	p.exe = fmt.tprintf("%s\\newtpad.exe", p.dir)
-	p.start_menu = fmt.tprintf("%s\\Newtpad.lnk", progs)
-	p.data = fmt.tprintf("%s\\Newtpad", roam)
-	p.trash = tmp if tmp != "" else local
+	tmp, _ := plat.env_read("TEMP") // "" when it is not set, or not readable
+	return install_paths_from(plat.folder_local_appdata(), plat.folder_start_menu_programs(), plat.folder_roaming_appdata(), tmp)
+}
+
+// A LOOKUP THAT FAILS IS NEVER ANSWERED WITH ANOTHER FOLDER. The uninstall deletes
+// by these paths, so there are all of them or none; %TEMP% alone may be missing
+// (install_trash_dirs has two other places, and says so by leaving it empty).
+install_paths_from :: proc(local, progs, roam, tmp: string) -> (p: Install_Paths, ok: bool) {
+	p.dir = install_at(local, "Newtpad")
+	p.exe = install_at(p.dir, "newtpad.exe")
+	p.start_menu = install_at(progs, "Newtpad.lnk")
+	p.data = install_at(roam, "Newtpad")
+	p.trash = tmp
+	if p.dir == "" || p.exe == "" || p.start_menu == "" || p.data == "" {return {}, false}
 	return p, true
+}
+
+// `dir\name`, or "" when one of them is missing or there is no memory for it: a
+// path that is cut short can name something else.
+@(private = "file")
+install_at :: proc(dir, name: string) -> string {
+	if dir == "" || name == "" {return ""}
+	s, err := strings.concatenate({dir, "\\", name}, context.temp_allocator)
+	return "" if err != nil else s
+}
+
+// May this install, or this uninstall, work on `p`? Asked before anything is
+// changed. Every folder is known and a full path. And a test build works on the
+// test's own folders only, whatever the test says: never on those of the person at
+// this PC.
+install_may :: proc(p: Install_Paths) -> bool {
+	if !plat.install_allowed() {return false}
+	for s in ([]string{p.dir, p.exe, p.start_menu, p.data}) {
+		if !install_full_path(s) {return false}
+	}
+	when NEWTPAD_TESTS {
+		for s in ([]string{p.dir, p.exe, p.start_menu, p.data, p.trash}) {
+			if s != "" && !install_test_inside(s) {return false}
+		}
+	}
+	return true
+}
+
+@(private = "file")
+install_full_path :: proc(s: string) -> bool {
+	if len(s) < 4 {return false}
+	c := s[0] | 32
+	return (c >= 'a' && c <= 'z' && s[1] == ':' && s[2] == '\\') || (s[0] == '\\' && s[1] == '\\')
+}
+
+when NEWTPAD_TESTS {
+	// Inside the scratch folder of this test process; or the one other place a test
+	// makes, on another drive: `if-trash-<pid>` beside this exe.
+	install_test_inside :: proc(s: string) -> bool {
+		below :: proc(s, dir: string) -> bool {
+			return dir != "" && len(s) > len(dir) && strings.equal_fold(s[:len(dir)], dir) && s[len(dir)] == '\\'
+		}
+		if strings.contains(s, "..") {return false}
+		scratch, state := plat.env_read("NEWTPAD_SESSION_DIR")
+		if state == .Set && below(s, scratch) {return true}
+		exe := plat.exe_path()
+		cut := strings.last_index_byte(exe, '\\')
+		return cut > 0 && strings.equal_fold(s, fmt.tprintf("%s\\if-trash-%d", exe[:cut], plat.process_id()))
+	}
 }
 
 // --- the plan ------------------------------------------------------------------
@@ -104,7 +157,6 @@ install_plan :: proc(p: Install_Paths, version: string) -> []Reg_Op {
 	size_kb: u32 = 0
 	if b, ok := plat.file_read_all(p.exe, context.temp_allocator); ok {size_kb = u32((len(b) + 1023) / 1024)}
 	add(&ops, {key = un, name = "DisplayName", kind = .Sz, sz = "Newtpad", owner = un})
-	add(&ops, {key = un, name = "DisplayVersion", kind = .Sz, sz = version, owner = un})
 	add(&ops, {key = un, name = "Publisher", kind = .Sz, sz = INSTALL_PUBLISHER, owner = un})
 	add(&ops, {key = un, name = "DisplayIcon", kind = .Sz, sz = fmt.tprintf("%s,0", q), owner = un})
 	add(&ops, {key = un, name = "InstallLocation", kind = .Sz, sz = p.dir, owner = un})
@@ -112,7 +164,69 @@ install_plan :: proc(p: Install_Paths, version: string) -> []Reg_Op {
 	add(&ops, {key = un, name = "NoModify", kind = .Dword, dword = 1, owner = un})
 	add(&ops, {key = un, name = "NoRepair", kind = .Dword, dword = 1, owner = un})
 	add(&ops, {key = un, name = "EstimatedSize", kind = .Dword, dword = size_kb, owner = un})
+	// The version LAST: a write that stops half way leaves the old one, and the
+	// next start sees the difference and writes all of it again.
+	add(&ops, {key = un, name = "DisplayVersion", kind = .Sz, sz = version, owner = un})
 	return ops[:]
+}
+
+// Write the plan. False at the first value Windows refuses.
+@(private = "file")
+install_plan_write :: proc(p: Install_Paths, version: string) -> bool {
+	for op in install_plan(p, version) {
+		w: bool
+		switch op.kind {
+		case .Key:
+			w = plat.reg_create_key(op.key)
+		case .Sz:
+			w = plat.reg_set_sz(op.key, op.name, op.sz)
+		case .Dword:
+			w = plat.reg_set_dword(op.key, op.name, op.dword)
+		}
+		if !w {
+			base.log_warn("install: could not write %s [%s]", op.key, op.name)
+			return false
+		}
+	}
+	return true
+}
+
+// --- the entry after an in-app update ---------------------------------------------
+//
+// The updater replaces the exe and nothing else, so Windows' Installed apps went
+// on showing the version that was INSTALLED, and an older download compared itself
+// with that old number and offered to install over the newer program.
+
+// Does the Apps entry name another version than this exe, which is the installed
+// one? Asked at start: one path compare and one registry read. No entry at all is
+// not stale: a copy put in the folder by hand was never registered.
+install_entry_stale :: proc(p: Install_Paths, running: string) -> bool {
+	if running == "" || !plat.path_same_file(running, p.exe) {return false}
+	v, _, res := plat.reg_read_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
+	return res == .Ok && v != NEWTPAD_VERSION
+}
+
+// Write the Apps entry and the file types again (on the update worker: some 90
+// values, and the exe is read for its size). Never the PATH or the Start menu
+// shortcut: a user who took those away does not get them back with an update.
+install_entry_refresh :: proc() {
+	p, ok := install_paths()
+	if !ok || !plat.install_allowed() {return}
+	if install_plan_write(p, NEWTPAD_VERSION) {
+		base.log_info("install: the Installed apps entry now says %s", NEWTPAD_VERSION)
+	} else {
+		base.log_warn("install: the Installed apps entry could not be written; the next start tries again")
+	}
+}
+
+// The version that is installed, "" for none: the installed exe's own, because
+// that is what an install would replace. The Apps entry answers only when the exe
+// is there and has no version to read. Temp-allocated.
+install_installed_version :: proc(p: Install_Paths) -> string {
+	if e, is_dir := plat.path_exists(p.exe); !e || is_dir {return ""}
+	if v, ok := plat.exe_file_version(p.exe); ok {return fmt.tprintf("%d.%d.%d", v[0], v[1], v[2])}
+	v, _, _ := plat.reg_get_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
+	return v
 }
 
 // --- PATH (pure) -----------------------------------------------------------------
@@ -149,6 +263,8 @@ install_path_remove :: proc(cur, dir: string) -> (out: string, changed: bool) {
 
 // --- install / remove ----------------------------------------------------------
 
+// Why nothing was done at all (install_may).
+INSTALL_FOLDERS_UNKNOWN :: "Windows did not name all of the folders that Newtpad needs, so nothing was changed"
 // Why the PATH was left alone (a literal for the notice).
 INSTALL_PATH_UNREAD :: "your PATH was not changed, because Windows could not read it as text"
 
@@ -158,28 +274,14 @@ INSTALL_PATH_UNREAD :: "your PATH was not changed, because Windows could not rea
 // existing install: the same folder, the same keys, overwritten; a running
 // installed copy is renamed aside.
 install_apply :: proc(p: Install_Paths, self_bytes: []u8, version: string) -> (ok: bool, why: string, warn: string) {
-	if !plat.install_allowed() {return false, "this build may not install", ""}
+	if !install_may(p) {return false, INSTALL_FOLDERS_UNKNOWN, ""}
 	plat.dir_create(p.dir) // "already exists" is fine
 	if r := plat.exe_replace(p.exe, self_bytes); r != .Ok {
 		base.log_warn("install: exe_replace %s -> %v", p.exe, r)
 		if plat.replace_result_kept_old(r) {return false, "Newtpad could not be copied to its folder, and the copy that was there could not be put back. The old copy is kept in the same folder", ""}
 		return false, "Newtpad could not be copied to its folder", ""
 	}
-	for op in install_plan(p, version) {
-		w: bool
-		switch op.kind {
-		case .Key:
-			w = plat.reg_create_key(op.key)
-		case .Sz:
-			w = plat.reg_set_sz(op.key, op.name, op.sz)
-		case .Dword:
-			w = plat.reg_set_dword(op.key, op.name, op.dword)
-		}
-		if !w {
-			base.log_warn("install: could not write %s [%s]", op.key, op.name)
-			return false, "Windows refused a registry entry", ""
-		}
-	}
+	if !install_plan_write(p, version) {return false, "Windows refused a registry entry", ""}
 	// The user PATH, its type kept (REG_EXPAND_SZ stays expandable). Written
 	// only from a value that was READ, or that does not exist: a value that
 	// exists and could not be read (another type, a race, bad text) is left
@@ -207,6 +309,63 @@ install_apply :: proc(p: Install_Paths, self_bytes: []u8, version: string) -> (o
 	return true, "", warn
 }
 
+INSTALL_TRASH_PREFIX :: "newtpad-uninstall-"
+
+// Where the uninstall may move its own running exe, in the order it tries. A
+// running exe cannot be deleted, only renamed, and a rename cannot leave the
+// drive: with %TEMP% on another drive the first try fails, and before the other
+// two were here Newtpad could not be removed at all on such a PC. The second is
+// where Windows keeps temporary files by default, on the drive of the install; that
+// is where %TEMP% points on most PCs, and then it is in the list once.
+install_trash_dirs :: proc(p: Install_Paths) -> [3]string {
+	cut := strings.last_index_byte(p.dir, '\\')
+	if cut < 0 {return {p.trash, "", ""}}
+	local := p.dir[:cut]
+	second := install_at(local, "Temp")
+	if p.trash != "" && plat.path_same_file(p.trash, second) {second = ""}
+	return {p.trash, second, local}
+}
+
+// Delete the exe an earlier uninstall moved away, in every place it can be. Only
+// the exact name install_remove gives, and only a file. Never in a test build unless
+// the test set its own paths.
+install_trash_sweep :: proc(p: Install_Paths) -> (n: int) {
+	for dir in install_trash_dirs(p) {
+		if dir == "" {continue}
+		// %TEMP% may well be a link to another drive; the name says that it is ours.
+		found, _ := plat.dir_files(dir, INSTALL_TRASH_PREFIX + "*.exe", true)
+		for e in found {
+			num := e.name[len(INSTALL_TRASH_PREFIX):len(e.name) - len(".exe")]
+			digits := len(num) > 0
+			for i in 0 ..< len(num) {if num[i] < '0' || num[i] > '9' {digits = false}}
+			if digits && plat.exe_delete_left(install_at(dir, e.name)) {n += 1}
+		}
+	}
+	return
+}
+
+// That clean-up at a start. %TEMP% can hold thousands of files, and a start waits
+// for nothing: so on a thread of its own, once the first frame has been drawn.
+@(private = "file")
+g_install_sweep: enum u8 {
+	None,
+	Start, // no frame yet
+	Drawn,
+}
+
+install_sweep_later :: proc() {g_install_sweep = .Start}
+
+// Once per frame, before it is drawn (update_poll).
+install_sweep_frame :: proc() {
+	#partial switch g_install_sweep {
+	case .Start:
+		g_install_sweep = .Drawn
+	case .Drawn:
+		g_install_sweep = .None
+		thread.create_and_start(proc() {if p, ok := install_paths(); ok {install_trash_sweep(p)}}, self_cleanup = true)
+	}
+}
+
 // Remove everything install_apply made. `running` is this process's exe: if it
 // is the installed one it is moved to p.trash (it cannot be deleted while it
 // runs). `delete_data`: also send p.data to the Recycle Bin. Never a recursive
@@ -214,15 +373,21 @@ install_apply :: proc(p: Install_Paths, self_bytes: []u8, version: string) -> (o
 //
 // The exe goes FIRST: if it cannot be moved or
 // deleted, nothing else is touched and the install still works. The moved exe
-// in %TEMP% is not deleted here (it is this process); Windows' temp clean-up
-// removes it, and so does the next start of any Newtpad (update_cleanup).
+// is not deleted here (it is this process); the next start of any Newtpad
+// removes it (install_trash_sweep), and Windows' temp clean-up can.
 install_remove :: proc(p: Install_Paths, running: string, delete_data: bool) -> (ok: bool, why: string) {
-	if !plat.install_allowed() {return false, "this build may not uninstall"}
+	if !install_may(p) {return false, INSTALL_FOLDERS_UNKNOWN}
 	if running != "" && plat.path_same_file(running, p.exe) {
-		dest := fmt.tprintf("%s\\newtpad-uninstall-%d.exe", p.trash, plat.process_id())
-		plat.file_delete(dest)
-		if !plat.file_move(p.exe, dest) {return false, "Newtpad's file could not be removed, so nothing was changed"}
-	} else if e, _ := plat.path_exists(p.exe); e && !plat.file_delete(p.exe) {
+		moved := false
+		for dir in install_trash_dirs(p) {
+			if dir == "" {continue}
+			dest := install_at(dir, fmt.tprintf("%s%d.exe", INSTALL_TRASH_PREFIX, plat.process_id()))
+			if dest == "" {continue}
+			plat.file_delete(dest)
+			if plat.file_move(p.exe, dest) {moved = true;break}
+		}
+		if !moved {return false, "Newtpad's file could not be removed, so nothing was changed"}
+	} else if e, _ := plat.path_exists(p.exe); e && !plat.exe_delete_left(p.exe) {
 		return false, "Newtpad's file could not be removed, so nothing was changed"
 	}
 	ok = true
@@ -259,15 +424,19 @@ install_remove :: proc(p: Install_Paths, running: string, delete_data: bool) -> 
 	}
 	plat.file_delete(p.start_menu)
 	plat.exe_cleanup_beside(p.exe) // nothing: the exe is gone, and the cleanup never runs without one
-	for f in ([]string{"newtpad.exe.previous", "LICENSE.txt", "unins000.exe", "unins000.dat"}) {plat.file_delete(fmt.tprintf("%s\\%s", p.dir, f))}
-	// Files an update left beside the exe: .old-*, .new, .bad.
-	if names, dok := plat.dir_entries(p.dir, context.temp_allocator); dok {
-		for n in names {
-			l := strings.to_lower(n, context.temp_allocator)
-			if strings.has_prefix(l, "newtpad.exe.old-") || l == "newtpad.exe.new" || l == "newtpad.exe.bad" {plat.file_delete(fmt.tprintf("%s\\%s", p.dir, n))}
-		}
+	for f in ([]string{"newtpad.exe.previous", "LICENSE.txt", "unins000.exe", "unins000.dat"}) {plat.exe_delete_left(install_at(p.dir, f))}
+	// Files an update left beside the exe.
+	left, _ := plat.dir_files(p.dir, "newtpad.exe.*", true)
+	for f in left {
+		if plat.exe_leftover_suffix(strings.to_lower(f.name[len("newtpad.exe"):], context.temp_allocator)) {plat.exe_delete_left(install_at(p.dir, f.name))}
 	}
-	plat.dir_remove(p.dir) // only when empty: a folder with the user's own files stays
+	// The private copies of large files (session.odin spool_dir). No Newtpad runs,
+	// so a copy here is what a power cut left, and the next start would delete it.
+	spool := install_at(p.dir, "spool")
+	copies, _ := plat.dir_files(spool, "spool-*")
+	for f in copies {plat.file_delete(install_at(spool, f.name))}
+	plat.dir_remove(spool) // only when empty, like the next line:
+	plat.dir_remove(p.dir) // a folder with the user's own files stays
 	if delete_data {
 		if e, _ := plat.path_exists(p.data); e && !plat.folder_recycle(p.data) {ok, why = false, "your settings were not deleted"}
 	}
@@ -278,7 +447,7 @@ install_remove :: proc(p: Install_Paths, running: string, delete_data: bool) -> 
 // --- the offer (main thread) ------------------------------------------------------
 
 // Should Newtpad offer to install at start? Pure (installtest drives it).
-// `installed` is the Apps entry's DisplayVersion ("" when there is none).
+// `installed` is install_installed_version's answer ("" when there is none).
 install_offer_due :: proc(from_install_dir, declined: bool, installed, running: string) -> bool {
 	if from_install_dir || declined {return false}
 	if installed == "" {return true}
@@ -324,7 +493,7 @@ install_offer_at_start :: proc(app: ^App) {
 	when NEWTPAD_TESTS {return}
 	p, ok := install_paths()
 	if !ok {return}
-	installed, _, _ := plat.reg_get_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
+	installed := install_installed_version(p)
 	if !install_offer_due(install_is_self(p), update_state_load().install_declined, installed, NEWTPAD_VERSION) {return}
 	notice_post(app, "Install Newtpad on this PC? It adds Newtpad to the Start menu and to Open with.", .Info, .Install_Offer, {{"Install", .Install_Newtpad, ""}, {"Don't ask again", .Install_Decline, ""}})
 }
@@ -342,7 +511,7 @@ install_run :: proc(app: ^App) {
 		return
 	}
 	// Never a downgrade by hand either.
-	installed, _, _ := plat.reg_get_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
+	installed := install_installed_version(p)
 	if install_would_downgrade(installed, NEWTPAD_VERSION) {
 		notice_error(app, fmt.tprintf("Could not install: Newtpad %s is installed, and it is newer than this copy (%s).", installed, NEWTPAD_VERSION), .Install_Done)
 		return
@@ -404,7 +573,7 @@ install_cli_main :: proc() -> int {
 	p, ok := install_paths()
 	if !ok {return 1}
 	if install_is_self(p) {return 0} // already the installed copy
-	installed, _, _ := plat.reg_get_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion")
+	installed := install_installed_version(p)
 	if install_would_downgrade(installed, NEWTPAD_VERSION) {
 		base.log_warn("install: refused, %s is installed and newer than %s", installed, NEWTPAD_VERSION)
 		return INSTALL_EXIT_NEWER
@@ -430,25 +599,88 @@ uninstall_main :: proc() -> int {
 		fmt.eprintln("newtpad: --uninstall is not available in a test build")
 		return 2
 	}
+	return uninstall_run(plat.exe_path(), {
+		// The mutex is held by the primary only; a torn-off window lives in its own
+		// process without it. Any Newtpad window counts.
+		open   = proc() -> bool {return plat.instance_running() || plat.instance_window_open()},
+		yes_no = plat.message_yes_no,
+		tell   = plat.message_info,
+	})
+}
+
+// Everything the uninstall asks of the world outside it, so that installfaketest can
+// give the answers.
+Uninstall_World :: struct {
+	open:   proc() -> bool, // is a Newtpad window open?
+	yes_no: proc(title, text: string, default_no := false) -> bool,
+	tell:   proc(title, text: string),
+}
+
+// The uninstall from its first question to its last word. `running` is this
+// process's exe. Nothing is changed before a Yes.
+uninstall_run :: proc(running: string, w: Uninstall_World) -> int {
 	TITLE :: "Remove Newtpad"
 	p, ok := install_paths()
-	if !ok || !install_is_self(p) {
-		plat.message_info(TITLE, "This copy of Newtpad is not the installed one. Nothing was removed.")
+	if !ok || !plat.path_same_file(running, p.exe) {
+		w.tell(TITLE, "This copy of Newtpad is not the installed one. Nothing was removed.")
 		return 1
 	}
-	// The mutex is held by the primary only; a torn-off window lives in its own
-	// process without it. Any Newtpad window counts.
-	if plat.instance_running() || plat.instance_window_open() {
-		plat.message_info(TITLE, "Close every Newtpad window first, then remove it again.")
+	if w.open() {
+		w.tell(TITLE, "Close every Newtpad window first, then remove it again.")
 		return 1
 	}
-	if !plat.message_yes_no(TITLE, "Remove Newtpad from this PC?") {return 0}
-	data := plat.message_yes_no(TITLE, "Also delete your settings, themes and the text of tabs you did not save?\n\nThey go to the Recycle Bin. If Windows cannot put them there, it asks you before it deletes them.", true)
-	rok, why := install_remove(p, plat.exe_path(), data)
+	if !w.yes_no(TITLE, uninstall_question()) {return 0}
+	data := w.yes_no(TITLE, uninstall_data_question(p), true)
+	rok, why := install_remove(p, running, data)
 	if !rok {
-		plat.message_info(TITLE, fmt.tprintf("Newtpad was not removed completely: %s.", why))
+		w.tell(TITLE, fmt.tprintf("Newtpad was not removed%s: %s.", "" if strings.has_suffix(why, "nothing was changed") else " completely", why))
 		return 1
 	}
-	plat.message_info(TITLE, "Newtpad was removed.")
+	w.tell(TITLE, uninstall_done_text(p))
 	return 0
+}
+
+// --- what the uninstall says ----------------------------------------------------------
+
+uninstall_question :: proc() -> string {
+	return "Remove Newtpad from this PC?\n\nThis removes the program and its entries in the Start menu, in Open with and in PATH. Your files stay where they are."
+}
+
+@(private = "file")
+uninstall_has_key :: proc(p: Install_Paths) -> bool {
+	e, _ := plat.path_exists(fmt.tprintf("%s\\license.txt", p.data))
+	return e
+}
+
+// The second question. One folder holds everything Newtpad keeps, so one answer
+// decides about all of it, and the question names all of it: a buyer who said
+// yes to "settings and themes" lost the license key with them. The key first;
+// it is named only when there is one.
+uninstall_data_question :: proc(p: Install_Paths) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "Also delete everything Newtpad keeps in this folder?\n\n")
+	strings.write_string(&b, p.data)
+	strings.write_string(&b, "\n\nIt holds:\n")
+	if uninstall_has_key(p) {strings.write_string(&b, "- your license key (keep the email that it came in)\n")}
+	strings.write_string(&b, "- the text of tabs you did not save, and recovered texts\n")
+	strings.write_string(&b, "- settings, shortcuts, color rules, themes and language files\n")
+	strings.write_string(&b, "- the lists of recent and closed files\n")
+	strings.write_string(&b, "- logs and crash reports\n")
+	strings.write_string(&b, "\nIf you choose Yes, the folder goes to the Recycle Bin. If Windows cannot put it there, it asks you before it deletes it.\n")
+	strings.write_string(&b, "If you choose No, the folder stays, and Newtpad uses it again if you install it later.")
+	return strings.to_string(b)
+}
+
+// The last message, from what is on the disk now: what is still there, and where.
+uninstall_done_text :: proc(p: Install_Paths) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "Newtpad was removed.")
+	if e, _ := plat.path_exists(p.data); e {
+		what := "Your license key, your settings and the text of tabs you did not save" if uninstall_has_key(p) else "Your settings and the text of tabs you did not save"
+		fmt.sbprintf(&b, "\n\n%s are still in this folder:\n%s", what, p.data)
+	}
+	if e, _ := plat.path_exists(p.dir); e {
+		fmt.sbprintf(&b, "\n\nThis folder is still there. Delete it if you do not need what is in it:\n%s", p.dir)
+	}
+	return strings.to_string(b)
 }

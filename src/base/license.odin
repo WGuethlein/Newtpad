@@ -200,6 +200,13 @@ license_until_for :: proc(issued: [3]int, years: int) -> [3]int {
 	return d
 }
 
+// How many years of updates a key gives: license_until_for's inverse. 0 when its
+// two dates are not a whole number of years apart.
+license_years :: proc(issued, until: [3]int) -> int {
+	n := until[0] - issued[0]
+	return n if n > 0 && license_until_for(issued, n) == until else 0
+}
+
 // --- the block ----------------------------------------------------------------
 
 @(private = "file")

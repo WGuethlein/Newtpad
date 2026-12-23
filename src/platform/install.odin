@@ -7,17 +7,24 @@
 //     touch the owner's file associations, his Apps list or his PATH.
 //   - a Start menu shortcut (IShellLinkW, hand-declared like dwrite.odin's COM)
 //   - the shell / environment broadcasts (never in a test build)
-//   - exe_replace: write a new exe beside the target, rename the target aside
-//     (Windows allows renaming a RUNNING exe), move the new one in, read it back.
-//     Every failure puts the target back as it was.
+//   - exe_replace: write a new exe beside the target, give the target a second
+//     name (it may be RUNNING), put the new one under the first name in one step,
+//     read it back. Every failure puts the target back as it was.
 package platform
 
+import "base:intrinsics"
 import base "src:base"
 import "core:fmt"
 import "core:strings"
 import win "core:sys/windows"
 
 foreign import advapi32_inst "system:Advapi32.lib"
+foreign import kernel32_swap "system:Kernel32.lib"
+
+@(default_calling_convention = "system")
+foreign kernel32_swap {
+	ReleaseMutex :: proc(hMutex: win.HANDLE) -> win.BOOL ---
+}
 
 @(default_calling_convention = "system")
 foreign advapi32_inst {
@@ -31,6 +38,11 @@ RRF_NOEXPAND :: 0x1000_0000
 ERROR_FILE_NOT_FOUND :: 2
 
 // --- the registry root ---------------------------------------------------------
+//
+// THE REGISTRY IS BEHIND THE PROCEDURES BELOW. In a test build each asks
+// g_reg_fake (reg_fake.odin) first: with one set, the whole install runs against
+// a table in memory and nothing reaches Windows. With none, every write refuses
+// unless installtest set its own root.
 
 when NEWTPAD_TESTS {
 	// installtest's root: `Software\NewtpadTest\<pid>`. Empty: every write and
@@ -38,6 +50,9 @@ when NEWTPAD_TESTS {
 	reg_test_root: string
 	// How many times a broadcast or a recycle would have run, for the tests.
 	install_broadcasts: int
+	// The folder the last recycle was asked for.
+	recycle_asked: string
+	recycle_answer: bool // what Windows says to it
 }
 
 // The real HKCU subkey for `sub`, or ok=false when this build may not write it.
@@ -53,11 +68,13 @@ reg_full :: proc(sub: string) -> (string, bool) {
 
 // May this build touch the install's registry and files at all?
 install_allowed :: proc() -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return true}}
 	_, ok := reg_full("x")
 	return ok
 }
 
 reg_set_sz :: proc(sub, name, value: string, expand := false) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_set_sz(sub, name, value, expand)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -71,6 +88,7 @@ reg_set_sz :: proc(sub, name, value: string, expand := false) -> bool {
 }
 
 reg_set_dword :: proc(sub, name: string, v: u32) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_set_dword(sub, name, v)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -82,6 +100,7 @@ reg_set_dword :: proc(sub, name: string, v: u32) -> bool {
 
 // Make the key, with no values (an OpenWithList entry is a bare key).
 reg_create_key :: proc(sub: string) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_create_key(sub)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -107,6 +126,7 @@ ERROR_MORE_DATA :: 234
 
 // A string value (REG_SZ or REG_EXPAND_SZ, NOT expanded). Temp-allocated.
 reg_read_sz :: proc(sub, name: string) -> (value: string, expand: bool, res: Reg_Read) {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_read_sz(sub, name)}}
 	full, fok := reg_full(sub)
 	if !fok {return "", false, .Failed}
 	wsub := win.utf8_to_wstring(full)
@@ -161,6 +181,7 @@ reg_get_sz :: proc(sub, name: string) -> (value: string, expand: bool, ok: bool)
 
 // Delete one value; a value that is not there is success.
 reg_delete_value :: proc(sub, name: string) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_delete_value(sub, name)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -174,6 +195,7 @@ reg_delete_value :: proc(sub, name: string) -> bool {
 
 // Delete a key and everything under it; a key that is not there is success.
 reg_delete_tree :: proc(sub: string) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_delete_tree(sub)}}
 	full, ok := reg_full(sub)
 	if !ok || sub == "" {return false}
 	r := RegDeleteTreeW(win.HKEY_CURRENT_USER, win.utf8_to_wstring(full))
@@ -181,6 +203,7 @@ reg_delete_tree :: proc(sub: string) -> bool {
 }
 
 reg_key_exists :: proc(sub: string) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_key_exists(sub)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -192,6 +215,7 @@ reg_key_exists :: proc(sub: string) -> bool {
 // Delete `sub` only if it has no values and no subkeys (a per-extension key we
 // may have created just to hold OpenWithList). Never deletes a key with content.
 reg_delete_if_empty :: proc(sub: string) -> bool {
+	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_delete_if_empty(sub)}}
 	full, ok := reg_full(sub)
 	if !ok {return false}
 	key: win.HKEY
@@ -322,7 +346,8 @@ install_notify_shell :: proc() {
 folder_recycle :: proc(path: string) -> bool {
 	when NEWTPAD_TESTS {
 		install_broadcasts += 1
-		return false
+		recycle_asked = strings.clone(path)
+		return recycle_answer
 	} else {
 		w := win.utf8_to_utf16(path, context.temp_allocator)
 		from := make([]u16, len(w) + 2, context.temp_allocator) // double NUL-terminated
@@ -424,6 +449,54 @@ shortcut_create :: proc(lnk, target, workdir, desc: string) -> bool {
 	return pf.vt.Save(pf, win.utf8_to_wstring(lnk), win.TRUE) == 0
 }
 
+// The version in an exe's own VERSIONINFO: what the FILE is, whatever the
+// registry says about it. Read as data (nothing of it runs) through kernel32's
+// resource calls and not version.dll, which this program does not load. False
+// when the file is not there, is not an exe or has no version.
+exe_file_version :: proc(path: string) -> (v: [3]int, ok: bool) {
+	v, _, ok = exe_version_info(path)
+	return
+}
+
+// Is this a whole exe that calls itself Newtpad? Windows maps it as an image, which it
+// does not do with half of one, and its version resource names the original file. That
+// keeps a text file or another program out. It is no proof of where the file came
+// from: the signature of a release is not kept on this PC.
+exe_is_newtpad :: proc(path: string) -> bool {
+	_, ours, ok := exe_version_info(path)
+	return ok && ours
+}
+
+@(private = "file")
+exe_version_info :: proc(path: string) -> (v: [3]int, ours: bool, ok: bool) {
+	m := win.LoadLibraryExW(wide_path(path), nil, {.LOAD_LIBRARY_AS_DATAFILE, .LOAD_LIBRARY_AS_IMAGE_RESOURCE})
+	if m == nil {return}
+	defer win.FreeLibrary(m)
+	// Two numbers in the place of names: VS_VERSION_INFO (1) and RT_VERSION (16).
+	res := win.FindResourceW(m, transmute(win.LPCWSTR)uintptr(1), transmute(win.LPCWSTR)uintptr(16))
+	if res == nil {return}
+	size := int(win.SizeofResource(m, res))
+	data := ([^]u8)(win.LockResource(win.LoadResource(m, res)))
+	if data == nil {return}
+	// VS_FIXEDFILEINFO follows a header whose key is a fixed string: 40 bytes.
+	OFF :: 40
+	if size < OFF + size_of(win.VS_FIXEDFILEINFO) {return}
+	fi := intrinsics.unaligned_load((^win.VS_FIXEDFILEINFO)(&data[OFF]))
+	if fi.dwSignature != 0xFEEF04BD {return}
+	// A string in the resource is its key, zeros up to a multiple of four, its value.
+	KEY, VALUE :: "OriginalFilename", "newtpad.exe"
+	wide_at :: proc(d: [^]u8, size, at: int, s: string) -> bool {
+		if at + 2 * len(s) + 2 > size {return false}
+		for i in 0 ..< len(s) {if d[at + 2 * i] != s[i] || d[at + 2 * i + 1] != 0 {return false}}
+		return d[at + 2 * len(s)] == 0 && d[at + 2 * len(s) + 1] == 0
+	}
+	for at := 0; at + 2 * len(KEY) < size && !ours; at += 2 {
+		if !wide_at(data, size, at, KEY) {continue}
+		ours = wide_at(data, size, (at + 2 * len(KEY) + 2 + 3) &~ 3, VALUE)
+	}
+	return {int(fi.dwFileVersionMS >> 16), int(fi.dwFileVersionMS & 0xFFFF), int(fi.dwFileVersionLS >> 16)}, ours, true
+}
+
 // The target a .lnk points at ("" when it cannot be read). Temp-allocated.
 shortcut_target :: proc(lnk: string) -> string {
 	owned := com_enter()
@@ -467,13 +540,21 @@ replace_result_kept_old :: proc(r: Replace_Result) -> bool {return r == .Kept_Ne
 when NEWTPAD_TESTS {
 	// updateapplytest: fail at this step as though Windows had refused it.
 	exe_replace_trip: Replace_Result
-	// updateapplytest: called after the target was renamed aside (`.After_Aside`)
-	// and after the new exe is in place, before the readback (`.Before_Readback`),
-	// so a test can hold a file open at the exact moment a real lock would land.
+	// updateapplytest: called when the new exe is on the disk beside the target
+	// (`.After_Stage`), when the old one has its other name (`.After_Aside`) and when
+	// the new one is in place, before the readback (`.Before_Readback`), so a test
+	// can hold a file, or end the process, at that exact moment.
 	Replace_Step :: enum u8 {
+		After_Stage,
 		After_Aside,
 		Before_Readback,
 	}
+	// Only the two renames, as on a drive that cannot do the replace in one step.
+	exe_replace_renames_only: bool
+	exe_replace_one_steps: int // how many replaces were done in one step
+	// Windows refuses to put the old exe back (.Back), or to take the new one out
+	// again (.Out): what no lock of another program can bring about any more.
+	exe_replace_refuse: bit_set[enum {Back, Out}]
 	exe_replace_hook: proc(step: Replace_Step, target, aside: string)
 }
 
@@ -484,26 +565,67 @@ move_file :: proc(from, to: string, replace := false) -> bool {
 	return bool(win.MoveFileExW(wide_path(from), wide_path(to), flags))
 }
 
-// A rename that an antivirus scan or the indexer can block for a moment: tried
-// up to `tries` times, 100 ms apart. Used on every rename of exe_replace (it
-// runs on a worker, so the wait blocks no frame). The forward steps had no
-// retry until v0.141.0: updateapplytest's "running exe" case failed now and
-// then under load with Aside_Failed, which a real update would hit too when a
-// scan holds the just-started exe.
-@(private = "file")
-move_retry :: proc(from, to: string, replace: bool, tries := 10) -> bool {
-	for i in 0 ..< tries {
-		if move_file(from, to, replace) {return true}
-		if i + 1 < tries {win.Sleep(100)}
-	}
-	return false
+// The other name the old exe gets: `<target>.old-<pid>`, then `.old-<pid>-2` to
+// `-9`. Per process, so an old exe still held by an old torn-off window never
+// blocks this one; and more than one per process, because a second update in one
+// run finds the first name held by the image that still runs. exe_cleanup_beside
+// deletes these at the next start.
+exe_aside_name :: proc(target: string, nth := 1) -> string {
+	if nth <= 1 {return fmt.tprintf("%s.old-%d", target, process_id())}
+	return fmt.tprintf("%s.old-%d-%d", target, process_id(), nth)
 }
 
-// The name the running exe is moved to: `<target>.old-<pid>`. Per process, so a
-// previous update's old exe still held by an old torn-off window never blocks
-// this one. exe_cleanup_beside deletes these at the next start.
-exe_aside_name :: proc(target: string) -> string {
-	return fmt.tprintf("%s.old-%d", target, process_id())
+@(private = "file")
+EXE_ASIDE_NAMES :: 9
+
+// The first of them that is free, or that can be made free.
+@(private = "file")
+exe_aside_free :: proc(target: string) -> string {
+	for i in 1 ..= EXE_ASIDE_NAMES {
+		n := exe_aside_name(target, i)
+		if e, _ := path_exists(n); !e || exe_delete_left(n) {return n}
+	}
+	return exe_aside_name(target)
+}
+
+// The name the new exe is written to first: `<target>.new-<pid>`. Per process, so
+// two copies that update at the same moment never write one file.
+exe_staged_name :: proc(target: string) -> string {
+	return fmt.tprintf("%s.new-%d", target, process_id())
+}
+
+// Can a new file be made beside `target`? Asked before a download, because
+// nothing can be installed into a folder that refuses it. The probe has the
+// staged file's own name, holds no bytes and is gone when its handle closes.
+exe_folder_writable :: proc(target: string) -> bool {
+	when NEWTPAD_TESTS {if !install_allowed() {return true}} // no test paths set: exe_replace refuses later
+	h := win.CreateFileW(wide_path(exe_staged_name(target)), win.GENERIC_WRITE, 0, nil, win.CREATE_ALWAYS, win.FILE_FLAG_DELETE_ON_CLOSE, nil)
+	if h == win.INVALID_HANDLE_VALUE {return false}
+	win.CloseHandle(h)
+	return true
+}
+
+// Is `rest`, the part of a file name after the exe's own name, something a swap
+// leaves behind? `.old-<pid>` (also with `-2` to `-9`), `.new-<pid>`, `.bad-<pid>`,
+// and the `.new` and `.bad` of versions before the names had a number. Lowercase. The number of a
+// process that still runs is not a leftover: it may be writing that file now.
+// `.previous` never is: it can be the only copy of Newtpad left.
+exe_leftover_suffix :: proc(rest: string) -> bool {
+	if rest == ".new" || rest == ".bad" {return true}
+	for p in ([]string{".old-", ".new-", ".bad-"}) {
+		if !strings.has_prefix(rest, p) {continue}
+		num := strings.trim_suffix(rest[len(p):], ".newtpad~") // the staged file's own temp file
+		if n := len(num); p == ".old-" && n > 2 && num[n - 2] == '-' && num[n - 1] >= '2' && num[n - 1] <= '9' {num = num[:n - 2]}
+		pid := 0
+		if len(num) == 0 || len(num) > 10 {return false}
+		for i in 0 ..< len(num) {
+			if num[i] < '0' || num[i] > '9' {return false}
+			pid = pid * 10 + int(num[i] - '0')
+		}
+		if p == ".old-" {return true} // an old exe that still runs refuses the delete itself
+		return pid == int(process_id()) || !process_alive(u32(pid))
+	}
+	return false
 }
 
 // Where a roll back that failed keeps the old exe: `<target>.previous`. Nothing
@@ -512,70 +634,256 @@ exe_previous_name :: proc(target: string) -> string {
 	return strings.concatenate({target, ".previous"}, context.temp_allocator)
 }
 
+// A file opened so that it can be renamed through the handle, and so that nobody
+// else can stop that: a program that wants the file without letting others rename it
+// is refused while this handle is open. A scanner that has it already is waited for,
+// up to 3 s (this runs on a worker). Nil when it keeps the file.
+//
+// The handle goes with the NAME it was opened by. Once another file has taken that
+// name (replace in one step), a handle made through it protects nothing any more.
+@(private = "file")
+rename_open :: proc(path: string) -> win.HANDLE {
+	TRIES :: 30
+	for i in 0 ..< TRIES {
+		// OPEN_REPARSE_POINT: a link is renamed itself, as MoveFileEx does it.
+		h := win.CreateFileW(wide_path(path), win.DELETE | win.SYNCHRONIZE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_FLAG_OPEN_REPARSE_POINT | win.FILE_FLAG_WRITE_THROUGH, nil)
+		if h != win.INVALID_HANDLE_VALUE {return h}
+		if win.GetLastError() == ERROR_FILE_NOT_FOUND {break}
+		if i + 1 < TRIES {win.Sleep(100)}
+	}
+	return nil
+}
+
+@(private = "file")
+rename_close :: proc(h: ^win.HANDLE) {
+	if h^ != nil {win.CloseHandle(h^)}
+	h^ = nil
+}
+
+@(private = "file")
+Rename_Way :: enum u8 {
+	New_Name, // `to` must be free
+	Over, // over a file at `to`
+	// Over the file at `to`, in one step that never leaves the name without a file, also
+	// when that is the exe of a process that runs. (Windows 10 and later on NTFS. A
+	// running image can lose a name only while it has another one: exe_replace gives it
+	// one first.)
+	One_Step,
+}
+
+// Give the open file the name `to`. False when Windows will not, and then nothing
+// has changed.
+@(private = "file")
+rename_to :: proc(h: win.HANDLE, to: string, way: Rename_Way) -> bool {
+	if h == nil {return false}
+	FileRenameInfo :: 3
+	FileRenameInfoEx :: 22
+	REPLACE_IF_EXISTS :: 0x1
+	POSIX_SEMANTICS :: 0x2
+	Info :: struct {
+		flags: u32, // FileRenameInfo: a BOOLEAN, replace or not
+		root:  win.HANDLE,
+		bytes: u32,
+		name:  [1]u16,
+	}
+	w := ([^]u16)(wide_path(to))
+	n := 0
+	for w[n] != 0 {n += 1}
+	size := int(offset_of(Info, name)) + (n + 1) * 2
+	buf, err := make([]u64, size / 8 + 1, context.temp_allocator)
+	if err != nil {return false}
+	info := (^Info)(raw_data(buf))
+	info.bytes = u32(n * 2)
+	copy(([^]u16)(&info.name)[:n], w[:n])
+	class := FileRenameInfo
+	switch way {
+	case .New_Name:
+	case .Over:
+		info.flags = 1
+	case .One_Step:
+		class = FileRenameInfoEx
+		info.flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS
+	}
+	TRIES :: 10
+	for i in 0 ..< TRIES {
+		if win.SetFileInformationByHandle(h, win.FILE_INFO_BY_HANDLE_CLASS(class), info, win.DWORD(size)) {
+			when NEWTPAD_TESTS {if way == .One_Step {exe_replace_one_steps += 1}}
+			return true
+		}
+		switch win.GetLastError() {
+		case win.ERROR_INVALID_PARAMETER, win.ERROR_NOT_SUPPORTED, win.ERROR_INVALID_FUNCTION, win.ERROR_ALREADY_EXISTS, win.ERROR_FILE_EXISTS:
+			return false // the drive cannot do it, or the name is taken: no wait helps
+		}
+		if i + 1 < TRIES {win.Sleep(100)}
+	}
+	return false
+}
+
+// Take the read-only mark off, for a file that is to be renamed over or deleted.
+// True when there was one.
+@(private = "file")
+readonly_clear :: proc(path: string) -> bool {
+	a := win.GetFileAttributesW(wide_path(path))
+	if a == win.INVALID_FILE_ATTRIBUTES || a & win.FILE_ATTRIBUTE_READONLY == 0 {return false}
+	return bool(win.SetFileAttributesW(wide_path(path), a &~ win.FILE_ATTRIBUTE_READONLY))
+}
+
+// Delete a file that is Newtpad's by its exact name, read-only or not.
+exe_delete_left :: proc(path: string) -> bool {
+	readonly_clear(path)
+	return file_delete(path)
+}
+
+// One swap at a time, over every Newtpad of this user: two copies that update at the
+// same moment, perhaps to two versions, do not get between each other's steps. Not
+// waited for longer than 10 s, and a process that ended with it leaves it free.
+@(private = "file")
+swap_lock :: proc() -> win.HANDLE {
+	h := CreateMutexW(nil, win.FALSE, win.utf8_to_wstring(store_scoped("Local\\NewtpadSwap")))
+	if h != nil {win.WaitForSingleObject(h, 10_000)}
+	return h
+}
+
+@(private = "file")
+swap_unlock :: proc(h: win.HANDLE) {
+	if h == nil {return}
+	ReleaseMutex(h)
+	win.CloseHandle(h)
+}
+
+// Does the file at `path` hold exactly these bytes?
+@(private = "file")
+exe_is :: proc(path: string, size: int, hash: [32]u8) -> bool {
+	back, ok := file_read_all(path, context.allocator) // the heap: this runs on a worker, and the exe is megabytes
+	defer delete(back)
+	return ok && len(back) == size && base.release_sha256(back) == hash
+}
+
 // Replace the file at `target` with `data` (already verified by the caller),
 // safely: the design of the spec. `target` may be a running exe. On a failure the old
 // exe is put back and the result says so; if putting it back fails too, the
 // result says what is at the target now and the old exe is kept beside it under
-// a name the next start does not delete. No `.new` is left behind.
+// a name the next start does not delete. No staged file is left behind.
 // A target that does not exist yet (a first install) is simply created.
-exe_replace :: proc(target: string, data: []u8) -> Replace_Result {
+//
+// WHEN `target` HAS NO EXE. In the usual case never: the old one gets a second name,
+// and the new one takes the first name in one step, so a power cut or a kill at any
+// point leaves the old exe or the new one there. Where Windows refuses that step
+// (FAT, some network drives) the old one is renamed aside and the new one renamed in,
+// and for the instant between the two there is none. A process that ends just then
+// leaves the folder without one: exe_repair_beside.
+//
+// BOTH FILES ARE HELD FIRST (rename_open), before the old one leaves its name. A
+// scanner that has one of them is waited for while newtpad.exe is still where it
+// was; and from then on no other program can take one of them and stand in the way
+// of the second half, or of the way back.
+//
+// Before a failure is reported the target is looked at: the wanted bytes there are a
+// success, whoever put them, and .No_Exe is said only when nothing is there.
+exe_replace :: proc(target: string, data: []u8) -> (res: Replace_Result) {
 	when NEWTPAD_TESTS {if !install_allowed() {return .Write_Failed}}
-	staged := strings.concatenate({target, ".new"}, context.temp_allocator)
-	aside := exe_aside_name(target)
+	lock := swap_lock()
+	defer swap_unlock(lock)
+	staged := exe_staged_name(target)
+	want := base.release_sha256(data)
 	file_delete(staged) // a leftover from a run that died mid-way
 	trip :: proc(r: Replace_Result) -> bool {
 		when NEWTPAD_TESTS {return exe_replace_trip == r} else {return false}
 	}
-	hook :: proc(step: int, target, aside: string) {
-		when NEWTPAD_TESTS {if exe_replace_hook != nil {exe_replace_hook(Replace_Step(step), target, aside)}}
+	when NEWTPAD_TESTS {
+		hook :: proc(step: Replace_Step, target, aside: string) {if exe_replace_hook != nil {exe_replace_hook(step, target, aside)}}
+		may_back, may_out, may_link := .Back not_in exe_replace_refuse, .Out not_in exe_replace_refuse, !exe_replace_renames_only
+	} else {
+		hook :: proc(step: enum {After_Stage, After_Aside, Before_Readback}, target, aside: string) {}
+		may_back, may_out, may_link :: true, true, true
 	}
 	// 1. Stage. file_write_atomic flushes and closes; the new bytes are on disk
-	// beside the target before anything about the target changes.
+	// beside the target before anything about the target changes. Then hold it.
 	if trip(.Write_Failed) || !file_write_atomic(staged, data) {
 		file_delete(staged)
 		return .Write_Failed
 	}
-	// 2. The target aside (if there is one).
+	hook(.After_Stage, target, staged)
+	new_h := rename_open(staged)
+	defer rename_close(&new_h)
+	if new_h == nil {
+		file_delete(staged) // refused too: the next start's cleanup takes it
+		return .Write_Failed
+	}
+	// 2. Hold the old one, if there is one. Its read-only mark would refuse the one
+	// step, and later the delete; a failed update puts it back.
+	old_h, back_h: win.HANDLE
+	defer {rename_close(&old_h);rename_close(&back_h)}
 	had_target, _ := path_exists(target)
+	was_readonly := had_target && readonly_clear(target)
+	defer if was_readonly && res != .Ok {win.SetFileAttributesW(wide_path(target), win.GetFileAttributesW(wide_path(target)) | win.FILE_ATTRIBUTE_READONLY)}
 	if had_target {
-		file_delete(aside)
-		if trip(.Aside_Failed) || !move_retry(target, aside, false) {
+		if old_h = rename_open(target); old_h == nil {
+			rename_close(&new_h)
 			file_delete(staged)
 			return .Aside_Failed
 		}
 	}
-	hook(0, target, aside)
-	// 3. The new one in.
-	if trip(.Move_Failed) || !move_retry(staged, target, false) {
-		file_delete(staged)
-		if !had_target {return .Move_Failed}
-		if move_retry(aside, target, false) {return .Move_Failed}
-		base.log_error("exe_replace: the old exe could not be put back at %s; it is at %s", target, aside)
-		return replace_keep_old(target, aside, .No_Exe)
+	// 3. In one step. A refusal leaves the target as it was, and the two renames try.
+	aside := exe_aside_free(target)
+	in_place := false
+	if had_target && may_link && !trip(.Aside_Failed) && win.CreateHardLinkW(wide_path(aside), wide_path(target), nil) != win.FALSE {
+		back_h = rename_open(aside) // the handle for the way back: `old_h` ends with its name
+		hook(.After_Aside, target, aside)
+		in_place = back_h != nil && !trip(.Move_Failed) && rename_to(new_h, target, .One_Step)
+		if !in_place {
+			rename_close(&back_h)
+			file_delete(aside)
+		}
 	}
-	hook(1, target, aside)
-	// 4. Read it back: what is at `target` now is what was verified.
-	back, ok := file_read_all(target, context.allocator) // the heap: this runs on a worker, and the exe is megabytes
-	defer delete(back)
-	want := base.release_sha256(data)
-	if !trip(.Readback_Failed) && ok && len(back) == len(data) && base.release_sha256(back) == want {return .Ok}
+	// 4. With two renames: the target aside (if there is one), then the new one in.
+	if !in_place {
+		if had_target {
+			aside = exe_aside_free(target)
+			if trip(.Aside_Failed) || !rename_to(old_h, aside, .New_Name) {
+				rename_close(&new_h)
+				file_delete(staged)
+				return .Aside_Failed
+			}
+			hook(.After_Aside, target, aside)
+		}
+		if trip(.Move_Failed) || !rename_to(new_h, target, .New_Name) {
+			rename_close(&new_h)
+			file_delete(staged)
+			if !had_target {return .Move_Failed}
+			if may_back && rename_to(old_h, target, .New_Name) {return .Move_Failed}
+			if path_is_there(target) {
+				// Another copy of Newtpad put its new exe there meanwhile.
+				return .Ok if exe_is(target, len(data), want) else .Move_Failed
+			}
+			base.log_error("exe_replace: the old exe could not be put back at %s; it is at %s", target, aside)
+			return replace_keep_old(target, aside, .No_Exe)
+		}
+	}
+	hook(.Before_Readback, target, aside)
+	// 5. Read it back: what is at `target` now is what was verified.
+	if !trip(.Readback_Failed) && exe_is(target, len(data), want) {return .Ok}
 
-	// The readback failed: take the new exe out, then put the old one back.
-	// Each step is checked; a lock (an antivirus scan of the new file) can make
-	// any of them fail, so each is retried before giving up.
-	base.log_warn("exe_replace: the readback of %s did not match (read ok=%v)", target, ok)
-	bad := strings.concatenate({target, ".bad"}, context.temp_allocator)
+	// The readback failed: the old exe back over the new one, in one step again.
+	base.log_warn("exe_replace: the readback of %s did not match", target)
+	if in_place && may_back && rename_to(back_h, target, .One_Step) {return .Readback_Failed}
+	// Or take the new exe out, then put the old one back. Each step is checked.
+	bad := fmt.tprintf("%s.bad-%d", target, process_id())
 	file_delete(bad)
-	out := move_retry(target, bad, false)
-	if out {file_delete(bad)}
+	out := may_out && rename_to(new_h, bad, .New_Name)
+	if out {
+		rename_close(&new_h)
+		file_delete(bad)
+	}
 	if !had_target {
 		if out {return .Readback_Failed}
 		return .Kept_New // a first install: there is no old exe to keep
 	}
 	// The old exe back. Over the new one if it could not be moved out.
-	if move_retry(aside, target, !out) {return .Readback_Failed}
+	if may_back && rename_to(back_h if in_place else old_h, target, .New_Name if out else .Over) {return .Readback_Failed}
+	there := path_is_there(target)
 	base.log_error("exe_replace: the old exe could not be put back at %s (the new one moved out: %v)", target, out)
-	return replace_keep_old(target, aside, .No_Exe if out else .Kept_New)
+	return replace_keep_old(target, aside, .Kept_New if there else .No_Exe)
 }
 
 // The roll back failed: keep the old exe under a name the next start's cleanup
@@ -594,13 +902,53 @@ replace_keep_old :: proc(target, aside: string, r: Replace_Result) -> Replace_Re
 // Where a failed roll back left the old exe ("" if it is not there).
 exe_kept_old :: proc(target: string) -> string {
 	if e, _ := path_exists(exe_previous_name(target)); e {return exe_previous_name(target)}
-	if e, _ := path_exists(exe_aside_name(target)); e {return exe_aside_name(target)}
+	for i := EXE_ASIDE_NAMES; i >= 1; i -= 1 { // the last one taken
+		if n := exe_aside_name(target, i); path_is_there(n) {return n}
+	}
 	return ""
 }
 
-// Delete what an earlier swap left beside `target`: `<name>.old-*`, `<name>.new`,
-// `<name>.bad`. A file still in use (an old window still running) stays and is
-// tried at the next start. Returns how many went.
+@(private = "file")
+path_is_there :: proc(path: string) -> bool {
+	e, _ := path_exists(path)
+	return e
+}
+
+// The install folder `dir` has no newtpad.exe, but one that a swap put aside: give it
+// its name back. For a swap with two renames that was ended between them. By any
+// Newtpad that starts, from any folder: the Start menu entry is dead until then.
+//
+// ONLY THERE. In a folder that other programs write to, Downloads above all, a file
+// with such a name can come from anywhere, and this would make it a program.
+//
+// The kept one (`.previous`) first, then the newest `.old-<pid>`: both are an exe
+// that ran here. Never an `.new-<pid>`: that one has not run yet. Each only when it is
+// a whole exe that says it is Newtpad (exe_is_newtpad). The name is given back by a
+// rename that replaces nothing, so an exe that comes meanwhile stays.
+exe_repair_beside :: proc(dir: string) -> bool {
+	NAME :: "newtpad.exe"
+	target := fmt.tprintf("%s\\%s", dir, NAME)
+	if path_is_there(target) {return false}
+	best := ""
+	newest: u64
+	found, _ := dir_files(dir, NAME + ".*", true)
+	for f in found {
+		rest := strings.to_lower(f.name[len(NAME):], context.temp_allocator)
+		kept := rest == ".previous"
+		if !kept && !(strings.has_prefix(rest, ".old-") && exe_leftover_suffix(rest)) {continue}
+		if !kept && best != "" && f.mtime <= newest {continue}
+		if !exe_is_newtpad(fmt.tprintf("%s\\%s", dir, f.name)) {continue}
+		best, newest = f.name, f.mtime
+		if kept {break}
+	}
+	if best == "" || !move_file(fmt.tprintf("%s\\%s", dir, best), target) {return false}
+	base.log_warn("update: %s had no %s; put %s back", dir, NAME, best)
+	return true
+}
+
+// Delete what an earlier swap left beside `target` (exe_leftover_suffix). A file
+// still in use (an old window still running) stays and is tried at the next
+// start. Returns how many went.
 //
 // Never when nothing is at `target`: then an `.old-*` may be the only copy of
 // Newtpad left (a roll back that failed). `.previous` is never deleted here.
@@ -609,14 +957,11 @@ exe_cleanup_beside :: proc(target: string) -> int {
 	cut := strings.last_index_any(target, `\/`)
 	if cut < 0 {return 0}
 	dir, name := target[:cut], target[cut + 1:]
-	names, ok := dir_entries(dir, context.temp_allocator)
-	if !ok {return 0}
+	found, _ := dir_files(dir, strings.concatenate({name, ".*"}, context.temp_allocator), true)
 	n := 0
-	for e in names {
-		if !strings.has_prefix(strings.to_lower(e, context.temp_allocator), strings.to_lower(name, context.temp_allocator)) {continue}
-		rest := strings.to_lower(e[len(name):], context.temp_allocator)
-		if !(strings.has_prefix(rest, ".old-") || rest == ".new" || rest == ".bad") {continue}
-		if file_delete(fmt.tprintf("%s\\%s", dir, e)) {n += 1}
+	for e in found {
+		if !exe_leftover_suffix(strings.to_lower(e.name[len(name):], context.temp_allocator)) {continue}
+		if exe_delete_left(fmt.tprintf("%s\\%s", dir, e.name)) {n += 1}
 	}
 	return n
 }
@@ -657,6 +1002,22 @@ when NEWTPAD_TESTS {
 		h := win.CreateFileW(wide_path(path), win.GENERIC_READ, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
 		return nil if h == win.INVALID_HANDLE_VALUE else rawptr(h)
 	}
+	// updatewaytest: one byte of the file is another one, its size and its name stay.
+	file_poke_for_test :: proc(path: string, at: i64, b: u8) -> bool {
+		h := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, win.FILE_ATTRIBUTE_NORMAL, nil)
+		if h == win.INVALID_HANDLE_VALUE {return false}
+		defer win.CloseHandle(h)
+		b := b
+		n: win.DWORD
+		win.SetFilePointerEx(h, win.LARGE_INTEGER(at), nil, win.FILE_BEGIN)
+		return bool(win.WriteFile(h, &b, 1, &n, nil)) && n == 1
+	}
+	file_is_readonly_for_test :: proc(path: string) -> bool {
+		a := win.GetFileAttributesW(wide_path(path))
+		return a != win.INVALID_FILE_ATTRIBUTES && a & win.FILE_ATTRIBUTE_READONLY != 0
+	}
+	// updatewaytest: this process is ended now, by nothing it can stop.
+	process_kill_self_for_test :: proc() {win.TerminateProcess(win.GetCurrentProcess(), PROCESS_KILLED_CODE)}
 	handle_close_for_test :: proc(h: rawptr) {if h != nil {win.CloseHandle(win.HANDLE(h))}}
 
 	// updateapplytest: start `exe args` with no window and keep its process

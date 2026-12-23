@@ -7,8 +7,9 @@
 // FIXED TEST SEED (never the release key) and checked against its public key
 // through g_update_test_key. The "installed" exe is a file in a temp folder.
 //
-// `newtpad updateapplytest hold` is the child the running-exe case starts from
-// a copy of this exe: it sleeps, then exits. It does nothing else.
+// The registry is in memory (platform/reg_fake.odin). updatewaytest runs these
+// cases too. `newtpad updatewaytest hold` is the child the running-exe case
+// starts from a copy of this exe: it sleeps, then exits.
 package main
 
 import "base:runtime"
@@ -29,9 +30,7 @@ when NEWTPAD_TESTS {
 		fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", label)
 	}
 
-	@(private = "file")
 	UA_SEED := [32]u8{7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1, 7, 1}
-	@(private = "file")
 	UA_OTHER_SEED := [32]u8{3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3}
 
 	// --- the fake hop ------------------------------------------------------------
@@ -52,7 +51,6 @@ when NEWTPAD_TESTS {
 		asked:  [dynamic]string, // "host path", heap
 	}
 
-	@(private = "file")
 	ua_hop :: proc(r: plat.Http_Request, allocator: runtime.Allocator) -> plat.Http_Hop {
 		sync.mutex_lock(&g_ua.mu)
 		defer sync.mutex_unlock(&g_ua.mu)
@@ -81,7 +79,6 @@ when NEWTPAD_TESTS {
 		return h
 	}
 
-	@(private = "file")
 	ua_reset :: proc() {
 		sync.mutex_lock(&g_ua.mu)
 		defer sync.mutex_unlock(&g_ua.mu)
@@ -90,14 +87,12 @@ when NEWTPAD_TESTS {
 		clear(&g_ua.routes)
 	}
 
-	@(private = "file")
 	ua_asked :: proc() -> int {
 		sync.mutex_lock(&g_ua.mu)
 		defer sync.mutex_unlock(&g_ua.mu)
 		return len(g_ua.asked)
 	}
 
-	@(private = "file")
 	ua_asked_host :: proc(host: string) -> bool {
 		sync.mutex_lock(&g_ua.mu)
 		defer sync.mutex_unlock(&g_ua.mu)
@@ -105,9 +100,16 @@ when NEWTPAD_TESTS {
 		return false
 	}
 
+	// Whether an address that ends like this was asked for.
+	ua_asked_end :: proc(end: string) -> bool {
+		sync.mutex_lock(&g_ua.mu)
+		defer sync.mutex_unlock(&g_ua.mu)
+		for s in g_ua.asked {if strings.has_suffix(s, end) {return true}}
+		return false
+	}
+
 	// Publish a release for version `v`: GitHub's two URLs redirect to the asset
 	// host, which serves `sig` and `exe`.
-	@(private = "file")
 	ua_publish :: proc(v: [3]int, sig, exe: []u8) {
 		sync.mutex_lock(&g_ua.mu)
 		defer sync.mutex_unlock(&g_ua.mu)
@@ -122,7 +124,6 @@ when NEWTPAD_TESTS {
 
 	// --- helpers -----------------------------------------------------------------
 
-	@(private = "file")
 	ua_exe_bytes :: proc(tag: u8, n := 4096) -> []u8 {
 		b := make([]u8, n)
 		b[0], b[1] = 'M', 'Z'
@@ -130,33 +131,28 @@ when NEWTPAD_TESTS {
 		return b
 	}
 
-	@(private = "file")
 	ua_sign :: proc(seed: [32]u8, v: [3]int, exe: []u8) -> []u8 {
 		s := seed
 		f, _ := base.release_sign(s[:], v, {2026, 12, 13}, exe, context.allocator)
 		return transmute([]u8)f
 	}
 
-	@(private = "file")
 	ua_file_is :: proc(path: string, want: []u8) -> bool {
 		got, ok := plat.file_read_all(path, context.temp_allocator)
 		return ok && len(got) == len(want) && string(got) == string(want)
 	}
 
-	@(private = "file")
 	ua_exists :: proc(path: string) -> bool {
 		e, _ := plat.path_exists(path)
 		return e
 	}
 
 	// Nothing but the target in its folder.
-	@(private = "file")
 	ua_only_target :: proc(dir: string) -> bool {
 		names, ok := plat.dir_entries(dir, context.temp_allocator)
 		return ok && len(names) == 1 && strings.equal_fold(names[0], "newtpad.exe")
 	}
 
-	@(private = "file")
 	ua_wait_worker :: proc(app: ^App) -> bool {
 		deadline := time.tick_add(time.tick_now(), 15 * time.Second)
 		for update_running(&app.update) {
@@ -205,7 +201,7 @@ when NEWTPAD_TESTS {
 		ua_chk(bad, ua_file_is(target, neu), "the target now holds the new, verified bytes")
 		aside := plat.exe_aside_name(target)
 		ua_chk(bad, ua_file_is(aside, old), "the old exe is beside it, renamed aside (newtpad.exe.old-<pid>)")
-		ua_chk(bad, !ua_exists(fmt.tprintf("%s.new", target)), "no .new is left")
+		ua_chk(bad, !ua_exists(plat.exe_staged_name(target)), "no staged file is left")
 		ua_chk(bad, ua_asked() == 4 && ua_asked_host("objects.githubusercontent.com"), fmt.tprintf("4 hops: two GitHub URLs, each redirected to the asset host (%d)", ua_asked()))
 
 		// The restart: armed with this exe, no arguments; the close is the ordinary one.
@@ -295,13 +291,17 @@ when NEWTPAD_TESTS {
 		neu := ua_exe_bytes(2, 5000)
 		defer delete(old)
 		defer delete(neu)
-		for r in ([]plat.Replace_Result{.Write_Failed, .Aside_Failed, .Move_Failed, .Readback_Failed}) {
-			plat.file_write_atomic(target, old)
-			plat.exe_replace_trip = r
-			got := plat.exe_replace(target, neu)
-			plat.exe_replace_trip = .Ok
-			ua_chk(bad, got == r && ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("a %v: reported, the old exe back, nothing left beside it (got %v)", r, got))
+		for renames in ([]bool{false, true}) {
+			plat.exe_replace_renames_only = renames
+			for r in ([]plat.Replace_Result{.Write_Failed, .Aside_Failed, .Move_Failed, .Readback_Failed}) {
+				plat.file_write_atomic(target, old)
+				plat.exe_replace_trip = r
+				got := plat.exe_replace(target, neu)
+				plat.exe_replace_trip = .Ok
+				ua_chk(bad, got == r && ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("a %v (%s): reported, the old exe back, nothing left beside it (got %v)", r, "two renames" if renames else "one step", got))
+			}
 		}
+		plat.exe_replace_renames_only = false
 		// A REAL refusal: another program holds the exe without sharing delete, so
 		// it cannot be renamed aside.
 		plat.file_write_atomic(target, old)
@@ -322,7 +322,7 @@ when NEWTPAD_TESTS {
 		plat.file_delete(plat.exe_aside_name(target))
 		plat.file_write_atomic(target, old)
 		// And a real write failure: a folder where the staged file would go.
-		staged := fmt.tprintf("%s.new", target)
+		staged := plat.exe_staged_name(target)
 		plat.dir_create(staged)
 		got = plat.exe_replace(target, neu)
 		plat.dir_remove(staged)
@@ -350,7 +350,7 @@ when NEWTPAD_TESTS {
 
 	@(private = "file")
 	ua_hold_hook :: proc(step: plat.Replace_Step, target, aside: string) {
-		if step != g_ua_hold.step {return}
+		if step != g_ua_hold.step || g_ua_hold.h != nil {return}
 		g_ua_hold.h = plat.file_hold_no_delete_for_test(target if g_ua_hold.which == .Target else aside)
 		if g_ua_hold.ms > 0 {
 			t := thread.create_and_start_with_data(nil, proc(_: rawptr) {
@@ -383,51 +383,65 @@ when NEWTPAD_TESTS {
 		fmt.println("-- exe_replace: the roll back itself fails, and says what it left --")
 		target := fmt.tprintf("%s\\newtpad.exe", dir)
 		prev := plat.exe_previous_name(target)
-		aside := plat.exe_aside_name(target)
 		old := ua_exe_bytes(1)
 		neu := ua_exe_bytes(2, 5000)
 		defer delete(old)
 		defer delete(neu)
 
-		// 1. The readback fails while a scanner holds the NEW exe: it cannot be
-		// moved to .bad, and the old one cannot be put back over it.
-		plat.file_write_atomic(target, old)
-		g_ua_hold = {step = .Before_Readback, which = .Target}
-		plat.exe_replace_hook = ua_hold_hook
-		plat.exe_replace_trip = .Readback_Failed
-		got := plat.exe_replace(target, neu)
-		ua_hold_release()
-		ua_chk(bad, got == .Kept_New, fmt.tprintf("readback failed, new exe locked: Kept_New, not Readback_Failed (got %v)", got))
-		ua_chk(bad, ua_file_is(target, neu) && ua_file_is(prev, old), "the new exe is at the target, the old one is kept as newtpad.exe.previous")
-		ua_chk(bad, plat.exe_kept_old(target) == prev, fmt.tprintf("exe_kept_old names it: %q", plat.exe_kept_old(target)))
-		plat.exe_cleanup_beside(target)
-		ua_chk(bad, ua_file_is(prev, old), "the next start's cleanup does not delete .previous")
-		plat.file_delete(prev)
+		// 1. The readback fails, and a scanner wants the new exe at that very moment: it
+		// does not get it, because the swap still holds both files, so the old one goes back.
+		for renames in ([]bool{false, true}) {
+			for which in ([]type_of(g_ua_hold.which){.Target, .Aside}) {
+				plat.exe_replace_renames_only = renames
+				plat.file_write_atomic(target, old)
+				g_ua_hold = {step = .Before_Readback, which = which}
+				plat.exe_replace_hook = ua_hold_hook
+				plat.exe_replace_trip = .Readback_Failed
+				got := plat.exe_replace(target, neu)
+				taken := g_ua_hold.h != nil
+				ua_hold_release()
+				ua_chk(bad, !taken && got == .Readback_Failed && ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("%s, readback failed, a scanner wants the %v exe: refused, the old exe back, nothing beside it (taken %v, got %v)", "two renames" if renames else "one step", which, taken, got))
+			}
+			// 2. Windows itself refuses the way back and the way out.
+			plat.file_write_atomic(target, old)
+			plat.exe_replace_trip = .Readback_Failed
+			plat.exe_replace_refuse = {.Back, .Out}
+			got := plat.exe_replace(target, neu)
+			plat.exe_replace_trip, plat.exe_replace_refuse = .Ok, {}
+			ua_chk(bad, got == .Kept_New && ua_file_is(target, neu) && ua_file_is(prev, old), fmt.tprintf("the way back refused: Kept_New, the new exe at the target, the old one kept as newtpad.exe.previous (got %v)", got))
+			ua_chk(bad, plat.exe_kept_old(target) == prev, fmt.tprintf("exe_kept_old names it: %q", plat.exe_kept_old(target)))
+			plat.exe_cleanup_beside(target)
+			ua_chk(bad, ua_file_is(prev, old), "the next start's cleanup does not delete .previous")
+			plat.file_delete(prev)
+		}
 
-		// 2. The same lock, but let go after 250 ms: the retries put the old exe back.
+		// 3. The move in fails, and so does the way back: nothing is at the target.
+		plat.exe_replace_renames_only = true
 		plat.file_write_atomic(target, old)
-		g_ua_hold = {step = .Before_Readback, which = .Target, ms = 250}
-		plat.exe_replace_hook = ua_hold_hook
-		plat.exe_replace_trip = .Readback_Failed
-		got = plat.exe_replace(target, neu)
-		ua_hold_release()
-		ua_chk(bad, got == .Readback_Failed && ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("a lock that goes after 250 ms: retried, the old exe back, nothing beside it (got %v)", got))
-
-		// 3. The move in fails and the OLD exe (renamed aside) is held: it cannot
-		// be put back, and not renamed to .previous either.
-		plat.file_write_atomic(target, old)
-		g_ua_hold = {step = .After_Aside, which = .Aside}
-		plat.exe_replace_hook = ua_hold_hook
 		plat.exe_replace_trip = .Move_Failed
-		got = plat.exe_replace(target, neu)
+		plat.exe_replace_refuse = {.Back}
+		got := plat.exe_replace(target, neu)
+		plat.exe_replace_trip, plat.exe_replace_refuse = .Ok, {}
+		plat.exe_replace_renames_only = false
 		e, _ := plat.path_exists(target)
-		ua_chk(bad, got == .No_Exe && !e, fmt.tprintf("move in failed, old exe locked: No_Exe, nothing at the target (got %v)", got))
-		ua_chk(bad, ua_file_is(aside, old) && plat.exe_kept_old(target) == aside, fmt.tprintf("the old exe is at %q, and exe_kept_old says so", plat.exe_kept_old(target)))
-		ua_hold_release()
+		ua_chk(bad, got == .No_Exe && !e, fmt.tprintf("move in and way back refused: No_Exe, nothing at the target (got %v)", got))
+		ua_chk(bad, ua_file_is(prev, old) && plat.exe_kept_old(target) == prev, fmt.tprintf("the old exe is at %q, and exe_kept_old says so", plat.exe_kept_old(target)))
 		n := plat.exe_cleanup_beside(target)
-		ua_chk(bad, n == 0 && ua_file_is(aside, old), "with no exe at the target, the cleanup deletes nothing: .old-<pid> is the only copy")
-		plat.file_move(aside, target)
+		ua_chk(bad, n == 0 && ua_file_is(prev, old), "with no exe at the target, the cleanup deletes nothing")
+		plat.file_move(prev, target)
 		ua_chk(bad, ua_file_is(target, old) && ua_only_target(dir), "(put back by hand for the next case)")
+
+		// 4. What landed has the right size and one wrong byte.
+		for renames in ([]bool{false, true}) {
+			plat.exe_replace_renames_only = renames
+			plat.exe_replace_hook = proc(step: plat.Replace_Step, target, aside: string) {
+				if step == .Before_Readback {plat.file_poke_for_test(target, 2000, 0xAA)}
+			}
+			got = plat.exe_replace(target, neu)
+			plat.exe_replace_hook = nil
+			ua_chk(bad, got == .Readback_Failed && ua_file_is(target, old) && ua_only_target(dir), fmt.tprintf("one byte of the new exe is wrong on the disk: Readback_Failed, the old exe back (got %v)", got))
+		}
+		plat.exe_replace_renames_only = false
 	}
 
 	// The swap of an exe that is RUNNING: a copy of this exe, started as a child.
@@ -444,7 +458,7 @@ when NEWTPAD_TESTS {
 		target := fmt.tprintf("%s\\newtpad.exe", dir)
 		plat.file_delete(target)
 		plat.file_write_atomic(target, self_bytes)
-		child := plat.process_start_for_test(target, {"updateapplytest", "hold"})
+		child := plat.process_start_for_test(target, {"updatewaytest", "hold"})
 		ua_chk(bad, child != nil, "the child started from the target")
 		time.sleep(300 * time.Millisecond)
 		// While it runs, the image is in use: a delete fails. This is what proves
@@ -453,10 +467,18 @@ when NEWTPAD_TESTS {
 		ua_chk(bad, in_use, "the running exe cannot be deleted (it really is running)")
 		neu := ua_exe_bytes(3, 6000)
 		defer delete(neu)
+		before := plat.exe_replace_one_steps
 		got := plat.exe_replace(target, neu)
 		ua_chk(bad, got == .Ok && ua_file_is(target, neu), fmt.tprintf("exe_replace on the running exe: %v, the new bytes in place", got))
+		ua_chk(bad, plat.exe_replace_one_steps == before + 1, "in one step: the running exe never left its name")
 		aside := plat.exe_aside_name(target)
 		ua_chk(bad, !plat.file_delete(aside), "the renamed-aside old exe is still the running image (cannot be deleted yet)")
+		// A second update before the restart: the name of the first old exe is taken
+		// by the image that still runs.
+		neu2 := ua_exe_bytes(4, 7000)
+		defer delete(neu2)
+		got = plat.exe_replace(target, neu2)
+		ua_chk(bad, got == .Ok && ua_file_is(target, neu2), fmt.tprintf("a second update in the same run: %v, in place", got))
 		ua_chk(bad, plat.process_wait_for_test(child, 15_000), "the child ran on from the renamed file and exited by itself")
 		// The image can stay held for a moment after the process exits (the
 		// loader, or a scan of the exe that just ran): under load the first
@@ -466,19 +488,24 @@ when NEWTPAD_TESTS {
 		n := 0
 		for _ in 0 ..< 20 {
 			n += plat.exe_cleanup_beside(target)
-			if n >= 1 {break}
+			if n >= 2 {break}
 			time.sleep(100 * time.Millisecond)
 		}
 		g_update_test_target = ""
-		ua_chk(bad, n == 1 && ua_only_target(dir), fmt.tprintf("after it exited, the cleanup removed the old exe (%d)", n))
+		ua_chk(bad, n == 2 && ua_only_target(dir), fmt.tprintf("after it exited, the cleanup removed both old exes (%d)", n))
 	}
 
-	update_apply_test_run :: proc() -> int {
+	// The child of ua_running_exe (`updateapplytest hold`, `updatewaytest hold`):
+	// nothing but a wait.
+	ua_hold_child :: proc() {
 		if len(os.args) > 2 && os.args[2] == "hold" {
-			// The child of ua_running_exe. Nothing but a wait.
 			time.sleep(2 * time.Second)
 			os.exit(0)
 		}
+	}
+
+	update_apply_test_run :: proc() -> int {
+		ua_hold_child()
 		bad := 0
 		base.log_init(.Warn)
 		running, rok := update_running_version()
@@ -487,13 +514,18 @@ when NEWTPAD_TESTS {
 		next[1] += 1
 		next[2] = 0
 
-		tmp := os.get_env("TEMP", context.temp_allocator)
-		root := fmt.tprintf("%s\\newtpad-updateapplytest-%d", tmp, plat.process_id())
+		scratch, state := plat.env_read("NEWTPAD_SESSION_DIR")
+		if state != .Set {
+			ua_chk(&bad, false, "a scratch folder of its own")
+			return bad
+		}
+		root := fmt.tprintf("%s\\newtpad-updateapplytest-%d", scratch, plat.process_id())
 		plat.dir_create(root)
 		dir := fmt.tprintf("%s\\inst", root)
 		plat.dir_create(dir)
-		// exe_replace refuses in a test build unless a test root is set: this one.
-		plat.reg_test_root = fmt.tprintf(`Software\NewtpadTest\%d`, plat.process_id())
+		// exe_replace refuses in a test build with no registry to test against. This
+		// one is in memory: the mode reaches no key of the PC's registry.
+		reg: plat.Reg_Fake
 		pub, _ := base.release_public_key(UA_SEED[:])
 		g_update_test_key, g_update_test_key_on = pub, true
 		saved := plat.g_http_hop
@@ -501,8 +533,7 @@ when NEWTPAD_TESTS {
 		defer {
 			plat.g_http_hop = saved
 			g_update_test_key_on = false
-			plat.reg_test_root_delete()
-			plat.reg_test_root = ""
+			plat.g_reg_fake = nil
 			for n in ([]string{"newtpad.exe", "newtpad.exe.previous"}) {plat.file_delete(fmt.tprintf("%s\\%s", dir, n))}
 			plat.exe_cleanup_beside(fmt.tprintf("%s\\newtpad.exe", dir))
 			plat.dir_remove(dir)
@@ -511,12 +542,10 @@ when NEWTPAD_TESTS {
 
 		// The guard first: with no test root, exe_replace refuses.
 		{
-			r := plat.reg_test_root
-			plat.reg_test_root = ""
 			got := plat.exe_replace(fmt.tprintf("%s\\newtpad.exe", dir), {'M', 'Z'})
-			plat.reg_test_root = r
 			ua_chk(&bad, got == .Write_Failed && !ua_exists(fmt.tprintf("%s\\newtpad.exe", dir)), "a test build with no test root: exe_replace refuses and writes nothing")
 		}
+		plat.g_reg_fake = &reg
 		ua_end_to_end(&bad, dir, running, next)
 		ua_refusals(&bad, dir, running, next)
 		ua_replace_failures(&bad, dir)

@@ -69,3 +69,27 @@ host_rules_peer_classifier :: proc(t: ^testing.T) {
 	}
 	for a in outward {testing.expectf(t, !peer_is_inward(a), "peer %q should be allowed", a)}
 }
+
+// GitHub's release hosts, exactly: the updater may reach these through a proxy on
+// a private address. A look-alike must not count.
+@(test)
+host_release_source :: proc(t: ^testing.T) {
+	for h in ([]string{"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"}) {
+		testing.expectf(t, host_is_release_source(h), "%q is a release host", h)
+	}
+	for h in ([]string{"", "api.github.com", "evilgithub.com", "github.com.example.com", "xgithubusercontent.com", ".githubusercontent.com", "githubusercontent.com", "a.githubusercontent.com.example.com", "github.co", "GITHUB.COM"}) {
+		testing.expectf(t, !host_is_release_source(h), "%q is not a release host", h)
+	}
+}
+
+// The names Windows' conversion would send to another site, and near ones that
+// have one ASCII form.
+@(test)
+host_name_differs_rule :: proc(t: ^testing.T) {
+	for h in ([]string{"straße.de", "STRAẞE.de", "a.straße.de", "σίγμας.gr", "a\u200cb.example", "a\u200db.example"}) {
+		testing.expectf(t, host_name_differs(h), "%q becomes another name", h)
+	}
+	for h in ([]string{"", "strasse.de", "example.com", "bücher.example", "пример.example", "σίγμα.gr", "例え.jp", "xn--strae-oqa.de"}) {
+		testing.expectf(t, !host_name_differs(h), "%q has one form", h)
+	}
+}

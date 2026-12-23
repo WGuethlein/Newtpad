@@ -53,7 +53,13 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	server_run :: proc(data: rawptr) {
 		s := (^Http_Test_Server)(data)
-		if !wait_readable(s.lsock, 5000) {return}
+		// For a connection at most 5 s, and after the stop 20 ms more: a hop that was
+		// refused can still have one on its way.
+		after := 0
+		for waited := 0; !wait_readable(s.lsock, 10); waited += 10 {
+			if intrinsics.atomic_load(&s.stop) {after += 10}
+			if waited >= 5000 || after >= 20 {return}
+		}
 		c := win.accept(s.lsock, nil, nil)
 		if c == win.INVALID_SOCKET {return}
 		defer win.closesocket(c)

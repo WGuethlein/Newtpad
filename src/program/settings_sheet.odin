@@ -105,6 +105,8 @@ Sheet_Ctl :: enum u8 {
 	License_Buy,
 	License_Paste,
 	License_Remove,
+	About_License,
+	About_Notices,
 	About_Logs,
 	// The Font screen
 	Font_Search,
@@ -149,6 +151,7 @@ Sheet_State :: struct {
 	search:      [dynamic]u8,
 	search_st:   Field_State,
 	font_first:  int,
+	about_doc:   About_Doc, // a text of About's to open at this frame's point for it (about_doc_frame)
 	// The last update check's answer, for About's row (update_poll writes it).
 	update_note: [128]u8,
 	update_len:  int,
@@ -371,8 +374,8 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 		// available, downloading, installed and waiting for a restart.
 		note, label, _ := update_about(app)
 		sm_row(m, "Updates", note)
-		sm_part(m, .Check_Updates, {kind = .Primary, labels = one(label)})
-		sm_row(m, "Check at start", "Once a day, when Newtpad starts. Only the version number is asked for. Nothing about you or your files is sent.")
+		if label != "" {sm_part(m, .Check_Updates, {kind = .Primary, labels = one(label)})}
+		sm_row(m, "Check once a day", "When Newtpad starts, or when you come back to its window. It asks GitHub for the newest version number. Nothing about you or your files is sent.")
 		sm_part(m, .Update_Auto, {kind = .Switch, on = s.update_auto})
 		// Only on a copy that is not the installed one (a portable copy, a download).
 		if install_offerable() {
@@ -401,6 +404,9 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			sm_part(m, .License_Paste, {kind = .Button, labels = one("Paste license key")})
 		}
 		sm_row(m, "License terms", "Sustainable Use License 1.0. Copyright 2026 Wyatt Guethlein.")
+		sm_part(m, .About_License, {kind = .Link, labels = one("Read the terms")})
+		sm_row(m, "Third-party notices", "Code and data from others that Newtpad uses, and their licenses.")
+		sm_part(m, .About_Notices, {kind = .Link, labels = one("Read the notices")})
 		sm_row(m, "Logs", "What Newtpad wrote about problems it found.")
 		sm_part(m, .About_Logs, {kind = .Link, labels = one("Open logs folder")})
 	}
@@ -695,6 +701,11 @@ sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 		// The keyboard moves to the row's new control (Paste license key).
 		app.sheet.focus = .License_Paste
 		return .License_Remove
+	case .About_License, .About_Notices:
+		// Each opens a tab, so the sheet closes first (as the Edit buttons do); the
+		// tab opens at the frame's own point for it (about_doc_frame).
+		app.sheet.about_doc = .License if ctl == .About_License else .Notices
+		sheet_close(app)
 	case .Font_Options:
 		app.sheet.font = true
 		app.sheet.scroll = 0
@@ -1023,7 +1034,7 @@ sheet_char :: proc(app: ^App, r: rune) -> Command_Id {
 	#partial switch st.focus {
 	case .Restore_Session, .Remember_Views, .Wrap_Default, .Gutter, .Caret_Blink, .Current_Line, .Update_Auto:
 		sheet_toggle(app, st.focus)
-	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .Install_Here, .License_Buy, .License_Paste, .License_Remove, .About_Logs, .Font_Options, .Close, .Crumb:
+	case .Theme_File, .Keys_File, .Rules_File, .Settings_File, .Folder_Themes, .Folder_Logs, .Folder_Languages, .Check_Updates, .Install_Here, .License_Buy, .License_Paste, .License_Remove, .About_License, .About_Notices, .About_Logs, .Font_Options, .Close, .Crumb:
 		return sheet_button(app, st.focus)
 	}
 	return .None

@@ -110,8 +110,12 @@ when NEWTPAD_TESTS {
 		before := strings.clone(it_real_state())
 		defer delete(before)
 
-		tmp := os.get_env("TEMP", context.temp_allocator)
-		root := fmt.aprintf("%s\\newtpad-installtest-%d", tmp, plat.process_id())
+		scratch, state := plat.env_read("NEWTPAD_SESSION_DIR")
+		if state != .Set {
+			it_chk(&bad, false, "a scratch folder of its own")
+			return bad
+		}
+		root := fmt.aprintf("%s\\newtpad-installtest-%d", scratch, plat.process_id())
 		defer delete(root)
 		for d in ([]string{"", "\\Local", "\\Programs", "\\Roaming", "\\Roaming\\Newtpad", "\\Temp"}) {plat.dir_create(fmt.tprintf("%s%s", root, d))}
 		p := Install_Paths {
@@ -275,8 +279,11 @@ when NEWTPAD_TESTS {
 			update_poll(&app, nil)
 			e, _ := plat.path_exists(p.exe)
 			it_chk(&bad, e && app.notice_id == .Install_Done && app.notice_kind == .Success, fmt.tprintf("the worker installed it and the notice says so: %q", app.notice))
-			// A newer installed version: refused before any work.
-			plat.reg_set_sz(INSTALL_UNINSTALL_KEY, "DisplayVersion", "999.0.0")
+			// A newer installed version (the exe itself, not the Apps entry): refused
+			// before any work.
+			newer := if_exe_with_version({999, 0, 0})
+			plat.file_write_atomic(p.exe, newer)
+			delete(newer)
 			install_run(&app)
 			it_chk(&bad, app.update.th == nil && app.notice_kind == .Error && strings.contains(app.notice, "newer"), fmt.tprintf("a newer install: refused, no worker (%q)", app.notice))
 			app_destroy(&app)
