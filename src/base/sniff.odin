@@ -539,7 +539,7 @@ sniff_ts_len :: proc(l: string) -> int {
 SNIFF_MONTHS := [12]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
 
 // `Mmm dd HH:MM:SS` or `Mmm  d HH:MM:SS`.
-@(private = "file")
+@(private)
 sniff_syslog :: proc(l: string) -> int {
 	if len(l) < 15 {return 0}
 	month := false
@@ -552,7 +552,7 @@ sniff_syslog :: proc(l: string) -> int {
 }
 
 // `HH:MM:SS`, optionally `.fff` / `,fff`.
-@(private = "file")
+@(private)
 sniff_hms :: proc(l: string) -> int {
 	if len(l) < 8 {return 0}
 	d := lg_is_digit
@@ -585,7 +585,7 @@ sniff_level_at :: proc(l: string, i: int) -> bool {
 // Does a bracketed stamp hold a time of day (`[10:00:01]`,
 // `[09/Dec/2026:10:00:01 +0000]`) or a date? lg_scan_bracketed alone accepts any
 // digits and a separator -- `[1-2]`, `[TODO-7]` -- which is a list, not a log.
-@(private = "file")
+@(private)
 sniff_bracket_has_time :: proc(inner: string) -> bool {
 	for i in 0 ..< len(inner) {
 		if lg_is_digit(inner[i]) && i + 5 <= len(inner) && lg_is_digit(inner[i + 1]) && inner[i + 2] == ':' && lg_is_digit(inner[i + 3]) && lg_is_digit(inner[i + 4]) {return true}
@@ -617,6 +617,7 @@ sniff_log_line :: proc(l: string) -> bool {
 	if sniff_syslog(l) > 0 {return true}
 	if n := lg_scan_bracketed(b); n > 0 && sniff_bracket_has_time(l[1:n - 1]) {return true}
 	if sniff_level_at(l, 0) {return true}
+	if sniff_log_pairs(b) {return true}
 	if len(l) > 1 && (l[0] == '[' || l[0] == '<') && sniff_level_at(l, 1) {return true}
 	if n := sniff_hms(l); n > 0 {
 		i := n
@@ -624,6 +625,18 @@ sniff_log_line :: proc(l: string) -> bool {
 		if sniff_level_at(l, i) {return true}
 	}
 	return false
+}
+
+// `time=... level=info msg=...`: a time or a level among two pairs or more on one line. A
+// settings file has one pair on a line.
+@(private = "file")
+sniff_log_pairs :: proc(b: []u8) -> bool {
+	if len(b) == 0 || lg_is_digit(b[0]) {return false}
+	i := 0
+	for i < len(b) && i < 40 && (lg_is_word(b[i]) || b[i] == '.' || b[i] == '-' || b[i] == '@') {i += 1}
+	if i == 0 || i >= len(b) || b[i] != '=' {return false}
+	_, ok := log_lead(b)
+	return ok
 }
 
 // A stack-trace or wrapped continuation: indented, or a Java `at ` frame. Leaves

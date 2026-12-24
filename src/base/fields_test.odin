@@ -139,13 +139,13 @@ fields_auto_corpus_test :: proc(t: ^testing.T) {
 	}
 	brk := f_lines(30, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [%s] [net] connection %d reset by peer, retrying", i % 60, F_LV[i % 5], i)})
 	a, und = fields_auto_detect(brk, true)
-	testing.expectf(t, a.kind == .Bracketed && a.count == 3 && a.sep == ' ' && a.header == 2, "[ts] [lvl] [mod] msg: Bracketed 3, stamp+level on row 0 (%v)", a)
+	testing.expectf(t, a.kind == .Log, "[ts] [lvl] [mod] msg: a log, each line for itself (%v)", a)
 	tab := f_lines(30, proc(i: int) -> string {return fmt.tprintf("2026-12-02T10:20:%02d\t%s\tworker-%d\tjob finished in %d ms", i % 60, F_LV[i % 5], i % 4, i * 3)})
 	a, und = fields_auto_detect(tab, true)
 	testing.expectf(t, a.kind == .Tab && a.count == 3 && a.header == 2, "tab log: Tab 3 (%v)", a)
 	pipe := f_lines(30, proc(i: int) -> string {return fmt.tprintf("2026-12-02 10:20:%02d | %s | auth | user %d signed in", i % 60, F_LV[i % 5], i)})
 	a, und = fields_auto_detect(pipe, true)
-	testing.expectf(t, a.kind == .Pipe && a.count == 3, "pipe log: Pipe 3 (%v)", a)
+	testing.expectf(t, a.kind == .Log && a.count == 3, "pipe log: Log, 3 parts before the text (%v)", a)
 	{
 		ln := transmute([]u8)string("2026-12-02 10:20:02 | info | auth | a | b")
 		s, ok := fields_auto_split(a, ln)
@@ -158,24 +158,24 @@ fields_auto_corpus_test :: proc(t: ^testing.T) {
 	a, _ = fields_auto_detect(csv, true)
 	testing.expectf(t, a.kind == .None, "CSV: None (%v)", a)
 	mixed := f_lines(30, proc(i: int) -> string {
-		if i % 5 < 3 {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net] reset %d", i % 60, i)}
+		if i % 5 < 2 {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net] reset %d", i % 60, i)}
 		return fmt.tprintf("free text line %d without fields", i)
 	})
 	a, _ = fields_auto_detect(mixed, true)
-	testing.expectf(t, a.kind == .None, "60%% mixed: None (%v)", a)
-	// Bracketed and Tab both qualify, with different counts: ambiguous.
+	testing.expectf(t, a.kind == .None, "40%% log lines: None (%v)", a)
+	// Bracketed and Tab both qualify, with different counts: what a log line looks like decides.
 	amb := f_lines(30, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net]\tx\ty z %d", i % 60, i)})
 	a, _ = fields_auto_detect(amb, true)
-	testing.expectf(t, a.kind == .None, "two qualifying candidates with different counts: None (%v)", a)
+	testing.expectf(t, a.kind == .Log, "two qualifying candidates with different counts: the log line (%v)", a)
 	three := f_lines(3, proc(i: int) -> string {return fmt.tprintf("[2026-12-02 10:20:%02d] [info] [net] reset %d", i % 60, i)})
 	a, und = fields_auto_detect(three, true)
-	testing.expectf(t, und && a.kind == .Bracketed, "3-line whole sample: undecided, provisionally Bracketed (%v, %v)", a, und)
+	testing.expectf(t, und && a.kind == .Log, "3-line whole sample: undecided, provisionally Log (%v, %v)", a, und)
 	a, und = fields_auto_detect(three[:len(three) - 1], false)
 	testing.expectf(t, !und && a.kind == .None, "...a CUT head of 3 lines is not undecided, just None (%v, %v)", a, und)
-	// A line that does not reproduce the count is no split.
+	// A log line with fewer parts hangs its text under what it has.
 	b, _ := fields_auto_detect(brk, true)
-	_, ok := fields_auto_split(b, transmute([]u8)string("[2026-12-02 10:20:02] only one field here"))
-	testing.expect(t, !ok, "a line with fewer fields than the verdict: no split")
+	s, ok := fields_auto_split(b, transmute([]u8)string("[2026-12-02 10:20:02] only one field here"))
+	testing.expectf(t, ok && s.n == 1 && s.msg == 22, "a log line with fewer parts: the ones it has (%v)", s.n)
 }
 
 @(test)

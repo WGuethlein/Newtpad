@@ -15,6 +15,7 @@ package base
 
 import "base:intrinsics"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 FIELD_MAX :: PAT_MAX_GROUPS // 9 fields, + the message
@@ -165,7 +166,7 @@ lang_check_field_samples :: proc(d: ^Lang_Def, warns: ^[dynamic]Lang_Error) -> (
 // AGREE. Anything less is None, and the status bar says "no fields found"
 // (Shape A honest: a guess is never a split).
 
-Field_Auto_Kind :: enum u8 {None, Bracketed, Tab, Pipe}
+Field_Auto_Kind :: enum u8 {None, Bracketed, Tab, Pipe, Log} // Log: each line for itself (log_lead)
 
 Field_Auto :: struct {
 	kind:   Field_Auto_Kind,
@@ -173,11 +174,18 @@ Field_Auto :: struct {
 	sep:    u8, // Bracketed: ',' ';' or ' '
 	count:  int, // structured fields before the message (the modal count)
 	header: int, // fields on the first row
+	lead:   int, // bytes before the last part, in nine of ten sampled lines (fields_columns)
 }
+
+// Does the last part hang under its own start in rows of `cols` cells? Only while what
+// stands before it leaves it half of the row. In a narrower window each part has a row of
+// its own. One answer for the whole file, so that its lines do not change shape one by one.
+fields_columns :: proc(a: Field_Auto, cols: int) -> bool {return a.lead > 0 && a.lead * 2 <= cols}
 
 FIELD_AUTO_LINES :: 50 // the sniffer's record count
 FIELD_AUTO_MIN :: 5 // fewer sampled lines than this decides nothing
 FIELD_AUTO_PCT :: 90 // the share of sampled lines that must agree
+FIELD_LOG_PCT :: 50 // ...and that must be log lines, in any mix of shapes
 FIELD_AUTO_TOKEN_MAX :: 512 // a bracketed token's closer must come within this
 
 @(private = "file")
@@ -276,14 +284,8 @@ auto_nth_sep :: proc(ln: []u8, kind: Field_Auto_Kind, k: int) -> (int, int) {
 	return -1, -1
 }
 
-FIELD_LEVEL_WORDS :: [?]string{"trace", "debug", "verbose", "info", "notice", "warn", "warning", "error", "err", "critical", "fatal"}
-
 @(private = "file")
-auto_is_level :: proc(field: []u8) -> bool {
-	k := string(field_level_key(field))
-	for w in FIELD_LEVEL_WORDS {if strings.equal_fold(k, w) {return true}}
-	return false
-}
+auto_is_level :: proc(field: []u8) -> bool {return log_is_level(field_level_key(field))}
 
 @(private = "file")
 auto_is_stamp :: proc(field: []u8) -> bool {
@@ -325,6 +327,54 @@ fields_auto_detect :: proc(sample: []u8, whole: bool) -> (a: Field_Auto, undecid
 	if n < FIELD_AUTO_MIN && !(undecided && n >= 2) {return {}, undecided}
 	need := (n * FIELD_AUTO_PCT + 99) / 100
 	if undecided {need = n}
+	a = auto_verdict(lines[:n], need)
+	// A log, unless tabs agree: they say more about the parts than the look of a line does.
+	if a.kind != .Tab {
+		if l, is := auto_log(lines[:n], n if undecided else (n * FIELD_LOG_PCT + 99) / 100); is {a = l}
+	}
+	if a.kind != .None {a.lead = auto_lead(a, lines[:n])}
+	return a, undecided
+}
+
+// Do enough of the lines start as a log line does? `count` is the parts of a ` | ` line.
+@(private = "file")
+auto_log :: proc(lines: [][]u8, need: int) -> (a: Field_Auto, ok: bool) {
+	hits := 0
+	tally: [FIELD_MAX + 1]int
+	for l in lines {
+		L, is := log_lead(l)
+		if !is || L.n == 0 {continue}
+		hits += 1
+		if auto_count_sep(l, .Pipe) > 0 {tally[min(L.n, FIELD_MAX)] += 1}
+	}
+	if hits == 0 || hits < need {return}
+	a = {kind = .Log, count = FIELD_MAX, header = 1}
+	best := 0
+	for c, k in tally {if c > best {a.count, best = k, c}}
+	return a, true
+}
+
+// The lead of nine in ten of the sampled lines that split.
+@(private = "file")
+auto_lead :: proc(a: Field_Auto, lines: [][]u8) -> int {
+	w: [FIELD_AUTO_LINES]int
+	n := 0
+	for l in lines {
+		s, ok := fields_auto_split(a, l)
+		if !ok || s.msg <= 0 {continue}
+		cells := int(s.msg)
+		for b in l[:s.msg] {if b == '\t' {cells += 3}}
+		w[n] = cells
+		n += 1
+	}
+	if n == 0 {return 0}
+	slice.sort(w[:n])
+	return w[(n - 1) * 9 / 10]
+}
+
+@(private = "file")
+auto_verdict :: proc(lines: [][]u8, need: int) -> (a: Field_Auto) {
+	n := len(lines)
 
 	cands: [3]Field_Auto
 	// Bracketed: the modal (open, sep, count) triple.
@@ -381,14 +431,15 @@ fields_auto_detect :: proc(sample: []u8, whole: bool) -> (a: Field_Auto, undecid
 	for c in cands {
 		if c.kind == .None {continue}
 		if a.kind == .None {a = c;continue}
-		if c.count != a.count {return {}, undecided}
+		if c.count != a.count {return {}}
 	}
-	return a, undecided
+	return a
 }
 
 // One line under an Auto verdict. A line that does not reproduce the verdict's
 // count (fewer fields) gets no split; extra separators belong to the message.
 fields_auto_split :: proc(a: Field_Auto, line: []u8) -> (s: Field_Split, ok: bool) {
+	if a.kind == .Log {return log_lead_split(line, a.count)}
 	if a.kind == .None || a.count < 2 {return}
 	ln := line
 	if len(ln) > 0 && ln[len(ln) - 1] == '\r' {ln = ln[:len(ln) - 1]}
@@ -399,7 +450,7 @@ fields_auto_split :: proc(a: Field_Auto, line: []u8) -> (s: Field_Split, ok: boo
 	s.msg = -1
 	cnt := min(a.count, FIELD_MAX)
 	switch a.kind {
-	case .None:
+	case .None, .Log:
 		return {}, false
 	case .Bracketed:
 		t := auto_bracket_scan(ln, a.open, a.sep)

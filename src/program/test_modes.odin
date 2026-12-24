@@ -7128,7 +7128,7 @@ when NEWTPAD_TESTS {
 			d := fsrc_open(dir, "pipe.log", strings.to_string(sb))
 			if d != nil {
 				s, ok := field_line_split(d, 0)
-				li_chk(&bad, d.field_src.kind == .Auto && field_source_name(d) == "auto-pipe" && ok && s.n == 3 && s.header == 2, fmt.tprintf("pipe log: Auto (%v %q, n %d header %d)", d.field_src.kind, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
+				li_chk(&bad, d.field_src.kind == .Auto && field_source_name(d) == "auto-log" && ok && s.n == 3 && s.header == 2, fmt.tprintf("pipe log: Auto (%v %q, n %d header %d)", d.field_src.kind, field_source_name(d), s.n if ok else 0, s.header if ok else 0))
 			} else {li_chk(&bad, false, "open pipe.log")}
 			fsrc_drop(d)
 		}
@@ -7185,7 +7185,7 @@ when NEWTPAD_TESTS {
 				now, _ := watch_poll(d.path, d.disk_stamp)
 				doc_take_disk_change(d, now, &t)
 				s, ok := field_line_split(d, 0)
-				li_chk(&bad, d.pt.length > 0 && d.field_src.kind == .Auto && field_source_name(d) == "auto-bracketed" && ok && s.n == 3, fmt.tprintf("...after 6 appended lines, Auto (%d bytes, %v %q)", d.pt.length, d.field_src.kind, field_source_name(d)))
+				li_chk(&bad, d.pt.length > 0 && d.field_src.kind == .Auto && field_source_name(d) == "auto-log" && ok && s.n == 3, fmt.tprintf("...after 6 appended lines, Auto (%d bytes, %v %q)", d.pt.length, d.field_src.kind, field_source_name(d)))
 				// Decided: a further append does not re-resolve.
 				r := field_source_resolves
 				f2, err2 := os.open(p, os.O_WRONLY | os.O_APPEND)
@@ -7809,7 +7809,6 @@ when NEWTPAD_TESTS {
 	}
 
 	// fs_frame with the measure set in CELLS, so a boundary width is exact.
-	@(private = "file")
 	fw_frame :: proc(h: ^Headless_Gpu, doc: ^Document, cols: int, gutter := false, H := f32(900)) -> (fr: Fs_Frame) {
 		UI_SCALE = 1
 		TEXT_MARGIN_X = sx(TEXT_MARGIN_X_96)
@@ -52147,6 +52146,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// Log error rows (Hearth batch 9c; test_logrows.odin).
 		if os.args[1] == "logrowtest" {
 			return mode_done("logrowtest", log_row_test())
+		}
+		// The shapes of log lines under field wrap, their levels, and the hint in a long log
+		// (test_logfields.odin).
+		if os.args[1] == "logfieldstest" {
+			require_scratch_session("logfieldstest")
+			return mode_done("logfieldstest", log_fields_test())
 		}
 		// The editor's padding, and the preview that must not move (Hearth batch
 		// 9c; test_pad.odin).

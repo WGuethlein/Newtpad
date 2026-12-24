@@ -73,6 +73,7 @@ App :: struct {
 	focus_lost:    bool,
 	focus_lost_at: time.Tick,
 	// The messages that have no room in a low window are shown over the text (tab_note_room).
+	log_hint_gen:  u64, // the tab that has the hint about the filter; 0 = none (log_hint.odin)
 	note_more:     bool,
 	// The tooltip's timer: what the pointer rests on, and since when (tooltip.odin).
 	tip:           Tip_State,

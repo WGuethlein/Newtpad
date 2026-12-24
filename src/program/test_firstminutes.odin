@@ -163,6 +163,7 @@ when NEWTPAD_TESTS {
 			N := tab_note_of(d, kind)
 			shout := false
 			for w in strings.fields(N.text, context.temp_allocator) {
+				if strings.contains(w, "+") {continue} // Ctrl+L
 				up := 0
 				for r in w {if unicode.is_upper(r) {up += 1}}
 				if up > 1 {shout = true}
@@ -170,7 +171,7 @@ when NEWTPAD_TESTS {
 			away := false
 			for a in N.acts[:N.n] {if a.cmd == .None {away = true}}
 			calm := !shout && !strings.contains_any(N.text, "[]>|") && strings.has_suffix(N.text, ".") && N.n > 0 && len(N.text) <= 110
-			fm_chk(&bad, calm && away == (kind == .Changed || kind == .Changed_Old), fmt.tprintf("%v: %q, %d button(s), %s", kind, N.text, N.n, "can be put away" if away else "stays"))
+			fm_chk(&bad, calm && away == (kind == .Changed || kind == .Changed_Old || kind == .Log_Hint), fmt.tprintf("%v: %q, %d button(s), %s", kind, N.text, N.n, "can be put away" if away else "stays"))
 		}
 		return
 	}

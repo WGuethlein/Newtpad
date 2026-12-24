@@ -41,12 +41,14 @@ Tab_Note_Kind :: enum u8 {
 	Saving, // in place of those: what they ask for is being done
 	// The drawing.
 	Glyphs,
+	// No message, a hint: the last of all, and only when there is nothing else (log_hint.odin).
+	Log_Hint,
 }
 
 Tab_Note :: struct {
 	kind: Tab_Note_Kind,
 	text: string,
-	acts: [ui.NOTICE_ACTIONS_MAX]Notice_Action, // cmd .None: "Keep mine", or the Cancel of a save (tab_note_run)
+	acts: [ui.NOTICE_ACTIONS_MAX]Notice_Action, // cmd .None: "Keep mine", "No thanks", or the Cancel of a save (tab_note_run)
 	n:    int,
 }
 
@@ -94,6 +96,8 @@ tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind, a: ^App = nil) -> (N: Tab_No
 		set(&N, save_run_text(a, d), {SAVE_CANCEL_LABEL, .None, ""})
 	case .Glyphs:
 		set(&N, "Some text cannot be shown at this size. Use a smaller zoom.", {"Zoom out", .Zoom_Out, ""})
+	case .Log_Hint:
+		set(&N, log_hint_text(), {"Show only matching lines", .Filter_Open, ""}, {LOG_HINT_NO, .None, ""})
 	}
 	return
 }
@@ -191,6 +195,8 @@ tab_note_metrics :: proc() -> ui.Tab_Note_Metrics {
 tab_note_view :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> (V: Tab_Note_View) {
 	if a == nil || text == nil {return}
 	list, n := tab_notes(d, text)
+	hint := n == 0 && log_hint_up(a, d)
+	if hint {list[0], n = .Log_Hint, 1}
 	ins: [ui.TAB_NOTE_ROWS_MAX]ui.Tab_Note_In
 	ms: [ui.TAB_NOTE_ROWS_MAX]Notice_Measure
 	k := 0
@@ -212,6 +218,7 @@ tab_note_view :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> (V:
 	if a.note_more {room -= notice_layout_whole(a, text, W, H).card.h}
 	V.L = ui.tab_note_layout(ins[:k], W, H - STATUS_BAR_H, room, tab_note_metrics())
 	for i in V.L.n ..< k {
+		if hint {break} // no room: nobody misses it
 		V.waits[V.n_waits] = V.notes[i].kind
 		V.n_waits += 1
 		V.notes[i] = {}
@@ -235,6 +242,7 @@ tab_note_short :: proc(k: Tab_Note_Kind) -> string {
 		return "Saving"
 	case .Glyphs:
 		return "Text not shown"
+	case .Log_Hint:
 	}
 	return ""
 }
@@ -271,7 +279,9 @@ tab_note_show_waiting :: proc(a: ^App, d: ^Document) {
 
 // All of it for the input phase (frame_doc_resync). Returns the rows' height.
 tab_note_frame :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H, line_h: f32) -> f32 {
+	log_hint_settle(a, d)
 	h := tab_note_settle(a, d, text, W, H)
+	log_hint_seen(a, d, h)
 	tab_note_clear_caret(a, d, text, H, line_h)
 	focus_message_settle(a, d, text, W, H)
 	return h
@@ -320,6 +330,8 @@ when NEWTPAD_TESTS {
 tab_note_run :: proc(a: ^App, d: ^Document, act: Notice_Action) -> Command_Id {
 	if act.label == SAVE_CANCEL_LABEL {
 		save_run_cancel(a, d)
+	} else if act.label == LOG_HINT_NO {
+		log_hint_done(a)
 	} else if act.cmd == .None {
 		d.disk_kept = true
 	}
@@ -342,7 +354,7 @@ tab_note_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, d: ^Document
 		R, N := &V.rows[r], &V.notes[r]
 		rd.rect(dl, {pos = {R.row.x, R.row.y}, size = {R.row.w, R.row.h}, color = g_theme[.Bg_Panel]})
 		rd.rect(dl, {pos = {R.row.x, R.row.y}, size = {R.row.w, hairline()}, color = g_theme[.Border_Subtle]})
-		icon_draw(dl, .Save if N.kind == .Saving else .Alert, R.icon.x, R.icon.y, R.icon.w, g_theme[.Text_Secondary if N.kind == .Saving else .Danger if N.kind == .Part_Unread || N.kind == .Salvaged || N.kind == .Damaged else .Warning])
+		icon_draw(dl, .Save if N.kind == .Saving else .Lines if N.kind == .Log_Hint else .Alert, R.icon.x, R.icon.y, R.icon.w, g_theme[.Text_Secondary if N.kind == .Saving || N.kind == .Log_Hint else .Danger if N.kind == .Part_Unread || N.kind == .Salvaged || N.kind == .Damaged else .Warning])
 		notice_text_draw(dl, text, N.text, R.lines[:R.n_lines], R.cut, R.text)
 		for k in 0 ..< R.n_acts {notice_act_draw(dl, text, N.acts[k].label, R.acts[k], hit && hr == r && hk == k)}
 	}

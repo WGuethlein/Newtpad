@@ -39,6 +39,8 @@ Field_Cache_Entry :: struct {
 	gen:   u64, // the field source's gen when filled
 	valid: bool, // a zeroed slot is not a hit for ls 0 at revision 0
 	ok:    bool,
+	msg_cells: i32, // where the last part starts, in cells of `msg_tab`-wide tabs; 0 = not measured
+	msg_tab:   i32,
 	split: base.Field_Split, // offsets relative to ls
 }
 
@@ -111,15 +113,41 @@ field_line_split :: proc(doc: ^Document, ls: int) -> (s: ^base.Field_Split, ok: 
 }
 
 // The first field break strictly after `p` on the line starting at `line_start`,
-// or -1.
-field_next_break :: proc(doc: ^Document, line_start, p: int) -> int {
+// or -1. None in columns: there the line breaks only where the row is full.
+field_next_break :: proc(doc: ^Document, line_start, p, cols: int) -> int {
 	if line_start < 0 {return -1}
 	s, ok := field_line_split(doc, line_start)
-	if !ok {return -1}
+	if !ok || field_columns(doc, cols) {return -1}
 	for k in 0 ..< int(s.nb) {
 		if b := line_start + int(s.breaks[k]); b > p {return b}
 	}
 	return -1
+}
+
+// COLUMNS: with room for it, a log line of the automatic source keeps its short parts on
+// one row, and its long last part goes on under its own start and not under the date
+// (base.fields_columns). A definition's [fields] says its own rows, so it never does.
+field_columns :: proc(doc: ^Document, cols: int) -> bool {
+	src := doc_field_source(doc)
+	return src.kind == .Auto && base.fields_columns(src.auto, cols)
+}
+
+// The cell where the last part of the line starts. Kept with its split.
+@(private = "file")
+field_msg_cells :: proc(doc: ^Document, t: ^plat.Text, ls: int, s: ^base.Field_Split) -> int {
+	e := &g_field_cache[(ls >> 4) % FIELD_CACHE_N] // field_line_split just filled or found it
+	tab := i32(plat.text_tab_width(t))
+	if e.msg_cells > 0 && e.msg_tab == tab {return int(e.msg_cells)}
+	buf: [base.LOG_LEAD_MAX]u8
+	n := base.pt_read(&doc.pt, ls, buf[:min(len(buf), int(s.msg))])
+	col := 0
+	for i := 0; i < n; {
+		ch := base.char_at(buf[i:n])
+		col += plat.text_cell_width_at(t, ch.r, col, .Doc)
+		i += max(ch.size, 1)
+	}
+	e.msg_cells, e.msg_tab = i32(col), tab
+	return col
 }
 
 // THE hang for the row starting at `row_start` of the logical line at
@@ -133,10 +161,19 @@ row_hang_cells :: proc(doc: ^Document, t: ^plat.Text, line_start, row_start, col
 	if s, ok := field_line_split(doc, line_start); ok {
 		ind := int(s.indent) if s.indent > 0 else FIELD_INDENT
 		rel := i32(row_start - line_start)
+		if field_columns(doc, cols) {
+			// A line whose lead is much longer than its file's keeps a third of the row at least.
+			if s.msg > 0 && rel > s.msg {
+				if c := field_msg_cells(doc, t, line_start, s); c * 3 <= cols * 2 {return c}
+			}
+			return min(ind, max(0, cols / WRAP_INDENT_MAX_FRAC))
+		}
 		at_break := false
 		for k in 0 ..< int(s.nb) {
 			if s.breaks[k] == rel {at_break = true;break}
 		}
+		// A level that the first row had no room for stands with the parts below it.
+		if doc_field_source(doc).kind == .Auto && s.nb > 0 && rel < s.breaks[0] {at_break = true}
 		h := ind if at_break else ind + WRAP_INDENT_EXTRA
 		return min(h, max(0, cols / WRAP_INDENT_MAX_FRAC))
 	}
@@ -375,7 +412,7 @@ field_wrap_default :: proc(app: ^App, doc: ^Document) -> bool {
 }
 
 // The source's name for the driver's state and the tests: "" (none),
-// "auto-bracketed" / "auto-tab" / "auto-pipe", or the definition's id.
+// "auto-log" / "auto-bracketed" / "auto-tab" / "auto-pipe", or the definition's id.
 field_source_name :: proc(doc: ^Document) -> string {
 	if doc == nil || !doc.field_wrap {return ""}
 	src := doc_field_source(doc)
@@ -393,6 +430,8 @@ field_source_name :: proc(doc: ^Document) -> string {
 			return "auto-tab"
 		case .Pipe:
 			return "auto-pipe"
+		case .Log:
+			return "auto-log"
 		case .None:
 		}
 	}

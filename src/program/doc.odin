@@ -825,7 +825,7 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 	// Field wrap: the row also ends at the line's next field break, returned as a
 	// mid-line break exactly like a wrap point (fields.odin). -1 when field wrap
 	// is off, the line has no split, or the caller does not know the line start.
-	brk := field_next_break(doc, line_start, p) if line_start >= 0 else -1
+	brk := field_next_break(doc, line_start, p, cols) if line_start >= 0 else -1
 	L := doc.pt.length
 	buf: [512]u8
 	pos := p

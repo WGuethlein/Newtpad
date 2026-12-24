@@ -83,20 +83,12 @@ lg_scan_bracketed :: proc(line: []u8) -> int {
 @(private = "file")
 LEVEL_WORDS :: []string{"ERROR", "WARNING", "WARN", "INFO", "DEBUG", "TRACE", "FATAL", "CRITICAL"}
 
-// The level words that make a line an ERROR line (the UI design: the line gets a
-// tint and the word is drawn in the danger color).
-@(private = "file")
-ERROR_WORDS :: []string{"ERROR", "FATAL", "CRITICAL"}
+// Is `word` (a level token's bytes) one of the error levels, or a warning? A line with an
+// ERROR level gets a tint and its word the danger color. In any letter case:
+// lex_log says which words are level tokens.
+log_word_is_error :: proc(word: []u8) -> bool {return log_level_is_error(word)}
 
-// Is `word` (a level token's bytes) one of the error levels?
-log_word_is_error :: proc(word: []u8) -> bool {
-	for w in ERROR_WORDS {
-		if string(word) == w {return true}
-	}
-	return false
-}
-
-log_word_is_warning :: proc(word: []u8) -> bool {return string(word) == "WARN" || string(word) == "WARNING"}
+log_word_is_warning :: proc(word: []u8) -> bool {return log_level_is_warning(word)}
 
 // A log line's LEVEL TOKEN: the first level word lex_log finds on it (so a
 // word inside a quoted string, or inside a larger word, is not one). ok is true
@@ -191,8 +183,25 @@ lg_scan_number :: proc(line: []u8, i: int) -> int {
 lex_log :: proc(line: []u8, out: []Token) -> int {
 	n := 0
 	i := 0
+	// The level of the line's lead, in any letter case (`[error]`, `level=warn`), and a time
+	// that is not at the start (`time=...`).
+	lead, led := log_lead(line)
+	if !led {lead.level_lo, lead.stamp_lo = -1, -1}
 	for i < len(line) && n < len(out) {
 		b := line[i]
+
+		if i == lead.level_lo {
+			out[n] = Token{i, lead.level_hi - i, .Keyword, 0, .None}
+			n += 1
+			i = lead.level_hi
+			continue
+		}
+		if i == lead.stamp_lo {
+			out[n] = Token{i, lead.stamp_hi - i, .Number, 0, .None}
+			n += 1
+			i = lead.stamp_hi
+			continue
+		}
 
 		if i == 0 {
 			if l := lg_scan_bracketed(line); l > 0 {
@@ -219,7 +228,7 @@ lex_log :: proc(line: []u8, out: []Token) -> int {
 		}
 
 		if b == '"' || b == '\'' {
-			if l := lg_scan_string(line, i); l > 0 {
+			if l := lg_scan_string(line, i); l > 0 && i + 1 != lead.level_lo && i + 1 != lead.stamp_lo {
 				out[n] = Token{i, l, .String, 0, .None}
 				n += 1
 				i += l
