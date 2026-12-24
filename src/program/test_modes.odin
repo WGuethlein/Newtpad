@@ -295,6 +295,7 @@ when NEWTPAD_TESTS {
 	// arm with no line here and on a line whose arm has no guard (stale).
 	@(private = "file")
 	MODE_USAGE := []Mode_Usage {
+		{"freezetime", "usage: newtpad freezetime <dir> (writes up to 800 MB there)"},
 		{"savefailtest", "usage: newtpad savefailtest <dir>"},
 		{"savepathtest", "usage: newtpad savepathtest <dir>"},
 		{"colperftest", "usage: newtpad colperftest <mb>"},
@@ -5516,7 +5517,10 @@ when NEWTPAD_TESTS {
 		th := thread.create_and_start_with_data(&c, inst_child_thread)
 		ready := fmt.tprintf("%s%cready", dir, '\\')
 		for i := 0; i < 1000 && !os.exists(ready) && !intrinsics.atomic_load(&c.done); i += 1 {time.sleep(10 * time.Millisecond)}
-		if b, rerr := os.read_entire_file(ready, context.temp_allocator); rerr == nil {
+		// By plat, which lets others delete and rename what it reads. The child's rename of the
+		// file can still be under way when the name is there, and then a read that refuses to
+		// share that is refused itself ("ran false", 3 of 45 runs).
+		if b, rok := plat.file_read_all(ready, context.temp_allocator); rok {
 			ran = true
 			child_primary = string(b) == "true"
 			parent_primary = instance_startup_claim(false)
@@ -41883,6 +41887,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			bad := long_path_rules(chk, pad)
 			bad += long_path_roundtrip()
 			bad += long_path_boundary()
+			bad += long_store_test()
 			return mode_done("longpathtest", bad)
 		}
 
@@ -51394,6 +51399,28 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			eok := len(cells) == 2 && cells[0] == "" && cells[1] == "b"
 			if !eok {fail = true}
 			fmt.printfln("  %-6s empty leading cells kept (%d cells)", "ok" if eok else "FAIL", len(cells))
+
+			// GFM: `\|` is a pipe in a cell, in a code span too; a pipe with no backslash
+			// ends the cell, in a code span too.
+			for c in ([]struct {
+					row, want: string,
+				}{{`| a \| b | c |`, "a | b^c"}, {"| `x\\|y` | z", "`x|y`^z"}, {"| `x|y` | z |", "`x^y`^z"}, {`| a \* | b\| |`, `a \*^b|`}, {`|| \|`, "^|"}}) {
+				cs := strings.join(md_split_cells(c.row, context.temp_allocator), "^", context.temp_allocator)
+				if cs != c.want {fail = true}
+				fmt.printfln("  %-6s %s is %s (want %s)", "ok" if cs == c.want else "FAIL", c.row, cs, c.want)
+			}
+			{
+				// ...and in the page: the table is one of two columns, and is copied as one.
+				ed := doc_from_content(transmute([]u8)strings.clone("| a \\| b | c |\n| --- | --- |\n| `1\\|2` | 3 |\n"), "e.md", .UTF8)
+				defer doc_close(&ed)
+				ed.md_mode = .Preview
+				ec := md_table_ensure(&ed, &t, 0)
+				md_preview_select_all(&ed)
+				es, _ := md_preview_sel_text_for_test(&ed, &t, 16, 600)
+				ok := ec != nil && ec.ncols == 2 && es == "a | b\tc\n1|2\t3"
+				if !ok {fail = true}
+				fmt.printfln("  %-6s a table with escaped pipes has %d columns and is copied as %q", "ok" if ok else "FAIL", ec.ncols if ec != nil else -1, es)
+			}
 			return mode_done_flag("mdtabletest", fail)
 		}
 
@@ -60778,6 +60805,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("loggrowtest", log_grow_test())
 		}
 
+		// `newtpad freezetime <folder>` -- prints how long the main thread stands still, and writes
+		// up to 800 MB into <folder>. The body is in test_freeze.odin.
+		if os.args[1] == "freezetime" && len(os.args) > 2 {
+			if !require_scratch_session("freezetime") {return true}
+			freeze_time(os.args[2])
+			return mode_done("freezetime", 0)
+		}
+
+		// `newtpad freezetest` -- one-argument, sweepable: line endings from a worker, and a
+		// refused read in a tab in the background. The body is in test_freeze.odin.
+		if os.args[1] == "freezetest" {
+			require_scratch_session("freezetest")
+			return mode_done("freezetest", freeze_test())
+		}
+
 		// `newtpad undobytestest` -- one-argument, sweepable: the undo history of large
 		// replaces has a limit in bytes, and what it drops it drops from the oldest end.
 		// The body is in test_undobytes.odin.
@@ -61821,6 +61863,29 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			ms(&bad, strings.contains(got, "a\tb\n1\t2"), fmt.tprintf("...and rows are one newline apart, the separator row contributing no line (%q)", got[max(0, len(got) - 12):]))
 			ms(&bad, !strings.has_suffix(got, "\n") && !strings.has_prefix(got, "\n"), "a copy neither starts nor ends on a newline")
 			ms(&bad, strings.contains(got, "here.\n\nSecond one."), "two paragraphs copy one blank line apart")
+
+			fmt.println("-- a row whose first cells are empty keeps its columns --")
+			{
+				tsrc := "|  | a | b |\n| --- | --- | --- |\n| x |  | 1 |\n|  |  | 2 |\n|  | 3 |  |\n"
+				td := doc_from_content(transmute([]u8)strings.clone(tsrc), "t.md", .UTF8)
+				defer doc_close(&td)
+				td.md_mode = .Preview
+				sel :: proc(d: ^Document, t: ^plat.Text, a, b: Md_Pos) -> string {
+					d.md_sel_a, d.md_sel_b, d.md_sel_on = a, b, true
+					s, _ := md_preview_sel_text_for_test(d, t, 16, 600)
+					return s
+				}
+				md_preview_select_all(&td)
+				all, _ := md_preview_sel_text_for_test(&td, &t, px, MEAS)
+				ms(&bad, all == "\ta\tb\nx\t\t1\n\t\t2\n\t3", fmt.tprintf("each row starts with the tabs of its empty cells (%q)", all))
+				row := strings.index(tsrc, "|  | 3")
+				one := sel(&td, &t, {block = row}, {block = row, span = 0, off = 1})
+				ms(&bad, one == "3", fmt.tprintf("one word out of a cell is only that word (%q)", one))
+				head := sel(&td, &t, {}, {block = 0, span = 1, off = 1})
+				ms(&bad, head == "\ta\tb", fmt.tprintf("two cells of one row are a row (%q)", head))
+				late := sel(&td, &t, {block = 0, span = 1}, {block = strings.index(tsrc, "|  |  | 2"), span = 0, off = 1})
+				ms(&bad, late == "b\nx\t\t1\n\t\t2", fmt.tprintf("a selection that starts in the middle of a row starts there (%q)", late))
+			}
 
 			fmt.println("-- a partial selection is trimmed at BOTH ends --")
 			// Two positions inside the same paragraph: the copy must be a strict

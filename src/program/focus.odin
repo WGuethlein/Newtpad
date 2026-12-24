@@ -389,6 +389,15 @@ find_focus_tab :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	find_focus_walk(app, doc, t, win, 1 if doc.find.field == 1 && find_replace_row(doc) else 0, dir)
 }
 
+// The control of the title row, of Find or of a message that has the keyboard (focus_chrome).
+focus_stop_now :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W: f32) -> (s: Focus_Stop, ok: bool) {
+	stops := focus_stops(app, doc, t, win, W)
+	if len(stops) == 0 {return}
+	k := clamp(app.focus.index, 0, len(stops) - 1)
+	if app.focus.region == .Notice {k, ok = focus_button_at(stops, app.focus.button);if !ok {return}}
+	return stops[k], true
+}
+
 // Enter or Space on the focused control: what a click on it does. Returns a
 // command for the caller to dispatch (.None when it acted itself).
 focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window) -> Command_Id {
@@ -479,14 +488,9 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 		return r, sx(6), F.bar.y, H, true, .None
 	}
 	if focus_chrome(app, doc) {
-		stops := focus_stops(app, doc, t, win, W)
-		if len(stops) == 0 {return}
-		if app.focus.region == .Notice {
-			k, found := focus_button_at(stops, app.focus.button)
-			if !found {return}
-			return stops[k].rect, stops[k].radius, 0, H, true, .None
-		}
-		s := stops[clamp(app.focus.index, 0, len(stops) - 1)]
+		s, on := focus_stop_now(app, doc, t, win, W)
+		if !on {return}
+		if app.focus.region == .Notice {return s.rect, s.radius, 0, H, true, .None}
 		if app.focus.region == .Find {
 			c := find_card(doc, t, W, find_env(app, doc)).card
 			return s.rect, s.radius, c.y, c.y + c.h, true, .None

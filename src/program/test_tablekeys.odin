@@ -801,6 +801,14 @@ when NEWTPAD_TESTS {
 			command_dispatch(.Table_Copy_Lost, {}, &t.a, &t.w, &t.h.text, 10)
 			tk_chk(t, tk_clip() == "My value", "...and its button copies it")
 			notice_next(&t.a)
+			if how == "Enter" || how == "a press elsewhere" {
+				// The person looks up, waits, and types a letter at the cell that is selected now.
+				time.sleep((TYPED_HELD_MS + 100) * time.Millisecond)
+				tk_frame(t)
+				tk_type(t, "8")
+				tk_chk(t, d.table_editing && string(d.table_edit_buf[:]) == "8", fmt.tprintf("...after a pause, a letter replaces the value of the cell (%q)", string(d.table_edit_buf[:])))
+				table_edit_cancel(d)
+			}
 			tk_shut(t)
 		}
 		os.remove(path)

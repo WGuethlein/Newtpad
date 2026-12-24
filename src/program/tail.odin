@@ -13,7 +13,9 @@
 // and in the filter view without a case of its own.
 package main
 
+import "base:intrinsics"
 import "core:fmt"
+import "core:strings"
 import base "src:base"
 import plat "src:platform"
 
@@ -160,6 +162,73 @@ when NEWTPAD_TESTS {
 	grow_max := i64(GROW_MAX) // loggrowtest
 } else {
 	grow_max :: i64(GROW_MAX)
+}
+
+// --- a growth of any size ---------------------------------------------------
+//
+// ONE FRAME TAKES ABSORB_STEP OF IT, and the next frame goes on: about 8 ms each.
+// All of it at once held the window for as long as the reads took, 500 ms for
+// 500 MB. The pieces end where a line ends, so no line is on the screen cut in two.
+ABSORB_STEP :: 8 * 1024 * 1024
+
+when NEWTPAD_TESTS {
+	absorb_step := i64(ABSORB_STEP) // loggrowtest
+} else {
+	absorb_step :: i64(ABSORB_STEP)
+}
+
+// How far this call goes, for a file that had `old` bytes and has `size`.
+absorb_until :: proc(r: ^plat.File_Reader, old, size: i64) -> i64 {
+	if size - old <= absorb_step {return size}
+	cut := old + absorb_step
+	buf: [16 * 1024]u8
+	if plat.file_reader_read(r, cut - len(buf), buf[:]) != len(buf) {return cut}
+	#reverse for b, i in buf {
+		if at := cut - len(buf) + i64(i) + 1; b == '\n' && at > old {return at}
+	}
+	// A very long line: at least not in the middle of a character.
+	#reverse for b, i in buf[len(buf) - 4:] {
+		if b & 0xC0 == 0x80 {continue}
+		return cut - 4 + i64(i) if b >= 0xC0 else cut
+	}
+	return cut
+}
+
+// Does this tab take the next piece now? Not while a worker searches it: the piece would be
+// copied into memory for that (doc_grow), and the search is over in a moment. A long one is
+// not waited for, the watcher goes on once a second. And not while the text is being
+// written or converted (watch_report_take).
+@(private = "file")
+grow_ready :: proc(d: ^Document) -> bool {
+	busy :: proc(s: ^Search) -> bool {return s.th != nil && !intrinsics.atomic_load(&s.done)}
+	return !busy(&d.search) && !busy(&d.fcount.s) && watch_report_free(d)
+}
+
+// Once per frame, after watcher_take: the next piece of ONE tab, the one in front first. It
+// is a report like the watcher's, so everything about it is decided where those are.
+grow_frame :: proc(a: ^App, out: ^[dynamic]Watch_Entry) {
+	pick := -1
+	for d, i in a.docs {
+		if d != nil && d.grows && grow_ready(d) && (i == a.active || pick < 0) {pick = i}
+	}
+	if pick < 0 {return}
+	d := a.docs[pick]
+	d.grows = false
+	seen := watch_stamp_of(d)
+	now, changed := watch_poll(d.path, seen)
+	// (A file that is not there may be on its way back: the worker looks twice.)
+	if changed && now.ok {append(out, Watch_Entry{pick, d.gen, strings.clone(d.path), now, seen})}
+}
+
+// The wait of the frame loop meanwhile.
+grow_wait_ms :: proc(a: ^App) -> (ms: int, ok: bool) {
+	ms = 33
+	for d in a.docs {
+		if d == nil || !d.grows {continue}
+		ok = true
+		if grow_ready(d) {return 1, true}
+	}
+	return
 }
 
 // --- is a larger file really the old one, grown? ---------------------------

@@ -5,6 +5,7 @@ package main
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -135,6 +136,52 @@ save_pieces :: proc(
 	return
 }
 
+// A save, or a backup, that reads the original of a large file itself: the file as it was
+// when the reading began.
+//
+// A read checks the hashes of the strides that lie in it. They come late, and after an edit a
+// read begins and ends in the middle of one: a file that is rewritten in its place meanwhile
+// could give half of each text. Its size and its time say it at the end. What is no harm: a
+// log that only got longer, a file that was deleted (what is read of it is still the old
+// text), and a change from before the reading, which the tab knows how to live with.
+Save_Source :: struct {
+	fs:     ^plat.File_Source, // nil: the text is in Newtpad's hands
+	was:    plat.File_Stamp,
+	// Every stride had its hash at the start. Then each read of a file that is not the version
+	// of the open is checked whole (file_source.odin edges_match), so a rewrite cannot hide
+	// behind a growth. A stride without a hash is not checked there: so without this, no
+	// growth passes.
+	hashed: bool,
+}
+
+save_source_begin :: proc(d: ^Document) -> (s: Save_Source) {
+	if doc_text_here(d) {return}
+	return {d.fsrc, plat.file_source_now(d.fsrc), save_source_hashed(d)}
+}
+
+// Asked of the source itself: a tab that was saved under another name has let go of its witness
+// (Document.shash), and can read the old file for a while yet.
+save_source_hashed :: proc(d: ^Document) -> bool {
+	return d.fsrc == nil || base.stride_hash_published(plat.file_source_hashes(d.fsrc)) >= base.stride_count(d.pt.src.len)
+}
+
+save_source_whole :: proc(s: Save_Source) -> bool {
+	if s.fs == nil || !s.was.ok {return true}
+	now := plat.file_source_now(s.fs)
+	if !now.ok {return true}
+	if now.size > s.was.size {return s.hashed}
+	return now.size == s.was.size && now.mtime == s.was.mtime
+}
+
+// Did it only get longer, as far as can be told, before its hashes were there? Then it is read
+// once more, now that a rewrite would be seen.
+save_source_early :: proc(s: Save_Source) -> bool {
+	return s.fs != nil && s.was.ok && !s.hashed && plat.file_source_now(s.fs).size > s.was.size
+}
+
+// ...and the hashes are on their way: nothing is decided before they are there.
+save_source_waits :: proc(d: ^Document, s: Save_Source) -> bool {return doc_hashes_pending(d) && save_source_early(s)}
+
 @(private = "file")
 read_doc :: proc(src: rawptr, at: int, dst: []u8) -> int {return base.pt_read(&(^Document)(src).pt, at, dst)}
 
@@ -157,13 +204,27 @@ save_beside_put :: proc(aw: ^plat.Atomic_Write, bytes: []u8) -> bool {
 // A save into a new file beside the old one, which then takes its place: a crash
 // leaves the old file or the new one, never a mix. (save_run.odin does the same with the
 // write on a worker.)
-doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (sum: Save_Sum, out: Save_Outcome) {
+doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target, expect: plat.Commit_Expect) -> (sum: Save_Sum, out: Save_Outcome) {
+	early: bool
+	sum, out, early = save_beside_once(doc, path, t, expect)
+	if !early {return}
+	// A log that got longer before its hashes were there. They come in the time of one more
+	// reading, and then it is known that it only got longer.
+	for t0 := time.tick_now(); doc_hashes_pending(doc) && time.duration_seconds(time.tick_since(t0)) < 5; {time.sleep(time.Millisecond)}
+	if save_source_hashed(doc) {sum, out, _ = save_beside_once(doc, path, t, expect)}
+	return
+}
+
+@(private = "file")
+save_beside_once :: proc(doc: ^Document, path: string, t: plat.Save_Target, expect: plat.Commit_Expect) -> (sum: Save_Sum, out: Save_Outcome, early: bool) {
 	bufs := save_bufs_make(doc.enc)
 	defer save_bufs_free(&bufs)
 	form := save_form(doc)
+	source := save_source_begin(doc)
 	aw, ok := plat.atomic_write_begin(t.real)
-	if !ok {return {}, {err = .Create_Temp, code = plat.last_error()}}
+	if !ok {return {}, {err = .Create_Temp, code = plat.last_error()}, false}
 	aw.old_gone = doc.save_kept != "" && save_same_path(path, doc.path)
+	aw.expect = expect
 	sum, out = save_pieces(&bufs, form, doc.pt.length, doc, read_doc, &aw, proc(sink: rawptr, text, bytes: []u8) -> bool {
 		return save_beside_put((^plat.Atomic_Write)(sink), bytes)
 	})
@@ -174,6 +235,7 @@ doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (s
 	// the document later this frame, and it needs the flag.
 	if base.pt_faulted(&doc.pt) {out = {err = .Source_Changed, code = save_read_failure(doc)}}
 	if out.err == .None && plat.atomic_write_size(&aw) != sum.written {out = {err = .Incomplete}}
+	if out.err == .None && !save_source_whole(source) {out, early = {err = .Source_Changed}, save_source_early(source)}
 	if out.err != .None {
 		plat.atomic_write_abort(&aw)
 		return
@@ -202,7 +264,7 @@ doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (s
 // when it stays, is in half_saved.odin: a record of the file and the copy is on disk
 // before step 2. `half`: the one that the file had, and then the new one. The caller
 // takes that away when the save has gone through.
-doc_save_into :: proc(doc: ^Document, path: string, t: plat.Save_Target, half: ^Half_Saved) -> (sum: Save_Sum, out: Save_Outcome) {
+doc_save_into :: proc(doc: ^Document, path: string, t: plat.Save_Target, half: ^Half_Saved, expect: plat.Commit_Expect) -> (sum: Save_Sum, out: Save_Outcome) {
 	if err, code := plat.in_place_check(t.real); err != .None {return {}, {err = err, code = code}}
 	own := save_same_file(doc, path) != .Different
 	if doc.fsrc != nil && own && !doc_pin_settle(doc) && plat.file_source_state(doc.fsrc) < .Changed {
@@ -284,7 +346,7 @@ doc_save_into :: proc(doc: ^Document, path: string, t: plat.Save_Target, half: ^
 		stopped(doc, half, older, copy_path, false)
 		return
 	}
-	ip, err, code := plat.in_place_begin(t.real, sum.written)
+	ip, err, code := plat.in_place_begin(t.real, sum.written, expect)
 	if err != .None {
 		plat.file_reader_close(&r)
 		unchanged(doc, before, t.real)
@@ -323,7 +385,7 @@ doc_save_into :: proc(doc: ^Document, path: string, t: plat.Save_Target, half: ^
 
 // A failed save, as its card says it: the file's name and the reason.
 // plat.write_error_text is the long form, kept for the log.
-save_error_text :: proc(out: Save_Outcome, path: string) -> string {
+save_error_text :: proc(out: Save_Outcome, path: string, own := true) -> string {
 	name := save_error_name(path)
 	why: string
 	switch out.err {
@@ -373,7 +435,7 @@ save_error_text :: proc(out: Save_Outcome, path: string) -> string {
 	case .Target_Changed:
 		why = "Another program changed that file while Newtpad was saving. Nothing was written."
 	case .Source_Changed:
-		why = "The original changed on disk while saving; nothing was written. Use Save as."
+		why = "The original changed on disk while saving; nothing was written. Use Save as." if own else "The original changed on disk while saving; nothing was written. Try again."
 		if out.code != 0 {why = "Newtpad cannot read all of the original file, so nothing was written."}
 	}
 	return fmt.tprintf("Could not save %s. %s", name, why)

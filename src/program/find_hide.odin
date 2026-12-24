@@ -186,6 +186,8 @@ hide_row_close :: proc(doc: ^Document) {
 
 HIDE_PLACEHOLDER :: "Hide lines with…"
 HIDE_BUTTON :: "Hide lines"
+// For a screen reader: what the x at the end of a row in the list does, by its key.
+HIDE_ROW_HELP :: "Delete shows these lines again"
 HIDE_HAD_NOTE :: "Lines with that text are hidden already."
 HIDE_VIEW_NOTE :: "This view shows every line. Go back to the text first."
 HIDE_NONE_NOTE :: "No lines are hidden in this tab."

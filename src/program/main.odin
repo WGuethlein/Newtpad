@@ -335,7 +335,7 @@ main :: proc() {
 			d.cursor, d.anchor, d.top = clamp(h.cursor, 0, L), clamp(h.cursor, 0, L), clamp(h.top, 0, L)
 			app_apply_view_defaults(&app, d)
 			app_activate(&app, app_add(&app, d))
-			if whole {handover_took(&app, path, d)}
+			handover_arrived(&app, path, d, &h, whole)
 			handed_over = true
 		}
 	} else if path != "" {
@@ -548,6 +548,7 @@ main :: proc() {
 			// The footer's 1 s linger after the pointer leaves.
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
 			if ms, ok := save_run_wait_ms(); ok {idle = min(idle, ms)}
+			if ms, ok := beside_wait_ms(&app); ok {idle = min(idle, ms)}
 			// A tooltip due after the pointer's 500 ms rest.
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
 			// The HTML reader's job, its debounce, its downloads and its typing
@@ -1474,6 +1475,7 @@ main :: proc() {
 		watcher_publish(&watcher, &app)
 		clear(&disk_changes)
 		watcher_take(&watcher, &disk_changes)
+		if beside_frame(&app, &disk_changes) {session_dirty = true} // line endings, a log that grew a lot
 		for c in disk_changes {
 			defer delete(c.path)
 			if c.slot < 0 || c.slot >= len(app.docs) {continue}
@@ -1701,10 +1703,7 @@ main :: proc() {
 		// draw/search (the file changed underneath it, an I/O error): the
 		// document reacts -- reload if clean, src_damaged if dirty and unpinned
 		// (doc_source_fault). Next frame draws that.
-		if doc_fault_pending(doc) {
-			doc_recover_from_fault(doc)
-			fmt.eprintln("Newtpad: file changed on disk mid-read; showing a recovered copy")
-		}
+		faults_frame(&app)
 		// The pin: every tab with unsaved edits over a file
 		// source gets its original copied to a private spool -- background tabs
 		// too. A no-op for memory documents. Never changes the tab.

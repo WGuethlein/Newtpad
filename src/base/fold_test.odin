@@ -52,6 +52,25 @@ test_fold_against_casefold :: proc(t: ^testing.T) {
 	testing.expect_value(t, extra, 2 * 31)
 }
 
+// The walk over all pairs gives each letter that has another form once, and only those.
+@(test)
+test_fold_next :: proc(t: ^testing.T) {
+	at: Fold_At
+	seen := make(map[rune]rune, context.temp_allocator)
+	for l, to in fold_next(&at) {
+		testing.expectf(t, l not_in seen, "U+%04X comes once", int(l))
+		seen[l] = to
+	}
+	n := 0
+	for r := rune(0); r <= utf8.MAX_RUNE; r += 1 {
+		if to := fold_of(r); to != r {
+			n += 1
+			testing.expectf(t, seen[r] == to, "U+%04X folds to U+%04X", int(r), int(to))
+		}
+	}
+	testing.expect_value(t, len(seen), n)
+}
+
 @(private = "file")
 folded :: proc(s: string, to: map[rune]rune) -> []rune {
 	out := make([dynamic]rune, context.temp_allocator)

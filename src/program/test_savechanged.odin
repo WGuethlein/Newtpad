@@ -9,6 +9,7 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -529,6 +530,24 @@ when NEWTPAD_TESTS {
 			question_drop_all(&a)
 			app_destroy(&a)
 		}
+		{
+			// No memory for its text in the new window: that window says where the text is.
+			a: App
+			app_new_scratch(&a)
+			h := Handover{path = "C:\\x\\torn.txt", content = transmute([]u8)strings.clone("the text of the tab"), modified = true}
+			nd := new(Document)
+			none := mem.nil_allocator()
+			kept: bool
+			{
+				context.allocator = none
+				kept = doc_from_handover(nd, &h)
+			}
+			app_activate(&a, app_add(&a, nd))
+			empty := nd.pt.length == 0
+			handover_arrived(&a, sc_path("no-such-handover"), nd, &h, true)
+			sc_chk(&bad, h.no_room && empty && a.notice_id == .Recovered_Stuck && strings.contains(a.notice, "Recovered folder") && a.notice_n_acts == 1, fmt.tprintf("a torn-off tab without memory (kept %v): %q", kept, a.notice))
+			app_destroy(&a)
+		}
 		return
 	}
 
@@ -609,7 +628,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	sc_unreadable_part :: proc() -> (bad: int) {
 		fmt.println("-- R3: the file exists but cannot be stat'd --")
-		defer plat.stamp_fail_path = ""
+		defer plat.stamp_fail_path, plat.identity_fail_path = "", ""
 		Kind :: enum {Save_Over, Readable_Again, Not_Found, Damaged}
 		for k in Kind {
 			a: App
@@ -619,6 +638,7 @@ when NEWTPAD_TESTS {
 			sc_hold(.Confirm_Question)
 			plat.stamp_fail_path = p
 			plat.stamp_fail_class = .Not_Found if k == .Not_Found else .Other
+			plat.identity_fail_path, plat.identity_fail_class = p, plat.stamp_fail_class // nor through a handle
 			_, why := plat.file_stamp_why(p)
 			r := save_request(&a, d, d.path, &w)
 			k1 := sc_head_kind(&a)
@@ -629,7 +649,7 @@ when NEWTPAD_TESTS {
 				sc_chk(&bad, why == .Other && r == .Asked && k1 == .Save_Changed && disk == BODY + "EDIT" && a.question.asked == 1 && !question_active(&a), fmt.tprintf("R3 unreadable: %v (%v); Save over it writes once (disk %q, %d question(s))", r, k1, disk, a.question.asked))
 			case .Readable_Again:
 				// Readable again, and different, before the answer: a new question.
-				plat.stamp_fail_path = ""
+				plat.stamp_fail_path, plat.identity_fail_path = "", ""
 				moved := sc_rewrite(p, "THEIRS, readable now\n", d.disk_stamp)
 				sc_answer(&a, .Other, &w)
 				disk := sc_disk(p)
@@ -642,7 +662,7 @@ when NEWTPAD_TESTS {
 				disk := sc_disk(p)
 				sc_chk(&bad, r == .Asked && k1 == .Save_Damaged && disk == BODY + "EDIT" && a.question.asked == 1, fmt.tprintf("R3 damaged and unreadable: Save over it writes with %d question(s), disk %q", a.question.asked, disk))
 			}
-			plat.stamp_fail_path = ""
+			plat.stamp_fail_path, plat.identity_fail_path = "", ""
 			question_drop_all(&a)
 			app_destroy(&a)
 		}

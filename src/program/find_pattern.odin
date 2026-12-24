@@ -21,8 +21,8 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 import rx_parser "core:text/regex/parser"
-import "core:unicode"
 import "core:unicode/utf8"
+import base "src:base"
 
 // A compiled pattern: a program for find_machine.odin. Everything in it belongs to the
 // allocator pattern_compile got.
@@ -472,14 +472,17 @@ pattern_node :: proc(w: ^Pattern_Writer, n: rx_parser.Node) {
 	if w.fault != .None {return}
 	switch v in n {
 	case ^rx_parser.Node_Rune:
-		o, cased := pattern_other_case(v.data)
-		if !w.fold || !cased {
+		forms: [base.FOLD_FORMS]rune
+		n := base.fold_forms(v.data, &forms) if w.fold else 1
+		if n == 1 {
 			pattern_op(w, .Char, r = v.data)
 			return
 		}
 		at, ok := w.of_letter[v.data]
 		if !ok {
-			at = pattern_class_add(w, {{v.data, v.data}, {o, o}}, false)
+			set: [base.FOLD_FORMS]rx_parser.Rune_Class_Range
+			for r, i in forms[:n] {set[i] = {r, r}}
+			at = pattern_class_add(w, set[:n], false)
 			w.of_letter[v.data] = at
 		}
 		pattern_op(w, .Class, int(at))
@@ -651,44 +654,45 @@ pattern_class_has :: proc(c: ^Pattern_Class, r: rune) -> bool {
 	return false
 }
 
-// The other case of a letter, in its own half only: K (the Kelvin sign) and ſ have
-// ASCII letters as their other case, and [\W] would then hold `k` and `s`.
-@(private = "file")
-pattern_other_case :: proc(r: rune) -> (o: rune, ok: bool) {
-	o = unicode.to_lower(r)
-	if o == r {o = unicode.to_upper(r)}
-	return o, o != r && (o < utf8.RUNE_SELF) == (r < utf8.RUNE_SELF)
-}
-
-// The end of the blocks that hold nearly every letter with two cases. Folding a range
-// looks at each of its characters, and a range can end at the last code point.
-@(private = "file")
-PATTERN_FOLD_MAX :: rune(0x2FFF)
-
-// Add the other case of every character in a class.
+// Add the other forms of every character in a class (base/fold.odin, as in the plain
+// search). A range takes them from its own half only, ASCII or past it: K (the Kelvin sign)
+// and ſ are forms of `k` and `s`, and [\W] would then hold these two.
 @(private = "file")
 pattern_fold :: proc(c: ^rx_parser.Rune_Class_Data) {
-	for r in c.runes[:len(c.runes)] {
-		if o, ok := pattern_other_case(r); ok {append(&c.runes, o)}
-	}
-	count := len(c.ranges) // the ranges added below are not folded back
+	Range :: rx_parser.Rune_Class_Range
+	forms: [base.FOLD_FORMS]rune
+	for r in c.runes[:len(c.runes)] {append(&c.runes, ..forms[1:base.fold_forms(r, &forms)])}
+	count := len(c.ranges) // the ones added below are not folded back
 	for i in 0 ..< count {
 		x := c.ranges[i]
-		run := rx_parser.Rune_Class_Range{1, 0} // the folded characters since the last gap
-		for r := max(x.lower, 'A'); r <= min(x.upper, PATTERN_FOLD_MAX); r += 1 {
-			o, ok := pattern_other_case(r)
-			if !ok || (x.lower <= o && o <= x.upper) {continue}
-			if o != run.upper + 1 {
-				if run.lower <= run.upper {append(&c.ranges, run)}
-				run.lower = o
+		at: base.Fold_At
+		for l, to in base.fold_next(&at) {
+			has_l, has_to := x.lower <= l && l <= x.upper, x.lower <= to && to <= x.upper
+			if has_l == has_to {continue}
+			if has_to {
+				if (l < utf8.RUNE_SELF) == (to < utf8.RUNE_SELF) {append(&c.ranges, Range{l, l})}
+				continue
 			}
-			run.upper = o
+			for r in forms[:base.fold_forms(to, &forms)] {
+				if (l < utf8.RUNE_SELF) == (r < utf8.RUNE_SELF) {append(&c.ranges, Range{r, r})}
+			}
 		}
-		if run.lower <= run.upper {append(&c.ranges, run)}
 	}
 }
 
 // --- where a match can begin -----------------------------------------------------------
+
+// The first byte of a character past ASCII in UTF-8.
+@(private = "file")
+pattern_lead :: proc(r: rune) -> int {
+	switch {
+	case r < 0x800:
+		return 0xC0 | int(r >> 6)
+	case r < 0x10000:
+		return 0xE0 | int(r >> 12)
+	}
+	return 0xF0 | int(r >> 18)
+}
 
 @(private = "file")
 pattern_starts :: proc(p: ^Pattern) {
@@ -737,7 +741,12 @@ pattern_starts :: proc(p: ^Pattern) {
 		case .Class:
 			c := &p.classes[op.x]
 			for in_it, b in c.ascii {if in_it {p.starts[b] = true}}
-			if len(c.ranges) > 0 && c.ranges[len(c.ranges) - 1].upper >= utf8.RUNE_SELF {past_ascii = true}
+			// The first bytes of the characters go up with them.
+			for x in c.ranges {
+				if x.upper < utf8.RUNE_SELF {continue}
+				if x.lower <= utf8.RUNE_ERROR && utf8.RUNE_ERROR <= x.upper {past_ascii = true}
+				for b in pattern_lead(max(x.lower, utf8.RUNE_SELF)) ..= pattern_lead(min(x.upper, utf8.MAX_RUNE)) {p.starts[b] = true}
+			}
 		case .Any:
 			p.starts = true
 		}

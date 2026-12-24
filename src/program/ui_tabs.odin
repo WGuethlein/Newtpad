@@ -392,7 +392,7 @@ tabs_pointer_detaches :: proc(mx, my, w, h: i32) -> bool {
 // reached by the same argument, not a new one.
 tab_can_detach :: proc(doc: ^Document) -> bool {
 	// About's texts are no document either: every window has its own (about_docs.odin).
-	if doc == nil || about_tab(doc) || save_run_of(doc) != nil {return false}
+	if doc == nil || about_tab(doc) || save_run_of(doc) != nil || eol_run_on(doc) {return false}
 	// An empty untitled scratch is not a document anybody means to move, and
 	// session_save skips it for the same reason.
 	if doc.path == "" && !doc.modified && doc.pt.length == 0 {return false}

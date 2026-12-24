@@ -112,6 +112,24 @@ find_all_running :: proc(app: ^App) -> bool {
 	return false
 }
 
+// Is all that can be counted now counted? A tab whose file is not read while memory is short
+// has no end that a person could wait for. `unread`: how many of those there are.
+find_all_counted :: proc(app: ^App) -> (counted: bool, unread: int) {
+	src := app_active(app)
+	short := memory_short()
+	for d in app.docs {
+		if d == nil {continue}
+		if d.fcount.s.th != nil {return false, 0}
+		if d == src || d.kind != .Text {continue}
+		if short && tab_later_waits(d) {
+			unread += 1
+		} else if key := find_query_key(src); !find_count_current(d, key) || find_count_waiting(d) {
+			return false, 0
+		}
+	}
+	return true, unread
+}
+
 // Matches in one tab for the active query: the active tab's own search, or the
 // tab's count. `partial` while either is still running, or when no count for this query exists yet.
 find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partial: bool) {
@@ -280,14 +298,15 @@ find_all_adopt :: proc(dst, src: ^Document) {
 // handed over, while the question showed was never in the number asked about.
 Replace_Tabs_Result :: struct {
 	replaced, tabs, skipped: int,
-	refused, why:            string, // "" when every tab was done
+	refused, why:            string, // the first tab that was not done, and why; "" when every tab was
+	more:                    int, // how many others were not
 }
 
 find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replace_Tabs_Result) {
 	src := app_active(app)
 	// The first tab where nothing was replaced, and why.
 	refuse :: proc(r: ^Replace_Tabs_Result, d: ^Document, why: string) {
-		if r.refused == "" {r.refused, r.why = doc_display_name(d), why}
+		if r.refused == "" {r.refused, r.why = doc_display_name(d), why} else {r.more += 1}
 	}
 	if src == nil {return}
 	replace_undo_reset(app)

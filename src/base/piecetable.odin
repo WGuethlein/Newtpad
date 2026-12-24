@@ -272,6 +272,18 @@ pt_unreserve :: proc(pt: ^Piece_Table, s: Span) {
 	if s.len > 0 && int(s.chunk) == last && s.start + s.len == pt.add_used {pt.add_used = s.start}
 }
 
+// `bytes` (heap, and the table's from now on) become a chunk of the arena, and `root` a text
+// of nothing else, for pt_swap: a whole new text that a worker has written. It cannot fail
+// after pt_adopt_ready.
+pt_adopt_ready :: proc(pt: ^Piece_Table) -> bool {
+	return pt_ready(pt) && reserve(&pt.add_chunks, len(pt.add_chunks) + 1) == nil
+}
+pt_adopt :: proc(pt: ^Piece_Table, bytes: []u8) -> (root: ^Node) {
+	append(&pt.add_chunks, bytes)
+	pt.add_used = len(bytes)
+	return mk(pt, {true, i32(len(pt.add_chunks) - 1), 0, len(bytes)})
+}
+
 pt_len :: proc(pt: ^Piece_Table) -> int {return pt.length}
 
 // Is the text exactly `original`, as pt_init left it? Structural and O(1): one

@@ -5348,6 +5348,7 @@ table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
 		if fresh == .Gone {return .Open}
 		if !doc.table_editing { // the new text does not fit a table: the view went off
 			table_lose(doc, doc.table_edit_buf[:])
+			doc.table_cur.resume = false // the value that stands there now is not theirs
 			return .Lost
 		}
 		doc.table_editing = false
@@ -5376,10 +5377,12 @@ table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
 			return .Open
 		}
 		table_lose(doc, doc.table_edit_buf[:])
+		doc.table_cur.resume = false
 		return .Lost
 	}
 	if !table_edit_line_intact(doc) {
 		table_lose(doc, doc.table_edit_buf[:])
+		doc.table_cur.resume = false
 		return .Lost
 	}
 	// The one buffer write table view has, and therefore the one place a
@@ -5564,7 +5567,7 @@ table_edit_reread :: proc(doc: ^Document) {
 	}
 	if string(doc.table_edit_buf[:]) != string(doc.table_edit_orig[:]) {table_lose(doc, doc.table_edit_buf[:])}
 	doc.table_editing = false
-	doc.table_cur.at, doc.table_cur.resume = doc.cursor, true
+	doc.table_cur.at, doc.table_cur.resume = doc.cursor, false // another value: the next letter replaces it
 }
 
 table_edit_settle :: proc(doc: ^Document) {

@@ -47,7 +47,6 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -443,8 +442,8 @@ rules_path :: proc() -> (string, bool) {
 rules_load :: proc() -> (active: int, refused: int) {
 	path, ok := rules_path()
 	if !ok {return}
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil {
+	data, read := plat.file_read_all(path, context.temp_allocator)
+	if !read {
 		rules_reset()
 		return
 	}
@@ -602,9 +601,9 @@ rules_edit_current :: proc(app: ^App) -> bool {
 		app_note(app, "rules.txt is not available. The settings folder could not be found.")
 		return false
 	}
-	if !os.exists(path) {
+	if there, _ := plat.path_exists(path); !there {
 		seed := rules_seed_text(context.temp_allocator)
-		if os.write_entire_file(path, transmute([]u8)seed) != nil {
+		if !plat.file_write_atomic(path, transmute([]u8)seed) {
 			app_error(app, "Could not write rules.txt: the settings folder is not writable")
 			return false
 		}

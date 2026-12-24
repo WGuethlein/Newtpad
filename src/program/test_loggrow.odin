@@ -150,6 +150,7 @@ when NEWTPAD_TESTS {
 		lg_small_part(&bad, p)
 		lg_other_file_part(&bad, p)
 		lg_edit_part(&bad, p)
+		lg_pieces_part(&bad, p)
 		lg_search_part(&bad, p)
 		lg_random_part(&bad, p)
 		lg_time_part(&bad, p)
@@ -173,6 +174,7 @@ when NEWTPAD_TESTS {
 			lg_append(p, lg_lines(n))
 			edge += n
 			got := lg_poll(d)
+			for i := 0; d.grows && i < 1000; i += 1 {lg_poll(d)}
 			why := lg_wrong(d, p)
 			mt_chk(bad, got && why == "" && base.pt_arena_bytes(&d.pt) == 0 && base.pt_is_original(&d.pt), fmt.tprintf("+%d bytes (%d in the last stride): %d bytes in memory, one piece %v %s", n, edge % B, base.pt_arena_bytes(&d.pt), base.pt_is_original(&d.pt), why))
 		}
@@ -378,6 +380,165 @@ when NEWTPAD_TESTS {
 		return ""
 	}
 
+	// A growth that is more than one look takes in: a piece in every frame. After EACH of them
+	// the tab is a shorter version of the file, right in everything it says.
+	@(private = "file")
+	lg_pieces_part :: proc(bad: ^int, p: string) {
+		fmt.println("-- a growth in pieces --")
+		absorb_step = 100_000
+		defer absorb_step = ABSORB_STEP
+		a := new(App)
+		defer free(a)
+		a.settings = settings_default()
+		reports: [dynamic]Watch_Entry
+		defer delete(reports)
+		frame :: proc(a: ^App, reports: ^[dynamic]Watch_Entry) {
+			clear(reports)
+			beside_frame(a, reports)
+			for c in reports {
+				if a.docs[c.slot] != nil {watch_report_take(a, a.docs[c.slot], c, &lg_t)}
+				delete(c.path)
+			}
+			faults_frame(a)
+		}
+		open :: proc(a: ^App, p: string, n: int) -> ^Document {
+			mt_write(p, lg_lines(n))
+			for lg_seq % 7 != 0 {lg_seq += 1}
+			d := lg_open(p)
+			clear(&a.docs)
+			append(&a.docs, d)
+			a.active = 0
+			return d
+		}
+		// "" when the text is a part of the file from its start, whole lines of it, and the
+		// number of lines, the stamp and the matches are those of this part.
+		part_wrong :: proc(d: ^Document, p: string, find: bool) -> string {
+			disk, text := mt_read(p), mt_text(d)
+			if !strings.has_prefix(disk, text) {return "the text is not the beginning of the file"}
+			if len(text) < len(disk) && !strings.has_suffix(text, "\n") {return "a line is cut"}
+			if d.modified || d.disk_stamp.size != i64(len(text)) {return "the stamp is not that of the text"}
+			for !doc_index_done(d) {time.sleep(time.Millisecond)}
+			if doc_line_count(d) != strings.count(text, "\n") + 1 {return "the number of lines"}
+			if find {
+				for !find_settled(d) {find_merge(d);time.sleep(time.Millisecond)}
+				if n := strings.count(text, "ERROR"); find_total(d) != n {return fmt.tprintf("%d matches of %d", find_total(d), n)}
+			}
+			return ""
+		}
+		for kind in ([]string{"read in blocks", "with an undone edit", "with a filter", "in memory"}) {
+			d := open(a, p, 300_000 if kind != "in memory" else 20_000)
+			if kind == "with an undone edit" {
+				doc_insert_text(d, transmute([]u8)string("x"))
+				doc_undo(d)
+			}
+			filter := kind == "with a filter"
+			if filter {
+				lg_find(d, "ERROR")
+				d.filter = true
+			}
+			lg_append(p, lg_lines(1_000_000 if kind != "in memory" else 150_000))
+			reloads := doc_reload_count
+			lg_poll(d)
+			why := ""
+			looks := 1
+			for d.grows && looks < 100 {
+				if w := part_wrong(d, p, filter); w != "" && why == "" {why = fmt.tprintf("look %d: %s", looks, w)}
+				frame(a, &reports)
+				looks += 1
+			}
+			if w := part_wrong(d, p, filter); w != "" && why == "" {why = w}
+			more := 1_000_000 / 100_000 if kind != "in memory" else 2
+			mt_chk(bad, why == "" && mt_text(d) == mt_read(p) && looks >= more && looks <= more + 2 && doc_reload_count == reloads, fmt.tprintf("%s: all of it after %d looks %s", kind, looks, why))
+			lg_close(d)
+		}
+
+		// The first piece is in, and then:
+		Row :: struct {
+			name: string,
+			act:  proc(p: string),
+		}
+		rows := []Row {
+			{"the file is cut", proc(p: string) {mt_write(p, lg_lines(5_000))}},
+			{"another file is there", proc(p: string) {
+					os.remove(fmt.tprintf("%s.1", p))
+					plat.file_move(p, fmt.tprintf("%s.1", p))
+					mt_write(p, lg_lines(2_000_000))
+				}},
+			{"a byte of the first piece changes", proc(p: string) {lg_poke(p, 350_000, "#");lg_append(p, lg_lines(10))}},
+			{"a byte of the text before it changes", proc(p: string) {lg_poke(p, 70_000, "#");lg_append(p, lg_lines(10))}},
+			{"it grows on", proc(p: string) {lg_append(p, lg_lines(200_000))}},
+		}
+		for r in rows {
+			for undone in ([]bool{false, true}) {
+				d := open(a, p, 300_000)
+				if undone {
+					doc_insert_text(d, transmute([]u8)string("x"))
+					doc_undo(d)
+				}
+				lg_append(p, lg_lines(1_000_000))
+				lg_poll(d)
+				first := d.grows
+				r.act(p)
+				for _ in 0 ..< 40 {
+					lg_settle(d)
+					frame(a, &reports)
+					if !d.grows {lg_poll(d)}
+				}
+				// With something to redo the tab is not read again: it is marked.
+				right := mt_text(d) == mt_read(p) || undone && d.disk_changed
+				mt_chk(bad, first && right && !d.modified && !d.grows, fmt.tprintf("%s%s: %s", r.name, ", with a redo" if undone else "", "marked" if d.disk_changed else "the tab shows the file"))
+				lg_close(d)
+			}
+		}
+
+		// An edit between two pieces: right where the caret is, and what comes from the file waits
+		// for the person.
+		d := open(a, p, 300_000)
+		lg_append(p, lg_lines(1_000_000))
+		lg_poll(d)
+		text := strings.clone(mt_text(d))
+		d.cursor, d.anchor = 100, 100
+		doc_insert_text(d, transmute([]u8)string("MINE"))
+		mine := strings.concatenate({text[:100], "MINE", text[100:]})
+		for _ in 0 ..< 5 {frame(a, &reports)}
+		mt_chk(bad, len(text) < 500_000 && mt_text(d) == mine && d.disk_changed && !d.grows, "an edit between two pieces: the text and the edit stay, and the tab is marked")
+		doc_undo(d)
+		mt_chk(bad, mt_text(d) == text, "undo gives the text that was there")
+		lg_close(d)
+		// A first key asks for all of it before (edit_may_begin), when that is quick.
+		d = open(a, p, 300_000)
+		lg_append(p, lg_lines(1_000_000))
+		lg_poll(d)
+		mt_chk(bad, d.grows && doc_source_fresh(d) == .Ready && mt_text(d) == mt_read(p), "a key asks for the rest first")
+		lg_close(d)
+		// One line that is longer than a piece, of characters of three bytes.
+		d = open(a, p, 300_000)
+		long := strings.repeat("\u4e2d", 100_000, context.temp_allocator)
+		lg_append(p, long)
+		lg_poll(d)
+		mt_chk(bad, d.grows && (d.pt.length - 300_000) % 3 == 0 && d.pt.length > 390_000, "no character is cut")
+		lg_close(d)
+		// The one in front first, and one tab for each frame.
+		d = open(a, p, 300_000)
+		q := fmt.tprintf("%s.2", p)
+		mt_write(q, lg_lines(300_000))
+		e := lg_open(q)
+		append(&a.docs, e)
+		a.active = 1
+		lg_append(p, lg_lines(400_000))
+		lg_append(q, lg_lines(400_000))
+		lg_poll(d)
+		lg_poll(e)
+		dn, en := d.pt.length, e.pt.length
+		frame(a, &reports)
+		mt_chk(bad, d.pt.length == dn && e.pt.length > en, "of two tabs the one in front goes on")
+		for i := 0; i < 20 && (d.grows || e.grows); i += 1 {frame(a, &reports)}
+		mt_chk(bad, mt_text(d) == mt_read(p) && mt_text(e) == mt_read(q), "...and then the other one")
+		lg_close(d)
+		lg_close(e)
+		delete(a.docs)
+	}
+
 	@(private = "file")
 	lg_search_part :: proc(bad: ^int, p: string) {
 		fmt.println("-- a search is on --")
@@ -485,7 +646,8 @@ when NEWTPAD_TESTS {
 			t0 := time.tick_now()
 			doc_take_disk_report(d, now, &lg_t)
 			ms := time.duration_milliseconds(time.tick_since(t0))
-			fmt.printfln("       +%d bytes: %.1f ms, %d bytes in memory", n, ms, base.pt_arena_bytes(&d.pt))
+			fmt.printfln("       +%d bytes: %.1f ms for the first piece, %d bytes in memory", n, ms, base.pt_arena_bytes(&d.pt))
+			for i := 0; d.grows && i < 1000; i += 1 {lg_poll(d)}
 		}
 		mt_chk(bad, lg_wrong(d, p) == "" && base.pt_arena_bytes(&d.pt) == 0, "and it is right")
 		lg_close(d)

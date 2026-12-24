@@ -7,7 +7,7 @@ package main
 import "core:fmt"
 import "core:time"
 
-NEWTPAD_VERSION :: "0.143.12"
+NEWTPAD_VERSION :: "0.143.13"
 
 // The day this exe was compiled, "2026-12-12" (UTC), for Settings > About: two
 // builds of one version are told apart by it. Temp-allocated.

@@ -710,6 +710,8 @@ Window :: struct {
 	mouse_pressed: bool, // a press happened this frame
 	mouse_count:   int, // 1 single, 2 double, 3 triple
 	mouse_shift:   bool,
+	taking:       bool, // in the program's own message loop (window_pump_events, uia_serve)
+	click_ends:   bool, // window_click: the button is up at the next frame
 	mouse_down:    bool, // button held (dragging)
 	mouse_middle_pressed: bool, // a middle-click happened this frame
 	// A right-click happened this frame. No mouse_down partner and no capture:
@@ -1028,6 +1030,18 @@ monitor_work_area :: proc(hwnd: win.HWND) -> (win.RECT, bool) {
 window_clear_oneshot_presses :: proc(w: ^Window) {
 	w.mouse_right_pressed = false
 	w.mouse_middle_pressed = false
+}
+
+// A click at a client point that no mouse made: a screen reader's press on a control. The frame
+// that asked for it handles the press as any other, and the next one finds the button up.
+window_click :: proc(w: ^Window, x, y: i32) {
+	w.mouse_x, w.mouse_y = x, y
+	w.kbd_nav = false
+	w.mouse_pressed, w.mouse_down, w.click_ends = true, true, true
+	w.press_at = time.tick_now()
+	w.click_count, w.mouse_count = 1, 1
+	w.mouse_shift = false
+	w.last_click_x = -10_000 // no half of a double click
 }
 
 window_cursor_client :: proc(w: ^Window) -> (x, y: i32) {

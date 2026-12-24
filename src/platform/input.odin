@@ -278,6 +278,9 @@ held_press_back :: proc "contextless" (w: ^Window) {
 // had seen where it went.
 window_pump_events :: proc(w: ^Window) {
 	msg: win.MSG
+	w.taking = true
+	defer w.taking = false
+	if w.click_ends {w.mouse_down, w.held.down, w.click_ends = false, false, false}
 	held_press_back(w)
 	if window_input_pending(w) {
 		win.PeekMessageW(&msg, nil, 0, 0, win.PM_NOREMOVE)

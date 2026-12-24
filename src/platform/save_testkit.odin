@@ -44,6 +44,19 @@ when NEWTPAD_TESTS {
 		return a != win.INVALID_FILE_ATTRIBUTES && a & win.FILE_ATTRIBUTE_REPARSE_POINT != 0
 	}
 
+	file_truncate_for_test :: proc(path: string, size: i64) -> bool {
+		h := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, 0, nil)
+		if h == win.INVALID_HANDLE_VALUE {return false}
+		defer win.CloseHandle(h)
+		return bool(win.SetFilePointerEx(h, win.LARGE_INTEGER(size), nil, win.FILE_BEGIN)) && bool(win.SetEndOfFile(h))
+	}
+
+	// What a scanner or a cloud folder does to a file: an attribute, and no byte and no time.
+	file_attribute_flip_for_test :: proc(path: string) -> bool {
+		w := wide_path(path)
+		return bool(win.SetFileAttributesW(w, (win.GetFileAttributesW(w) & 0x3F) ~ 0x2000)) // "not indexed"
+	}
+
 	file_is_read_only_for_test :: proc(path: string) -> bool {
 		a := win.GetFileAttributesW(wide_path(path))
 		return a != win.INVALID_FILE_ATTRIBUTES && a & win.FILE_ATTRIBUTE_READONLY != 0

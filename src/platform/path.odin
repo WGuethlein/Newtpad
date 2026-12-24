@@ -561,6 +561,31 @@ journal_finish :: proc "contextless" (h: rawptr) -> bool {
 	return bool(win.FlushFileBuffers(win.HANDLE(h))) && ok
 }
 
+// --- the log (program/diag.odin) ----------------------------------------------
+//
+// core:os does not open these: see the directory primitives above.
+
+// Open `path` to write at its end, created if missing. It holds nobody up: others can read
+// it, move it and delete it.
+append_open :: proc(path: string) -> (h: rawptr, ok: bool) {
+	hh := win.CreateFileW(wide_path(path), win.FILE_APPEND_DATA, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
+	if hh == win.INVALID_HANDLE_VALUE {return nil, false}
+	return rawptr(hh), true
+}
+
+append_close :: proc(h: rawptr) {
+	if h == nil {return}
+	win.FlushFileBuffers(win.HANDLE(h))
+	win.CloseHandle(win.HANDLE(h))
+}
+
+// Give `from` the name `to`, in place of a file that has it.
+file_rename_over :: proc(from, to: string) -> bool {
+	ok := bool(win.MoveFileExW(wide_path(from), wide_path(to), win.MOVEFILE_REPLACE_EXISTING))
+	when NEWTPAD_TESTS {if ok {disk_step(to)}}
+	return ok
+}
+
 // Cut an existing file to zero bytes (an adopted journal). False if it could not
 // be opened or cut; a missing file is true.
 file_truncate :: proc(path: string) -> bool {

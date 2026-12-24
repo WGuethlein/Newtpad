@@ -3674,7 +3674,8 @@ when NEWTPAD_TESTS {
 			saved := strings.clone(ss_text(d), context.temp_allocator)
 			press(d, op) // a run goes on, and the autosave is older than this text
 			before, mode, steps := strings.clone(ss_text(d), context.temp_allocator), d.eol, len(d.undo)
-			ss_mid_app, ss_mid_ok, ss_mid_n, ss_mid_at = a, false, 0, 1
+			// A line-ending change has two steps: before the new text is in place, and after.
+			ss_mid_app, ss_mid_ok, ss_mid_n, ss_mid_at = a, false, 0, 2 if op == .Line_Ending && autosave else 1
 			emergency_prepare(a)
 			hook :: proc(_: ^Document) {
 				ss_mid_n += 1
@@ -3685,9 +3686,9 @@ when NEWTPAD_TESTS {
 				ss_mid_ok = emergency_write(a)
 				d.pt.length += 1
 			} else {
-				g_edit_pure_hook, g_edit_mid_hook = hook, hook
+				g_edit_pure_hook, g_edit_mid_hook, g_batch_step_hook = hook, hook, hook
 				press(d, op)
-				g_edit_pure_hook, g_edit_mid_hook = nil, nil
+				g_edit_pure_hook, g_edit_mid_hook, g_batch_step_hook = nil, nil, nil
 			}
 			one_step := op == .Line_Ending || len(d.undo) == steps
 			emergency_close()

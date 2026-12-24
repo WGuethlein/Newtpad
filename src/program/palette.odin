@@ -828,14 +828,19 @@ palette_prompt :: proc(p: ^Palette) -> (glyph, placeholder: string) {
 		if p.mode == .Goto && len(p.query) == 1 {return "", "Go to line"}
 		return "", ""
 	}
+	return "", palette_field_name(p)
+}
+
+// What the field is called: its prompt, which goes when something is typed.
+palette_field_name :: proc(p: ^Palette) -> string {
 	switch p.pick {
 	case .File_Type:
-		return "", "Search file types"
+		return "Search file types"
 	case .Recent_Files:
-		return "", "Search recent files"
+		return "Search recent files"
 	case .None:
 	}
-	return "", "Search commands and tabs"
+	return "Search commands and tabs"
 }
 
 // The hint row's text for the current mode.
@@ -888,6 +893,76 @@ palette_cmd_icon :: proc(cmd: Command_Id) -> (ui.Icon_Id, bool) {
 		return .Save, true
 	}
 	return .Plus, false
+}
+
+// What a result's row says: the draw writes it, and a screen reader is told it.
+Palette_Words :: struct {
+	label, sub, hint: string,
+	sub_front:        bool, // clip the sub text from the FRONT (a path keeps its tail)
+	dim:              bool,
+	icon:             ui.Icon_Id,
+	has_icon:         bool,
+}
+
+palette_row_words :: proc(app: ^App, res: Palette_Result) -> (W: Palette_Words) {
+	p := &app.palette
+	q := string(p.query[:])
+	switch p.mode {
+	case .Commands, .Tabs:
+		if p.mode == .Commands || res.is_cmd {
+			W.label = menu_sentence_case(command_table[res.cmd].title)
+			W.sub = command_table[res.cmd].category
+			W.hint = command_chord(res.cmd)
+			W.icon, W.has_icon = palette_cmd_icon(res.cmd)
+		} else if res.slot >= 0 && res.slot < len(app.docs) && app.docs[res.slot] != nil {
+			d := app.docs[res.slot]
+			W.label = tab_label(app, d)
+			W.sub = d.path if d.path != "" else "Not saved"
+			W.sub_front = d.path != ""
+			W.icon, W.has_icon = .Document, true
+		}
+	case .Goto:
+		W.label = fmt.tprintf("Go to line %s", q[1:])
+		if d := app_active(app); d != nil {
+			// A number past the end goes to the last line, and the row says so.
+			last := doc_line_count(d)
+			W.sub = fmt.tprintf("of %s", count_text(last))
+			if n, ok := strconv.parse_int(q[1:]); ok && n > last && doc_index_done(d) {W.label = fmt.tprintf("Go to line %d, the last one", last)}
+		}
+		W.icon, W.has_icon = .Goto_Line, true
+	case .Help:
+	case .Pick:
+		if p.pick == .Recent_Files {
+			if res.item < 0 || res.item >= len(p.recent) {return}
+			path := p.recent[res.item]
+			W.label = filepath.base(path)
+			dir, _ := filepath.split(path)
+			W.sub = strings.trim_right(dir, "\\/")
+			W.sub_front = true
+			if p.recent_missing[res.item] {W.dim, W.sub, W.sub_front = true, "Not found", false}
+			W.icon, W.has_icon = .Document, true
+		} else {
+			W.label = "Detect from content" if res.item == PICK_DETECT else FILE_TYPES[File_Type(res.item)].name
+			target := palette_pick_target(app)
+			st, sok := file_type_from_sniff(p.pick_sniff)
+			if res.item == PICK_DETECT {
+				W.sub = palette_pick_evidence(p.pick_sniff)
+			} else if target != nil && File_Type(res.item) == target.file_type {
+				W.sub = "current"
+				W.icon, W.has_icon = .Check, true
+			} else if sok && File_Type(res.item) == st {
+				W.sub = "detected"
+			}
+		}
+	}
+	return
+}
+
+// A message row's text: what it says when nothing matches has the typed words in it.
+palette_message :: proc(p: ^Palette, text: string) -> string {
+	q := string(p.query[:])
+	if text == PAL_NOTHING {return fmt.tprintf("Nothing matches \"%s\".", q[1:] if p.mode == .Commands else q)}
+	return text
 }
 
 palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, height: f32) {
@@ -962,9 +1037,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			chrome_text(dl, dsp.text, r.x + sx(10), hy, UI_SMALL_PX, g_theme[.Text_Muted])
 			continue
 		case .Message:
-			mt := dsp.text
-			if mt == PAL_NOTHING {mt = fmt.tprintf("Nothing matches \"%s\".", q[1:] if p.mode == .Commands else q)}
-			msg := chrome_text_fit(text, mt, r.w - sx(32), UI_PX)
+			msg := chrome_text_fit(text, palette_message(p, dsp.text), r.w - sx(32), UI_PX)
 			mw := chrome_text_w(text, msg, UI_PX)
 			chrome_text(dl, msg, f32(int(r.x + (r.w - mw) * 0.5)), chrome_baseline(text, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Muted])
 			continue
@@ -989,59 +1062,9 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 			rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = g_theme[.Bg_Hover], radius = {RR, RR, RR, RR}})
 		}
 		res := p.results[i]
-		fg := g_theme[.Text_Primary]
-		label, sub, hint := "", "", ""
-		sub_front := false // clip the sub text from the FRONT (a path keeps its tail)
-		icon: ui.Icon_Id
-		has_icon := false
-		switch p.mode {
-		case .Commands, .Tabs:
-			if p.mode == .Commands || res.is_cmd {
-				label = menu_sentence_case(command_table[res.cmd].title)
-				sub = command_table[res.cmd].category
-				hint = command_chord(res.cmd)
-				icon, has_icon = palette_cmd_icon(res.cmd)
-			} else if res.slot >= 0 && res.slot < len(app.docs) && app.docs[res.slot] != nil {
-				d := app.docs[res.slot]
-				label = tab_label(app, d)
-				sub = d.path if d.path != "" else "Not saved"
-				sub_front = d.path != ""
-				icon, has_icon = .Document, true
-			}
-		case .Goto:
-			label = fmt.tprintf("Go to line %s", q[1:])
-			if d := app_active(app); d != nil {
-				// A number past the end goes to the last line, and the row says so.
-				last := doc_line_count(d)
-				sub = fmt.tprintf("of %s", count_text(last))
-				if n, ok := strconv.parse_int(q[1:]); ok && n > last && doc_index_done(d) {label = fmt.tprintf("Go to line %d, the last one", last)}
-			}
-			icon, has_icon = .Goto_Line, true
-		case .Help:
-		case .Pick:
-			if p.pick == .Recent_Files {
-				if res.item < 0 || res.item >= len(p.recent) {continue}
-				path := p.recent[res.item]
-				label = filepath.base(path)
-				dir, _ := filepath.split(path)
-				sub = strings.trim_right(dir, "\\/")
-				sub_front = true
-				if p.recent_missing[res.item] {fg, sub, sub_front = g_theme[.Text_Dim], "Not found", false}
-				icon, has_icon = .Document, true
-			} else {
-				label = "Detect from content" if res.item == PICK_DETECT else FILE_TYPES[File_Type(res.item)].name
-				target := palette_pick_target(app)
-				st, sok := file_type_from_sniff(p.pick_sniff)
-				if res.item == PICK_DETECT {
-					sub = palette_pick_evidence(p.pick_sniff)
-				} else if target != nil && File_Type(res.item) == target.file_type {
-					sub = "current"
-					icon, has_icon = .Check, true
-				} else if sok && File_Type(res.item) == st {
-					sub = "detected"
-				}
-			}
-		}
+		W := palette_row_words(app, res)
+		label, sub, hint, sub_front, icon, has_icon := W.label, W.sub, W.hint, W.sub_front, W.icon, W.has_icon
+		fg := g_theme[.Text_Dim] if W.dim else g_theme[.Text_Primary]
 		if has_icon {
 			col := g_theme[.Accent] if icon == .Check else g_theme[.Text_Muted]
 			icon_draw(dl, icon, ix, iy, ICON, on_hover(hl, col))

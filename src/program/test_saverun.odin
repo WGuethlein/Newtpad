@@ -16,6 +16,7 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -71,6 +72,8 @@ when NEWTPAD_TESTS {
 
 	@(private = "file")
 	sr_n: int
+	@(private = "file")
+	sr_path: string
 
 	@(private = "file")
 	sr_begin :: proc(name: string) -> (s: Sr) {
@@ -180,12 +183,17 @@ when NEWTPAD_TESTS {
 		sr_note_part()
 		sr_outside_part()
 		sr_review_part()
+		sr_last_part()
 		sr_fail_part()
 		sr_large_part()
 		sr_tabs_part()
 		sr_form_part()
 		sr_backup_part()
 		sr_beside_part()
+		sr_retry_part()
+		sr_grown_part()
+		sr_tries_part()
+		sr_dialog_part()
 		sr_memory_part()
 		sr_unread_part()
 		sr_cell_part()
@@ -522,7 +530,8 @@ when NEWTPAD_TESTS {
 			sr_hold(s, d, q)
 			sr_outside(q, "not that one\n")
 			sr_land(s)
-			sr_chk(so_disk(q) == "not that one\n" && d.path == p && d.modified && strings.contains(s.a.notice, "Another program changed that file"), fmt.tprintf("Save as over a file that changes: nothing is written, and the card says why: %q", s.a.notice))
+			sr_chk(so_disk(q) == "not that one\n" && d.path == p && d.modified && so_kind(s.a) == .Save_Changed, "Save as over a file that changes: nothing is written, and it asks")
+			question_drop_all(s.a)
 			save_request(s.a, d, q, s.w)
 			sr_land(s)
 			sr_chk(so_disk(q) == "old\none" && d.path == q && !d.modified && so_disk(p) == "old\n", "...and again: it lands")
@@ -583,6 +592,114 @@ when NEWTPAD_TESTS {
 			sr_land(s)
 			plat.file_release_for_test(h)
 			sr_chk(ok && so_disk(p) == "old\n" && d.modified && s.a.notice_id == .Save_Failed && sr_litter(s.dir) == "", fmt.tprintf("held open by another program at the end: %q", s.a.notice))
+		}
+	}
+
+	// Another program saves at the very last moment: after every look but the last one.
+	@(private = "file")
+	sr_last: struct {
+		p, body: string,
+		n:       int,
+	}
+
+	@(private = "file")
+	sr_last_part :: proc() {
+		fmt.println("-- 5c. the last look --")
+		strike :: proc(path: string) {
+			if sr_last.n == 0 {return}
+			sr_last.n -= 1
+			_ = os.write_entire_file(sr_last.p, transmute([]u8)sr_last.body)
+		}
+		defer plat.atomic_look_hook = nil
+		was := g_save_wait_ms
+		defer g_save_wait_ms = was
+		for how in ([]string{"beside the window", "on the main thread", "into the file itself"}) {
+			for as in ([]bool{false, true}) {
+				g_save_wait_ms = 0 if how == "on the main thread" else 1
+				s := sr_begin("last")
+				defer sr_end(s)
+				p, q := strings.clone(so_join(s.dir, "a.txt")), strings.clone(so_join(s.dir, "b.txt"))
+				so_write(p, "old\n")
+				so_write(q, "chosen to be replaced\n")
+				d := so_open(s.a, p, "one")
+				to := q if as else p
+				if how == "into the file itself" {plat.file_hard_link_for_test(strings.concatenate({to, " second name"}, context.temp_allocator), to)}
+				was_is := plat.file_stamp_id(to)
+				sr_last = {to, "theirs, at the last moment\n", 1}
+				plat.atomic_look_hook = strike
+				save_request(s.a, d, to, s.w)
+				sr_land(s)
+				now_is := plat.file_stamp_id(to)
+				h := question_head(s.a)
+				sr_chk(so_disk(to) == sr_last.body && was_is.id == now_is.id && d.modified && d.path == p && so_kind(s.a) == .Save_Changed && sr_litter(s.dir) == "" && strings.contains(question_view(s.a, h).title, filepath.base(to)), fmt.tprintf("%s%s: their text stays, the tab is unsaved, and it asks", "Save as, " if as else "", how))
+				rec, _ := recovered_dir(false)
+				sr_chk(so_names(rec) == "", "...and no copy stays in the Recovered folder")
+				// The answer is about that version. Another one at the last moment asks again, and
+				// the second answer counts.
+				sr_last = {to, "theirs, once more\n", 1}
+				so_answer(s.a, .Other, s.w)
+				sr_land(s)
+				again := so_disk(to) == sr_last.body && so_kind(s.a) == .Save_Changed && question_head(s.a).over == .That_One
+				sr_last = {to, "theirs, a third time\n", 1}
+				so_answer(s.a, .Other, s.w)
+				sr_land(s)
+				sr_chk(again && so_disk(to) == "old\none" && d.path == to && !d.modified && !question_active(s.a), "...Save over it: asks once more about a newer one, and then it lands")
+				plat.atomic_look_hook = nil
+			}
+		}
+		g_save_wait_ms = 1
+		{
+			s := sr_begin("put-there")
+			defer sr_end(s)
+			p, q := strings.clone(so_join(s.dir, "a.txt")), strings.clone(so_join(s.dir, "b.txt"))
+			so_write(p, "old\n")
+			d := so_open(s.a, p, "one")
+			for body in ([]string{"new\n", "old\n"}) {
+				so_write(q, body)
+				plat.file_time_copy_for_test(q, p)
+				plat.file_delete(p)
+				os.rename(q, p)
+				save_request(s.a, d, p, s.w)
+				sr_land(s)
+				if body == "new\n" {
+					sr_chk(so_disk(p) == "new\n" && so_kind(s.a) == .Save_Changed, "another file with the same length and the old time on it: it asks")
+					question_drop_all(s.a)
+				} else {
+					sr_chk(so_disk(p) == "old\none" && !question_active(s.a), "...and with the same bytes: no question")
+				}
+			}
+		}
+		{
+			s := sr_begin("ordinary")
+			defer sr_end(s)
+			p, keep := strings.clone(so_join(s.dir, "a.txt")), strings.clone(so_join(s.dir, "time.txt"))
+			so_write(p, "old\n")
+			d := so_open(s.a, p)
+			plat.atomic_look_hook = proc(path: string) {plat.file_attribute_flip_for_test(path)}
+			gaps, moves: [dynamic]f64
+			asked := 0
+			for i in 0 ..< 200 {
+				g_save_wait_ms = 0 if i % 2 == 0 else 1
+				so_type(d, "x")
+				if i % 3 == 0 { // another program touches the file and puts the time back
+					so_write(keep, "")
+					plat.file_time_copy_for_test(keep, p)
+					_ = os.write_entire_file(p, transmute([]u8)so_disk(p))
+					plat.file_time_copy_for_test(p, keep)
+				}
+				if i % 10 == 1 {plat.file_time_copy_for_test(p, s.dir)} // ...or leaves another time, over the same bytes
+				save_request(s.a, d, p, s.w)
+				sr_land(s)
+				append(&gaps, plat.atomic_gap_us)
+				append(&moves, plat.atomic_replace_us)
+				if question_active(s.a) || d.modified || so_disk(p) != so_text(d) {asked += 1}
+				question_drop_all(s.a)
+			}
+			plat.atomic_look_hook = nil
+			slice.sort(gaps[:])
+			slice.sort(moves[:])
+			sr_chk(asked == 0, fmt.tprintf("200 ordinary saves, with a time put back and an attribute set in between: %d questions", asked))
+			fmt.printfln("       from the last look to ReplaceFileW: median %.1f us, longest %.1f us; ReplaceFileW itself: median %.0f us, longest %.0f us", gaps[100], gaps[199], moves[100], moves[199])
 		}
 	}
 
@@ -744,6 +861,39 @@ when NEWTPAD_TESTS {
 			sr_chk(!there && s.a.notice_id == .Save_Failed && sr_litter(s.dir) == "", fmt.tprintf("the original goes while it is read: no half copy, and %q", s.a.notice))
 			_ = body
 		}
+		for how in ([]string{"beside the window", "on the main thread"}) {
+			// Rewritten in its place, where no hash looks: at the end of a read that an edit moved
+			// off the strides. What was read is half of one text and half of the other.
+			s, d, p, _ := open("large-rewritten")
+			defer sr_end(s)
+			for t := time.tick_now(); !doc_hashes_ready(d) && sr_young(t); {time.sleep(time.Millisecond)}
+			plat.file_source_free_space_override = 0
+			defer plat.file_source_free_space_override = -1
+			d.cursor, d.anchor = 0, 0
+			doc_insert_text(d, transmute([]u8)string("x"))
+			q := strings.clone(so_join(s.dir, "copy.log"))
+			sr_path = p
+			patch :: proc(pos: int) {
+				if pos >= 3 << 20 && sr_path != "" {
+					plat.file_patch_for_test(sr_path, 5 << 20 - 100, transmute([]u8)string("ANOTHER TEXT"))
+					sr_path = ""
+				}
+			}
+			if how == "beside the window" {
+				sr_hold(s, d, q, 3 << 20)
+				patch(3 << 20)
+				sr_land(s)
+			} else {
+				g_save_wait_ms = 0
+				base_hook := plat.atomic_write_hook
+				plat.atomic_write_hook = proc(written: int) {patch(written)}
+				save_request(s.a, d, q, s.w)
+				plat.atomic_write_hook = base_hook
+				g_save_wait_ms = 1
+			}
+			there, _ := plat.path_exists(q)
+			sr_chk(sr_path == "" && !there && s.a.notice_id == .Save_Failed && d.modified && sr_litter(s.dir) == "", fmt.tprintf("the original is rewritten in its place while it is read (%s): no file with half of each text", how))
+		}
 		{
 			s, d, p, _ := open("large-reload")
 			defer sr_end(s)
@@ -899,6 +1049,232 @@ when NEWTPAD_TESTS {
 		sr_chk(!save_run_work(), "the tab closes in the middle of one")
 		dir, _ := session_dir()
 		sr_chk(sr_litter(so_join(dir, "backups")) == "", "and nothing half is in the folder")
+	}
+
+	@(private = "file")
+	sr_hash_go: bool
+
+	// The original of a large file is written by another program while a copy of it is saved, and
+	// it gets longer: a log that only grew, or another text. With the hashes there or on their
+	// way, with an edit that moves every read off the strides or without.
+	@(private = "file")
+	sr_grown_part :: proc() {
+		fmt.println("-- 10e. the original gets longer while it is read --")
+		was := doc_source_threshold
+		doc_source_threshold = 1 << 20
+		plat.file_source_free_space_override = 0 // no safe copy
+		defer {
+			doc_source_threshold = was
+			plat.file_source_free_space_override = -1
+			g_save_wait_ms = 1
+		}
+		Kind :: enum {Grows, Patch_Grows, Rewrite_Longer}
+		body := strings.clone(sr_big(4))
+		other := strings.clone(sr_big(5, "A LINE OF THE NEW TEXT\n"))
+		defer {delete(body);delete(other)}
+		act :: proc(p, other: string, kind: Kind) {
+			switch kind {
+			case .Grows:
+			case .Patch_Grows:
+				plat.file_patch_for_test(p, 3 << 20 - 100, transmute([]u8)string("ANOTHER TEXT"))
+			case .Rewrite_Longer:
+				_ = os.write_entire_file(p, transmute([]u8)other)
+				return
+			}
+			plat.file_append_for_test(p, transmute([]u8)string("one more line of the log\n"))
+		}
+		for n in 0 ..< 24 {
+			pending, edited, main_thread, kind := n & 1 != 0, n & 2 != 0, n & 4 != 0, Kind(n / 8)
+			if main_thread && !edited {continue} // the same reads
+			s := sr_begin("grown")
+			defer sr_end(s)
+			p, q := strings.clone(so_join(s.dir, "big.log")), strings.clone(so_join(s.dir, "copy.log"))
+			so_write(p, body)
+			intrinsics.atomic_store(&sr_hash_go, false)
+			if pending {
+				index_hash_hook = proc(k: int) {
+					for t := time.tick_now(); k > 0 && !intrinsics.atomic_load(&sr_hash_go) && time.duration_milliseconds(time.tick_since(t)) < 200; {time.sleep(time.Millisecond)}
+					if k > 0 {intrinsics.atomic_store(&sr_hash_go, true)}
+				}
+			}
+			d := so_open(s.a, p)
+			for t := time.tick_now(); !(doc_index_done(d) if pending else doc_hashes_ready(d)) && sr_young(t); {time.sleep(time.Millisecond)}
+			if edited {
+				d.cursor, d.anchor = 0, 0
+				doc_insert_text(d, transmute([]u8)string("x"))
+			}
+			before := !doc_hashes_ready(d)
+			@(static) hp, ho: string
+			@(static) hk: Kind
+			@(static) hit: bool
+			hp, ho, hk, hit = p, other, kind, false
+			if main_thread {
+				g_save_wait_ms = 0
+				plat.atomic_write_hook = proc(written: int) {if written >= 1 << 20 && !hit {hit = true;act(hp, ho, hk)}}
+				save_request(s.a, d, q, s.w)
+				plat.atomic_write_hook = nil
+				g_save_wait_ms = 1
+			} else {
+				hit = sr_hold(s, d, q, 1 << 20)
+				act(p, other, kind)
+				sr_land(s)
+			}
+			index_hash_hook = nil
+			got, now := so_disk(q), so_disk(p)
+			pre := "x" if edited else ""
+			there, _ := plat.path_exists(q)
+			right := there && got == strings.concatenate({pre, body}, context.temp_allocator)
+			one := pending && there && got == strings.concatenate({pre, now[:len(body)]}, context.temp_allocator) // all of it from the file as it is now
+			saved := there && d.path == q && !d.modified
+			ok := right && saved if kind == .Grows else (!there && d.path == p && s.a.notice_id == .Save_Failed && strings.contains(s.a.notice, "Try again")) || (right || one) && saved
+			sr_chk(hit && before == pending && ok, fmt.tprintf("%v, hashes %s, %s, %s: %s", kind, "on their way" if pending else "ready", "edited" if edited else "clean", "the main thread" if main_thread else "a worker", "refused" if !there else "the whole old text" if right else "one whole text" if one else "HALF OF EACH TEXT"))
+		}
+
+		// The backup of such a tab: a good one is not replaced by one with bytes that the tab never
+		// had, by no retry either. A log that only grows is backed up.
+		backup_beside_min = 1
+		defer backup_beside_min = BACKUP_BESIDE_MIN
+		run :: proc(s: Sr) {
+			for t := time.tick_now(); save_run_work() && sr_young(t); {
+				save_run_frame(s.a, s.w)
+				time.sleep(time.Millisecond)
+			}
+		}
+		for kind in ([]string{"patched", "patched and longer", "rewritten and longer", "longer"}) {
+			s := sr_begin("grown-backup")
+			defer sr_end(s)
+			p := strings.clone(so_join(s.dir, "big.log"))
+			so_write(p, body)
+			d := so_open(s.a, p)
+			for t := time.tick_now(); !doc_hashes_ready(d) && sr_young(t); {time.sleep(time.Millisecond)}
+			d.cursor, d.anchor = 0, 0
+			doc_insert_text(d, transmute([]u8)string("x"))
+			session_save(s.a, now = time.tick_now())
+			run(s)
+			first := sr_backup_file(d) == strings.concatenate({"x", body}, context.temp_allocator)
+			d.cursor, d.anchor = 1, 1
+			doc_insert_text(d, transmute([]u8)string("y"))
+			sr_gate_shut(1 << 20)
+			session_save(s.a, now = time.tick_now())
+			for t := time.tick_now(); !intrinsics.atomic_load(&sr_gate.waits) && sr_young(t); {time.sleep(time.Millisecond)}
+			act(p, other, .Grows if kind == "longer" else .Rewrite_Longer if kind == "rewritten and longer" else .Patch_Grows)
+			if kind == "patched" {plat.file_truncate_for_test(p, i64(len(body)))}
+			sr_gate_open()
+			run(s)
+			for _ in 0 ..< 3 {
+				d.backup_retry_at = {}
+				session_save(s.a, now = time.tick_now())
+				run(s)
+			}
+			b := sr_backup_file(d)
+			newest := b == strings.concatenate({"xy", body}, context.temp_allocator)
+			sr_chk(first && (newest || kind != "longer" && b == strings.concatenate({"x", body}, context.temp_allocator)), fmt.tprintf("...a backup while the original is %s: %s", kind, "the newest text" if newest else "the last good one stays"))
+		}
+	}
+
+	// A save begins again when the file moved under it. Not without an end.
+	@(private = "file")
+	sr_tries_part :: proc() {
+		fmt.println("-- 10f. a time that changes at every look --")
+		@(static) hp: string
+		@(static) looks: int
+		for main_thread in ([]bool{false, true}) {
+			s := sr_begin("tries")
+			defer sr_end(s)
+			p := strings.clone(so_join(s.dir, "a.txt"))
+			so_write(p, "old\n")
+			d := so_open(s.a, p, "one")
+			hp, looks = p, 0
+			g_save_wait_ms = 0 if main_thread else 1
+			save_slow_ms_per_mb = 20 // a save of its own frame, each time
+			plat.atomic_look_hook = proc(path: string) {
+				looks += 1
+				t, _ := time.components_to_time(2020, 1, 2, looks / 60 % 24, looks % 60, 5)
+				os.change_times(hp, t, t)
+			}
+			save_request(s.a, d, p, s.w)
+			for t := time.tick_now(); save_run_work() && time.duration_seconds(time.tick_since(t)) < 3; {
+				sr_frame(s)
+				time.sleep(time.Millisecond)
+			}
+			plat.atomic_look_hook = nil
+			save_slow_ms_per_mb = 0
+			sr_chk(!save_run_work() && looks == SAVE_AGAIN_MAX + 1 && d.modified && so_disk(p) == "old\n" && s.a.notice_id == .Save_Failed, fmt.tprintf("%s: %d tries, then a card", "the main thread" if main_thread else "beside the window", looks))
+			g_save_wait_ms = 1
+			save_request(s.a, d, p, s.w)
+			sr_land(s)
+			sr_chk(so_disk(p) == "old\none" && !d.modified, "...and the next save lands")
+		}
+	}
+
+	// Save as over another file, and then the question about characters: that file changes
+	// while the question is open.
+	@(private = "file")
+	sr_dialog_part :: proc() {
+		s := sr_begin("dialog")
+		defer sr_end(s)
+		for changes in ([]bool{true, false}) {
+			p, q := strings.clone(so_join(s.dir, "a.txt")), strings.clone(so_join(s.dir, fmt.tprintf("b%v.txt", changes)))
+			so_write(p, "old\n")
+			so_write(q, "chosen\n")
+			d := so_open(s.a, p, "\u4e2d")
+			doc_set_encoding(d, .CP1252)
+			save_request(s.a, d, q, s.w)
+			lossy := so_kind(s.a) == .Lossy_Encoding
+			if changes {sr_outside(q, "theirs, under the question\n")}
+			so_answer(s.a, .Primary, s.w)
+			sr_land(s)
+			h := question_head(s.a)
+			if changes {
+				sr_chk(lossy && so_disk(q) == "theirs, under the question\n" && h != nil && h.kind == .Save_Changed && h.over == .No, "Save as, and the other file changes under the question about characters: it asks")
+				question_drop_all(s.a)
+				app_close(s.a, sr_slot(s.a, d))
+			} else {
+				sr_chk(lossy && so_disk(q) == "old\n\u4e2d" && h == nil && !d.modified, "...and it does not when nothing changed")
+			}
+		}
+	}
+
+	// The original of a large file cannot be read for a while: the backup is tried again by
+	// itself, and not only when the person types.
+	@(private = "file")
+	sr_retry_part :: proc() {
+		fmt.println("-- 10d. a backup whose original cannot be read --")
+		was := doc_source_threshold
+		doc_source_threshold, backup_beside_min = 1 << 20, 1
+		plat.file_source_free_space_override = 0 // no safe copy
+		defer {
+			doc_source_threshold, backup_beside_min = was, BACKUP_BESIDE_MIN
+			plat.file_source_free_space_override = -1
+		}
+		s := sr_begin("retry")
+		defer sr_end(s)
+		p := strings.clone(so_join(s.dir, "big.log"))
+		body := sr_big(3)
+		so_write(p, body)
+		d := so_open(s.a, p, "one")
+		time.sleep(2 * plat.FILE_SOURCE_IDLE_MS * time.Millisecond)
+		h, held := plat.file_hold_for_test(p, false) // another program has it for itself
+		run :: proc(s: Sr) {
+			for t := time.tick_now(); save_run_work() && sr_young(t); {
+				save_run_frame(s.a, s.w)
+				time.sleep(time.Millisecond)
+			}
+		}
+		pauses: [3]f64
+		for &pause in pauses {
+			d.backup_retry_at = {} // the pause is over
+			session_save(s.a, now = time.tick_now())
+			run(s)
+			pause = d.backup_retry_s
+		}
+		sr_chk(held && d.backup_failed && !d.backup_good && pauses[0] > 0 && pauses[1] > pauses[0] && pauses[2] > pauses[1] && session_next_retry(s.a) != {}, fmt.tprintf("it is tried again by itself, with growing pauses (%v s)", pauses))
+		plat.file_release_for_test(h)
+		if base.pt_take_fault(&d.pt) {} // (a read of the test)
+		d.backup_retry_at = {}
+		session_save(s.a, now = time.tick_now())
+		run(s)
+		sr_chk(!d.backup_failed && d.backup_good && d.backup_rev == d.revision && sr_backup_file(d) == strings.concatenate({body, "one"}, context.temp_allocator) && session_next_retry(s.a) == {}, "...until it worked, and then no more")
 	}
 
 	// A Replace all that was undone gives its memory back. Not while a save reads it.
@@ -1345,7 +1721,7 @@ when NEWTPAD_TESTS {
 			sr_chk(save_request(s.a, d, p, s.w) == .Failed && save_request(s.a, d, q, s.w) == .Failed && !save_run_work(), "Save and Save as: not yet")
 			sr_chk(strings.contains(s.a.notice, "still reading"), fmt.tprintf("...with a note: %q", s.a.notice))
 			sr_chk(doc_save_to(d, p, plat.save_target(p)).err != .None, "the save on the main thread: refused")
-			_, ran := save_run_start(s.a, d, p, plat.save_target(p), s.w, true, false, .No, .None, false, false)
+			_, ran := save_run_start(s.a, d, p, plat.save_target(p), s.w, true, {}, .No, .None, false, false)
 			sr_chk(!ran && !backup_run_goes(d, so_join(s.dir, "0.txt")), "the worker: refused")
 			there, _ := plat.path_exists(q)
 			sr_chk(so_disk(p) == "all of the text\n" && !there && sr_litter(s.dir) == "", "...and the file has all of its text")

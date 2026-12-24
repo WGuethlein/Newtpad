@@ -116,3 +116,84 @@ test_word_nav_bounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, pt_word_left(&empty, 0), 0)
 	testing.expect_value(t, pt_word_right(&empty, 0), 0)
 }
+
+// The walks as they were, a byte at a time: the answer that the ones in blocks must give.
+@(private = "file")
+slow_class :: proc(pt: ^Piece_Table, pos: int) -> Char_Class {
+	b: [1]u8
+	if pt_read(pt, pos, b[:]) != 1 {return .Space}
+	return char_class(b[0])
+}
+@(private = "file")
+slow_end :: proc(pt: ^Piece_Table, p: int, c: Char_Class) -> int {
+	p := p
+	for p < pt.length {
+		if slow_class(pt, p) == c {p += 1;continue}
+		q := whole_land(pt, p)
+		if q <= p {break}
+		p = q
+	}
+	return p
+}
+@(private = "file")
+slow_start :: proc(pt: ^Piece_Table, p: int, c: Char_Class) -> int {
+	p := p
+	for p > 0 {
+		if slow_class(pt, p - 1) == c {p -= 1;continue}
+		q := whole_prev(pt, p)
+		if slow_class(pt, q) != c {return whole_land(pt, p)}
+		p = q
+	}
+	return p
+}
+
+// Words that end at, before and after the edges of the blocks, signs with accents, emoji of
+// several code points, line breaks and bytes that are no text, in a text of many pieces.
+@(test)
+test_word_walk_in_blocks :: proc(t: ^testing.T) {
+	parts := []string{"a", "Z9_", "\u00e9", "\u4e2d\u6587", "!", "!\u0301", "-", "\"(", " ", "\t", "\r\n", "\n", "\r", "\u0301", "\U0001F468\u200D\U0001F469\u200D\U0001F467", "\xff", "\xc3"}
+	seed := u32(7)
+	rnd :: proc(seed: ^u32, n: int) -> int {
+		seed^ = seed^ * 1664525 + 1013904223
+		return int(seed^ >> 8) % n
+	}
+	for round in 0 ..< 60 {
+		pt := pt_init(nil)
+		defer pt_destroy(&pt)
+		for _ in 0 ..< 1 + rnd(&seed, 40) {
+			s := parts[rnd(&seed, len(parts))]
+			for _ in 0 ..< (1 + rnd(&seed, 5) if rnd(&seed, 4) > 0 else 1 + rnd(&seed, 22_000) / len(s)) {pt_insert(&pt, pt.length, transmute([]u8)s)}
+		}
+		for _ in 0 ..< 12 {
+			at := rnd(&seed, pt.length + 1)
+			for c in Char_Class {
+				testing.expect_value(t, pt_run_end(&pt, at, c), slow_end(&pt, at, c))
+				testing.expect_value(t, pt_run_start(&pt, at, c), slow_start(&pt, at, c))
+			}
+		}
+	}
+}
+
+@(test)
+test_word_walk_has_a_limit :: proc(t: ^testing.T) {
+	text := make([]u8, WORD_MAX + 1000)
+	defer delete(text)
+	for &b in text {b = 'f'}
+	pt := pt_init(text)
+	defer pt_destroy(&pt)
+	testing.expect_value(t, pt_word_right(&pt, 10), 10 + WORD_MAX)
+	testing.expect_value(t, pt_word_right(&pt, 10 + WORD_MAX), len(text)) // the next key goes on
+	testing.expect_value(t, pt_word_left(&pt, len(text)), 1000)
+	testing.expect_value(t, pt_word_left(&pt, 1000), 0)
+}
+
+// A refused read says nothing about the text, so the caret stays.
+@(test)
+test_word_walk_stops_at_a_refused_read :: proc(t: ^testing.T) {
+	refuse :: proc(impl: rawptr, off: int, dst: []u8, stream: bool) -> int {return 0}
+	pt := pt_init_src(Source{read = refuse, len = 100_000})
+	defer pt_destroy(&pt)
+	testing.expect_value(t, pt_word_right(&pt, 5000), 5000)
+	testing.expect_value(t, pt_word_left(&pt, 5000), 5000)
+	testing.expect(t, pt_faulted(&pt), "and the caller can see why")
+}

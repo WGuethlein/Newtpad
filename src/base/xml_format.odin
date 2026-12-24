@@ -38,6 +38,7 @@ Xml_Error :: enum {
 	Too_Deep,
 	Truncated, // ended with elements still open
 	Empty,
+	Not_Closed, // HTML: an element with no end tag
 	Stray_Text, // non-whitespace text outside the root element
 	Changes_Meaning, // the result would not re-parse to the same document (xml_same)
 	Output_Too_Large, // the result would pass the limit (format_mem.odin)
@@ -176,19 +177,12 @@ is_ws_only :: proc(s: string) -> bool {
 // siblings, so laying the `<p>` out would move "Hello" onto its own line and
 // change what the document says. That is caught here, at `<p>`, and the whole
 // subtree goes out verbatim.
-// `has_text` is really "must go out verbatim". In HTML mode it also becomes true
-// when an element directly inside this one is INLINE, because laying this element
-// out would insert a line break beside that child and HTML renders it as a space.
-// See html_format.odin for why the two cases share one answer.
+// `has_text` is really "must go out verbatim".
 @(private = "file")
-xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text: bool, err: Xml_Error) {
+xml_elem_extent :: proc(src: []u8, i: int) -> (end: int, has_text: bool, err: Xml_Error) {
 	kind, e, name, tok_ok := xml_token(src, i)
 	if !tok_ok {return i, false, .Unterminated}
 	if kind != .Open {return e, false, .None}
-	// An element that is ITSELF inline (or is `pre`/`textarea`) is verbatim
-	// whatever it contains -- the break would land beside it, or inside something
-	// whose own whitespace is significant.
-	if html && html_is_inline(name) {has_text = true}
 	depth := 1
 	p := e
 	// Has the element any child MARKUP? One with none -- `<a></a>`, `<sep> </sep>`
@@ -200,13 +194,9 @@ xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text
 		if !k_ok {return p, has_text, .Unterminated}
 		#partial switch k {
 		case .Open:
-			if html && depth == 1 && html_is_inline(nm) {has_text = true}
 			if depth == 1 {has_child = true}
 			depth += 1
 		case .Self:
-			// A self-closing inline child (`<br/>`, `<img/>`) is just as much a
-			// break site as a paired one; the .Open case above never sees it.
-			if html && depth == 1 && html_is_inline(nm) {has_text = true}
 			if depth == 1 {has_child = true}
 		case .Comment, .Decl:
 			if depth == 1 {has_child = true}
@@ -228,13 +218,6 @@ xml_elem_extent :: proc(src: []u8, i: int, html := false) -> (end: int, has_text
 
 @(optimization_mode = "favor_size")
 xml_format :: proc(src: []u8, indent: int, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Xml_Error, at: int) {
-	return xml_format_impl(src, indent, false, allocator, max_out)
-}
-
-// The shared body. `html` adds the inline rule and changes nothing else -- one
-// formatter with one extra predicate, rather than a second copy of the tokenizer
-// that would drift from this one.
-xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context.allocator, max_out := FORMAT_OUT_MAX) -> (out: []u8, err: Xml_Error, at: int) {
 	mem := Format_Mem{inner = allocator}
 	buf := make([dynamic]u8, 0, len(src) + len(src) / 3 + 64, format_mem_allocator(&mem))
 	depth := 0
@@ -298,7 +281,7 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 				delete(buf)
 				return nil, .Too_Deep, i
 			}
-			ee, has_text, eerr := xml_elem_extent(src, i, html)
+			ee, has_text, eerr := xml_elem_extent(src, i)
 			if eerr != .None {
 				// The reason comes FROM the scan rather than being guessed from how
 				// far it got -- an unclosed element and a mismatched close tag are
@@ -353,10 +336,6 @@ xml_format_impl :: proc(src: []u8, indent: int, html: bool, allocator := context
 // node may differ (or vanish) when its parent also holds markup, which is the
 // indentation the formatter exists to change. Whitespace that is an element's
 // whole value (`<a> </a>`, `<a></a>`) and any text outside the root are content.
-//
-// It does not know HTML: in HTML mode whitespace between two INLINE elements
-// renders, and this check would let it change. html_format's inline rule is
-// what stops that; this is the backstop for everything else.
 
 @(private = "file")
 Xml_Ev :: struct {
@@ -480,6 +459,8 @@ xml_error_text :: proc(e: Xml_Error) -> string {
 		return "this tag or comment does not end"
 	case .Unbalanced:
 		return "this closing tag does not match the open one"
+	case .Not_Closed:
+		return "this tag is not closed"
 	case .Too_Deep:
 		return "there are too many tags inside each other"
 	case .Truncated:

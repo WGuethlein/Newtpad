@@ -1,8 +1,12 @@
 // Layer: program -- what a screen reader is told (platform/uia.odin has the COM part).
 //
 // Design: the design notes. Built: the window, the
-// text of the tab in front, its caret and selection, where the keyboard is, and the notices.
-// A control joins as a row of a11y_nodes with a key of its own, from its layout procedure.
+// text of the tab in front, its caret and selection, every control but those of the table and
+// the Read view, where the keyboard is, and what is spoken by itself.
+//
+// WHAT THERE IS comes from controls.odin, the list that the test driver clicks by. WHERE THE
+// KEYBOARD IS comes from the owners of the keys, in the order in which frame_event asks them
+// (a11y_focus_name). A client can press a control, and gets one click on its place.
 //
 // Everything here runs on the main thread between frames, asks for the tab again by its
 // number, and reads only the tab in front. Selecting, scrolling and moving the focus are
@@ -10,6 +14,8 @@
 package main
 
 import "base:intrinsics"
+import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -24,10 +30,19 @@ A11y :: struct {
 	sel, show:  A11y_Ask,
 	show_top:   bool,
 	focus:      u64, // the tab whose text gets the keyboard
+	press:      u64, // the control that gets a click
+	// What is on the screen since the last frame, made when somebody asks.
+	arena:      runtime.Arena,
+	fresh:      bool,
+	list:       []Control,
+	nodes:      []plat.Uia_Node,
 	// What the last events said.
 	told:       bool,
 	last:       A11y_Seen,
 	last_path:  string,
+	last_name:  string, // of the control with the keyboard, and its value
+	last_value: string,
+	last_count: string,
 }
 @(private = "file")
 g_a11y: A11y
@@ -40,14 +55,22 @@ A11y_Ask :: struct {
 
 @(private = "file")
 A11y_Seen :: struct {
-	id:            u64, // Document.gen
-	focused:       bool,
+	key:           plat.Uia_Key, // where the keyboard is
+	is:            plat.Uia_Flags,
 	active:        bool,
+	shape:         u64, // which parts there are
+	// The text that is typed in: the tab's, or a field's.
+	text:          plat.Uia_Key,
 	revision:      u64,
 	epoch:         u64,
 	length:        int,
 	lo, hi, caret: int,
+	// What was spoken.
 	notice:        u64,
+	question:      int,
+	doc:           u64,
+	notes:         bit_set[Tab_Note_Kind],
+	saved:         bool,
 }
 
 // Called once, when the window is ready. A client's first question finds this.
@@ -70,6 +93,7 @@ a11y_start :: proc(rc: ^Render_Ctx) {
 		shown = a11y_shown,
 		select = a11y_select,
 		reveal = a11y_reveal,
+		press = a11y_press,
 	})
 }
 
@@ -77,6 +101,7 @@ a11y_start :: proc(rc: ^Render_Ctx) {
 // of an edit (a Windows dialog in a command brings calls too).
 @(private = "file")
 a11y_doc :: proc(id: u64) -> ^Document {
+	if id & CONTROL_ID != 0 {return a11y_field(id)}
 	d := app_active(g_a11y.rc.app)
 	if d == nil || d.gen != id || d.batch || intrinsics.atomic_load(&d.editing) != 0 {return nil}
 	return d
@@ -97,39 +122,277 @@ look_end :: proc(d: ^Document, had: bool) -> (clean: bool) {
 	return
 }
 
-// Does typed text go into the tab's text?
+// A field as a small document of its own, with its text, caret and selection: what reads a
+// text for a client reads this one the same way. It lives as long as the call.
 @(private = "file")
-a11y_text_focused :: proc(app: ^App, d: ^Document) -> bool {
-	return !app.palette.active && !menu_is_active(app) && focus_current(app, d) == .Editor
+a11y_field :: proc(id: u64) -> ^Document {
+	a11y_look()
+	c := control_by_id(id)
+	if c == nil || .Field not_in c.is {return nil}
+	buf, st := control_field(g_a11y.rc.app, c)
+	if buf == nil {return nil}
+	context.allocator = context.temp_allocator
+	d := new(Document)
+	if d == nil {return nil}
+	made: bool
+	d.pt, made = base.pt_init(buf[:])
+	if !made {return nil}
+	d.gen, d.view_cols = id, 1 << 20 // one row
+	d.cursor, d.anchor = clamp(st.caret, 0, len(buf)), clamp(st.anchor, 0, len(buf))
+	return d
+}
+
+@(private = "file")
+control_field :: proc(app: ^App, c: ^Control) -> (buf: ^[dynamic]u8, st: ^Field_State) {
+	switch c.name {
+	case "palette.query":
+		return &app.palette.query, &app.palette.fstate
+	case "find.field", "find.replace_field":
+		if d := app_active(app); d != nil {return find_row_field(d, 0 if c.name == "find.field" else 1)}
+	case:
+		if c.role == .Edit && c.parent == "settings.sheet" {return &app.sheet.search, &app.sheet.search_st}
+	}
+	return
 }
 
 @(private = "file")
 a11y_modal :: proc(app: ^App) -> bool {return question_active(app) || sheet_is_open(app) || app.palette.active}
 
+// WHERE THE KEYBOARD IS: the name of the control in controls.odin's list, "" for the text of
+// the tab. In the order in which a key looks for its place (frame_event, key_route). `or`: the
+// part around it, for when the control itself is not on the screen.
+//
+// In a menu and in the palette the keys go on to a row, so the row has the keyboard and not
+// the panel, and not the palette's field, whose letters a reader says by itself.
+a11y_focus_name :: proc(rc: ^Render_Ctx) -> (name, or: string) {
+	app, t := rc.app, rc.text
+	W, H := f32(rc.window.width), f32(rc.window.height)
+	doc := app_active(app)
+	if doc == nil {return}
+	menu := app.menu.open >= 0 || app.menu.ctx || app.menu.root
+	switch {
+	case question_active(app):
+		return fmt.tprintf("question.button[%d]", app.question.focus), "question.card"
+	case sheet_is_open(app) && !menu:
+		return sheet_focus_name(app), "settings.sheet"
+	case app.history.open:
+		return fmt.tprintf("history.row[%d]", app.history.sel), "history"
+	case menu:
+		lv := clamp(app.menu.depth, 0, MENU_LEVELS - 1)
+		root := "ctxmenu" if app.menu.ctx else "menu"
+		pre := root if lv == 0 else fmt.tprintf("%s.sub[%d]", root, lv)
+		or = pre if app.menu.ctx || lv > 0 else "menu.dropdown"
+		it := menu_level_item(app, lv)^
+		if it < 0 && lv > 0 {return fmt.tprintf("%s.item[%d]", root if lv == 1 else fmt.tprintf("%s.sub[%d]", root, lv - 1), app.menu.subs[lv - 1].parent), or}
+		if it < 0 && lv == 0 && menu_is_filter_dropdown(app) {
+			for x, i in app.menu.ctx_items {if x.cmd == .None && x.text != "" && !x.note && !x.heading {it = i;break}}
+		}
+		return fmt.tprintf("%s.item[%d]", pre, it), or
+	case menu_is_active(app): // after a tap of Alt
+		return "menubar", "titlebar.menu"
+	case app.palette.active:
+		return fmt.tprintf("palette.row[%d]", app.palette.selected), "palette.query"
+	case app.footer.focus:
+		F := doc_footer_layout(app, doc, t, W, H)
+		c, seg := footer_focused(app, &F)
+		for x, k in footer_cells_by_x(&F) {
+			if x != c {continue}
+			if seg >= 0 {return fmt.tprintf("status.cell[%d].seg[%d]", k, seg), "status"}
+			return fmt.tprintf("status.cell[%d]", k), "status"
+		}
+		return "status", "status"
+	case focus_chrome(app, doc):
+		s, on := focus_stop_now(app, doc, t, rc.window, W)
+		if !on {return "", ""}
+		switch s.kind {
+		case .Menu:
+			return fmt.tprintf("menubar.%s", strings.to_lower(menus[s.index].title, context.temp_allocator)), "menubar"
+		case .Menu_Button:
+			return "titlebar.menu", ""
+		case .Tab:
+			for v, i in title_bar(app, rc.window, t, W).views {if v.slot == s.index {return fmt.tprintf("tab[%d]", i), "tabs"}}
+			return "tabs", "tabs"
+		case .Overflow:
+			return "tabs.overflow", "tabs"
+		case .Plus:
+			return "tabs.plus", "tabs"
+		case .Search:
+			return "titlebar.search", ""
+		case .Find:
+			return find_hit_name(find_focus_hit(find_card(doc, t, W, find_env(app, doc)), s.index)), "band" if doc.filter else "find.card"
+		case .Notice_Action:
+			return fmt.tprintf("notice.action[%d]", s.index), "notice.card"
+		case .Notice_Close:
+			return "notice.close", "notice.card"
+		case .Tab_Note:
+			V := tab_note_view(app, doc, t, W, H)
+			for N, r in V.notes[:V.n] {if N.kind == s.button.row {return fmt.tprintf("tabnote[%d].action[%d]", r, s.button.act), fmt.tprintf("tabnote[%d]", r)}}
+		case .Sheet, .Question:
+		}
+	case find_field_has_keys(doc):
+		return "find.replace_field" if doc.find.field == 1 && find_replace_row(doc) else "find.field", "band" if doc.filter else "find.card"
+	}
+	return "", ""
+}
+
+@(private = "file")
+control_by_id :: proc(id: u64) -> ^Control {
+	for &c in g_a11y.list {if c.role != .None && control_id(&c) == id {return &c}}
+	return nil
+}
+
+// The name in the list of the part that was told to have the keyboard, for tests.
+a11y_name_of :: proc(key: plat.Uia_Key) -> string {
+	if key.kind == .Text {return ""}
+	a11y_look()
+	c := control_by_id(key.id) if key.kind == .Control else nil
+	return c.name if c != nil else NOWHERE
+}
+
+// What is on the screen. Made once after a frame, however many questions there are.
+@(private = "file")
+a11y_look :: proc() {
+	a := &g_a11y
+	if a.fresh {return}
+	rc := a.rc
+	app := rc.app
+	if a.arena.curr_block == nil && runtime.arena_init(&a.arena, 64 * 1024, runtime.heap_allocator()) != nil {return}
+	a.list, a.nodes = nil, nil
+	runtime.arena_free_all(&a.arena)
+	context.temp_allocator = runtime.arena_allocator(&a.arena)
+	a.fresh = true
+	d := app_active(app)
+	if d == nil {return}
+	W, H := f32(rc.window.width), f32(rc.window.height)
+	a.list = controls_shown(rc, 0, 0, reader = true)[:]
+	// Copies: some of these are the program's own strings, and a client can ask while a
+	// command that frees one waits in a Windows dialog.
+	for &c in a.list {
+		for t in ([6]^string{&c.name, &c.words, &c.help, &c.value, &c.chord, &c.parent}) {t^ = strings.clone(t^, context.temp_allocator)}
+		c.label = "" // the driver's
+		when NEWTPAD_TESTS {assert(c.role == .None || c.on.told, c.name)}
+	}
+	name, or := a11y_focus_name(rc)
+	has, has_or := name == "", false
+	for c in a.list {
+		if c.role == .None {continue}
+		has ||= c.name == name
+		has_or ||= c.name == or
+	}
+	if !has {name = or if has_or else NOWHERE}
+
+	out := make([dynamic]plat.Uia_Node, 0, len(a.list) + 1, context.temp_allocator)
+	// In reading order: the title row, the text, and what lies round and over it.
+	for title in ([2]bool{true, false}) {
+		for &c in a.list {
+			if c.role == .None || title != (strings.has_prefix(c.name, "tab[") || strings.has_prefix(c.name, "tabs") || strings.has_prefix(c.name, "menubar") || strings.has_prefix(c.name, "titlebar")) {continue}
+			n := plat.Uia_Node {
+				key     = {.Control, control_id(&c)},
+				parent  = {kind = .Window},
+				role    = c.role,
+				is      = c.is,
+				name    = c.words,
+				auto_id = c.name,
+				help    = c.help,
+				value   = c.value,
+				chord   = c.chord,
+				pos     = c.pos,
+				of      = c.of,
+				rect    = {c.x, c.y, c.w, c.h},
+				focused = rc.window.active && c.name == name,
+				enabled = !c.dim && (c.enabled || c.role == .Text || c.role == .Edit),
+			}
+			if c.parent != "" {
+				for &p in a.list {if p.role != .None && p.name == c.parent {n.parent = {.Control, control_id(&p)};break}}
+			}
+			append(&out, n)
+		}
+		if !title {continue}
+		top, bot := doc_content_box(d, H)
+		append(&out, plat.Uia_Node {
+			key     = {.Text, d.gen},
+			parent  = {kind = .Window},
+			name    = strings.clone(doc_display_name(d), context.temp_allocator),
+			rect    = {0, top, doc_editor_right(d, W, app.settings.split_frac), max(bot - top, 0)},
+			focused = rc.window.active && name == "",
+			enabled = !a11y_modal(app),
+		})
+	}
+	a.nodes = out[:]
+}
+@(private = "file") NOWHERE :: "?"
+
 @(private = "file")
 a11y_nodes :: proc(user: rawptr) -> []plat.Uia_Node {
-	rc := g_a11y.rc
-	d := app_active(rc.app)
-	if d == nil {return nil}
-	top, bot := doc_content_box(d, f32(rc.window.height))
-	out := make([]plat.Uia_Node, 1, context.temp_allocator)
-	if len(out) == 0 {return nil}
-	out[0] = {
-		key     = {.Text, d.gen},
-		parent  = {kind = .Window},
-		name    = doc_display_name(d),
-		rect    = {0, top, doc_editor_right(d, f32(rc.window.width), rc.app.settings.split_frac), max(bot - top, 0)},
-		focused = rc.window.active && a11y_text_focused(rc.app, d),
-		enabled = !a11y_modal(rc.app),
-	}
-	return out
+	a11y_look()
+	return g_a11y.nodes
 }
 
 @(private = "file")
 a11y_focus :: proc(user: rawptr, key: plat.Uia_Key) -> bool {
+	if key.kind == .Control {
+		// A field gets the keyboard by a click in it. The others have it when keys bring it there.
+		a11y_look()
+		c := control_by_id(key.id)
+		return c != nil && .Field in c.is && a11y_press(user, key.id) == .Taken
+	}
 	if key.kind != .Text || a11y_doc(key.id) == nil || a11y_modal(g_a11y.rc.app) {return false}
 	g_a11y.focus = key.id
 	return true
+}
+
+// Does a click on the control do what it says? With a menu open a click beside it only closes
+// the menu, but for the menus' titles and for what opened the menu.
+@(private = "file")
+control_answers :: proc(app: ^App, c: ^Control) -> bool {
+	if c.passive || c.dim || !c.enabled {return false}
+	return !menu_dropdown_active(app) || c.on.thing == .Menu_Row || .Opened in c.is || strings.has_prefix(c.name, "menubar.") || c.name == "titlebar.menu"
+}
+
+// A client presses. What the control acts on is compared here with what is on the screen, and
+// again in the frame that does it (a11y_apply): only the very same control gets the click.
+@(private = "file")
+a11y_press :: proc(user: rawptr, id: u64) -> plat.Uia_Press {
+	app := g_a11y.rc.app
+	a11y_look()
+	c := control_by_id(id)
+	if c == nil {return .Gone}
+	if !control_answers(app, c) {return .Refused}
+	// One press for one frame: the next one is asked for on what the first one left.
+	if g_a11y.press != 0 {return .Refused}
+	// The guard of a question: a click in its first moment does nothing either.
+	if question_active(app) && app_since(app.question.opened_at) < QUESTION_GUARD {return .Refused}
+	if _, _, ok := control_point(c); !ok {return .Refused}
+	g_a11y.press = id
+	return .Taken
+}
+
+@(private = "file")
+control_within :: proc(c: ^Control, name: string) -> bool {
+	parent := c.parent
+	for _ in 0 ..< 4 {
+		if parent == "" {return false}
+		if parent == name {return true}
+		up := ""
+		for &p in g_a11y.list {if p.name == parent {up = p.parent;break}}
+		parent = up
+	}
+	return false
+}
+
+// Where a click reaches the control: a point of it that no other one lies over. The list is
+// in the order in which a click finds them.
+@(private = "file")
+control_point :: proc(c: ^Control) -> (x, y: i32, ok: bool) {
+	for part in ([3]f32{0.5, 0.25, 0.75}) {
+		px, py := c.x + c.w * part, c.y + c.h * 0.5
+		for &o in g_a11y.list {
+			if o.passive || px < o.x || px >= o.x + o.w || py < o.y || py >= o.y + o.h {continue}
+			if o.name == c.name {return i32(px), i32(py), true}
+			if !control_within(c, o.name) {break} // else the card that the control is on
+		}
+	}
+	return
 }
 
 @(private = "file")
@@ -144,7 +407,7 @@ a11y_text :: proc(user: rawptr, id: u64) -> (t: plat.Uia_Text, ok: bool) {
 		t.lo, t.hi, _ = a11y_fix(user, id, s.lo, s.hi)
 		t.caret = t.hi
 	}
-	t.read_only = doc_read_only_view(d) || !tab_has_text(d)
+	t.read_only = doc_read_only_view(d) || !tab_has_text(d) // a field: neither
 	t.font = rc.app.settings.font_family
 	t.font_pt = f64(BASE_PX) * 72 / 96
 	return t, true
@@ -417,7 +680,7 @@ a11y_rects :: proc(user: rawptr, id: u64, lo, hi: int) -> (out: [][4]f32, ok: bo
 	rc := g_a11y.rc
 	d := a11y_doc(id)
 	if d == nil {return}
-	if !a11y_text_drawn(d) || lo == hi {return nil, true}
+	if !a11y_text_drawn(d) || lo == hi || id & CONTROL_ID != 0 {return nil, true}
 	rows := drawn_rows(d)
 	q := make([]plat.Quad, rows, context.temp_allocator)
 	n := doc_range_rects(d, rc.text, rc.px, rc.char_w, len(q), lo, hi, q)
@@ -440,7 +703,7 @@ a11y_at :: proc(user: rawptr, id: u64, x, y: i32) -> (int, bool) {
 	rc := g_a11y.rc
 	d := a11y_doc(id)
 	if d == nil {return 0, false}
-	if !a11y_text_drawn(d) {
+	if !a11y_text_drawn(d) || id & CONTROL_ID != 0 {
 		p, _ := doc_view_point(d)
 		return p, true
 	}
@@ -451,6 +714,11 @@ a11y_at :: proc(user: rawptr, id: u64, x, y: i32) -> (int, bool) {
 a11y_shown :: proc(user: rawptr, id: u64) -> (out: [][2]int, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil {return}
+	if id & CONTROL_ID != 0 {
+		rs := make([][2]int, 1, context.temp_allocator)
+		if len(rs) == 1 {rs[0] = {0, d.pt.length}}
+		return rs, true
+	}
 	it := visible_begin(d, g_a11y.rc.text, drawn_rows(d))
 	rs := make([dynamic][2]int, context.temp_allocator)
 	for {
@@ -469,7 +737,7 @@ a11y_shown :: proc(user: rawptr, id: u64) -> (out: [][2]int, ok: bool) {
 
 @(private = "file")
 a11y_may_move :: proc(d: ^Document) -> bool {
-	return d != nil && !a11y_modal(g_a11y.rc.app) && a11y_text_drawn(d) && !doc_filtering(d)
+	return d != nil && d.gen & CONTROL_ID == 0 && !a11y_modal(g_a11y.rc.app) && a11y_text_drawn(d) && !doc_filtering(d)
 }
 
 @(private = "file")
@@ -486,11 +754,32 @@ a11y_reveal :: proc(user: rawptr, id: u64, pos: int, top: bool) -> bool {
 	return true
 }
 
+// A key or a change that came between a press and its frame took the control away.
+A11Y_TOO_LATE :: "Nothing was pressed: the window changed."
+
 // In the frame, after the keys: what was typed before the client asked is in the text by now.
 // The places are fixed again for that reason.
 a11y_apply :: proc(app: ^App, window: ^plat.Window, t: ^plat.Text, rows, drawn: int) {
 	a := &g_a11y
-	if a.sel.id == 0 && a.show.id == 0 && a.focus == 0 || plat.window_input_pending(window) {return}
+	if plat.window_input_pending(window) {return}
+	if a.press != 0 && !window.mouse_pressed && !window.mouse_down {
+		// The keys before it can have changed the screen: it is looked for again.
+		id := a.press
+		a.press, a.fresh = 0, false
+		a11y_look()
+		done := false
+		if c := control_by_id(id); c != nil && control_answers(app, c) {
+			if x, y, ok := control_point(c); ok {
+				app.menu.keyed = true // the real pointer is somewhere else, and must not open another menu
+				plat.window_click(window, x, y)
+				done = true
+			}
+		}
+		// The client has its answer already, so the person is told.
+		if !done {plat.uia_say(A11Y_TOO_LATE, true)}
+		a.fresh = false
+	}
+	if a.sel.id == 0 && a.show.id == 0 && a.focus == 0 {return}
 	sel, show, focus := a.sel, a.show, a.focus
 	a.sel, a.show, a.focus = {}, {}, 0
 	d := app_active(app)
@@ -527,10 +816,37 @@ a11y_apply :: proc(app: ^App, window: ^plat.Window, t: ^plat.Text, rows, drawn: 
 	}
 }
 
+// The parts that there are, as one number: another number, other parts.
+@(private = "file")
+a11y_shape :: proc(rc: ^Render_Ctx, d: ^Document) -> u64 {
+	app := rc.app
+	h := u64(0xcbf29ce484222325)
+	mix :: proc(h: ^u64, v: $T) {h^ = (h^ ~ u64(v)) * 0x9E3779B97F4A7C15;h^ ~= h^ >> 29}
+	mix(&h, app.question.answered * 2 + int(question_active(app)))
+	mix(&h, int(app.sheet.open) | int(app.sheet.font) << 1 | int(app.sheet.section) << 2 | int(app.history.open) << 8)
+	mix(&h, int(app.sheet.scroll))
+	mix(&h, app.menu.open + 2 | int(app.menu.ctx) << 8 | int(app.menu.root) << 9 | app.menu.depth << 10 | int(app.menu.mode) << 14 | app.menu.top << 16)
+	mix(&h, int(app.palette.active) | int(app.palette.mode) << 1 | len(app.palette.results) << 8 | app.palette.top << 32)
+	mix(&h, app.notice_serial if notice_shows(app) else 0)
+	mix(&h, int(d.find.active) | int(d.filter) << 1 | int(find_replace_row(d)) << 2 | int(d.find.case_sens) << 3 | int(d.find.whole_word) << 4 | int(d.find.regex) << 5 | len(d.find.hide.texts) << 8)
+	mix(&h, int(d.note_h) | int(rc.window.width) << 16 | int(rc.window.height) << 32)
+	for x, i in app.docs {if x != nil {mix(&h, x.gen * 2 + u64(i == app.active))}}
+	return h
+}
+
+@(private = "file")
+keep :: proc(to: ^string, s: string) -> (changed: bool) {
+	if to^ == s {return false}
+	delete(to^)
+	to^ = strings.clone(s)
+	return true
+}
+
 // The end of a frame, after it is shown: what a client is told. The one place, because an
 // event brings the client's next question at once.
 a11y_frame :: proc(rc: ^Render_Ctx) {
 	a := &g_a11y
+	a.fresh = false
 	if a.rc != rc || !plat.uia_listening() {
 		a.told = false
 		return
@@ -538,39 +854,90 @@ a11y_frame :: proc(rc: ^Render_Ctx) {
 	app := rc.app
 	d := app_active(app)
 	if d == nil {return}
-	now := A11y_Seen {
-		id       = d.gen,
-		focused  = a11y_text_focused(app, d),
-		active   = rc.window.active,
-		revision = d.revision,
-		epoch    = d.offset_epoch,
-		length   = d.pt.length,
-		notice   = app.notice_serial if notice_shows(app) else a.last.notice,
-	}
-	now.lo, now.hi, now.caret = a11y_selection(d)
 	was := a.last
 	first := !a.told
-	a.last, a.told = now, true
-	renamed := d.path != a.last_path
-	if renamed {
-		delete(a.last_path)
-		a.last_path = strings.clone(d.path)
+	now := A11y_Seen{active = rc.window.active, shape = a11y_shape(rc, d), doc = d.gen, question = -1}
+
+	// Where the keyboard is, and how that part is now.
+	doc_key := plat.Uia_Key{.Text, d.gen}
+	name, _ := a11y_focus_name(rc)
+	now.key = doc_key
+	at: plat.Uia_Node
+	if name != "" {
+		a11y_look()
+		now.key = {kind = .Window}
+		active := rc.window.active
+		for n in a.nodes {if n.focused {at, now.key = n, n.key}}
+		if !active {now.key = was.key}
 	}
-	key := plat.Uia_Key{.Text, d.gen}
-	other := now.id != was.id
-	if !first && other {plat.uia_raise(key, .Tree)}
-	// Where the keyboard is. In a part that has no element yet (a menu, Find, Settings) it
-	// is told to be on the window, and never on the text: keys do not go there.
-	if now.active && (first || other || now.focused != was.focused || !was.active) {
-		plat.uia_raise(key if now.focused else {kind = .Window}, .Focus)
+	now.is = at.is
+	if !first && now.shape != was.shape {plat.uia_tell_tree()}
+	named, valued := keep(&a.last_name, at.name), keep(&a.last_value, at.value)
+	if now.active && (first || now.key != was.key || !was.active) {
+		plat.uia_tell_focus(now.key)
+	} else if now.active && now.key.kind == .Control {
+		st := plat.Uia_State{name = at.name, value = at.value, on = .On in at.is, opened = .Opened in at.is}
+		if named {st.set += {.Name}}
+		if valued {st.set += {.Value}}
+		moved := now.is ~ was.is
+		if .On in moved {st.set += {.On}}
+		if .Opened in moved {st.set += {.Opened}}
+		if .Chosen in moved && .Chosen in now.is {st.set += {.Chosen}}
+		plat.uia_tell_state(st)
 	}
-	if first {return}
-	if !other {
-		if now.revision != was.revision || now.epoch != was.epoch || now.length != was.length {plat.uia_raise(key, .Text)}
-		if now.lo != was.lo || now.hi != was.hi || now.caret != was.caret {plat.uia_raise(key, .Selection)}
+
+	// The text that is typed in.
+	now.text = doc_key
+	renamed := keep(&a.last_path, d.path)
+	if .Field in at.is {
+		now.text = now.key
+		if f := a11y_field(now.key.id); f != nil {
+			now.length, now.revision = f.pt.length, was.revision + u64(valued)
+			now.lo, now.hi, now.caret = a11y_selection(f)
+		}
+	} else {
+		now.revision, now.epoch, now.length = d.revision, d.offset_epoch, d.pt.length
+		now.lo, now.hi, now.caret = a11y_selection(d)
+	}
+	if !first && now.text == was.text {
+		plat.uia_tell_text(now.text, now.revision != was.revision || now.epoch != was.epoch || now.length != was.length, now.lo != was.lo || now.hi != was.hi || now.caret != was.caret)
 		// A saved text has a name now. Not the first words of an untitled one: they change
 		// with each letter, and a reader would speak them each time.
-		if renamed && d.path != "" {plat.uia_raise_name(key, doc_display_name(d))}
+		if renamed && d.path != "" && now.text == doc_key {plat.uia_tell_name(doc_key, doc_display_name(d))}
 	}
+	a11y_speak(rc, d, &now, was, first)
+	a.last, a.told = now, true
+}
+
+// What is said without a question: a question's sentence, the messages, "Saved", and the
+// number of matches once it stands still.
+@(private = "file")
+a11y_speak :: proc(rc: ^Render_Ctx, d: ^Document, now: ^A11y_Seen, was: A11y_Seen, first: bool) {
+	app := rc.app
+	if question_active(app) {
+		// Its title is the name of the dialog that the keyboard is in.
+		now.question = app.question.answered
+		if now.question != was.question || first {plat.uia_say(question_view(app, question_head(app)).body, true)}
+	}
+	now.notice = app.notice_serial if notice_shows(app) else was.notice
+	now.saved = app_saved_active(app)
+	V := tab_note_view(app, d, rc.text, f32(rc.window.width), f32(rc.window.height))
+	for N in V.notes[:V.n] {now.notes += {N.kind}}
+	count := ""
+	if d.find.active {
+		count = filter_banner_text(d) if d.filter else find_env(app, d).count
+		// The match itself: the keyboard is in the field, so nothing else would read it.
+		if !d.filter && d.find.current >= 0 && count != "" {
+			ls, _ := base.pt_line_start_cap(&d.pt, d.cursor, 256)
+			buf: [512]u8
+			n := base.pt_read(&d.pt, ls, buf[:min(len(buf), base.pt_line_end_cap(&d.pt, d.cursor, 256) - ls)])
+			count = fmt.tprintf("%s. %s", count, strings.trim_space(string(buf[:base.char_floor(buf[:n], n)])))
+		}
+	}
+	counted := keep(&g_a11y.last_count, count)
+	if first {return}
 	if now.notice != was.notice {plat.uia_say(app.notice, app.notice_kind == .Error)}
+	if now.saved && !was.saved {plat.uia_say("Saved", false)}
+	for N in V.notes[:V.n] {if N.kind not_in was.notes || now.doc != was.doc {plat.uia_say(N.text, true)}}
+	if counted {plat.uia_say_later(count)}
 }

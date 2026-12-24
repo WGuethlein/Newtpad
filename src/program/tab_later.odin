@@ -118,6 +118,11 @@ tab_later_make :: proc(a: ^App, d: ^Document, l: ^Session_Line, stamp: plat.File
 	return true
 }
 
+// Nobody reads its file at the moment.
+tab_later_waits :: proc(d: ^Document) -> bool {
+	return d.later != nil && intrinsics.atomic_load(&d.later.state) == .Waiting
+}
+
 // Which file a waiting tab is about, whatever its path is spelled like. One open.
 tab_later_id :: proc(d: ^Document) -> plat.File_Stamp {
 	j := d.later

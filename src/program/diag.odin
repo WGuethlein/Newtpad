@@ -37,7 +37,7 @@ LOG_FILE_MAX :: 2 * 1024 * 1024 // roll the log when it passes this (bytes)
 
 @(private = "file")
 g_diag: struct {
-	logf:    ^os.File,
+	logf:    rawptr, // plat.append_open
 	logf_ok: bool,
 	mu:      sync.Mutex, // the sink runs on worker threads too
 	app:     ^App, // for the save-on-crash hook
@@ -118,15 +118,23 @@ diag_bind_app :: proc(app: ^App, primary, sweep: bool) {
 diag_open_log :: proc(path: string) {
 	// Roll when the file gets large: keep one .old, start fresh. Bounded, no
 	// unbounded growth on a long-lived daily driver.
-	if fi, err := os.stat(path, context.temp_allocator); err == nil && fi.size > LOG_FILE_MAX {
-		old := fmt.tprintf("%s.old", path)
-		os.remove(old)
-		os.rename(path, old)
+	if st := plat.file_stamp(path); st.ok && st.size > LOG_FILE_MAX {
+		plat.file_rename_over(path, fmt.tprintf("%s.old", path))
 	}
-	h, err := os.open(path, os.File_Flags{.Write, .Create, .Append})
-	if err != nil {return}
-	g_diag.logf = h
-	g_diag.logf_ok = true
+	g_diag.logf, g_diag.logf_ok = plat.append_open(path)
+}
+
+when NEWTPAD_TESTS {
+	// One start's log at `path`: opened, one line, closed. The real one goes on after it.
+	diag_log_for_test :: proc(path, line: string) {
+		was, was_ok := g_diag.logf, g_diag.logf_ok
+		diag_open_log(path)
+		if g_diag.logf_ok {
+			plat.journal_write(g_diag.logf, transmute([]u8)line)
+			plat.append_close(g_diag.logf)
+		}
+		g_diag.logf, g_diag.logf_ok = was, was_ok
+	}
 }
 
 // The log sink: append every line to the file, and echo warnings+ to the console
@@ -137,7 +145,7 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 	buf: [base.LOG_LINE_MAX + 48]u8
 	line := fmt.bprintf(buf[:], "[%9.1f] %s %s\n", t_ms, base.log_level_name(level), msg)
 	sync.mutex_lock(&g_diag.mu)
-	if g_diag.logf_ok {os.write(g_diag.logf, transmute([]u8)line)}
+	if g_diag.logf_ok {plat.journal_write(g_diag.logf, transmute([]u8)line)}
 	sync.mutex_unlock(&g_diag.mu)
 	when NEWTPAD_DEBUG {
 		if level >= .Warn {fmt.eprint(line)}
@@ -422,8 +430,7 @@ diag_shutdown :: proc() {
 	base.log_info("Newtpad exiting")
 	sync.mutex_lock(&g_diag.mu)
 	if g_diag.logf_ok {
-		os.flush(g_diag.logf)
-		os.close(g_diag.logf)
+		plat.append_close(g_diag.logf)
 		g_diag.logf_ok = false
 	}
 	sync.mutex_unlock(&g_diag.mu)

@@ -337,6 +337,31 @@ when NEWTPAD_TESTS {
 		mt_chk(bad, !early && asked == 11 && tabs == 11 && n == 11, fmt.tprintf("Replace All while tabs wait: it asks later (%v), about %d in %d tabs, and replaces %d", !early, asked, tabs, n))
 		question_drop_all(a)
 		mt_end(a)
+
+		// The same while memory is short: their files are not read, for nobody knows how long.
+		store = lt_store("ask-short", 12, {5}, 0)
+		a = lt_start()
+		src = app_active(a)
+		find_open_seeded(src, true, "line", true)
+		append(&src.find.replace, "2")
+		a.find_all = true
+		find_merge(src)
+		plat.memory_free_test = 0
+		replace_tabs_start(a, src)
+		for i := 0; i < 300 && !question_active(a); i += 1 {
+			tabs_later_frame(a)
+			find_all_tick(a)
+			time.sleep(time.Millisecond)
+		}
+		q = question_head(a)
+		waiting := lt_waiting(a)
+		body := question_view(a, q).body if q != nil else ""
+		mt_chk(bad, q != nil && q.partial && waiting > 0 && q.unread == waiting && strings.has_prefix(body, fmt.tprintf("%d tabs are not read yet", waiting)), fmt.tprintf("...and while memory is short: it asks, and names the %d tabs that are not read: %q", waiting, body))
+		tabs = find_all_replace_all(a, q.set).tabs if q != nil else 0
+		plat.memory_free_test = -1
+		mt_chk(bad, tabs == 11, fmt.tprintf("...and replaces in them too (%d tabs)", tabs))
+		question_drop_all(a)
+		mt_end(a)
 		_ = store
 	}
 

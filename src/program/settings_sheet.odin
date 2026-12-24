@@ -40,6 +40,7 @@ Sheet_Section :: enum u8 {
 	About,
 }
 
+SHEET_SEARCH_FONTS :: "Search fonts"
 SHEET_SECTION_NAMES := [?]string{"General", "Appearance", "Editor", "Advanced", "About"}
 #assert(len(SHEET_SECTION_NAMES) == len(Sheet_Section))
 
@@ -497,6 +498,15 @@ sheet_find :: proc(m: ^Sheet_Model, ctl: Sheet_Ctl) -> (row, part: int) {
 		for k in 0 ..< m.rows[r].n {if m.ctl[r][k] == ctl {return r, k}}
 	}
 	return -1, -1
+}
+
+// The label of the row that the control is in.
+sheet_row_name :: proc(app: ^App, ctl: Sheet_Ctl) -> string {
+	m := new(Sheet_Model, context.temp_allocator)
+	if m == nil {return ""}
+	sheet_model(app, m)
+	r, _ := sheet_find(m, ctl)
+	return m.rows[r].label if r >= 0 else ""
 }
 
 // --- opening, closing, sections --------------------------------------------
@@ -1480,7 +1490,7 @@ sheet_part_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, p: ^ui.Shee
 		icon_draw(dl, .Search, r.x + sx(10), r.y + (r.h - ic) * 0.5, ic, g_theme[.Text_Muted])
 		cf := sheet_search_field(app, t, r)
 		if len(app.sheet.search) == 0 {
-			chrome_text(dl, "Search fonts", cf.x, chrome_baseline(t, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Muted])
+			chrome_text(dl, SHEET_SEARCH_FONTS, cf.x, chrome_baseline(t, r.y, r.h, UI_PX), UI_PX, g_theme[.Text_Muted])
 			chrome_field_draw_marks(dl, cf, g_theme[.Selection_Doc], g_theme[.Caret], on)
 		} else {
 			chrome_field_draw(dl, cf, string(app.sheet.search[:]), UI_PX, g_theme[.Text_Primary], g_theme[.Selection_Doc], g_theme[.Caret], on)

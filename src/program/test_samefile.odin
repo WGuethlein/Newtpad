@@ -342,7 +342,7 @@ when NEWTPAD_TESTS {
 				sf_hold()
 				r := save_request(&a, d, fresh, &w)
 				o2 := plat.stamp_id_opens
-				sf_chk(&bad, own == .Different && o1 - o0 == 1 && r == .Saved && !question_active(&a) && o2 - o1 == 2 && sf_disk(fresh) == BODY_SF + "EDIT", fmt.tprintf("8  a new name: %v with %d open(s); the save %v with %d (identity 1 + the stamp after the commit 1)", own, o1 - o0, r, o2 - o1))
+				sf_chk(&bad, own == .Different && o1 - o0 == 1 && r == .Saved && !question_active(&a) && o2 - o1 == 4 && sf_disk(fresh) == BODY_SF + "EDIT", fmt.tprintf("8  a new name: %v with %d open(s); the save %v with %d (identity 1, the version to replace 1, the last look 1, the stamp after the commit 1)", own, o1 - o0, r, o2 - o1))
 			} else {
 				sf_chk(&bad, false, "8  could not open the fixture")
 			}

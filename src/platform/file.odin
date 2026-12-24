@@ -793,6 +793,53 @@ Atomic_Write :: struct {
 		No,
 	},
 	flush_err: win.DWORD,
+	expect:    Commit_Expect,
+}
+
+// The version of the file that a save may replace, or write into: the one that the person
+// knows. The last look is in the same breath as the replacement (atomic_write_commit): the
+// write before it can take a minute, and another program can save its own text meanwhile.
+Commit_Expect :: struct {
+	on:  bool, // false: whatever is there
+	was: File_Stamp,
+	why: Stamp_Fail, // when `was` is not ok
+}
+
+// What a save asks about a file: which one it is, its size and its time. Where the user may not
+// open it, what its folder says of it, with no identity.
+file_look :: proc(path: string) -> (now: File_Stamp, why: Stamp_Fail) {
+	now, why = file_identity_why(path)
+	if !now.ok && why != .Not_Found {
+		if s, w := file_stamp_why(path); s.ok {return s, w}
+	}
+	return
+}
+
+// Is the file at `real` still that one? By identity, size and time. A file that is gone is no
+// other version: the save makes it again. Attributes are not looked at, so a scanner or a
+// cloud folder that sets one has changed nothing.
+commit_expect_holds :: proc(real: string, e: Commit_Expect) -> bool {
+	if !e.on {return true}
+	now, why := file_look(real)
+	if commit_expect_is(e, now, why) {return true}
+	if !now.ok || !e.was.ok || now.mtime != e.was.mtime || now.size != e.was.size {return false}
+	// Only the identity is another one: a file that was put there with the old time. Or a
+	// server that numbers a file anew each time it is asked, and then a number says nothing.
+	again, _ := file_look(real)
+	return again.ok && again.mtime == now.mtime && again.size == now.size && !file_stamp_same_file(again, now)
+}
+
+@(private)
+commit_expect_is :: proc(e: Commit_Expect, now: File_Stamp, why: Stamp_Fail) -> bool {
+	switch {
+	case now.ok && e.was.ok:
+		return file_stamp_same(now, e.was)
+	case now.ok:
+		return false
+	case why == .Not_Found:
+		return true
+	}
+	return !e.was.ok && e.why == why // there, and it cannot be looked at, as before
 }
 
 // `vanishes`: for a write that can take long. Where Windows does not give the right to
@@ -896,6 +943,7 @@ atomic_tmp_open :: proc(tmp: string, also: win.DWORD) -> win.HANDLE {
 
 // Write one chunk; false on any write failure (disk full). Caller then aborts.
 atomic_write :: proc(aw: ^Atomic_Write, data: []u8) -> bool {
+	when NEWTPAD_TESTS {if atomic_write_hook != nil {atomic_write_hook(int(atomic_write_size(aw)))}}
 	total := 0
 	for total < len(data) {
 		written: win.DWORD
@@ -927,6 +975,11 @@ atomic_write_free :: proc(aw: ^Atomic_Write) {
 // behind a save that still succeeded — with the ACLs and alternate data streams
 // quietly gone.
 file_replace :: proc(dst, src: string) -> bool {
+	when NEWTPAD_TESTS {
+		atomic_gap_us = time.duration_microseconds(time.tick_since(atomic_look_at))
+		t := time.tick_now()
+		defer atomic_replace_us = time.duration_microseconds(time.tick_since(t))
+	}
 	return bool(
 		ReplaceFileW(wide_path(dst), wide_path(src), nil, REPLACEFILE_WRITE_THROUGH | REPLACEFILE_IGNORE_MERGE_ERRORS, nil, nil),
 	)
@@ -956,6 +1009,11 @@ when NEWTPAD_TESTS {
 	atomic_commit_fault: proc(step: string, attempt: int) -> u32
 	// How many attempts the last commit made at each step, for the same test.
 	atomic_commit_attempts: [2]int
+	// Runs right before the last look at the file, and when that look had its answer.
+	atomic_look_hook: proc(path: string)
+	atomic_write_hook: proc(written: int) // before each piece, with the bytes that are there
+	atomic_look_at:   time.Tick
+	atomic_gap_us, atomic_replace_us: f64 // from that answer to ReplaceFileW, and how long that took
 	// savestreamtest's flush rows. atomic_flush_readonly swaps the temp's
 	// handle for a read-only one before the flush, so the REAL FlushFileBuffers
 	// fails (error 5) on a real handle. atomic_close_fault reports the real
@@ -1078,10 +1136,19 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 	}
 	when NEWTPAD_TESTS {atomic_commit_attempts = {}}
 	// One step, retried: true on success, else the last error.
-	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string) -> (ok: bool, err: u32) {
+	// `changed`: another program has saved its own text there, and nothing was touched. The
+	// file can also be this very one: a try that Windows called failed had done its work.
+	attempt :: proc(step: string, wdst, wtmp: win.wstring, dst, tmp: string, expect: Commit_Expect, new_is: File_Stamp) -> (ok: bool, err: u32, changed: bool) {
 		for i := 0;; i += 1 {
 			e: u32
 			injected := false
+			when NEWTPAD_TESTS {if atomic_look_hook != nil {atomic_look_hook(dst)}}
+			if !commit_expect_holds(dst, expect) {
+				at := file_stamp_id(dst)
+				if at.ok && file_stamp_has_id(at) && file_stamp_has_id(new_is) && file_stamp_same_file(at, new_is) {return true, 0, false}
+				return false, 0, true
+			}
+			when NEWTPAD_TESTS {atomic_look_at = time.tick_now()}
 			when NEWTPAD_TESTS {
 				atomic_commit_attempts[0 if step == "replace" else 1] += 1
 				if atomic_commit_fault != nil {
@@ -1093,13 +1160,13 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 			}
 			if !injected {
 				if step == "replace" {
-					if file_replace(dst, tmp) {return true, 0}
+					if file_replace(dst, tmp) {return true, 0, false}
 				} else if win.MoveFileExW(wtmp, wdst, win.MOVEFILE_REPLACE_EXISTING | win.MOVEFILE_WRITE_THROUGH) {
-					return true, 0
+					return true, 0, false
 				}
 				e = u32(win.GetLastError())
 			}
-			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) || commit_wait_left_ms == 0 {return false, e}
+			if i >= len(COMMIT_RETRY_MS) || !commit_retryable(e) || commit_wait_left_ms == 0 {return false, e, false}
 			win.Sleep(COMMIT_RETRY_MS[i])
 			if commit_wait_left_ms > 0 {commit_wait_left_ms = max(commit_wait_left_ms - int(COMMIT_RETRY_MS[i]), 0)}
 		}
@@ -1107,14 +1174,22 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 	first: u32
 	had_old := win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES
 	if had_old {
-		ok, e := attempt("replace", wdst, wtmp, aw.dst, aw.tmp)
+		ok, e, changed := attempt("replace", wdst, wtmp, aw.dst, aw.tmp, aw.expect, new_is)
+		if changed {
+			win.DeleteFileW(wtmp)
+			return .Target_Changed
+		}
 		if ok {
 			when NEWTPAD_TESTS {disk_step(aw.dst)}
 			return .None
 		}
 		first = e
 	}
-	ok, e := attempt("move", wdst, wtmp, aw.dst, aw.tmp)
+	ok, e, changed := attempt("move", wdst, wtmp, aw.dst, aw.tmp, aw.expect, new_is)
+	if changed {
+		win.DeleteFileW(wtmp)
+		return .Target_Changed
+	}
 	if ok {
 		when NEWTPAD_TESTS {disk_step(aw.dst)}
 		return .None
@@ -1382,8 +1457,8 @@ Write_Error :: enum {
 	// The commit failed after the old file was already gone. The new text is whole in
 	// the temp file, which stays: atomic_write_commit says its name.
 	Kept,
-	// Another program changed the file that a Save as was going to replace, after the
-	// person had chosen it. The new file was thrown away.
+	// Another program changed the file after the person last knew it (Commit_Expect). The
+	// new file was thrown away.
 	Target_Changed,
 }
 

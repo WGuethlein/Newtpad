@@ -83,14 +83,22 @@ in_place_check :: proc(real: string) -> (err: Write_Error, code: u32) {
 
 // Open the file to hold `new_size` bytes, and give it that length. A full disk says no
 // here, and the file gets its old length back.
-in_place_begin :: proc(real: string, new_size: i64) -> (ip: In_Place, err: Write_Error, code: u32) {
+in_place_begin :: proc(real: string, new_size: i64, expect := Commit_Expect{}) -> (ip: In_Place, err: Write_Error, code: u32) {
 	refuse :: proc() -> (In_Place, Write_Error, u32) {
 		e := u32(win.GetLastError())
 		return {}, write_error_of(e, .Replace), e
 	}
+	when NEWTPAD_TESTS {if atomic_look_hook != nil {atomic_look_hook(real)}}
 	if fault("open") {return refuse()}
 	h := in_place_open(real)
 	if h == win.INVALID_HANDLE_VALUE {return refuse()}
+	// No other program can write from here on, so this look is the last one there is.
+	if expect.on && !commit_expect_is(expect, handle_stamp(h), .Other) {
+		win.CloseHandle(h)
+		if !commit_expect_holds(real, expect) {return {}, .Target_Changed, 0}
+		h = in_place_open(real)
+		if h == win.INVALID_HANDLE_VALUE {return refuse()}
+	}
 	size: win.LARGE_INTEGER
 	if !win.GetFileSizeEx(h, &size) {
 		win.CloseHandle(h)

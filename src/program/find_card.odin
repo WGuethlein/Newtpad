@@ -105,6 +105,12 @@ find_options_menu_open :: proc(app: ^App) -> bool {
 	return app.menu.ctx && len(app.menu.ctx_items) > 0 && raw_data(app.menu.ctx_items) == raw_data(find_option_items)
 }
 
+// What a field of Find is called: the words in it while it is empty.
+find_field_name :: proc(doc: ^Document, V: Find_Card_View, row: int) -> string {
+	if row == 0 {return "Show lines with…" if doc.filter else "Find"}
+	return HIDE_PLACEHOLDER if V.hide_typed else "Replace with"
+}
+
 // The card or the bar at the frame's press, before every content handler
 // (main.odin). A press anywhere in its box is its own: on a control it
 // runs it, on a field it places the caret (the drag continues in main.odin's
@@ -234,8 +240,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		buf, _ := find_row_field(doc, row)
 		s := string(buf[:])
 		if s == "" {
-			ph := ("Show lines with…" if doc.filter else "Find") if row == 0 else (HIDE_PLACEHOLDER if V.hide_typed else "Replace with")
-			chrome_text(dl, chrome_text_fit(text, ph, cf.w, UI_PX), cf.x, cf.ty, UI_PX, g_theme[.Text_Muted])
+			chrome_text(dl, chrome_text_fit(text, find_field_name(doc, V, row), cf.w, UI_PX), cf.x, cf.ty, UI_PX, g_theme[.Text_Muted])
 		}
 		chrome_field_draw(dl, cf, s, UI_PX, g_theme[.Text_Bright], g_theme[.Selection_Doc], g_theme[.Caret], focused)
 	}

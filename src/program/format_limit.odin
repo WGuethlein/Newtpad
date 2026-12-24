@@ -14,6 +14,10 @@ FORMAT_NO_MEMORY_NOTE :: "There is not enough memory to format this file. The fi
 // Why the text was not formatted, with the line that the caret has just gone to.
 format_refused_text :: proc(doc: ^Document, what, why: string, meaning: bool) -> string {
 	if meaning {return "The text was not formatted. Its spaces and line breaks have a meaning, and formatting would change it."}
+	if what == "HTML" { // what a browser takes is more than what can be formatted
+		if ln, exact := doc_cursor_line(doc); exact && ln > 0 {return fmt.tprintf("The text was not formatted. Line %s: %s.", count_text(ln), why)}
+		return fmt.tprintf("The text was not formatted. At the caret, %s.", why)
+	}
 	if ln, exact := doc_cursor_line(doc); exact && ln > 0 {return fmt.tprintf("This is not valid %s. Line %s: %s.", what, count_text(ln), why)}
 	return fmt.tprintf("This is not valid %s. At the caret, %s.", what, why)
 }

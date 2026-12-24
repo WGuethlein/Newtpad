@@ -659,6 +659,19 @@ when NEWTPAD_TESTS {
 			{RXL_WORDS, `[éï]`, "3+2 8+2", false},
 			{RXL_WORDS, `ПРИВЕТ|CAFÉ`, "0+5 13+12", true},
 			{RXL_WORDS, `ПРИВЕТ|CAFÉ`, "", false},
+			// Ignoring case, a letter has the forms that the plain search knows (base/fold.odin).
+			{"Ș ș S", `ș`, "0+2 3+2", true},
+			{"Ș ș S", `Ș`, "0+2 3+2", true},
+			{"Ș ș S", `ș`, "3+2", false},
+			{"σ ς Σ s", `σ`, "0+2 3+2 6+2", true},
+			{"σ ς Σ s", `[ς]`, "0+2 3+2 6+2", true},
+			{"σ ς Σ s", `[^σ ]`, "9+1", true},
+			{"σ ς Σ s", `[α-σ]`, "0+2 3+2 6+2", true},
+			{"𐐀𐐨 Ａａ", `𐐀+ [ａ-ｚ]+`, "0+15", true},
+			{"k K \u212a ſ s", `k`, "0+1 2+1 4+3", true},
+			{"k K \u212a ſ s", `S`, "8+2 11+1", true},
+			{"k K \u212a ſ s", `[\W]+`, "1+1 3+8", true}, // a letter's range takes no other half
+			{"k K \u212a ſ s", `\w`, "0+1 2+1 11+1", true},
 			// Bytes that are not UTF-8 are one character each.
 			{"a\xffb\xc3\n\xe3\x81\xe3\x81\x82", `.`, "0+1 1+1 2+1 3+1 5+1 6+1 7+3", false},
 			{"ab\xffc\x80", "\ufffd", "2+1 4+1", false}, // ...and the character they show as finds them

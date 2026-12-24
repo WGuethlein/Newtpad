@@ -279,7 +279,7 @@ doc_arena_tick :: proc(doc: ^Document) {
 	}
 	// The workers read views, and a view names the arena too. One that has ended reads no more.
 	reads :: proc(th: rawptr, done: ^bool) -> bool {return th != nil && !intrinsics.atomic_load(done)}
-	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || doc.html != nil && reads(doc.html.job.th, &doc.html.job.done) || save_run_reads(doc) {return}
+	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || doc.html != nil && reads(doc.html.job.th, &doc.html.job.done) || save_run_reads(doc) || eol_run_on(doc) {return}
 	roots := make([dynamic]^base.Node, context.temp_allocator)
 	for s in doc.undo {append(&roots, s.root)}
 	for s in doc.redo {append(&roots, s.root)}

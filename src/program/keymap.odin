@@ -55,7 +55,6 @@
 package main
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -493,8 +492,8 @@ keymap_path :: proc() -> (string, bool) {
 keymap_load :: proc() -> (bound: int, refused: int) {
 	path, ok := keymap_path()
 	if !ok {return}
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil {
+	data, read := plat.file_read_all(path, context.temp_allocator)
+	if !read {
 		keymap_reset()
 		return
 	}
@@ -665,9 +664,9 @@ keymap_edit_current :: proc(app: ^App) -> bool {
 		app_note(app, "keys.txt is not available. The settings folder could not be found.")
 		return false
 	}
-	if !os.exists(path) {
+	if there, _ := plat.path_exists(path); !there {
 		seed := keymap_seed_text(context.temp_allocator)
-		if os.write_entire_file(path, transmute([]u8)seed) != nil {
+		if !plat.file_write_atomic(path, transmute([]u8)seed) {
 			app_error(app, "Could not write keys.txt: the settings folder is not writable")
 			return false
 		}

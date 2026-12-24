@@ -3124,6 +3124,9 @@ Document :: struct {
 	appended:     int, // bytes absorbed from the file's tail since it was opened
 	// The file is large enough for a file source, and has none (doc_growth_reads_again).
 	no_source:    bool,
+	// The last look at a file that grew took a part of it (ABSORB_STEP): the next frame goes
+	// on (grow_frame, tail.odin).
+	grows:        bool,
 	// Bytes of the file captured at open, for doc_absorb_append to verify a
 	// growth against when the buffer's own bytes cannot be the witness: a file
 	// source reads the file itself, so comparing it with the disk compares the
@@ -3788,6 +3791,7 @@ doc_close :: proc(doc: ^Document) {
 	}
 	perf_mark("  doc_close: line index joined")
 	save_run_stop(doc) // a save of it never lands now
+	eol_run_stop(doc)
 	// After the join, never before: the worker writes into this array.
 	delete(doc.idx.ckpts)
 	doc.idx.ckpts = nil // same freed-but-live header hazard as lex_idx below
@@ -4101,6 +4105,7 @@ when NEWTPAD_TESTS {
 doc_source_fresh :: proc(d: ^Document) -> (r: Source_Fresh) {
 	if d == nil || d.modified || doc_text_here(d) {return .Ready}
 	when NEWTPAD_TESTS {defer g_edit_asked = {d, d.revision}}
+	was, column := d.disk_stamp, block_active(d)
 	switch plat.file_source_look(d.fsrc) {
 	case .Same:
 		return .Ready
@@ -4112,10 +4117,14 @@ doc_source_fresh :: proc(d: ^Document) -> (r: Source_Fresh) {
 		if !plat.file_source_same_volume(d.fsrc, d.disk_stamp) {return .Ready}
 		now := plat.file_stamp_id(d.path)
 		if !now.ok || !plat.file_stamp_same_file(now, d.disk_stamp) || plat.file_stamp_same(now, d.disk_stamp) {return .Ready}
-		if doc_hashes_pending(d) || doc_absorb_append(d, now) {return .Ready}
+		if doc_hashes_pending(d) {return .Ready}
+		// All of it, if that is quick: the edit makes the tab a changed one, and those take
+		// no new lines any more.
+		for t := time.tick_now(); doc_absorb_append(d, now); {
+			if !d.grows || time.duration_milliseconds(time.tick_since(t)) > 30 {return .Ready}
+		}
 	case .Gone:
 	}
-	was, column := d.disk_stamp, block_active(d)
 	cell := table_cell_take(d)
 	defer table_cell_put(d, &cell)
 	// A program that saves by deleting first has no file there for a moment.
@@ -4467,7 +4476,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 // `t.real` (plat.save_target), which is another file when `path` is a link, and the
 // stamp the tab keeps is that file's -- what the watcher and the next start read
 // through the link.
-doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App = nil) -> (out: Save_Outcome) {
+doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App = nil, expect := plat.Commit_Expect{}) -> (out: Save_Outcome) {
 	if t.err != .None {return {err = t.err, code = t.code}}
 	if doc_unread(doc) {return {err = .Incomplete}}
 	// What an earlier save left behind for this file, whichever way it is written now.
@@ -4486,10 +4495,10 @@ doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App
 	sum: Save_Sum
 	into := t.in_place
 	if !into {
-		sum, out = doc_save_beside(doc, path, t)
+		sum, out = doc_save_beside(doc, path, t, expect)
 		into = out.err == .Create_Temp && t.exists && plat.save_beside_refused(t.real, out.code)
 	}
-	if into {sum, out = doc_save_into(doc, path, t, &half)}
+	if into {sum, out = doc_save_into(doc, path, t, &half, expect)}
 	doc_save_failed(doc, path, t, &out)
 	if out.err != .None {
 		delete(newpath)
@@ -6010,133 +6019,6 @@ doc_set_encoding :: proc(doc: ^Document, enc: base.Encoding) {
 	doc_modified_settle(doc) // other bytes than the file's -- or its own again, when changed back
 }
 
-Eol_Result :: enum u8 {
-	Converted, // some line breaks were of the other kind: one undo step
-	Mode_Only, // no line break needed a change, and the mode was another one
-	Same, // ...and neither did the mode
-	Unreadable, // a read was refused: nothing changed
-	No_Memory, // nothing changed, and Document.no_memory has it said
-}
-
-// Give every line break of the text the kind `eol`. Every one: the mode is what the
-// first 4 KB said when the file was opened, so it cannot say that nothing is to do.
-//
-// An edit like any other: one undo step, and one replace over the whole text, so that
-// everything that follows an edit sees one operation. What names a place in the text
-// keeps its place (doc_eol_places), and the line count is right as it is: a line has
-// one '\n' in both kinds.
-//
-// The new text is written once, from windows of the old one, into the arena it stays
-// in. Read twice, because its length decides whether there is room for it.
-doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) -> Eol_Result {
-	if eol == .Mixed {return .Same}
-	count, ok := doc_eol_pass(doc, {to = eol}, nil)
-	if !ok {return .Unreadable}
-	if (count.lf if eol == .CRLF else count.crlf) == 0 {
-		// No edit, so no undo step: the state only has another mode from now on.
-		if doc.eol == eol {return .Same}
-		doc.eol = eol
-		doc_eol_choice_keep(doc)
-		doc_run_end(doc)
-		return .Mode_Only
-	}
-	places, listed := doc_eol_places(doc)
-	at := make([]int, len(places), context.temp_allocator)
-	span, text, room := base.pt_reserve(&doc.pt, count.out)
-	if !listed || len(at) != len(places) || !room || !base.pt_ready(&doc.pt) {
-		base.pt_unreserve(&doc.pt, span)
-		doc_refuse(doc)
-		return .No_Memory
-	}
-	slice.sort_by(places[:], proc(a, b: Eol_Place) -> bool {return a.off < b.off})
-	for p, i in places {at[i] = p.off}
-	if _, ok = doc_eol_pass(doc, {to = eol, at = at}, text); !ok {
-		base.pt_unreserve(&doc.pt, span)
-		return .Unreadable
-	}
-	// The line numbers come out of the replace below, and it can only make them when
-	// the index has counted the file. Waiting costs less than the reads above did.
-	for doc.idx.th != nil && !doc_index_done(doc) && !doc_index_faulted(doc) {time.sleep(time.Millisecond)}
-
-	marks := len(doc.bookmarks)
-	if !push_undo(doc, .Replace) {
-		base.pt_unreserve(&doc.pt, span)
-		doc_refuse(doc)
-		return .No_Memory
-	}
-	table_view_reset(doc) // its sort is a list of line offsets
-	pt_edit_replace(doc, 0, doc.pt.length, text, span)
-	doc.eol = eol
-	doc.last_edit = .None
-	// The replace dropped what lay inside it, which was right for a text it knew
-	// nothing about.
-	resize(&doc.bookmarks, marks)
-	for p, i in places {
-		if p.to != nil {p.to^ = at[i] + p.add} else {doc.bookmarks[p.mark] = at[i]}
-	}
-	return .Converted
-}
-
-// The mode was chosen with no step to undo it. So it holds for every state of the history
-// that has no line break: nothing in those says another. A state that has breaks keeps the
-// mode it had, or Enter would write the other kind among them.
-@(private = "file")
-doc_eol_choice_keep :: proc(doc: ^Document) {
-	if len(doc.undo) + len(doc.redo) == 0 {return}
-	for doc.idx.th != nil && !doc_index_done(doc) && !doc_index_faulted(doc) {time.sleep(time.Millisecond)}
-	if !doc_index_done(doc) {return}
-	lines := intrinsics.atomic_load(&doc.idx.line_count)
-	for l in ([]^[dynamic]Snapshot{&doc.undo, &doc.redo}) {
-		for &s in l {
-			// (Lines of another program that the state gets when it comes back can have any.)
-			if lines + s.nl_delta <= 1 && s.absorbed_n == doc.absorbed_n {s.eol = doc.eol}
-		}
-	}
-}
-
-// What names a place in the text, for a command that rewrites all of it and knows where
-// each byte goes: the caret and the other end of the selection, the top of the view,
-// the bookmarks, the filter view's saved place, the folded callouts of Read.
-@(private = "file")
-Eol_Place :: struct {
-	off:  int,
-	to:   ^int, // where the new place is written, plus `add`; nil for a bookmark
-	add:  int,
-	mark: int, // the bookmark's index
-}
-
-@(private = "file")
-doc_eol_places :: proc(doc: ^Document) -> (l: [dynamic]Eol_Place, ok: bool) {
-	most := 6 + len(doc.md_fold_flips) + len(doc.bookmarks)
-	l = make([dynamic]Eol_Place, 0, most, context.temp_allocator)
-	if cap(l) < most {return}
-	for p in ([]^int{&doc.cursor, &doc.anchor, &doc.top}) {append(&l, Eol_Place{off = p^, to = p})}
-	if r := &doc.filter_return; r.valid {
-		for p in ([]^int{&r.top_line, &r.anchor, &r.caret}) {append(&l, Eol_Place{off = p^, to = p})}
-	}
-	if doc.md_fold_epoch == doc.offset_epoch { // an older epoch's flips name another text
-		for &f in doc.md_fold_flips {if f > 0 {append(&l, Eol_Place{off = f - 1, to = &f, add = 1})}}
-	}
-	for b, i in doc.bookmarks {append(&l, Eol_Place{off = b, mark = i})}
-	return l, true
-}
-
-// One pass of the conversion over the whole text; into `dst`, or only counted. False
-// when a read was refused: zeros are not the text.
-@(private = "file")
-doc_eol_pass :: proc(doc: ^Document, start: base.Eol_Pass, dst: []u8) -> (p: base.Eol_Pass, ok: bool) {
-	p = start
-	buf: [16 * 1024]u8 // no memory of its own: this must not fail for want of it
-	for pos := 0; pos < doc.pt.length; {
-		n := base.pt_read_ex(&doc.pt, pos, buf[:], true)
-		if n == 0 || base.pt_faulted(&doc.pt) {return p, false}
-		base.eol_pass(&p, buf[:n], dst)
-		pos += n
-	}
-	base.eol_pass_end(&p, dst)
-	return p, true
-}
-
 // --- external changes ---
 
 // Bytes appended to the file since we last looked, pulled in through the add arena.
@@ -6175,6 +6057,12 @@ doc_eol_pass :: proc(doc: ^Document, start: base.Eol_Pass, dst: []u8) -> (p: bas
 // On success the document's disk_stamp is set HERE, to the stamp taken before
 // the read with the size of exactly what was taken: if more arrived meanwhile,
 // the next poll sees a larger file and absorbs again (the 06-03 shape).
+//
+// AT MOST ABSORB_STEP IN ONE CALL (absorb_until). After it the tab shows a shorter
+// version of the file, as it would have been read a moment earlier: its text, its
+// line count, its stamp and what was found in it all speak of that one. Every call
+// asks all of the above again, so a file that is cut or replaced between two of them
+// is found out as at any other time.
 doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// Only for documents whose bytes correspond 1:1 with file bytes. A BOM
 	// shifts every offset by 3 and UTF-16 is transcoded, so "file grew by N"
@@ -6211,14 +6099,16 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	if !whole && !doc_verify_prefix(doc, &r, int(old)) {return false}
 	// 3. The new bytes, from the same handle: a file that is read in blocks gets longer
 	// (doc_grow), any other text gets a copy.
-	if grown, any := doc_grow(doc, &r, s0, now.size); any {
+	to := now.size if whole else absorb_until(&r, old, now.size)
+	defer doc.grows = to < now.size && doc.disk_stamp.size > old
+	if grown, any := doc_grow(doc, &r, s0, to); any {
 		doc_absorbed(doc, s0, grown)
 		return true
 	}
 	// Read into the arena they stay in. Without memory for them, or for the note of
 	// where they lie (undo puts them back from it), nothing is absorbed, and the caller
 	// reloads.
-	size, seen, all := int(now.size - old), "", base.Decoded{}
+	size, seen, all := int(to - old), "", base.Decoded{}
 	if whole {
 		tok: bool
 		_, all, tok = doc_disk_text(doc, now)
@@ -6253,7 +6143,7 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
 	verify_snap_absorbed(doc, chunk)
-	doc_absorbed(doc, s0, now.size)
+	doc_absorbed(doc, s0, to)
 	return true
 }
 
@@ -7924,6 +7814,11 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 	first := true
 	gap_pending, unread_pending := false, 0
 	if unread != nil {unread^ = 0}
+	// A refused read shows as pt.fault, also inside the scans: zeros, or a row cut where the
+	// refusal starts, are not the text. Set aside what an earlier read left (the frame needs it).
+	had := doc.pt.fault
+	doc.pt.fault = false
+	defer doc.pt.fault |= had
 	// Through the row that CONTAINS hi, inclusive (spec: "to filter_row_of(hi)").
 	// A selection that ends at the start of a row -- Shift+Down from column 0 --
 	// takes that row's empty segment, so the join before it is copied: three
@@ -7946,6 +7841,7 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 		le := base.pt_line_end_cap(&doc.pt, start, budget + 2)
 		ve := base.pt_row_vis_end(&doc.pt, start, le, true)
 		end := max(start, min(hi, ve))
+		if doc.pt.fault {return total, .Unreadable, 0}
 		if !first {
 			if out != nil {append(out, ..term[:nterm])}
 			total += nterm
@@ -7977,7 +7873,7 @@ filter_sel_walk :: proc(doc: ^Document, lo, hi, limit: int, out: ^[dynamic]u8, u
 			if out != nil {
 				at := len(out)
 				resize(out, at + n)
-				if base.pt_read(&doc.pt, start, out[at:]) != n {return total, .Unreadable, 0}
+				if base.pt_read(&doc.pt, start, out[at:]) != n || doc.pt.fault {return total, .Unreadable, 0}
 			}
 			total += n
 		}

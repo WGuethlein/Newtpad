@@ -627,7 +627,7 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 		if len(line) > 0 && line[len(line) - 1] == '\r' {line = line[:len(line) - 1]}
 		if !md_is_table_row(line) {break}
 		if !md_row_is_sep(line) {
-			cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
+			cells := md_split_cells(line, context.temp_allocator)
 			for cell, i in cells {
 				if i >= MD_TABLE_MAX_COLS {break}
 				w := f32(0)
@@ -803,11 +803,11 @@ md_table_head_ok :: proc(doc: ^Document, start, end: int, oversize: bool) -> boo
 	if oversize {return true}
 	buf: [RENDER_LINE_CAP]u8
 	head, hend, _ := md_line_at(doc, start, buf[:])
-	hcells := len(md_split_cells(md_cont_strip(head), context.temp_allocator, doc.html_out != nil))
+	hcells := len(md_split_cells(md_cont_strip(head), context.temp_allocator))
 	if hend >= end || hend + 1 > doc.pt.length {return false}
 	sep, _, _ := md_line_at(doc, hend + 1, buf[:]) // the header is counted; reuse
 	sep = md_cont_strip(sep)
-	return md_row_is_sep(sep) && len(md_split_cells(sep, context.temp_allocator, doc.html_out != nil)) == hcells
+	return md_row_is_sep(sep) && len(md_split_cells(sep, context.temp_allocator)) == hcells
 }
 
 // One pipe run's answer, kept across ONE md_para_bounds call so a run of piped
@@ -853,26 +853,17 @@ md_line_sig_at :: proc(doc: ^Document, p: int, line: string, memo: ^Md_Pipe_Memo
 	return s
 }
 
-// Split a row into cells, preserving empty ones. Strips at most one leading and
-// one trailing pipe rather than trimming a character set from both ends — the
-// old strings.trim(line, "| ") ate empty leading cells outright.
-md_split_cells :: proc(line: string, allocator := context.temp_allocator, esc := false) -> []string {
+// Split a row into cells, keeping empty ones. At most one leading and one trailing pipe
+// go: the old strings.trim(line, "| ") ate empty leading cells outright.
+//
+// GFM's rule, a cell ends at an UNESCAPED pipe, and `\|` is a pipe inside it -- in a code
+// span too, which is why it becomes `|` here, before md_inline sees it (md_inline would
+// keep the backslash inside a code span). A pipe in a code span with no backslash ends the
+// cell. Every other backslash pair stays as it is, for md_inline.
+@(optimization_mode = "favor_size")
+md_split_cells :: proc(line: string, allocator := context.temp_allocator) -> []string {
 	s := strings.trim_right(line, " \t")
 	if strings.has_prefix(s, "|") {s = s[1:]}
-	if esc {return md_split_cells_esc(s, allocator)}
-	if strings.has_suffix(s, "|") {s = s[:len(s) - 1]}
-	parts := strings.split(s, "|", allocator)
-	for &p in parts {p = strings.trim_space(p)}
-	return parts
-}
-
-// H3, for the HTML reader's shadow only (`esc`, from doc.html_out != nil): GFM's
-// rule, a cell ends at an UNESCAPED pipe and `\|` is a pipe inside it. The
-// converter writes every text pipe as `\|`, a code span's too, so the split is
-// escape-aware and each cell's `\|` becomes `|` before md_inline sees it (md_inline
-// would keep the backslash inside a code span). `s` has its leading pipe gone.
-@(optimization_mode = "favor_size")
-md_split_cells_esc :: proc(s: string, allocator := context.temp_allocator) -> []string {
 	parts := make([dynamic]string, 0, 8, allocator)
 	cell := make([dynamic]u8, 0, len(s), allocator)
 	i := 0
@@ -1588,7 +1579,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 	for p := start; p <= end && p < doc.pt.length; {
 		line, lend, _ := md_line_at(doc, p, buf[:])
 		if !md_is_table_row(line) {break}
-		cells := md_split_cells(line, context.temp_allocator, doc.html_out != nil)
+		cells := md_split_cells(line, context.temp_allocator)
 		if len(cells) > c.ncols {c.ncols = min(len(cells), MD_TABLE_MAX_COLS)}
 		if md_row_is_sep(line) {
 			for cell, i in cells {
@@ -3521,6 +3512,9 @@ Md_Span :: struct {
 	// that geometry is -- so the copy does not have to re-derive which span ends a
 	// cell. A static string, never owned.
 	after: string,
+	// ...and what it writes in front of this one when the selection takes the block from its
+	// start: the tabs of a table row's empty first cells. On the first span only.
+	before: string,
 }
 
 // What one source line classifies as, before anything is measured or laid out.
@@ -4934,7 +4928,7 @@ md_layout_build :: proc(
 		// from the empty-block fallback at the end of this proc -- one mono row at
 		// m.table, which is what fallback_set is for.
 		if !e.cls.is_sep {
-			cells := md_split_cells(e.src, context.temp_allocator, doc.html_out != nil)
+			cells := md_split_cells(e.src, context.temp_allocator)
 			for ci in 0 ..< len(e.tcols) {
 				// A row with fewer cells than the block has columns contributes an
 				// EMPTY column, not a missing one: the columns are the block's, so
@@ -5106,10 +5100,12 @@ md_layout_build :: proc(
 	// last -- a COLUMN's end, not every span's: a cell holding `**a** b` is two
 	// spans, and a tab between them put half a cell in the next spreadsheet column.
 	// An empty column ends where the one before it did, so its tab lands on the same
-	// span. (A row whose FIRST cell is empty loses that leading tab.)
-	if e.cls.kind == .Table && !e.cls.is_sep {
+	// span; the empty columns before the first span put theirs in front of it.
+	if e.cls.kind == .Table && !e.cls.is_sep && len(e.spans) > 0 {
 		for ci in 0 ..< len(tcol_end) - 1 {
-			if j := tcol_end[ci] - 1; j >= 0 {e.spans[j].after = md_tabs[:min(len(md_tabs), len(e.spans[j].after) + 1)]}
+			j := tcol_end[ci] - 1
+			sep := &e.spans[j].after if j >= 0 else &e.spans[0].before
+			sep^ = md_tabs[:min(len(md_tabs), len(sep) + 1)]
 		}
 	}
 
@@ -6646,6 +6642,7 @@ md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi:
 		md_sel_emit(sb, nl, cap_nl, lay.cls.bullet)
 		md_sel_emit(sb, nl, cap_nl, " ")
 	}
+	nl.lead = lay.spans[0].before if len(lay.spans) > 0 && md_sel_takes_lead(lay, p, lo, hi) else ""
 	for sp, i in lay.shape {
 		// Trim the two END blocks to the selection; every block between them
 		// contributes whole.
@@ -6668,13 +6665,27 @@ md_sel_block_text :: proc(sb: ^strings.Builder, lay: ^Md_Layout, p: int, lo, hi:
 	}
 }
 
+// Does the copy hold the empty cells in front of this row's first text? When it takes the
+// row from its start, and more than one cell: one word out of a cell is only that word.
+@(private = "file")
+md_sel_takes_lead :: proc(lay: ^Md_Layout, p: int, lo, hi: Md_Pos) -> bool {
+	if p == lo.block && (lo.span > 0 || lo.off > 0) {return false}
+	if p < hi.block || p > lo.block {return true}
+	for s, i in lay.spans {
+		if i >= hi.span {break}
+		if s.after != "" {return i + 1 < hi.span || hi.off > 0}
+	}
+	return false
+}
+
 // Write `s`, preceded by the block boundaries counted since the last text (see
 // md_sel_block_text). Nothing is written for an empty `s`, which is what keeps a
 // copy from starting or ending on a newline.
 @(private = "file")
 Md_Sel_Out :: struct {
-	nl:  int, // block boundaries since the last text written
-	sep: string, // the separator the last span written owes (Md_Span.after)
+	nl:   int, // block boundaries since the last text written
+	sep:  string, // the separator the last span written owes (Md_Span.after)
+	lead: string, // what stands in front of the block's first text (Md_Span.before)
 }
 
 @(private = "file")
@@ -6690,7 +6701,8 @@ md_sel_emit :: proc(sb: ^strings.Builder, o: ^Md_Sel_Out, cap_nl: bool, s: strin
 			strings.write_string(sb, o.sep)
 		}
 	}
-	o.nl, o.sep = 0, ""
+	strings.write_string(sb, o.lead)
+	o.nl, o.sep, o.lead = 0, "", ""
 	strings.write_string(sb, s)
 }
 

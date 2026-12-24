@@ -53,6 +53,7 @@ g_save_wait_ms: int
 // For the save of a file that another program changed (Question_Kind.Save_Changed).
 Save_Over :: enum u8 {
 	No, // nobody was asked, or not about this save
+	Dialog, // nobody; the file as it was when the person chose it for a Save as is in Document.save_over
 	That_One, // "Save over it", about one version: Document.save_over
 	Any, // ...and once more, about a newer one: whatever is there. So a log that grows can be saved
 }
@@ -63,14 +64,15 @@ Save_Run :: struct {
 	path:        string, // heap: the name the tab gets
 	t:           plat.Save_Target, // `real` on the heap
 	what:        Save_Text,
-	before:      plat.File_Stamp, // the target at the start: for the tab's own file, the version that the tab knows
-	why_before:  plat.Stamp_Fail,
+	expect:      plat.Commit_Expect, // the version of the target that it may replace
 	own:         bool, // the target is the tab's own file
 	over:        Save_Over,
+	source:      Save_Source, // the original, when it reads that itself, at least at its start
 	pin:         bool, // the safe copy of the original counts in the progress
 	skip_damaged, skip_lossy: bool, // answered at the start
 	after:       Save_After,
 	again:       bool, // Save was pressed again, for a newer text
+	tries:       int, // how often it began again because the file moved (save_moved)
 	taken:       bool, // the new file is not this save's any more: in place, or thrown away
 	started:     time.Tick,
 	tmp:         string, // heap: the new file, and which one it is
@@ -274,8 +276,8 @@ doc_unread :: proc(d: ^Document) -> bool {
 // --- the start ------------------------------------------------------------------------
 
 // Begin the save of `doc` as `path`, once every question about it is answered
-// (save_request). `agreed`: the file is the version in Document.save_over. `ran` false: nothing was begun, and the caller saves on this thread.
-save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Target, w: ^plat.Window, own, agreed: bool, over: Save_Over, after: Save_After, skip_damaged, skip_lossy: bool) -> (res: Save_Result, ran: bool) {
+// (save_request). `ran` false: nothing was begun, and the caller saves on this thread.
+save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Target, w: ^plat.Window, own: bool, expect: plat.Commit_Expect, over: Save_Over, after: Save_After, skip_damaged, skip_lossy: bool) -> (res: Save_Result, ran: bool) {
 	if g_save_wait_ms == 0 || app == nil || doc_unread(doc) || t.in_place || doc.src_damaged || doc.recovered || base.pt_faulted(&doc.pt) || doc_save_nothing(doc, path) {return}
 	if doc.fsrc != nil && (own || save_run_history(doc)) {doc_pin_ask(doc)}
 	doc_save_form(doc)
@@ -286,22 +288,18 @@ save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Tar
 	r.skip_damaged, r.skip_lossy = skip_damaged, skip_lossy
 	r.what = save_text(doc)
 	r.path, r.t.real = strings.clone(path), strings.clone(t.real)
-	switch {
-	case agreed:
-		r.before, r.why_before = doc.save_over, .Other if doc.save_over_unreadable else .None
-	case own:
-		r.before = doc.disk_stamp
-	case:
-		r.before, r.why_before = plat.file_identity_why(t.real)
-	}
+	r.expect = expect
+	r.tries = g_save_again
 	r.fsrc = doc.fsrc
 	r.pin = save_run_pin_runs(r)
+	r.source = save_source_begin(doc)
 	r.push.step = 8 * SAVE_PUSH_MIN
 	r.started = time.tick_now()
 	r.bufs = save_bufs_make(r.what.form.enc)
 	view_ok, aw_ok: bool
 	r.view, view_ok = base.pt_view(&doc.pt)
 	if view_ok && !r.bufs.fixed && len(r.path) == len(path) && len(r.t.real) == len(t.real) {r.aw, aw_ok = plat.atomic_write_begin(r.t.real, vanishes = true)}
+	r.aw.expect = expect
 	r.aw.old_gone = doc.save_kept != "" && save_same_path(path, doc.path)
 	// (A folder that takes no new file, and every other reason: the save on this thread meets
 	// it again, and has the answer.)
@@ -351,6 +349,7 @@ save_run_pin_runs :: proc(r: ^Save_Run) -> bool {
 save_run_ready :: proc(r: ^Save_Run) -> bool {
 	if !intrinsics.atomic_load(&r.done) {return false}
 	if r.out.err != .None {return true}
+	if save_source_waits(r.doc, r.source) {return false}
 	if r.fsrc != nil && save_run_history(r.doc) {doc_pin_begin(r.doc)} // only the first time
 	return !save_run_pin_runs(r)
 }
@@ -366,6 +365,9 @@ save_run_history :: proc(d: ^Document) -> bool {return d.modified || len(d.undo)
 save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_Result) {
 	save_run_join(r)
 	defer save_run_free(r)
+	tries := g_save_again
+	g_save_again = r.tries
+	defer g_save_again = tries
 	doc := r.doc
 	path := strings.clone(r.path, context.temp_allocator)
 	real := strings.clone(r.t.real, context.temp_allocator)
@@ -392,12 +394,21 @@ save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_
 	// program changed the tab's own file, and then it asks.
 	t := plat.save_target(path)
 	if t.err != .None {return save_done(app, doc, path, {err = t.err, code = t.code}, .None, w)}
-	changed := r.over != .Any && save_run_target_changed(r, t.real)
-	if t.real != real || t.in_place || (changed && r.own) {
+	// (atomic_write_commit looks once more, as the last thing it does.)
+	changed := !plat.commit_expect_holds(t.real, r.expect)
+	if t.real != real || t.in_place || changed {
 		save_run_drop(r) // first: its room on the disk
+		if changed && t.real == real {return save_moved(app, doc, path, real, w, r.own, after, r.skip_damaged, r.skip_lossy, r.over)}
 		return save_request(app, doc, path, w, after, r.skip_damaged, r.skip_lossy, r.over)
 	}
-	if changed {return save_done(app, doc, path, {err = .Target_Changed}, .None, w)}
+	// (The tab's own file, with a safe copy by now: the look above has seen it.)
+	if !(r.own && r.fsrc != nil && plat.file_source_pinned(r.fsrc)) && !save_source_whole(r.source) {
+		if save_source_early(r.source) && save_source_hashed(doc) && plat.file_source_state(r.fsrc) < .Changed {
+			save_run_drop(r)
+			return save_request(app, doc, path, w, after, r.skip_damaged, r.skip_lossy, r.over)
+		}
+		return save_done(app, doc, path, {err = .Source_Changed}, .None, w)
+	}
 	// What is being typed in a cell of a table, in any tab, is text that no file has: into the
 	// text with it, before anything below asks whether a text is newer or may be read again.
 	app_settle_cell_edits(app)
@@ -421,7 +432,9 @@ save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_
 	if reread && newer {
 		if r.own {
 			save_run_drop(r)
-			return save_done(app, doc, path, doc_save_to(doc, path, t, app), after, w)
+			out := doc_save_to(doc, path, t, app, r.expect)
+			if out.err == .Target_Changed {return save_moved(app, doc, path, real, w, r.own, after, r.skip_damaged, r.skip_lossy, r.over)}
+			return save_done(app, doc, path, out, after, w)
 		}
 		reread = false // another file: the original is where it was
 	}
@@ -433,30 +446,16 @@ save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_
 	r.taken = true
 	out.err = plat.atomic_write_commit(&r.aw, &out.kept)
 	if out.err != .None {out.code = plat.last_error()}
+	if out.err == .Target_Changed {return save_moved(app, doc, path, real, w, r.own, after, r.skip_damaged, r.skip_lossy, r.over)}
 	doc_save_failed(doc, path, t, &out)
 	if out.err != .None {return save_done(app, doc, path, out, .None, w)}
 	doc_save_landed(doc, app, strings.clone(path), t, r.what, r.sum, half, reread)
 	res = save_done(app, doc, path, out, .None if newer else after, w)
 	if !newer {return}
+	g_save_again = 0 // this one is done: what follows is another save
 	if r.again {return save_request(app, doc, path, w, after)}
 	if after == .Close_Tab {request_close_tab(app, slot, w)} // it asks about what was typed since
 	return
-}
-
-// Is the file at the target another one, or another version, than at the start? One that is
-// gone is not: the save makes it again, as it always did.
-@(private = "file")
-save_run_target_changed :: proc(r: ^Save_Run, real: string) -> bool {
-	now, why := plat.file_identity_why(real)
-	switch {
-	case now.ok && r.before.ok:
-		return !plat.file_stamp_same(now, r.before)
-	case now.ok:
-		return true
-	case why == .Not_Found:
-		return false
-	}
-	return r.before.ok || r.why_before != why // there, and it cannot be looked at
 }
 
 @(private = "file")
@@ -700,7 +699,7 @@ backup_run_goes :: proc(d: ^Document, path: string) -> bool {
 	if g_save_wait_ms <= 0 || doc_unread(d) || d.pt.length < backup_beside_min || base.pt_faulted(&d.pt) {return false}
 	r := new(Save_Run)
 	if r == nil {return false}
-	r.doc, r.fsrc = d, d.fsrc
+	r.doc, r.fsrc, r.source = d, d.fsrc, save_source_begin(d)
 	r.what = {form = {enc = .UTF8}, revision = d.revision, length = d.pt.length}
 	r.push.step = 8 * SAVE_PUSH_MIN
 	r.bufs = save_bufs_make(.UTF8)
@@ -728,11 +727,25 @@ backup_runs_stop :: proc() {
 backup_runs_frame :: proc(app: ^App) -> (ended: bool) {
 	for i := len(g_backups) - 1; i >= 0; i -= 1 {
 		r := g_backups[i]
-		if !intrinsics.atomic_load(&r.done) {continue}
 		d := r.doc
+		if !intrinsics.atomic_load(&r.done) || save_source_waits(d, r.source) {continue}
 		// A text that could not be read whole is no backup, and the last one stays (session_save).
+		// It is tried again by itself, later and later (backup_not_done), as after any other
+		// failure: another program can have the original open for a while. Not when the original
+		// is another text now: nothing brings the old one back, and the tab says so.
 		save_run_join(r)
-		if r.out.err != .Source_Changed {
+		if r.out.err == .None && !save_source_whole(r.source) {
+			r.out = {err = .Source_Changed}
+			// There is a safe copy now, or the hashes: once more. (Without them for good, it is a
+			// failure like any other, with its pauses.)
+			if plat.file_source_pinned(r.fsrc) || save_source_hashed(d) && save_source_early(r.source) {
+				ended = true
+				save_run_drop(r)
+				save_run_free(r)
+				continue
+			}
+		}
+		if r.out.err != .Source_Changed || r.fsrc == nil || plat.file_source_state(r.fsrc) < .Changed {
 			ended = true
 			ok := r.out.err == .None && !r.taken
 			if ok {

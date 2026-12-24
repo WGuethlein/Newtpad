@@ -389,6 +389,15 @@ file_source_look :: proc(fs: ^File_Source) -> Src_Look {
 	return .Same if st.mtime == fs.ident.mtime else .Gone
 }
 
+// The file that the source reads, as it is now. Not ok when it is gone, or when another
+// program holds it for itself.
+file_source_now :: proc(fs: ^File_Source) -> (st: File_Stamp) {
+	h, _ := open_by_id(fs)
+	if h == nil {return}
+	defer win.CloseHandle(h)
+	return handle_stamp(h)
+}
+
 // Is the file of this stamp on the volume the source reads from? Then it is as near as
 // the source is, and asking about it cannot wait for a network.
 file_source_same_volume :: proc(fs: ^File_Source, st: File_Stamp) -> bool {
@@ -837,6 +846,10 @@ backend_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
 	// the bytes arrived. Two calls, no ID (the handle's identity was checked at
 	// open and a handle cannot change files).
 	size, mtime, sok := handle_size_mtime(h)
+	// Another version than the one that was opened. The strides that lie whole in this read are
+	// checked below; the two at its ends are read whole for that.
+	edges := true
+	if rok && sok && n == len(dst) && (size != fs.ident.size || mtime != fs.ident.mtime) {edges = edges_match(fs, h, ev, off, dst)}
 	release(fs, ev)
 	bad := Src_State.Ok
 	if !rok || !sok {
@@ -846,7 +859,7 @@ backend_read :: proc(fs: ^File_Source, off: int, dst: []u8) -> bool {
 		// content (a CREATE_ALWAYS rewrite that came out smaller, a copytruncate
 		// that has been appended to again). Discarded, whatever it looked like.
 		bad = .Changed
-	} else if !strides_match(fs, off, dst) {
+	} else if !edges || !strides_match(fs, off, dst) {
 		// The same file, at least as long, but not the bytes the index saw: a
 		// same-ID rewrite or an in-place overwrite, which size and mtime cannot tell
 		// from an append.
@@ -956,6 +969,29 @@ strides_match :: proc(fs: ^File_Source, off: int, b: []u8) -> bool {
 		if !ok {break}
 		intrinsics.atomic_add(&fs.stats.hash_checks, 1)
 		if base.stride_hash(b[s - off:e - off]) != want {return false}
+	}
+	return true
+}
+
+// Is what a read got of the strides that it only touches still the old text? Each is read whole
+// and held to its hash, and the read to it.
+@(private = "file")
+edges_match :: proc(fs: ^File_Source, h: win.HANDLE, ev: win.HANDLE, off: int, b: []u8) -> bool {
+	B :: base.SRC_BLOCK
+	end := off + len(b)
+	buf: [B]u8 = ---
+	last := -1
+	for at in ([2]int{off, end - 1}) {
+		k := at / B
+		s, e := k * B, min((k + 1) * B, fs.len)
+		if k == last || s >= off && e <= end {continue}
+		last = k
+		want, ok := base.stride_hash_get(&fs.hashes, k)
+		if !ok {continue}
+		n, rok := overlapped_read(h, ev, i64(fs.skip + s), buf[:e - s])
+		if !rok || n != e - s || base.stride_hash(buf[:e - s]) != want {return false}
+		lo, hi := max(s, off), min(e, end)
+		if string(buf[lo - s:hi - s]) != string(b[lo - off:hi - off]) {return false}
 	}
 	return true
 }

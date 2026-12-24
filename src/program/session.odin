@@ -141,6 +141,8 @@ Handover :: struct {
 	hash_ok:      bool,
 	hash:         u64,
 	hash_size:    i64,
+	// doc_from_handover had no memory for the text: the tab is a new, empty one.
+	no_room: bool,
 }
 
 // A fresh path for one handover, under the session directory.
@@ -303,6 +305,7 @@ doc_from_handover :: proc(d: ^Document, h: ^Handover) -> bool {
 		// No memory for the tab. Its text goes where the next start opens it from. This tab is
 		// a new, empty one.
 		kept := handover_to_recovered(h)
+		h.no_room = len(h.content) > 0
 		delete(h.content)
 		h.content = nil
 		doc_new_into(d)
@@ -323,6 +326,18 @@ doc_from_handover :: proc(d: ^Document, h: ^Handover) -> bool {
 // session with it is saved.
 handover_took :: proc(a: ^App, path: string, d: ^Document) {
 	append(&store_owe(a, path, true).gens, d.gen)
+}
+
+// ...or not, and then the window is empty where the person expects their text. `kept`: it is a
+// file in the Recovered folder; else the handover file stays, and a later start takes it in.
+handover_arrived :: proc(a: ^App, path: string, d: ^Document, h: ^Handover, kept: bool) {
+	if kept {handover_took(a, path, d)}
+	if !h.no_room {return}
+	if kept {
+		notice_error(a, "There is not enough memory for the text of the tab that you moved here. The text is in the Recovered folder, and Newtpad opens it at the next start.", .Recovered_Stuck, {{"Open folder", .Open_Recovered_Folder, ""}})
+	} else {
+		notice_error(a, "There is not enough memory for the text of the tab that you moved here. The text is safe on disk, and Newtpad opens it at a later start.", .Recovered_Stuck)
+	}
 }
 
 // The text of a tab that could not be built, as a file in the Recovered folder.

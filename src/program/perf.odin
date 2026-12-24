@@ -15,6 +15,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
+import plat "src:platform"
 
 PERF_MAX :: 128
 
@@ -77,7 +78,17 @@ perf_dump :: proc() {
 		)
 		prev = m.at
 	}
-	_ = os.write_entire_file(g_perf.path, transmute([]u8)strings.to_string(b))
+	plat.file_write_atomic(g_perf.path, transmute([]u8)strings.to_string(b))
 	delete(g_perf.path)
 	g_perf.on = false
+}
+
+when NEWTPAD_TESTS {
+	// The timing file of one run, at `path`.
+	perf_for_test :: proc(path: string) {
+		was := g_perf
+		g_perf = {on = true, path = strings.clone(path), t0 = time.tick_now()}
+		perf_dump()
+		g_perf = was
+	}
 }

@@ -976,9 +976,10 @@ report_save :: proc(app: ^App, out: Save_Outcome, path: string, doc: ^Document) 
 	// In place of the card of an earlier try: it would go on showing the old reason, and
 	// this one would wait behind it.
 	save_error_clear(app, doc.gen)
-	acts, n := save_error_actions(out.err, doc.path != "" && save_same_path(path, doc.path))
+	own := doc.path != "" && save_same_path(path, doc.path)
+	acts, n := save_error_actions(out.err, own)
 	id := Notice_Id.Save_Read_Only if out.err == .Read_Only else .Save_Failed
-	notice_error(app, save_error_text(out, path), id, acts[:n], doc.gen)
+	notice_error(app, save_error_text(out, path, own), id, acts[:n], doc.gen)
 	return false
 }
 
@@ -1047,7 +1048,7 @@ save_same_file :: proc(doc: ^Document, path: string) -> Same_File {
 // one that became readable in between is a new question, not a pass.
 save_over_matches :: proc(over: plat.File_Stamp, over_unreadable: bool, now: plat.File_Stamp, now_unreadable: bool) -> bool {
 	if now_unreadable {return over_unreadable}
-	return over.ok && now.ok && over.mtime == now.mtime && over.size == now.size
+	return over.ok && now.ok && over.mtime == now.mtime && over.size == now.size && plat.file_stamp_same_file(over, now)
 }
 
 // Does the file on disk hold exactly the bytes Newtpad last read or wrote? The
@@ -1136,7 +1137,19 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// a hard link passed a string compare as "another file". Unknown is Same:
 	// the stages below decide whether to ask, and their unknown cases ask.
 	own := save_same_file(doc, path)
-	agreed := false // "Save over it" was the answer, and it is about the file as it is now
+	// The version that the save may replace. The write below can take long, so the save looks
+	// again at its end, and for every way of writing (plat.commit_expect_holds).
+	expect := plat.Commit_Expect{on = over != .Any}
+	if own == .Different {
+		// The person chose this file in the system's dialog a moment ago.
+		expect.was, expect.why = plat.file_look(target.real)
+		if (over == .That_One || over == .Dialog) && (expect.was.ok || expect.why != .Not_Found) && !save_over_matches(doc.save_over, doc.save_over_unreadable, expect.was, !expect.was.ok) {
+			return save_moved(app, doc, path, target.real, w, false, after, skip_damaged, skip_lossy, over)
+		}
+	} else {
+		expect.was, expect.why = doc.disk_stamp, .Not_Found
+	}
+	over := Save_Over.No if over == .Dialog else over // it was about this look
 	// Another spelling of the same (or maybe the same) file: the question carries
 	// the path the user picked, and "Save over it" writes there, not to doc.path.
 	alias := own != .Different && !save_same_path(path, doc.path)
@@ -1166,20 +1179,22 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		// hold another program's bytes, and the unknown case is the one that asks.
 		//
 		// Through a link the file's identity is asked too: a link that names another
-		// file since the open can show the size and the time of the first one.
+		// file since the open can show the size and the time of the first one. So can a file
+		// that another program put in the place of this one, with the old time on it.
 		now, why := plat.file_stamp_why(target.real)
-		if target.link && now.ok {now, why = plat.file_identity_why(target.real)}
+		if now.ok && (target.link || plat.file_stamp_has_id(doc.disk_stamp)) {now, why = plat.file_look(target.real)}
 		unreadable := !now.ok && why != .Not_Found
 		if now.ok || unreadable {
-			// file_stamp_same, never ==: `now` carries no file ID.
-			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
-			agreed = changed && save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable)
+			changed := unreadable || doc.disk_changed || !plat.commit_expect_holds(target.real, {true, doc.disk_stamp, .Not_Found})
+			agreed := changed && save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable)
+			if agreed {expect.was, expect.why = doc.save_over, .Other}
 			if changed && !agreed && over != .Any {
 				if !unreadable && save_disk_same_bytes(doc, now, target.real) {
 					// A new timestamp over the same bytes (a sync tool, a touch, a
 					// save of identical text): nothing of theirs to lose.
 					doc.disk_stamp = now
 					doc.disk_changed = false
+					expect.was = now
 				} else {
 					if app == nil {return .Failed}
 					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable, target = question_target, over = over}, doc)
@@ -1193,7 +1208,9 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 			if app == nil {return .Failed}
 			// A Save As target travels whole (question_ask keeps a heap copy); the
 			// document's own path does not travel at all.
-			question_ask(app, Question{kind = .Lossy_Encoding, after = after, over = over, enc = doc.enc, lost = lost - int(doc_odd_lost(doc)), odd = doc_odd_lost(doc), target = path}, doc)
+			// So does what the file was that they chose there: it can change under the question.
+			chosen := own == .Different && over == .No
+			question_ask(app, Question{kind = .Lossy_Encoding, after = after, over = .Dialog if chosen else over, stamp = expect.was if chosen else {}, unreadable = chosen && !expect.was.ok && expect.why != .Not_Found, enc = doc.enc, lost = lost - int(doc_odd_lost(doc)), odd = doc_odd_lost(doc), target = path}, doc)
 			return .Asked
 		}
 	}
@@ -1201,8 +1218,28 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// actions run on that tab or on none (notice_press), never on whatever tab
 	// happens to be active, and never on a card posted earlier.
 	if !save_secure_others(app, doc, path) {return .Failed}
-	if res, ran := save_run_start(app, doc, path, target, w, own != .Different, agreed, over, after, skip_damaged, skip_lossy); ran {return res}
-	return save_done(app, doc, path, doc_save_to(doc, path, target, app), after, w)
+	if res, ran := save_run_start(app, doc, path, target, w, own != .Different, expect, over, after, skip_damaged, skip_lossy); ran {return res}
+	out := doc_save_to(doc, path, target, app, expect)
+	if out.err == .Target_Changed {return save_moved(app, doc, path, target.real, w, own != .Different, after, skip_damaged, skip_lossy, over)}
+	return save_done(app, doc, path, out, after, w)
+}
+
+// Another program saved its own text into the file while Newtpad wrote. Nothing on the disk
+// was touched, and the tab is unsaved. For the tab's own file the save begins again, and
+// its look at the file asks, or finds the same bytes under a new time. A Save as over
+// another file asks here: the person chose to replace what was there then.
+SAVE_AGAIN_MAX :: 3
+g_save_again: int // a save that goes on beside the window takes it along (Save_Run.tries)
+save_moved :: proc(app: ^App, doc: ^Document, path, real: string, w: ^plat.Window, own: bool, after: Save_After, skip_damaged, skip_lossy: bool, over: Save_Over) -> Save_Result {
+	over := Save_Over.No if over == .Dialog else over
+	g_save_again += 1
+	defer g_save_again -= 1
+	// (A program that writes the same bytes again and again: at some time it is enough.)
+	if app == nil || g_save_again > SAVE_AGAIN_MAX {return save_done(app, doc, path, {err = .Target_Changed}, .None, w)}
+	if own {return save_request(app, doc, path, w, after, skip_damaged, skip_lossy, over)}
+	now, why := plat.file_look(real)
+	question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = !now.ok && why != .Not_Found, target = path, over = over}, doc)
+	return .Asked
 }
 
 // What follows a save, whichever way it went.
@@ -2009,15 +2046,22 @@ replace_ended_text :: proc(app: ^App, doc: ^Document) -> string {
 
 // THE NUMBER IN THE QUESTION IS THE NUMBER THAT IS REPLACED. So the question waits until every
 // tab is counted, also those whose files are still to be read, as Replace all in one tab waits
-// for its search (Replace_Owed; replace_all_tick goes on from here).
+// for its search (Replace_Owed; replace_all_tick goes on from here). Not for tabs that are not
+// read because memory is short: that can last for ever, so the question names them.
 replace_tabs_start :: proc(app: ^App, doc: ^Document) {
-	if find_settled(doc) && !find_all_running(app) {
+	if counted, _ := find_all_counted(app); find_settled(doc) && counted {
 		replace_tabs_ask(app, doc)
 		return
 	}
 	find_merge(doc)
 	doc.find.owed = replace_owed_now(app, doc)
 	notice_post(app, REPLACE_TABS_OWED_NOTE, .Info, .Replace_Owed, gen = doc.gen)
+}
+
+@(private = "file")
+replace_tabs_counted :: proc(app: ^App) -> bool {
+	counted, _ := find_all_counted(app)
+	return counted
 }
 
 // Ask Replace_Tabs about the tabs as they are now, and FREEZE what was asked
@@ -2037,7 +2081,8 @@ replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 		if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
 		append(&set, Replace_Tab{gen = d.gen, revision = d.revision, epoch = d.offset_epoch, length = d.pt.length})
 	}
-	question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, partial = t.partial || t.unread, key = key, set = set[:]})
+	_, unread := find_all_counted(app)
+	question_ask(app, Question{kind = .Replace_Tabs, gen = doc.gen, total = t.total, tabs = t.tabs, unread = unread, partial = t.partial || t.unread, key = key, set = set[:]})
 }
 
 // Find in All Tabs' Replace all, once its question is answered (question_run):
@@ -2047,6 +2092,7 @@ replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 	note := fmt.tprintf("Replaced %s in %s.", count_noun(r.replaced, "match", "matches"), count_noun(r.tabs, "tab", "tabs"))
 	if r.skipped > 0 {note = fmt.tprintf("%s %s skipped.", note, count_noun(r.skipped, "read-only view", "read-only views"))}
 	if r.refused != "" {note = fmt.tprintf("%s Not in %s: %s", note, r.refused, r.why)}
+	if r.more > 0 {note = fmt.tprintf("%s Also not in %s.", note, count_noun(r.more, "other tab", "other tabs"))}
 	if hide_on(app_active(app)) {note = fmt.tprintf("%s In %s: %s", note, doc_display_name(app_active(app)), HIDE_REPLACED)}
 	replaced_notice(app, note, 0)
 }
@@ -2177,7 +2223,9 @@ replace_all_tick :: proc(app: ^App) {
 			why = REPLACE_ENDED_TEXT
 		case doc_read_only_view(d):
 			why = REPLACE_VIEW_NOTE
-		case !find_settled(d) || (find_scope(app).on && find_all_running(app)):
+		case !find_settled(d):
+			continue
+		case find_scope(app).on && !replace_tabs_counted(app):
 			continue
 		case find_scope(app).on:
 			d.find.owed = {}

@@ -37,35 +37,77 @@ class_at :: proc(pt: ^Piece_Table, pos: int) -> Char_Class {
 	return char_class(b[0])
 }
 
+// NO WORD IS LONGER THAN THIS. A file can be one word of a gigabyte (hex, a dump), and a key
+// that walked over all of it would stop the window. The next key goes on from there.
+WORD_MAX :: 16 << 20
+
+// How far the bytes of class `c` go on from `p`, not past `stop`. `ok` false: a read was
+// refused there, and what comes after is not known.
+//
+// In blocks: a tree walk for each byte took 75 ms for a word of 4 MB, and this takes 11. The first block is
+// short, because nearly every word is.
+@(private = "file")
+class_on :: proc(pt: ^Piece_Table, p, stop: int, c: Char_Class) -> (to: int, ok: bool) {
+	p := p
+	buf: [16 * 1024]u8
+	for n := 64; p < stop; n = min(4 * n, len(buf)) {
+		got := pt_read(pt, p, buf[:min(n, stop - p)])
+		if got <= 0 || pt_faulted(pt) {return p, false}
+		for b in buf[:got] {
+			if char_class(b) != c {return p, true}
+			p += 1
+		}
+	}
+	return p, true
+}
+
+@(private = "file")
+class_back :: proc(pt: ^Piece_Table, p, stop: int, c: Char_Class) -> (to: int, ok: bool) {
+	p := p
+	buf: [16 * 1024]u8
+	for n := 64; p > stop; n = min(4 * n, len(buf)) {
+		m := min(n, p - stop)
+		if pt_read(pt, p - m, buf[:m]) != m || pt_faulted(pt) {return p, false}
+		#reverse for b in buf[:m] {
+			if char_class(b) != c {return p, true}
+			p -= 1
+		}
+	}
+	return p, true
+}
+
 // The end of the run of `c` that goes on at `p`. A whole character (whole.odin) has the class
 // of its first byte, so a run ends only where one begins: "!" with an accent is a sign.
+// A refused read: `p` itself, because nothing is known.
 pt_run_end :: proc(pt: ^Piece_Table, p: int, c: Char_Class) -> int {
-	p := p
-	for p < pt.length {
-		if class_at(pt, p) == c {
-			p += 1
-			continue
-		}
+	from, p := p, p
+	stop := min(pt.length, p + WORD_MAX)
+	for p < stop {
+		ok: bool
+		p, ok = class_on(pt, p, stop, c)
+		if !ok {return from}
+		if p >= stop {break}
 		q := whole_land(pt, p)
-		if q <= p {break}
+		if q <= p {return p}
 		p = q
 	}
-	return p
+	return whole_land(pt, p)
 }
 
 // Its mirror: the start of the run of `c` that ends at `p`.
 pt_run_start :: proc(pt: ^Piece_Table, p: int, c: Char_Class) -> int {
-	p := p
-	for p > 0 {
-		if class_at(pt, p - 1) == c {
-			p -= 1
-			continue
-		}
+	from, p := p, p
+	stop := max(0, p - WORD_MAX)
+	for p > stop {
+		ok: bool
+		p, ok = class_back(pt, p, stop, c)
+		if !ok {return from}
+		if p <= stop {break}
 		q := whole_prev(pt, p) // of the character that ends at `p`, or that `p` is inside of
 		if class_at(pt, q) != c {return whole_land(pt, p)}
 		p = q
 	}
-	return p
+	return whole_floor(pt, p)
 }
 
 // Start of the next token at or after `pos`: skip the current run, then any

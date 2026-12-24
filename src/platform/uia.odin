@@ -37,19 +37,60 @@ UIA_FIND_MAX :: 1024
 Uia_Kind :: enum u8 {
 	Window,
 	Text,
-	// Here come the controls: a kind for each way to say which one it is (a command, a tab, a cell).
+	Control, // a button, a tab, a field ...
 }
+
+Uia_Role :: enum u8 {
+	None,
+	Dialog, // a window that is modal: a question, Settings
+	Group,
+	Text, // words that nothing can be done with
+	Button,
+	Check_Box,
+	Radio,
+	Combo_Box,
+	Spinner,
+	Edit,
+	List,
+	List_Item,
+	Tab,
+	Tab_Item,
+	Menu_Bar,
+	Menu,
+	Menu_Item,
+	Status_Bar,
+}
+
+// What a part can do, and how it is now.
+Uia_Flag :: enum u8 {
+	Press, // a click does something
+	Toggle, // it is on or off...
+	On,
+	Choice, // one of several...
+	Chosen,
+	Opens, // it opens a list or a menu...
+	Opened,
+	Field, // text is typed there, and its caret can be asked for
+}
+Uia_Flags :: bit_set[Uia_Flag;u16]
 
 // The identity of a part. It lives as long as the client wants, so never a pointer or an index.
 Uia_Key :: struct {
 	kind: Uia_Kind,
-	id:   u64, // .Text: Document.gen
+	id:   u64, // .Text: Document.gen. .Control: made of its name and of what it stands for
 }
 
 // One part of the screen, computed from the layout of the last frame when somebody asks.
 Uia_Node :: struct {
 	key, parent: Uia_Key,
+	role:        Uia_Role, // of a .Control
+	is:          Uia_Flags,
 	name:        string,
+	auto_id:     string, // the name in the program's own list: for tests
+	help:        string,
+	value:       string,
+	chord:       string,
+	pos, of:     int,
 	rect:        [4]f32, // x, y, w, h in client pixels
 	focused:     bool, // typed text goes here
 	enabled:     bool, // false: something modal lies over it
@@ -64,6 +105,12 @@ Uia_Unit :: enum i32 {
 	Paragraph, // a line of the text
 	Page, // as many rows as fit
 	Document,
+}
+
+Uia_Press :: enum {
+	Taken,
+	Gone, // there is no such control any more: another one can be on its place
+	Refused, // it is there and does nothing now
 }
 
 Uia_Text :: struct {
@@ -94,6 +141,15 @@ Uia_Host :: struct {
 	// Both are done in the next frame, after the keys that were typed before them.
 	select: proc(user: rawptr, id: u64, lo, hi: int) -> bool,
 	reveal: proc(user: rawptr, id: u64, pos: int, top: bool) -> bool,
+	// A click on the control, in the next frame.
+	press:  proc(user: rawptr, id: u64) -> Uia_Press,
+}
+
+foreign import user32_uia "system:User32.lib"
+@(default_calling_convention = "system")
+foreign user32_uia {
+	@(private = "file")
+	GetGUIThreadInfo :: proc(tid: win.DWORD, info: rawptr) -> win.BOOL ---
 }
 
 @(private = "file")
@@ -116,6 +172,7 @@ Uia :: struct {
 	calls:   int,
 	focus:   Uia_Key, // the last one told: Windows passes this event on for the window in front only
 	focused: int, // how often
+	said:    int,
 	longest: time.Duration, // the call that held the window most
 	began:   time.Tick,
 	f:       Uia_Dll,
@@ -168,6 +225,7 @@ Variant :: struct {
 @(private = "file") E_OUTOFMEMORY :: win.HRESULT(-0x7FF8FFF2)
 @(private = "file") E_INVALIDARG :: win.HRESULT(-0x7FF8FFA9)
 @(private = "file") RPC_E_WRONG_THREAD :: win.HRESULT(-0x7FFEFEF2) // 0x8001010E
+@(private = "file") NOT_ENABLED :: win.HRESULT(-0x7FFBFE00) // 0x80040200
 @(private = "file") NOT_AVAILABLE :: win.HRESULT(-0x7FFBFDFF) // 0x80040201
 @(private = "file") INVALID_OPERATION :: win.HRESULT(-0x7FECEAF7) // 0x80131509
 @(private = "file") TIMED_OUT :: win.HRESULT(-0x7FECEAFB) // 0x80131505
@@ -254,6 +312,8 @@ uia_serve :: proc(w: ^Window, until: time.Tick) -> bool {
 	if !g.on || g.closed || g.w != w {return false}
 	seen := g.other
 	msg: win.MSG
+	w.taking = true
+	defer w.taking = false
 	for {
 		more := bool(win.PeekMessageW(&msg, nil, 0, 0, win.PM_NOREMOVE)) // brings sent messages to wnd_proc
 		if g.other != seen || g.wake {
@@ -312,12 +372,34 @@ when NEWTPAD_TESTS {
 
 @(private = "file")
 Told :: struct {
-	tree, focus, text, selection, name: bool,
-	focus_on:                           Uia_Kind,
-	new_name:                           string,
-	say:                                [4]string,
-	urgent:                             [4]bool,
-	n:                                  int,
+	tree, focus, text, selection: bool,
+	name:                         string, // the text's new one
+	now:                          Uia_State, // of the part with the focus: what changed in it
+	say:                          [4]string,
+	urgent:                       [4]bool,
+	n:                            int,
+}
+
+// What can change in a control while the keyboard stays on it.
+Uia_State :: struct {
+	set:         bit_set[Uia_Change],
+	name, value: string,
+	on, opened:  bool,
+}
+Uia_Change :: enum {
+	Name,
+	Value,
+	On,
+	Opened,
+	Chosen, // it is the chosen one now
+}
+
+// The objects that the thread raises events for.
+@(private = "file")
+Slot :: enum {
+	Window,
+	Text, // the text in front, or the field that is typed in
+	Focus, // where the keyboard is
 }
 
 @(private = "file")
@@ -327,10 +409,16 @@ Teller :: struct {
 	wake:    sync.Sema,
 	lock:    sync.Mutex,
 	table:   ^^Git, // COM's table of objects that every thread may ask for
-	cookie:  [Uia_Kind]u32, // the window, and the text in front
-	text:    Uia_Key,
+	cookie:  [Slot]u32,
+	key:     [Slot]Uia_Key,
 	told:    Told, // its strings are the heap's
+	// Said when it has not changed for a while: a number that runs while a person types.
+	later:   string,
+	due:     time.Tick,
 }
+
+// How long a number must stand before it is spoken.
+UIA_PAUSE :: 600 * time.Millisecond
 
 @(private = "file")
 Git :: struct {
@@ -342,39 +430,66 @@ Git :: struct {
 
 uia_listening :: proc() -> bool {return g.on && !g.closed && !g.teller.failed && bool(g.f.listening())}
 
-Uia_Event :: enum {
-	Tree, // other parts than before: another tab is in front
-	Focus,
-	Text,
-	Selection, // and the caret
-}
-
-// `key`: the text in front, or for .Focus the part that has the keyboard.
-uia_raise :: proc(key: Uia_Key, e: Uia_Event) {
+// Other parts than before.
+uia_tell_tree :: proc() {
 	t := &g.teller
-	if !teller_ready(key) {return}
+	if !teller_ready(.Window, {}) {return}
 	sync.lock(&t.lock)
-	switch e {
-	case .Tree:
-		t.told.tree = true
-	case .Focus:
-		t.told.focus, t.told.focus_on = true, key.kind
-		g.focus, g.focused = key, g.focused + 1
-	case .Text:
-		t.told.text = true
-	case .Selection:
-		t.told.selection = true
-	}
+	t.told.tree = true
 	sync.unlock(&t.lock)
 	sync.sema_post(&t.wake)
 }
 
-uia_raise_name :: proc(key: Uia_Key, name: string) {
+// The keyboard is on this part now.
+uia_tell_focus :: proc(key: Uia_Key) {
 	t := &g.teller
-	if !teller_ready(key) {return}
+	if !teller_ready(.Focus, key) {return}
+	g.focus, g.focused = key, g.focused + 1
 	sync.lock(&t.lock)
-	delete(t.told.new_name, runtime.heap_allocator())
-	t.told.name, t.told.new_name = true, strings.clone(name, runtime.heap_allocator())
+	t.told.focus = true
+	sync.unlock(&t.lock)
+	sync.sema_post(&t.wake)
+}
+
+// The text of a document or of a field, or the caret and the selection in it.
+uia_tell_text :: proc(key: Uia_Key, text, selection: bool) {
+	t := &g.teller
+	if !text && !selection || !teller_ready(.Text, key) {return}
+	sync.lock(&t.lock)
+	t.told.text ||= text
+	t.told.selection ||= selection
+	sync.unlock(&t.lock)
+	sync.sema_post(&t.wake)
+}
+
+uia_tell_name :: proc(key: Uia_Key, name: string) {
+	t := &g.teller
+	if !teller_ready(.Text, key) {return}
+	sync.lock(&t.lock)
+	delete(t.told.name, runtime.heap_allocator())
+	t.told.name = strings.clone(name, runtime.heap_allocator())
+	sync.unlock(&t.lock)
+	sync.sema_post(&t.wake)
+}
+
+// Of the part that uia_tell_focus named last.
+uia_tell_state :: proc(now: Uia_State) {
+	t := &g.teller
+	if now.set == {} || !teller_ready(.Focus, g.focus) {return}
+	h := runtime.heap_allocator()
+	sync.lock(&t.lock)
+	to := &t.told.now
+	if .Name in now.set {
+		delete(to.name, h)
+		to.name = strings.clone(now.name, h)
+	}
+	if .Value in now.set {
+		delete(to.value, h)
+		to.value = strings.clone(now.value, h)
+	}
+	if .On in now.set {to.on = now.on}
+	if .Opened in now.set {to.opened = now.opened}
+	to.set |= now.set
 	sync.unlock(&t.lock)
 	sync.sema_post(&t.wake)
 }
@@ -382,36 +497,60 @@ uia_raise_name :: proc(key: Uia_Key, name: string) {
 // A text that is spoken though the keyboard is not there. `urgent`: before what waits.
 uia_say :: proc(text: string, urgent: bool) {
 	t := &g.teller
-	if g.f.raise_say == nil || !teller_ready({}) {return}
+	if g.f.raise_say == nil || !teller_ready(.Window, {}) {return}
+	h := runtime.heap_allocator()
+	g.said += 1
 	sync.lock(&t.lock)
 	if t.told.n == len(t.told.say) { // the oldest one goes
-		delete(t.told.say[0], runtime.heap_allocator())
+		delete(t.told.say[0], h)
 		copy(t.told.say[:], t.told.say[1:])
 		copy(t.told.urgent[:], t.told.urgent[1:])
 		t.told.n -= 1
 	}
-	t.told.say[t.told.n], t.told.urgent[t.told.n] = strings.clone(text, runtime.heap_allocator()), urgent
+	t.told.say[t.told.n], t.told.urgent[t.told.n] = strings.clone(text, h), urgent
 	t.told.n += 1
 	sync.unlock(&t.lock)
 	sync.sema_post(&t.wake)
 }
 
-// The thread runs, and has an object for the window and one for the text `key`.
+// The same after UIA_PAUSE without another one. "": not any more.
+uia_say_later :: proc(text: string) {
+	t := &g.teller
+	if g.f.raise_say == nil || !teller_ready(.Window, {}) {return}
+	h := runtime.heap_allocator()
+	sync.lock(&t.lock)
+	delete(t.later, h)
+	t.later = strings.clone(text, h) if text != "" else ""
+	t.due = time.tick_add(time.tick_now(), UIA_PAUSE)
+	sync.unlock(&t.lock)
+	sync.sema_post(&t.wake)
+}
+
+// The thread runs, and has an object for `key` in this slot.
 @(private = "file")
-teller_ready :: proc(key: Uia_Key) -> bool {
+teller_ready :: proc(slot: Slot, key: Uia_Key) -> bool {
 	t := &g.teller
 	if t.failed {return false}
-	register :: proc(t: ^Teller, key: Uia_Key) -> bool {
+	register :: proc(t: ^Teller, slot: Slot, key: Uia_Key) -> bool {
 		el := element(key)
 		if el == nil {return false}
 		defer obj_release(el) // the table holds its own
 		c: u32
 		if t.table^.register(t.table, &el.face[0], &IID_SIMPLE, &c) != S_OK {return false}
+		h := runtime.heap_allocator()
 		sync.lock(&t.lock)
-		old := t.cookie[key.kind]
-		t.cookie[key.kind] = c
-		if key.kind == .Text { // what was told of the text before is of no use to anybody
-			t.told.text, t.told.selection, t.told.name = false, false, false
+		old := t.cookie[slot]
+		t.cookie[slot], t.key[slot] = c, key
+		// What was told of the part before is of no use to anybody.
+		#partial switch slot {
+		case .Text:
+			t.told.text, t.told.selection = false, false
+			delete(t.told.name, h)
+			t.told.name = ""
+		case .Focus:
+			delete(t.told.now.name, h)
+			delete(t.told.now.value, h)
+			t.told.now = {}
 		}
 		sync.unlock(&t.lock)
 		if old != 0 {t.table^.revoke(t.table, old)}
@@ -422,16 +561,12 @@ teller_ready :: proc(key: Uia_Key) -> bool {
 		IID_TABLE := win.GUID{0x00000146, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}}
 		t.failed = true
 		if !win.SUCCEEDED(win.CoCreateInstance(&CLSID_TABLE, nil, win.CLSCTX_INPROC_SERVER, &IID_TABLE, (^rawptr)(&t.table))) || t.table == nil {return false}
-		if !register(t, {kind = .Window}) {return false}
+		if !register(t, .Window, {}) {return false}
 		t.thread = thread.create_and_start_with_data(t, teller_run, runtime.default_context())
 		if t.thread == nil {return false}
 		t.failed = false
 	}
-	if key.kind == .Text && key != t.text {
-		if !register(t, key) {return false}
-		t.text = key
-	}
-	return true
+	return t.cookie[slot] != 0 && t.key[slot] == key || register(t, slot, key)
 }
 
 @(private = "file")
@@ -443,40 +578,76 @@ teller_run :: proc(data: rawptr) {
 		return
 	}
 	drop :: proc(p: rawptr) {if p != nil {(^^Unknown)(p)^.release((^Face)(p))}}
+	say :: proc(window: rawptr, text, id: string, how: i32) {
+		if window == nil {return}
+		s, i := bstr_of(transmute([]u8)text, 4096), bstr_of(transmute([]u8)id, 64)
+		OTHER :: 4
+		g.f.raise_say(window, OTHER, how, s, i)
+		g.f.bstr_free(s)
+		g.f.bstr_free(i)
+	}
+	change :: proc(p: rawptr, prop: i32, v: Variant) {
+		g.f.raise_prop(p, prop, {}, v)
+		if v.vt == VT_BSTR {g.f.bstr_free(v.v.p)}
+	}
+	words :: proc(s: string) -> (v: Variant) {
+		v.vt = VT_BSTR
+		v.v.p = bstr_of(transmute([]u8)s, 4096)
+		return
+	}
+	number :: proc(on: bool) -> (v: Variant) {
+		v.vt = VT_I4
+		v.v.i = 1 if on else 0
+		return
+	}
+	wait := time.Duration(-1) // no end
 	for {
-		sync.sema_wait(&t.wake)
+		if wait < 0 {sync.sema_wait(&t.wake)} else {sync.sema_wait_with_timeout(&t.wake, wait)}
 		sync.lock(&t.lock)
 		now, cookie := t.told, t.cookie
 		t.told = {}
+		later := ""
+		wait = -1
+		if t.later != "" {
+			wait = time.tick_diff(time.tick_now(), t.due)
+			if wait <= 0 {later, t.later, wait = t.later, "", -1}
+		}
 		sync.unlock(&t.lock)
-		if now != {} && !g.closed && !crash_started() {
+		if (now != {} || later != "") && !g.closed && !crash_started() {
 			f := &g.f
-			window, text := el(t, cookie[.Window]), el(t, cookie[.Text])
+			window := el(t, cookie[.Window])
 			CHILDREN_INVALIDATED :: 2
 			if now.tree && window != nil {f.raise_tree(window, CHILDREN_INVALIDATED, nil, 0)}
-			on := text if now.focus_on == .Text else window
-			if now.focus && on != nil {f.raise(on, 20005)}
-			if now.text && text != nil {f.raise(text, 20015)}
-			if now.selection && text != nil {f.raise(text, 20014)}
-			if now.name && text != nil {
-				v := Variant{vt = VT_BSTR}
-				v.v.p = bstr_of(transmute([]u8)now.new_name, 1024)
-				f.raise_prop(text, P_NAME, {}, v)
-				f.bstr_free(v.v.p)
+			if now.focus || now.now.set != {} {
+				if p := el(t, cookie[.Focus]); p != nil {
+					if now.focus {f.raise(p, 20005)}
+					c := &now.now
+					if .Name in c.set {change(p, P_NAME, words(c.name))}
+					if .Value in c.set {change(p, P_VALUE, words(c.value))}
+					if .On in c.set {change(p, P_TOGGLE, number(c.on))}
+					if .Opened in c.set {change(p, P_EXPAND, number(c.opened))}
+					if .Chosen in c.set {f.raise(p, 20012)}
+					drop(p)
+				}
 			}
-			for i in 0 ..< now.n {
-				if window == nil {break}
-				s, id := bstr_of(transmute([]u8)now.say[i], 4096), bstr_of(transmute([]u8)string("notice"), 64)
-				OTHER, IMPORTANT_ALL, ALL :: 4, 0, 2
-				f.raise_say(window, OTHER, IMPORTANT_ALL if now.urgent[i] else ALL, s, id)
-				f.bstr_free(s)
-				f.bstr_free(id)
+			if now.text || now.selection || now.name != "" {
+				if p := el(t, cookie[.Text]); p != nil {
+					if now.text {f.raise(p, 20015)}
+					if now.selection {f.raise(p, 20014)}
+					if now.name != "" {change(p, P_NAME, words(now.name))}
+					drop(p)
+				}
 			}
+			IMPORTANT_ALL, ALL, MOST_RECENT :: 0, 2, 3
+			for i in 0 ..< now.n {say(window, now.say[i], "notice", IMPORTANT_ALL if now.urgent[i] else ALL)}
+			if later != "" {say(window, later, "count", MOST_RECENT)}
 			drop(window)
-			drop(text)
 		}
-		delete(now.new_name)
+		delete(now.name)
+		delete(now.now.name)
+		delete(now.now.value)
 		for i in 0 ..< now.n {delete(now.say[i])}
+		delete(later)
 		free_all(context.temp_allocator)
 	}
 }
@@ -498,7 +669,7 @@ Face :: struct {
 
 @(private = "file")
 Obj :: struct {
-	face:   [5]Face, // element: Simple, Fragment, Root, Text, Value. Range: only the first
+	face:   [10]Face, // element: as in obj_new. Range: only the first
 	refs:   i32,
 	kind:   Obj_Kind,
 	key:    Uia_Key,
@@ -513,7 +684,7 @@ obj_new :: proc(kind: Obj_Kind, key: Uia_Key, lo := 0, hi := 0) -> ^Obj {
 	if kind == .Range {
 		o.face[0].table = &range_table
 	} else {
-		o.face = {{table = &simple_table}, {table = &fragment_table}, {table = &root_table}, {table = &text_table}, {table = &value_table}}
+		o.face = {{table = &simple_table}, {table = &fragment_table}, {table = &root_table}, {table = &text_table}, {table = &value_table}, {table = &invoke_table}, {table = &toggle_table}, {table = &expand_table}, {table = &choice_table}, {table = &choices_table}}
 	}
 	for &f in o.face {f.of = o}
 	intrinsics.atomic_add(&g.live, 1)
@@ -556,6 +727,13 @@ obj_release :: proc "contextless" (o: ^Obj) -> u32 {
 @(private = "file") IID_TEXT2 := win.GUID{0x0dc5e6ed, 0x3e16, 0x4bf1, {0x8f, 0x9a, 0xa9, 0x79, 0x87, 0x8b, 0xc1, 0x95}}
 @(private = "file") IID_RANGE := win.GUID{0x5347ad7b, 0xc355, 0x46f8, {0xaf, 0xf5, 0x90, 0x90, 0x33, 0x58, 0x2f, 0x63}}
 @(private = "file") IID_VALUE := win.GUID{0xc7935180, 0x6fb3, 0x4201, {0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0xf6, 0x4a}}
+@(private = "file") IID_CONTROL := [5]win.GUID {
+	{0x54fcb24b, 0xe18e, 0x47a2, {0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2}}, // Invoke
+	{0x56d00bd0, 0xc4f4, 0x433c, {0xa8, 0x36, 0x1a, 0x52, 0xa5, 0x7e, 0x08, 0x92}}, // Toggle
+	{0xd847d3a5, 0xcab0, 0x4a98, {0x8c, 0x32, 0xec, 0xb4, 0x5c, 0x59, 0xad, 0x24}}, // ExpandCollapse
+	{0x2acad808, 0xb2d4, 0x452d, {0xa4, 0x07, 0x91, 0xff, 0x1a, 0xd1, 0x67, 0xb2}}, // SelectionItem
+	{0xfb8b03af, 0x3bdf, 0x48d4, {0xbd, 0x36, 0x1a, 0x65, 0x79, 0x3b, 0xe1, 0x68}}, // Selection
+}
 // Ours alone: only a range of this program has it, so what a client hands in is never read as one.
 @(private = "file") IID_OUR_RANGE := win.GUID{0x6e657774, 0x7061, 0x4472, {0x8e, 0x61, 0x6e, 0x67, 0x65, 0x00, 0x00, 0x01}}
 
@@ -578,7 +756,7 @@ face_qi :: proc "system" (f: ^Face, iid: ^win.GUID, out: ^rawptr) -> win.HRESULT
 	if o.kind == .Range {
 		if id == IID_UNKNOWN || id == IID_RANGE || id == IID_OUR_RANGE {i = 0}
 	} else {
-		text := o.key.kind == .Text
+		text := o.key.kind != .Window // a field has a text too; which ones it says it has: simple_pattern
 		switch {
 		case id == IID_UNKNOWN || id == IID_SIMPLE:
 			i = 0
@@ -590,6 +768,8 @@ face_qi :: proc "system" (f: ^Face, iid: ^win.GUID, out: ^rawptr) -> win.HRESULT
 			i = 3
 		case text && id == IID_VALUE:
 			i = 4
+		case o.key.kind == .Control:
+			for x, k in IID_CONTROL {if id == x {i = 5 + k}}
 		}
 	}
 	if i < 0 {return E_NOINTERFACE}
@@ -604,6 +784,24 @@ face_add :: proc "system" (f: ^Face) -> u32 {return u32(intrinsics.atomic_add(&f
 face_release :: proc "system" (f: ^Face) -> u32 {return obj_release(f.of)}
 
 // --- one call -----------------------------------------------------------------------------
+
+// May a client change something now? Only when the call came through the program's own message
+// loop. In the loop of a Windows dialog or menu, in the middle of a command, a person cannot
+// reach the window, and what is asked for must not be done when the dialog is over.
+@(private = "file")
+uia_may_act :: proc "contextless" () -> bool {return g.w.taking && bool(win.IsWindowEnabled(g.w.hwnd)) && !in_windows_loop()}
+
+@(private = "file")
+in_windows_loop :: proc "contextless" () -> bool {
+	Gui :: struct {
+		size, flags: win.DWORD,
+		wnd:         [6]win.HWND,
+		rect:        win.RECT,
+	}
+	i := Gui{size = size_of(Gui)}
+	IN_MOVE_SIZE, IN_MENU, SYSTEM_MENU, POPUP_MENU :: 0x2, 0x4, 0x8, 0x10
+	return bool(GetGUIThreadInfo(g.thread, &i)) && i.flags & (IN_MOVE_SIZE | IN_MENU | SYSTEM_MENU | POPUP_MENU) != 0
+}
 
 // The first line of every call that asks the program. Its memory is the call's own: a call can
 // come while a frame is still at work (a Windows dialog in the middle of a command).
@@ -752,16 +950,36 @@ simple_options :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
 @(private = "file")
 simple_pattern :: proc "system" (f: ^Face, id: i32, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
-	if f.of.key.kind != .Text {return S_OK}
-	k := 0
+	if f.of.key.kind == .Window {return S_OK}
+	is: Uia_Flags
+	role := Uia_Role.None
+	if f.of.key.kind == .Control {
+		ctx, hr := call(f.of)
+		if hr != S_OK {return hr}
+		context = ctx
+		n, ok := node_of(f.of.key)
+		if !ok {return NOT_AVAILABLE}
+		is, role = n.is, n.role
+	}
+	doc := f.of.key.kind == .Text
+	k, has := 0, false
 	switch id {
 	case PATTERN_TEXT, PATTERN_TEXT2:
-		k = 3
+		k, has = 3, doc || .Field in is
 	case PATTERN_VALUE:
-		k = 4
-	case:
-		return S_OK
+		k, has = 4, doc || role == .Edit || role == .Combo_Box || role == .Spinner
+	case 10000: // Invoke: what is on or off, chosen or opened has a word of its own for it
+		k, has = 5, .Press in is && (role == .Button || role == .Menu_Item && .Opens not_in is || role == .List_Item)
+	case 10015: // Toggle
+		k, has = 6, .Toggle in is
+	case 10005: // ExpandCollapse
+		k, has = 7, .Opens in is
+	case 10010: // SelectionItem
+		k, has = 8, .Choice in is
+	case 10001: // Selection
+		k, has = 9, role == .List || role == .Tab
 	}
+	if !has {return S_OK}
 	intrinsics.atomic_add(&f.of.refs, 1)
 	out^ = &f.of.face[k]
 	return S_OK
@@ -776,6 +994,14 @@ simple_pattern :: proc "system" (f: ^Face, id: i32, out: ^rawptr) -> win.HRESULT
 @(private = "file") P_IS_CONTROL :: 30016
 @(private = "file") P_IS_CONTENT :: 30017
 @(private = "file") P_FRAMEWORK :: 30024
+@(private = "file") P_HELP :: 30013
+@(private = "file") P_KEY :: 30006
+@(private = "file") P_POSITION :: 30152
+@(private = "file") P_SIZE_OF_SET :: 30153
+@(private = "file") P_DIALOG :: 30174
+@(private = "file") P_VALUE :: 30045
+@(private = "file") P_TOGGLE :: 30086
+@(private = "file") P_EXPAND :: 30070
 
 @(private = "file")
 simple_property :: proc "system" (f: ^Face, id: i32, out: ^Variant) -> win.HRESULT {
@@ -812,13 +1038,56 @@ simple_property :: proc "system" (f: ^Face, id: i32, out: ^Variant) -> win.HRESU
 	}
 	n, ok := node_of(f.of.key)
 	if !ok {return NOT_AVAILABLE}
+	if f.of.key.kind == .Control {
+		KINDS := [Uia_Role]i32 {
+			.None       = 50033, // Pane
+			.Dialog     = 50032,
+			.Group      = 50026,
+			.Text       = 50020,
+			.Button     = 50000,
+			.Check_Box  = 50002,
+			.Radio      = 50013,
+			.Combo_Box  = 50003,
+			.Spinner    = 50016,
+			.Edit       = 50004,
+			.List       = 50008,
+			.List_Item  = 50007,
+			.Tab        = 50018,
+			.Tab_Item   = 50019,
+			.Menu_Bar   = 50010,
+			.Menu       = 50009,
+			.Menu_Item  = 50011,
+			.Status_Bar = 50017,
+		}
+		words := ""
+		switch id {
+		case P_CONTROL_TYPE:
+			out^ = num(KINDS[n.role])
+		case P_AUTOMATION_ID:
+			words = n.auto_id
+		case P_CAN_FOCUS:
+			out^ = yes(n.focused || .Press in n.is || .Field in n.is)
+		case P_DIALOG:
+			out^ = yes(n.role == .Dialog)
+		case P_HELP:
+			words = n.help
+		case P_KEY:
+			words = n.chord
+		case P_POSITION:
+			if n.of > 0 {out^ = num(i32(n.pos))}
+		case P_SIZE_OF_SET:
+			if n.of > 0 {out^ = num(i32(n.of))}
+		}
+		if words != "" {out^ = str(words)}
+		if out.vt != 0 {return S_OK}
+	}
 	switch id {
 	case P_CONTROL_TYPE:
 		out^ = num(50030) // Document
 	case P_NAME:
 		out^ = str(n.name)
 	case P_AUTOMATION_ID:
-		out^ = str("Text")
+		if f.of.key.kind == .Text {out^ = str("Text")}
 	case P_HAS_FOCUS:
 		out^ = yes(n.focused)
 	case P_ENABLED:
@@ -918,6 +1187,7 @@ fragment_set_focus :: proc "system" (f: ^Face) -> win.HRESULT {
 	context = ctx
 	if f.of.key.kind == .Window {return S_OK}
 	if _, ok := node_of(f.of.key); !ok {return NOT_AVAILABLE}
+	if !uia_may_act() {return NOT_ENABLED}
 	if !g.host.focus(g.host.user, f.of.key) {return INVALID_OPERATION}
 	g.wake = true
 	return S_OK
@@ -1072,6 +1342,12 @@ value_get :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
 	context = ctx
+	if f.of.key.kind == .Control {
+		n, ok := node_of(f.of.key)
+		if !ok {return NOT_AVAILABLE}
+		out^ = bstr_of(transmute([]u8)n.value, UIA_TEXT_MAX)
+		return S_OK if out^ != nil else E_OUTOFMEMORY
+	}
 	t, ok := g.host.text(g.host.user, f.of.key.id)
 	if !ok {return NOT_AVAILABLE}
 	return give_text(f.of.key.id, 0, t.length, -1, out)
@@ -1083,6 +1359,12 @@ value_read_only :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
 	context = ctx
+	if f.of.key.kind == .Control {
+		n, ok := node_of(f.of.key)
+		if !ok {return NOT_AVAILABLE}
+		out^ = win.BOOL(n.role != .Edit)
+		return S_OK
+	}
 	t, ok := g.host.text(g.host.user, f.of.key.id)
 	if !ok {return NOT_AVAILABLE}
 	out^ = win.BOOL(t.read_only)
@@ -1107,6 +1389,164 @@ give_text :: proc(id: u64, lo, hi, most: int, out: ^rawptr) -> win.HRESULT {
 		return TIMED_OUT
 	}
 	out^ = s
+	return S_OK
+}
+
+// --- a control's own patterns -------------------------------------------------------------
+//
+// A client can press, and nothing else: whatever it calls it (invoke, toggle, choose, open),
+// the program gets one click on the control's place, in the next frame. What already is as
+// asked for gets none.
+
+@(private = "file")
+press :: proc "contextless" (f: ^Face, unless := Uia_Flags{}, only := Uia_Flags{}) -> win.HRESULT {
+	ctx, hr := call(f.of)
+	if hr != S_OK {return hr}
+	context = ctx
+	n, ok := node_of(f.of.key)
+	if !ok {return NOT_AVAILABLE}
+	if n.is & unless != {} || only - n.is != {} {return S_OK}
+	if !n.enabled {return NOT_ENABLED}
+	if .Press not_in n.is {return INVALID_OPERATION}
+	if !uia_may_act() {return NOT_ENABLED}
+	switch g.host.press(g.host.user, f.of.key.id) {
+	case .Taken:
+		g.wake = true
+		return S_OK
+	case .Gone:
+		return NOT_AVAILABLE
+	case .Refused:
+	}
+	return NOT_ENABLED
+}
+
+@(private = "file")
+Invoke_Table :: struct {
+	using unknown: Unknown,
+	invoke:        proc "system" (f: ^Face) -> win.HRESULT,
+}
+@(private = "file")
+invoke_table := Invoke_Table{UNKNOWN, control_press}
+
+@(private = "file")
+control_press :: proc "system" (f: ^Face) -> win.HRESULT {return press(f)}
+
+@(private = "file")
+Toggle_Table :: struct {
+	using unknown: Unknown,
+	toggle:        proc "system" (f: ^Face) -> win.HRESULT,
+	state:         proc "system" (f: ^Face, out: ^i32) -> win.HRESULT,
+}
+@(private = "file")
+toggle_table := Toggle_Table{UNKNOWN, control_press, control_on}
+
+@(private = "file")
+control_has :: proc "contextless" (f: ^Face, flag: Uia_Flag) -> (on: bool, hr: win.HRESULT) {
+	ctx, h := call(f.of)
+	if h != S_OK {return false, h}
+	context = ctx
+	n, ok := node_of(f.of.key)
+	if !ok {return false, NOT_AVAILABLE}
+	return flag in n.is, S_OK
+}
+
+@(private = "file")
+control_on :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
+	on, hr := control_has(f, .On)
+	out^ = 1 if on else 0
+	return hr
+}
+
+@(private = "file")
+Expand_Table :: struct {
+	using unknown: Unknown,
+	expand:        proc "system" (f: ^Face) -> win.HRESULT,
+	collapse:      proc "system" (f: ^Face) -> win.HRESULT,
+	state:         proc "system" (f: ^Face, out: ^i32) -> win.HRESULT,
+}
+@(private = "file")
+expand_table := Expand_Table{UNKNOWN, control_expand, control_collapse, control_opened}
+
+@(private = "file")
+control_expand :: proc "system" (f: ^Face) -> win.HRESULT {return press(f, unless = {.Opened})}
+@(private = "file")
+control_collapse :: proc "system" (f: ^Face) -> win.HRESULT {return press(f, only = {.Opened})}
+@(private = "file")
+control_opened :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
+	on, hr := control_has(f, .Opened)
+	out^ = 1 if on else 0
+	return hr
+}
+
+@(private = "file")
+Choice_Table :: struct {
+	using unknown: Unknown,
+	select:        proc "system" (f: ^Face) -> win.HRESULT,
+	add_:          proc "system" (f: ^Face) -> win.HRESULT,
+	remove:        proc "system" (f: ^Face) -> win.HRESULT,
+	chosen:        proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT,
+	container:     proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT,
+}
+@(private = "file")
+choice_table := Choice_Table{UNKNOWN, control_choose, range_select_other, range_select_other, control_chosen, control_container}
+
+@(private = "file")
+control_choose :: proc "system" (f: ^Face) -> win.HRESULT {
+	ctx, hr := call(f.of)
+	if hr != S_OK {return hr}
+	context = ctx
+	n, ok := node_of(f.of.key)
+	if !ok {return NOT_AVAILABLE}
+	// A row of a list is run by a click also when it is the chosen one (the palette's).
+	return press(f, unless = {} if n.role == .List_Item else {.Chosen})
+}
+@(private = "file")
+control_chosen :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
+	on, hr := control_has(f, .Chosen)
+	out^ = win.BOOL(on)
+	return hr
+}
+@(private = "file")
+control_container :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
+	out^ = nil
+	ctx, hr := call(f.of)
+	if hr != S_OK {return hr}
+	context = ctx
+	n, ok := node_of(f.of.key)
+	if !ok {return NOT_AVAILABLE}
+	return give_element(n.parent, 0, out)
+}
+
+@(private = "file")
+Choices_Table :: struct {
+	using unknown: Unknown,
+	selection:     proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT,
+	several:       proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT,
+	required:      proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT,
+}
+@(private = "file")
+choices_table := Choices_Table{UNKNOWN, choices_selection, choices_no, choices_no}
+
+@(private = "file")
+choices_selection :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
+	out^ = nil
+	ctx, hr := call(f.of)
+	if hr != S_OK {return hr}
+	context = ctx
+	for n in g.host.nodes(g.host.user) {
+		if n.parent != f.of.key || .Chosen not_in n.is {continue}
+		o := element(n.key)
+		if o == nil {return E_OUTOFMEMORY}
+		defer obj_release(o)
+		out^ = array_of(VT_UNKNOWN, []rawptr{&o.face[0]})
+		return S_OK if out^ != nil else E_OUTOFMEMORY
+	}
+	out^ = array_of(VT_UNKNOWN, []rawptr{})
+	return S_OK
+}
+@(private = "file")
+choices_no :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
+	out^ = false
 	return S_OK
 }
 
@@ -1375,6 +1815,7 @@ range_select :: proc "system" (f: ^Face) -> win.HRESULT {
 	if hr != S_OK {return hr}
 	context = ctx
 	if !range_now(f.of) {return NOT_AVAILABLE}
+	if !uia_may_act() {return NOT_ENABLED}
 	if !g.host.select(g.host.user, f.of.key.id, f.of.lo, f.of.hi) {return INVALID_OPERATION}
 	g.wake = true
 	return S_OK
@@ -1389,6 +1830,7 @@ range_scroll :: proc "system" (f: ^Face, top: win.BOOL) -> win.HRESULT {
 	if hr != S_OK {return hr}
 	context = ctx
 	if !range_now(f.of) {return NOT_AVAILABLE}
+	if !uia_may_act() {return NOT_ENABLED}
 	if !g.host.reveal(g.host.user, f.of.key.id, f.of.lo if top else f.of.hi, bool(top)) {return INVALID_OPERATION}
 	g.wake = true
 	return S_OK

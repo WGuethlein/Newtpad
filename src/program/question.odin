@@ -79,6 +79,7 @@ QUESTION_QUEUE_MAX :: 64
 
 Question :: struct {
 	kind:     Question_Kind,
+	number:   int, // its own, also when it is asked again
 	// The target document, BY GEN. 0 for the two questions that have none (Update;
 	// Replace_Tabs names the active tab it was asked from).
 	gen:      u64,
@@ -105,6 +106,7 @@ Question :: struct {
 	total:    int, // Replace_Tabs
 	tabs:     int,
 	partial:  bool,
+	unread:   int, // Replace_Tabs: tabs whose files are not read yet, because memory is short
 	// Replace_Tabs: what the number asked about was, frozen at the ask
 	// (replace_tabs_ask): the query, and each tab counted, by gen, with its change
 	// witness. Heap-owned like `target`; the answer replaces in exactly these tabs.
@@ -220,13 +222,14 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
 	// What a Save raises while the window closes is asked now, about the tab the user
 	// has just answered for, not after the questions of the other tabs.
+	app.question.asked += 1
+	nq.number = app.question.asked
 	if save_closes_window(nq.after) {
 		inject_at(&app.question.queue, 0, nq)
 		was_empty = true
 	} else {
 		append(&app.question.queue, nq)
 	}
-	app.question.asked += 1
 	if was_empty {question_opened(app)}
 	return true
 }
@@ -439,6 +442,11 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 			v.body = HIDE_ASK + " Each tab gets one undo step for its changes."
 		} else {
 			for x in app.docs {if x != a && hide_on(x) {v.body = HIDE_ASK_OTHER + " Each tab gets one undo step for its changes."}}
+		}
+		if q.unread > 0 {
+			// In place of the undo sentence: the card has three lines.
+			rest := strings.trim_suffix(v.body, "Each tab gets one undo step for its changes.")
+			v.body = strings.trim_space(fmt.tprintf("%s not read yet, because memory is short. Newtpad replaces the matches there too. %s", "1 tab is" if q.unread == 1 else fmt.tprintf("%d tabs are", q.unread), rest))
 		}
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
@@ -769,8 +777,9 @@ question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
 	nq.target = strings.clone(q.target) if q.target != "" else ""
 	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
 	question_capture(&nq, d)
-	inject_at(&app.question.queue, 0, nq)
 	app.question.asked += 1
+	nq.number = app.question.asked
+	inject_at(&app.question.queue, 0, nq)
 	question_opened(app)
 	app_note(app, "The tab changed while the question was open, so it is asked again.")
 }
@@ -841,6 +850,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 	case .Lossy_Encoding:
 		if d == nil {return}
 		p := question_save_path(q, d)
+		if q.over == .Dialog {d.save_over, d.save_over_unreadable = q.stamp, q.unreadable}
 		switch a {
 		case .Primary:
 			// Keep the text, change the container. A BOM would surprise anything

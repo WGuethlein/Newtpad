@@ -25,7 +25,7 @@ Fold_Range :: struct {
 }
 
 // The letter that stands for all forms of `r`.
-@(private = "file")
+@(private)
 fold_of :: proc(r: rune) -> rune {
 	lo, hi := 0, len(fold_table)
 	for lo < hi {
@@ -60,6 +60,21 @@ fold_forms :: proc(r: rune, out: ^[FOLD_FORMS]rune) -> (n: int) {
 		if x >= f.first && x <= f.last && i32(x - f.first) % f.step == 0 {add(out, &n, x)}
 	}
 	return
+}
+
+// Every letter that folds to another one, with that one: `for l, to in fold_next(&at)`.
+Fold_At :: struct {
+	row:  int,
+	step: i32,
+}
+
+fold_next :: proc(at: ^Fold_At) -> (letter, to: rune, ok: bool) {
+	if at.row == len(fold_table) {return}
+	f := fold_table[at.row]
+	letter = f.first + rune(at.step)
+	at.step += f.step
+	if f.first + rune(at.step) > f.last {at.row, at.step = at.row + 1, 0}
+	return letter, letter + rune(f.delta), true
 }
 
 fold_same :: proc(a, b: rune) -> bool {

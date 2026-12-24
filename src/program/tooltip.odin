@@ -68,6 +68,20 @@ tooltip_metrics :: proc() -> ui.Tooltip_Metrics {
 	return {h = sx(24), pad_x = sx(8), gap = sx(6), edge = sx(8)}
 }
 
+// The words of the controls that show only a picture. A screen reader gets the same ones
+// (controls.odin).
+TIP_CLOSE_TAB :: "Close tab"
+TIP_SEARCH :: "Search commands and tabs"
+TIP_NEW_TAB :: "New tab"
+TIP_OPTIONS :: "Search options"
+TIP_NEXT :: "Next match"
+TIP_PREVIOUS :: "Previous match"
+TIP_HIDE :: "Change this text"
+TIP_HIDE_X :: "Show these lines again"
+TIP_HIDE_MORE :: "Show all the hidden texts"
+
+tip_more_tabs :: proc(n: int) -> string {return fmt.tprintf("%d more %s", n, "tab" if n == 1 else "tabs")}
+
 // "Label (Chord)", or the label alone when the command has no chord now.
 @(private = "file")
 tip_with_chord :: proc(label: string, cmd: Command_Id) -> string {
@@ -81,7 +95,7 @@ footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 	if c == nil {return ""}
 	switch c.kind {
 	case .Position:
-		return tip_with_chord("Go to line", .Goto_Line)
+		return tip_with_chord("Go to line", footer_tip_cmd(c.kind))
 	case .Type:
 		return "Change the file type"
 	case .Enc:
@@ -91,31 +105,47 @@ footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 	case .Tab:
 		return "Change the tab size"
 	case .Zoom:
-		return tip_with_chord("Back to 100 %", .Zoom_Reset)
+		return tip_with_chord("Back to 100 %", footer_tip_cmd(c.kind))
 	case .Md_View:
-		return tip_with_chord("Markdown view", .Toggle_Preview)
+		return tip_with_chord("Markdown view", footer_tip_cmd(c.kind))
 	case .Table_View:
-		return tip_with_chord("Table view", .Toggle_Table)
+		return tip_with_chord("Table view", footer_tip_cmd(c.kind))
 	case .Message:
 		return "Show what this is about"
 	case .Following:
 		return "Stop following the file"
 	case .Field_Wrap:
-		return tip_with_chord("One field per row", .Toggle_Field_Wrap)
+		return tip_with_chord("One field per row", footer_tip_cmd(c.kind))
 	case .Saved, .Selection, .Info:
 	}
 	return ""
 }
 
+// The command whose key footer_cell_tip names.
+footer_tip_cmd :: proc(k: Footer_Kind) -> Command_Id {
+	#partial switch k {
+	case .Position:
+		return .Goto_Line
+	case .Zoom:
+		return .Zoom_Reset
+	case .Md_View:
+		return .Toggle_Preview
+	case .Table_View:
+		return .Toggle_Table
+	case .Field_Wrap:
+		return .Toggle_Field_Wrap
+	}
+	return .None
+}
+
 // Previous and Next: what they do and their key; dimmed, why.
 // find_can_step is the draw's own "is it dimmed" predicate.
-@(private = "file")
 find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
 	if !find_can_step(doc, V.env) {
 		if len(doc.find.query) == 0 {return "Type the text to find"}
 		return V.env.count if search_bad_pattern(doc) else "No matches"
 	}
-	label := "Next match" if next else "Previous match"
+	label := TIP_NEXT if next else TIP_PREVIOUS
 	ch := command_chord(.Find_Step_Next)
 	if ch == "" {return label}
 	return fmt.tprintf("%s (%s%s)", label, "" if next else "Shift+", ch)
@@ -127,24 +157,24 @@ find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
 find_tip :: proc(doc: ^Document, t: ^plat.Text, V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
 	#partial switch h.kind {
 	case .Options:
-		return "Search options", V.options
+		return TIP_OPTIONS, V.options
 	case .Close:
 		return tip_with_chord(V.end_label if V.bar else "Close", .Find_Close), V.close
 	case .Switch:
 		return tip_with_chord(fmt.tprintf("Show %d lines above and below each match", FILTER_CONTEXT_LINES), .Filter_Context_Toggle), V.sw
 	case .Chip:
-		return "Search options", V.chips[h.index].box
+		return TIP_OPTIONS, V.chips[h.index].box
 	case .Chip_X:
 		return tip_with_chord(fmt.tprintf("Turn off %s", V.chip_label[h.index]), V.chip_cmd[h.index]), V.chips[h.index].x
 	case .Hide:
 		// A label that is cut says all of it: two texts can begin the same.
 		b := V.hides[h.index]
 		if full := hide_label(doc.find.hide.texts[h.index]); chrome_text_w(t, full, UI_SMALL_PX) > b.x.x - b.tx {return full, b.box}
-		return "Change this text", b.box
+		return TIP_HIDE, b.box
 	case .Hide_X:
-		return "Show these lines again", V.hides[h.index].x
+		return TIP_HIDE_X, V.hides[h.index].x
 	case .Hide_More:
-		return "Show all the hidden texts", V.more.box
+		return TIP_HIDE_MORE, V.more.box
 	case .Replace:
 		if V.hide_typed {break}
 		return tip_with_chord("Replace this match", .Find_Replace_One), V.acts[0]
@@ -180,15 +210,15 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 			v := B.views[h.index]
 			d := app.docs[v.slot]
 			if d == nil {return}
-			return {{.Tab_Close, v.slot}, v.parts.slot, "Not saved. Close tab" if doc_unsaved(d) else tip_with_chord("Close tab", .Tab_Close)}, true
+			return {{.Tab_Close, v.slot}, v.parts.slot, "Not saved. Close tab" if doc_unsaved(d) else tip_with_chord(TIP_CLOSE_TAB, .Tab_Close)}, true
 		case .Search:
-			return {{.Search, 0}, B.search, tip_with_chord("Search commands and tabs", .Palette_Open)}, true
+			return {{.Search, 0}, B.search, tip_with_chord(TIP_SEARCH, .Palette_Open)}, true
 		case .Menu_Button:
 			return {{.Menu_Button, 0}, B.menu_btn, "Menu (Alt)"}, true
 		case .Plus:
-			return {{.Plus, 0}, B.plus, tip_with_chord("New tab", .Tab_New)}, true
+			return {{.Plus, 0}, B.plus, tip_with_chord(TIP_NEW_TAB, .Tab_New)}, true
 		case .Overflow:
-			return {{.Overflow, 0}, B.over, fmt.tprintf("%d more %s", B.hidden, "tab" if B.hidden == 1 else "tabs")}, true
+			return {{.Overflow, 0}, B.over, tip_more_tabs(B.hidden)}, true
 		}
 		return
 	}

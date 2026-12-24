@@ -15,6 +15,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -206,12 +207,16 @@ watch_report_current :: proc(d: ^Document, c: Watch_Entry) -> bool {
 	return c.seen == watch_stamp_of(d)
 }
 
+// Is nothing being made of the text of this tab that another text would spoil: a save, or
+// other line endings? The report comes again.
+watch_report_free :: proc(d: ^Document) -> bool {return save_run_of(d) == nil && !eol_run_on(d)}
+
 // One report of the worker, as the frame loop takes it. True when the session must be
 // written again: the tab's file is gone, is back, or changed.
 watch_report_take :: proc(a: ^App, d: ^Document, c: Watch_Entry, t: ^plat.Text) -> bool {
 	// While the tab is saved, the landing looks at the file itself (save_run_finish), and
 	// taking in what is new there would only make the text another one than the one written.
-	if !watch_report_current(d, c) || save_run_of(d) != nil {return false}
+	if !watch_report_current(d, c) || !watch_report_free(d) {return false}
 	was_gone := d.disk_gone
 	if !doc_take_disk_report(d, c.stamp, t) {return false}
 	if was_gone && c.stamp.ok {disk_remade_notice(a, d)}
@@ -293,4 +298,22 @@ watch_worker :: proc(data: rawptr) {
 		sync.sema_wait_with_timeout(&w.wake, time.Duration(ms) * time.Millisecond)
 	}
 	for e in local {delete(e.path)}
+}
+
+// Once per frame, after the draw: a tab whose file could not be read, or is another one now,
+// is put right (doc_recover_from_fault). The tab in front, and ONE of the others: each can
+// mean that a file is opened again. A tab whose file is not read yet has nothing to put
+// right, and is not read for this.
+faults_frame :: proc(a: ^App) {
+	front := app_active(a)
+	if front != nil && doc_fault_pending(front) {
+		doc_recover_from_fault(front)
+		fmt.eprintln("Newtpad: file changed on disk mid-read; showing a recovered copy")
+	}
+	for d in a.docs {
+		if d == nil || d == front || doc_unread(d) || !doc_fault_pending(d) {continue}
+		rev, was := d.revision, d.recovered
+		doc_recover_from_fault(d)
+		if d.revision != rev || d.recovered != was {return}
+	}
 }

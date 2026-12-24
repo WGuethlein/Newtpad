@@ -1947,7 +1947,6 @@ menu_is_active :: proc(app: ^App) -> bool {return app.menu.mode || app.menu.open
 // mode (mode == true, open == -1, ctx == false) is "active" for key routing
 // but has no dropdown here, so reusing menu_is_active as this guard would
 // fall through to menus[-1] in menu_items.
-@(private = "file")
 menu_dropdown_active :: proc(app: ^App) -> bool {return app.menu.open >= 0 || app.menu.ctx}
 
 // The menus' keyboard mode on and off, as a tap of Alt or F10 does in every Windows
@@ -2535,6 +2534,27 @@ menu_items :: proc(app: ^App) -> []Menu_Item {
 }
 
 // A row's label as drawn: its live or own wording, else its command's title.
+// What the row stands for, as the program holds it. The words can be the same for two of them:
+// an empty value is drawn as "(blank)", and a tab as a space.
+menu_row_raw :: proc(app: ^App, it: Menu_Item) -> string {
+	d := app_active(app)
+	#partial switch it.cmd {
+	case .Table_Filter_Toggle:
+		if d != nil && it.payload >= 0 && it.payload < len(d.table_filter.values) {return d.table_filter.values[it.payload]}
+	case .Hide_Edit:
+		if d != nil && it.cross && it.payload >= 0 && it.payload < len(d.find.hide.texts) {return d.find.hide.texts[it.payload]}
+	}
+	return menu_row_label(app, it)
+}
+
+// What stands at the row's end: its key, or why it cannot be used now.
+menu_row_trailing :: proc(app: ^App, it: Menu_Item) -> string {
+	if !item_enabled(app, it) {
+		if why := item_disabled_reason(app, it); why != "" {return why}
+	}
+	return command_chord(it.cmd)
+}
+
 menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 	if it.cmd == .None {return it.text}
 	if l := menu_item_label(app, it); l != "" {return l}
@@ -3037,10 +3057,7 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 				icon_draw(dl, id, P.icon_x, iy, ICON, on_hover(hl, col))
 			}
 			ty := chrome_baseline(t, r.y, r.h, UI_PX)
-			trailing := command_chord(it.cmd)
-			if !on {
-				if why := item_disabled_reason(app, it); why != "" {trailing = why}
-			}
+			trailing := menu_row_trailing(app, it)
 			tw := menu_text_w(t, trailing, UI_SMALL_PX)
 			room := P.hint_r - P.label_x - (tw + mm.hint_gap if tw > 0 else 0)
 			if it.cross {

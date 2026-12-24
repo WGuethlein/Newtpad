@@ -233,6 +233,76 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// Copy in the filter view: the row runs past the refusal, so it would be cut there. And the
+	// scan of a row can be clean while the read of its bytes is refused.
+	@(private = "file")
+	sf_filter_copy :: proc(bad: ^int) {
+		text := strings.concatenate({"x one\nx ", strings.repeat("b", 9000, context.temp_allocator), "\nx end\n"}, context.temp_allocator)
+		for late in ([]bool{false, true}) {
+			src: Sf_Src
+			app := new(App)
+			defer free(app)
+			app.settings = settings_default()
+			d := sf_doc(&src, transmute([]u8)text, 0, 0)
+			defer {sf_free(d);delete(src.seen)}
+			append(&d.find.query, "x ")
+			find_open(d, false, true)
+			find_wait(d)
+			find_set_filter(d, true)
+			filter_select_all(d)
+			whole, res, _ := filter_sel_text(d, FILTER_COPY_MAX, context.temp_allocator)
+			sf_chk(bad, res == .Ok && whole == text[:len(text) - 1], fmt.tprintf("control: with nothing refused all three rows are copied (%v, %d bytes)", res, len(whole)))
+			if late {src.repeat_from = 6} else {src.lo, src.hi = 6000, 6100}
+			win: plat.Window
+			plat.clipboard_set_text(nil, "before")
+			filter_copy(app, d, &win)
+			clip, _ := plat.clipboard_get_text(nil, context.temp_allocator)
+			sf_chk(bad, clip == "before" && app.notice == "Could not copy: part of the file could not be read", fmt.tprintf("a copy over a refused read (%s) leaves the clipboard (%d bytes) and says so (%q)", "of the bytes" if late else "in the scan", len(clip), app.notice))
+			sf_untouched(bad, d, "Copy in the filter view")
+			for app.notice != "" {notice_next(app)}
+		}
+	}
+
+	// Replace all in all tabs: the tabs that were refused are in the note, the first by name.
+	@(private = "file")
+	sf_replace_tabs :: proc(bad: ^int) {
+		app := new(App)
+		app.settings = settings_default()
+		defer {
+			app_destroy(app)
+			free(app)
+		}
+		srcs: [3]Sf_Src
+		text := "aaa\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbx\nzzz\n"
+		for &s, i in srcs {
+			d := sf_doc(&s, transmute([]u8)text, 0, 0)
+			d.path = strings.clone(fmt.tprintf("C:\\t\\tab%d.txt", i))
+			app_add(app, d)
+		}
+		app_activate(app, 0)
+		app.find_all = true
+		d := app.docs[0]
+		d.find.regex = true
+		append(&d.find.query, "(b+)x")
+		append(&d.find.replace, "[$1]")
+		find_open(d, true, true)
+		for o in app.docs[1:] {find_all_adopt(o, d)}
+		for o in app.docs {find_wait(o)}
+		srcs[1].lo, srcs[1].hi = 10, 20
+		replace_all_tabs_run(app, nil)
+		one := "Replaced 2 matches in 2 tabs. Not in tab1.txt: Nothing was replaced. The file changed on disk while it was read."
+		sf_chk(bad, app.notice == one, fmt.tprintf("one refused tab is named (%q)", app.notice))
+		for app.notice != "" {notice_next(app)}
+		replace_undo_run(app)
+		for app.notice != "" {notice_next(app)}
+		srcs[2].lo, srcs[2].hi = 10, 20
+		for o in app.docs {find_wait(o)}
+		replace_all_tabs_run(app, nil)
+		two := "Replaced 1 match in 1 tab. Not in tab1.txt: Nothing was replaced. The file changed on disk while it was read. Also not in 1 other tab."
+		sf_chk(bad, app.notice == two, fmt.tprintf("of two refused tabs the second is counted (%q)", app.notice))
+		for app.notice != "" {notice_next(app)}
+	}
+
 	// Alt+Down from line 2, whose end lies past the refusal: no move.
 	@(private = "file")
 	sf_move_line :: proc(bad: ^int) {
@@ -409,6 +479,8 @@ when NEWTPAD_TESTS {
 		sf_sort(&bad)
 		sf_replace(&bad)
 		sf_replace_keeps(&bad)
+		sf_filter_copy(&bad)
+		sf_replace_tabs(&bad)
 		sf_home_end(&bad)
 		sf_select_all(&bad)
 		sf_goto_line(&bad)
