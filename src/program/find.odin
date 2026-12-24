@@ -1,5 +1,5 @@
 // Layer: program — incremental find & replace. Literal (case-insensitive,
-// ASCII-fold) or regex (find_pattern.odin, find_machine.odin), scanned over the
+// fold.odin) or regex (find_pattern.odin, find_machine.odin), scanned over the
 // piece table. Small buffers scan inline; larger ones scan on a
 // worker thread that publishes results incrementally, so a keystroke never waits
 // on the file size. Replace reuses the doc's public edit path (undo + nl-delta
@@ -126,7 +126,7 @@ Scan_State :: struct {
 }
 
 // Word characters, for whole-word matching. ASCII only, deliberately: the
-// literal scanner works on bytes and folds with `lower`, so pretending to know
+// literal scanner compares bytes (fold.odin), so pretending to know
 // where a word boundary falls in UTF-8 would be a promise the rest of the path
 // does not keep. A non-ASCII byte is treated as a word character, which makes
 // "cafe" not match inside "café" -- the conservative direction. So the one byte on
@@ -143,6 +143,7 @@ Search :: struct {
 	// Where the matches go. nil: they are only counted (Find_Count).
 	store:      ^Match_Store,
 	again:      ^Scan_Again, // one piece of a store is searched again (scan_again)
+	look:       Line_Look, // the answer for the line in hand (line_look)
 	count:      int, // atomic: how many entries are published
 	// The pattern would not compile. Atomic because the worker sets it and the
 	// UI thread reads it once a frame, exactly like `fault`.
@@ -170,9 +171,6 @@ Search :: struct {
 	fsrc:       ^plat.File_Source,
 }
 
-@(private = "file")
-lower :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
-
 // `no_jump`: start the search with the auto-select spent, so its first merge --
 // which runs inside this call on a file at or below SEARCH_SYNC_MAX -- cannot
 // move the caret. `.Filter_Open` needs that (09-10): setting `jumped` after this
@@ -198,6 +196,7 @@ find_seed :: proc(doc: ^Document) -> (string, bool) {
 // find_open with the seed already taken -- for a caller that must read it BEFORE
 // it changes the view (.Find_Open leaves the filter first).
 find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_seed: bool, no_jump := false) {
+	hide_row_close(doc) // its row is the replace row's
 	doc.find.active = true
 	doc.find.replace_mode = replace_mode
 	find_give_field_keys(doc, 0)
@@ -214,6 +213,7 @@ find_open_seeded :: proc(doc: ^Document, replace_mode: bool, seed: string, has_s
 
 find_close :: proc(doc: ^Document) {
 	find_own_keep(doc)
+	hide_row_close(doc)
 	doc.find.active = false
 	doc.find.text_keys = false
 	doc.find.headroom = 0
@@ -319,6 +319,7 @@ Find_Card_View :: struct {
 	chip_label: [ui.FIND_CHIP_MAX]string,
 	link_label: string,
 	end_label:  string, // the bar's end button
+	hide_typed: bool, // the second row is a hidden text's, not the replacement's
 	lines_text: string, // the bar: the number of lines, in the form that fits
 	lines_full: string, // ...and its long form (the tooltip, when the short one shows)
 	env:        Find_Env,
@@ -326,7 +327,7 @@ Find_Card_View :: struct {
 
 find_bar_metrics :: proc() -> ui.Find_Bar_Metrics {
 	return {
-		row = sx(40), row_repl = sx(36), row_lines = sx(32), pad_l = sx(14), pad_r = sx(10),
+		row = sx(40), row_repl = sx(36), row_lines = sx(32), row_hide = sx(32), hide_min = sx(120), pad_l = sx(14), pad_r = sx(10),
 		field_min = sx(260), field_max = sx(440), share = 0.28, gap = sx(12), group = sx(16),
 		sw_w = sx(32), sw_h = sx(18), sw_gap = sx(8), end_pad = sx(8), end_gap = sx(6), progress = max(1, sx(2)),
 	}
@@ -368,9 +369,16 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 	}
 	fold := count_noun(in_.n_chips, "option", "options")
 	in_.fold_w = chrome_text_w(text, fold, UI_SMALL_PX)
+	V.hide_typed = doc.find.hide.row
 	in_.act_w = {chrome_text_w(text, "Replace", UI_PX), chrome_text_w(text, "Replace all", UI_PX)}
+	if V.hide_typed {in_.act_w = {chrome_text_w(text, HIDE_BUTTON, UI_PX), 0}}
 	if bar {
 		in_.two_rows = FILTER_BAR_TWO_ROWS
+		widths: [ui.FIND_HIDE_MAX]f32
+		in_.hides = len(doc.find.hide.texts)
+		in_.hide_row = hide_row_shown(doc)
+		in_.hide_w = widths[:hide_label_widths(doc, text, widths[:])]
+		if in_.hides > 1 {in_.more_w = chrome_text_w(text, hide_more_label(in_.hides), UI_SMALL_PX)}
 		// The room for the line text is that of its widest number, so that what gives
 		// way does not change while the number grows.
 		long, short := filter_lines_text(doc)
@@ -413,6 +421,12 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 // (find_card_opens_menu) rather than run a command.
 find_hit_cmd :: proc(V: Find_Card_View, h: ui.Find_Hit) -> Command_Id {
 	#partial switch h.kind {
+	case .Hide:
+		return .Hide_Edit
+	case .Hide_X:
+		return .Hide_Remove
+	case .Hide_More:
+		return .Hide_List
 	case .Prev:
 		return .Find_Step_Prev
 	case .Next:
@@ -422,7 +436,7 @@ find_hit_cmd :: proc(V: Find_Card_View, h: ui.Find_Hit) -> Command_Id {
 	case .Chip_X:
 		return V.chip_cmd[h.index]
 	case .Replace:
-		return .Find_Replace_One
+		return .Hide_Confirm if V.hide_typed else .Find_Replace_One
 	case .Replace_All:
 		return .Find_Replace_All
 	case .Link:
@@ -472,6 +486,8 @@ fo_regex :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d
 fo_all :: proc(app: ^App, _: Menu_Item) -> bool {return find_scope(app).on}
 @(private = "file")
 fo_can_all :: proc(app: ^App) -> bool {return find_scope(app).offered}
+@(private = "file")
+fo_can_hide :: proc(app: ^App) -> bool {return fo_has_doc(app) && !doc_read_only_view(app_active(app))}
 
 find_option_items := []Menu_Item {
 	{cmd = .Find_Toggle_Case, text = "Match case", checked = fo_case, enabled = fo_has_doc},
@@ -479,6 +495,8 @@ find_option_items := []Menu_Item {
 	{cmd = .Find_Toggle_Regex, text = "Use a regex", checked = fo_regex, enabled = fo_has_doc},
 	{},
 	{cmd = .Find_Toggle_All_Tabs, text = "Search all open tabs", checked = fo_all, enabled = fo_can_all},
+	{},
+	{cmd = .Hide_Type, text = "Hide lines with…", enabled = fo_can_hide},
 }
 
 find_options_open :: proc(app: ^App, V: Find_Card_View, keyboard := false) {
@@ -498,8 +516,8 @@ find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, r
 
 find_field_of :: proc(doc: ^Document, text: ^plat.Text, V: Find_Card_View, row: int) -> Chrome_Field {
 	r := V.text if row == 0 else V.r_text
-	buf := doc.find.query[:] if row == 0 else doc.find.replace[:]
-	st := doc.find.fstate[0 if row == 0 else 1]
+	b, s := find_row_field(doc, row)
+	buf, st := b[:], s^
 	field_sync(&st, buf) // on a copy: a layout does not write state
 	return chrome_field_layout(text, buf, st, r.x, r.y, r.w, r.h, 0, UI_PX)
 }
@@ -525,8 +543,8 @@ find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_
 	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
 	find_give_field_keys(doc, row) // a click in the field gives it the keyboard back
 	cf := find_field(doc, text, winw, env, row)
-	st := &doc.find.fstate[row]
-	field_sync(st, (doc.find.query[:] if row == 0 else doc.find.replace[:]))
+	buf, st := find_row_field(doc, row)
+	field_sync(st, buf[:])
 	st.caret = chrome_field_offset_at(cf, mx)
 	if !extend {st.anchor = st.caret}
 }
@@ -633,9 +651,19 @@ find_toggle_regex :: proc(doc: ^Document) {doc.find.regex = !doc.find.regex;find
 find_toggle_case :: proc(doc: ^Document) {doc.find.case_sens = !doc.find.case_sens;find_query_changed(doc)}
 find_toggle_word :: proc(doc: ^Document) {doc.find.whole_word = !doc.find.whole_word;find_query_changed(doc)}
 
+// What a row of the surface edits: 0 the search text; 1 the replacement, or, while its row is
+// open, a hidden text.
+find_row_field :: proc(doc: ^Document, row: int) -> (buf: ^[dynamic]u8, st: ^Field_State) {
+	f := &doc.find
+	if row == 0 {return &f.query, &f.fstate[0]}
+	if f.hide.row {return &f.hide.buf, &f.fstate[2]}
+	return &f.replace, &f.fstate[1]
+}
+
 @(private = "file")
 active_buf :: proc(doc: ^Document) -> ^[dynamic]u8 {
-	return &doc.find.query if doc.find.field == 0 else &doc.find.replace
+	buf, _ := find_row_field(doc, doc.find.field)
+	return buf
 }
 
 find_input_rune :: proc(doc: ^Document, r: rune) {
@@ -652,7 +680,8 @@ find_input_rune :: proc(doc: ^Document, r: rune) {
 
 @(private = "file")
 active_state :: proc(doc: ^Document) -> ^Field_State {
-	return &doc.find.fstate[0 if doc.find.field == 0 else 1]
+	_, st := find_row_field(doc, doc.find.field)
+	return st
 }
 
 // Caret motion inside the focused find field (Left/Right/Home/End, Shift
@@ -788,7 +817,7 @@ find_detach_view :: proc(doc: ^Document) {
 find_absorb_append :: proc(doc: ^Document) {
 	f, s := &doc.find, &doc.search
 	// Nothing live to keep: closed, already owed a restart, or never run.
-	if !f.active || f.dirty || s.store == nil || s.query == nil || len(f.query) == 0 {
+	if !f.active || f.dirty || s.store == nil {
 		find_invalidate(doc)
 		return
 	}
@@ -964,7 +993,7 @@ find_sel_recheck_owed :: proc(doc: ^Document) {
 // again if it is still there (by offset -- a new result set's indices mean
 // nothing).
 find_rerun_after_reload :: proc(doc: ^Document, current_at: int) {
-	if !doc.find.active || len(doc.find.query) == 0 {return}
+	if !doc.find.active || !find_asks(doc) {return}
 	find_recompute_core(doc, true)
 	if current_at >= 0 {
 		doc.find.reselect = current_at + 1
@@ -1019,6 +1048,7 @@ search_reset :: proc(doc: ^Document) {
 	s.regex = doc.find.regex
 	s.case_sens = doc.find.case_sens
 	s.whole_word = doc.find.whole_word
+	s.hidden, s.lines = nil, false // find_recompute_core says what is hidden
 
 	f := &doc.find
 	find_hold_drop(f) // a restart supersedes a held re-run (find_recompute_core re-takes one if asked)
@@ -1095,7 +1125,9 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 		}
 	}
 	gen := doc.filter_gen
+	hidden, hidden_ok := hide_set_ready(doc)
 	search_reset(doc)
+	hide_set_settle(doc, hold)
 	// A held re-run is an append's, not a new query's: the rows it will publish
 	// are the same rows plus new ones, so the filter selection survives it.
 	// find_hold_release re-checks that the selection's ends are still listed
@@ -1111,13 +1143,14 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 		f.truncated = short
 	}
 	if no_jump {f.jumped = true}
-	if len(f.query) == 0 {
+	s.hidden, s.lines = hidden, hidden != nil && len(f.query) == 0
+	if len(f.query) == 0 && !s.lines && hidden_ok {
 		intrinsics.atomic_store(&s.done, true)
 		return
 	}
 	s.query = make([]u8, len(f.query))
 	copy(s.query, f.query[:])
-	s.store = store_new(s.spec, s.total)
+	if hidden_ok {s.store = store_new(s.spec, s.total)} // without the set the hidden lines would show
 	if s.store == nil || len(s.query) != len(f.query) {
 		intrinsics.atomic_store(&s.truncated, true)
 		intrinsics.atomic_store(&s.done, true)
@@ -1437,6 +1470,55 @@ find_search_again :: proc(doc: ^Document, at: int) {
 	if at >= 0 {find_aim(doc, 1, at, stop = true)}
 }
 
+// The filter went on or off, and texts are hidden: they belong to the filter, so the search is
+// another one now. The current match stays the current one.
+@(private = "file")
+hide_switched :: proc(doc: ^Document) {
+	if len(doc.find.hide.texts) == 0 || !doc.find.active {return}
+	at, _, ok := find_current_match(doc)
+	find_recompute_core(doc, true)
+	if !ok {return}
+	doc.find.reselect = at + 1
+	find_merge(doc)
+}
+
+// The hidden texts changed: search again, and keep the list where it is.
+//
+// `line`, at the height `y` of the window, is the line that must not move: what the person
+// points at. When it is hidden now, the next one that shows comes there. By default it is the
+// first line of the list, which moves too when the bar gets another height.
+hide_changed :: proc(doc: ^Document, line := -1, y: f32 = 0) {
+	doc.find.hide.stale = true
+	if !doc.find.active {return}
+	line, y, back, list := line, y, 0, doc.fsel.focus
+	if line < 0 {
+		line, back, _ = filter_top_ref(doc)
+		y = hide_row_y(back)
+	}
+	at, _, ok := find_current_match(doc)
+	find_recompute_core(doc, true)
+	if ok {
+		doc.find.reselect = at + 1
+		find_merge(doc)
+	}
+	hide_place(doc, line, back, y)
+	if list {_ = filter_focus_list(doc)} // the list keeps the keyboard
+}
+
+// The top of row `k` of the screen, as it is now. 0: there is no window.
+hide_row_y :: proc(k: int) -> f32 {
+	rc := active_render_ctx
+	return row_rect_y(rc.px, k) if rc != nil && rc.px > 0 else 0
+}
+
+// Put `line` at the height `y`, at once or when the search has come to it. `y` 0: at the top,
+// under `back` rows that stand for lines.
+hide_place :: proc(doc: ^Document, line, back: int, y: f32) {
+	if !doc.filter || line < 0 {return}
+	doc.filter_return = {valid = true, key = filter_key(doc), top_line = line, top_back = back if y <= 0 else 0, anchor = -1, caret = -1, cur = -1, gen = doc.filter_gen, rev = doc.revision, focus = doc.fsel.focus, next = true, y = y}
+	filter_return_apply(doc)
+}
+
 // Block until the running search finishes, merging as it goes. Headless-test
 // support only — the app never waits, it merges once per frame.
 find_wait :: proc(doc: ^Document) {
@@ -1506,10 +1588,22 @@ find_merged :: proc(doc: ^Document) -> bool {
 @(optimization_mode = "favor_size")
 @(private = "file")
 scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int, worker := false) {
+	if s.lines {
+		scan_lines(s, pt, upto)
+		return
+	}
 	if pt.length == 0 || len(s.query) == 0 {
 		intrinsics.atomic_store(&s.done, true)
 		return
 	}
+	s.look = {ls = -1, sure = -1}
+	defer {
+		delete(s.look.buf)
+		s.look = {}
+	}
+	// The calling thread reads no line that is longer than it may scan at once.
+	s.look.max = max(int) if worker || pt.length <= SEARCH_SYNC_MAX else SEARCH_SYNC_MAX
+	if s.again != nil {s.look.ls, s.look.shown, s.look.sure = s.at.last_nl + 1, true, upto - 1}
 	if s.regex {
 		scan_regex(s, pt, upto, max(int) if worker else REGEX_WORK)
 	} else {
@@ -1517,15 +1611,182 @@ scan_all :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int, worker := false) 
 	}
 }
 
+// --- hidden lines: what the filter's hidden texts do to a scan -----------------------------
+
+Look :: enum {
+	Shown,
+	Hidden, // the line holds one of the texts
+	Later, // it is longer than the calling thread may read
+	Stop, // canceled, or it could not be read
+}
+
+// The line in hand. Its matches come one after the other, and one answer is for them all.
+Line_Look :: struct {
+	ls:    int, // where it starts, -1 at first
+	shown: bool,
+	sure:  int, // a line that comes to this place is shown: it holds the last match of the piece that is searched again. -1: none
+	max:   int, // bytes that may be read for one line
+	buf:   []u8,
+}
+
+LINE_LOOK_BLOCK :: 64 << 10
+
+// Is the line at `ls` one that shows? `win`: what the scan has in hand, from `win_at` on. A
+// line that lies in it is not read again, and a line without a match is not looked at.
+@(private = "file")
+line_look :: proc(s: ^Search, pt: ^base.Piece_Table, ls: int, win: []u8, win_at: int) -> Look {
+	l := &s.look
+	if l.ls == ls {return .Shown if l.shown else .Hidden}
+	state: i32
+	shown := true
+	look: for p := ls; p < pt.length; {
+		if l.sure >= 0 && p > l.sure {break}
+		if p - ls > l.max {return .Later}
+		b: []u8
+		if p >= win_at && p < win_at + len(win) {
+			b = win[p - win_at:]
+		} else {
+			if intrinsics.atomic_load(&s.cancel) {return .Stop}
+			if l.buf == nil {l.buf = make([]u8, LINE_LOOK_BLOCK)}
+			n := base.pt_read(pt, p, l.buf)
+			if pt.fault || n == 0 {
+				pt.fault = false
+				intrinsics.atomic_store(&s.fault, true)
+				return .Stop
+			}
+			b = l.buf[:n]
+		}
+		if l.sure >= 0 {b = b[:min(len(b), l.sure - p + 1)]}
+		_, why := base.text_set_read(s.hidden, &state, b)
+		switch why {
+		case base.TEXT_SET_HIT:
+			shown = false
+			break look
+		case base.TEXT_SET_END:
+			break look
+		}
+		p += len(b)
+	}
+	l.ls, l.shown = ls, shown
+	return .Shown if shown else .Hidden
+}
+
+// The same for a match of `n` bytes at `m`, in the line at `ls`. One with line breaks in it is
+// in more lines than one, and it is out when any of them is hidden: a replace of it would
+// change that line, or join another one to it.
+@(private = "file")
+match_look :: proc(s: ^Search, pt: ^base.Piece_Table, ls, m, n: int, win: []u8, win_at: int) -> Look {
+	r := line_look(s, pt, ls, win, win_at)
+	for i := m; i < m + n && r == .Shown; i += 1 {
+		if win[i - win_at] == '\n' {r = line_look(s, pt, i + 1, win, win_at)}
+	}
+	return r
+}
+
+// Nothing is searched for: every line that is not hidden is listed, the empty last one too --
+// but not when it would be the only one: then all that the text has is hidden.
+// It stops at the start of a line only.
+@(private = "file")
+scan_lines :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
+	L := pt.length
+	last := upto - 1 if s.again != nil else -1 // the last line of a piece: it shows, and is not read
+	buf := make([]u8, SEARCH_BLOCK if s.again == nil else STORE_SPAN)
+	defer delete(buf)
+	if len(buf) == 0 {
+		intrinsics.atomic_store(&s.truncated, true)
+		intrinsics.atomic_store(&s.done, true)
+		return
+	}
+	at := s.at // at.pos is where the line in hand starts
+	at.last = -1
+	defer s.at = at
+	state: i32
+	hidden := false
+	swept := at.pos
+	line_ends :: proc(s: ^Search, pt: ^base.Piece_Table, at: ^Scan_State, hidden: bool) -> bool {
+		if hidden {return true}
+		if !emit(s, pt, at^, 0, at.pos, at.nlines + 1) {return false}
+		at.n += 1
+		return true
+	}
+	pos := at.pos
+	for {
+		if at.pos == last {
+			_ = line_ends(s, pt, &at, false)
+			return
+		}
+		if intrinsics.atomic_load(&s.cancel) {return}
+		if pos >= L {
+			if at.n == 0 && at.pos == L && L > 0 {hidden = true}
+			if !line_ends(s, pt, &at, hidden) {return}
+			intrinsics.atomic_add(&s.swept, L - swept)
+			if publish(s, at.n, L) {intrinsics.atomic_store(&s.done, true)}
+			return
+		}
+		if pos >= upto {return}
+		got := base.pt_read(pt, pos, buf[:min(len(buf), L - pos, upto - pos)])
+		if pt.fault || got == 0 {
+			pt.fault = false
+			intrinsics.atomic_store(&s.fault, true)
+			return
+		}
+		for k := 0; k < got; {
+			if hidden { // nothing more is asked of this line but its end
+				for k < got && buf[k] != '\n' {k += 1}
+				if k == got {break}
+			} else {
+				i, why := base.text_set_read(s.hidden, &state, buf[k:got])
+				k += i
+				if why == 0 {break}
+				if why == base.TEXT_SET_HIT {
+					hidden = true
+					k += 1
+					continue
+				}
+			}
+			if !line_ends(s, pt, &at, hidden) {return}
+			at.last_nl = pos + k
+			at.pos = at.last_nl + 1
+			at.nlines += 1
+			state, hidden = 0, false
+			k += 1
+			if at.pos == last {
+				_ = line_ends(s, pt, &at, false)
+				return
+			}
+		}
+		pos += got
+		intrinsics.atomic_add(&s.swept, at.pos - swept)
+		swept = at.pos
+		if !publish(s, at.n, at.pos) {return}
+	}
+}
+
 // Record the match at `at.pos`: `at` is the state from which the scan finds it as the next
 // one. `find` and `work` are what it cost a regex (store_put). False: stop here.
 @(private = "file")
-emit :: proc(s: ^Search, at: Scan_State, length, line_start, line_no: int, find := 0, work := 0) -> bool {
-	if a := s.again; a != nil {return store_slot_add(a.slot, a.line, a.line0, a.want, at.pos, length, line_start, line_no)}
-	if s.store == nil {return true} // a COUNT-ONLY search (Find_Count) publishes `count` and nothing else
-	if store_put(s.store, at, length, line_start, line_no, find, work) {return true}
+emit :: proc(s: ^Search, pt: ^base.Piece_Table, at: Scan_State, length, line_start, line_no: int, find := 0, work := 0) -> bool {
+	a, st := s.again, s.store
+	if a == nil && st == nil {return true} // a COUNT-ONLY search (Find_Count) publishes `count` and nothing else
+	gone := 0
+	if s.hidden != nil && !s.lines {
+		prev, first, new_line := st.line if st != nil else {}, st != nil && st.lines == 0, st != nil && line_start != st.line.ls
+		if a != nil {prev, first, new_line = store_slot_line(a.slot, a.line, a.line0, line_start)}
+		if first || new_line {
+			gone = near_gone(pt, s.hidden, prev, first, line_start, line_no)
+			if pt.fault { // the file changed
+				if a == nil {
+					pt.fault = false
+					intrinsics.atomic_store(&s.fault, true)
+				}
+				return false
+			}
+		}
+	}
+	if a != nil {return store_slot_add(a.slot, a.line, a.line0, a.want, at.pos, length, line_start, line_no, gone)}
+	if store_put(st, at, length, line_start, line_no, find, work, gone) {return true}
 	intrinsics.atomic_store(&s.truncated, true)
-	intrinsics.atomic_store(&s.count, store_view(s.store).n)
+	intrinsics.atomic_store(&s.count, store_view(st).n)
 	intrinsics.atomic_store(&s.done, true)
 	return false
 }
@@ -1567,22 +1828,26 @@ scan_again :: proc(spec: ^Scan_Spec, pt: ^base.Piece_Table, at: Scan_State, last
 scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 	q := s.query
 	L := pt.length
-	// Folded copy, or the query as typed when the search is case-sensitive.
-	ql := make([]u8, len(q))
-	defer delete(ql)
-	for i in 0 ..< len(q) {ql[i] = q[i] if s.case_sens else lower(q[i])}
+	text, text_ok := base.fold_text_make(q, !s.case_sens)
+	defer base.fold_text_free(&text)
 	// A stray byte at an end of the query can be a part of a good character in the text:
 	// 0x94 is the last byte of a dash. Then both ends of a hit must be between two
 	// characters, or Replace breaks every dash. A query of whole characters cuts none.
 	edges := base.char_at(q).bad || base.char_at(q[len(q) - base.char_before(q):]).bad
 
-	// Overlap by len(q) so a match spanning a block boundary is still found AND
-	// whole-word can still judge it. len(q)-1 is enough to FIND the last candidate
+	// Overlap by the longest match, so that one spanning a block boundary is still found
+	// AND whole-word can still judge it. One less is enough to FIND the last candidate
 	// in a block (it ends on the block's final overlapped byte) but leaves the byte
 	// AFTER it unread, and `after` defaulting to 0 reads as a word boundary -- so
 	// `cat` inside `cats` was accepted as a whole word at every block edge.
-	buf := make([]u8, min(SEARCH_BLOCK, upto - s.at.pos) + len(q))
+	most := text.most
+	buf := make([]u8, max(0, min(SEARCH_BLOCK, upto - s.at.pos)) + most)
 	defer delete(buf)
+	if !text_ok || len(buf) == 0 {
+		intrinsics.atomic_store(&s.truncated, true)
+		intrinsics.atomic_store(&s.done, true)
+		return
+	}
 
 	// Resume where the last pass stopped. nlines counts newlines passed, so the
 	// 1-based line number of a match is nlines+1. Counted here because the scan
@@ -1602,7 +1867,7 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 		// budget that isn't a multiple of SEARCH_BLOCK is the budget and not the
 		// next multiple up.
 		bs := min(SEARCH_BLOCK, upto - pos)
-		got := base.pt_read(pt, pos, buf[:min(bs + len(q), L - pos)])
+		got := base.pt_read(pt, pos, buf[:min(bs + most, L - pos)])
 		if got == 0 {
 			ended = true
 			break scan
@@ -1613,19 +1878,19 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 			halted = true
 			break scan
 		}
-		last := pos + bs >= L
-		limit := got - len(q) + 1
-		if !last {limit = min(bs, limit)}
+		limit := min(bs, got)
 		for k := 0; k < limit; k += 1 {
-			hit := true
-			for j in 0 ..< len(q) {
-				c := buf[k + j] if s.case_sens else lower(buf[k + j])
-				if c != ql[j] {
-					hit = false
-					break
+			b := buf[k]
+			if !text.first[b] {
+				if b == '\n' {
+					last_nl = pos + k
+					nlines += 1
 				}
+				continue
 			}
-			if hit && edges && (base.pt_char_floor(pt, pos + k) != pos + k || base.pt_char_floor(pt, pos + k + len(q)) != pos + k + len(q)) {hit = false}
+			mlen := base.fold_match(&text, buf[k:got])
+			hit := mlen >= 0
+			if hit && edges && (base.pt_char_floor(pt, pos + k) != pos + k || base.pt_char_floor(pt, pos + k + mlen) != pos + k + mlen) {hit = false}
 			// Whole word: neither side may be a word character. The byte BEFORE
 			// the match is buf[k-1] within this block, or the carried `prev` at
 			// the block's first byte. The byte after is inside the forward
@@ -1634,21 +1899,36 @@ scan_literal :: proc(s: ^Search, pt: ^base.Piece_Table, upto: int) {
 			if hit && s.whole_word {
 				before := prev if k == 0 else buf[k - 1]
 				after: u8 = 0
-				if k + len(q) < got {after = buf[k + len(q)]}
+				if k + mlen < got {after = buf[k + mlen]}
 				if is_word_byte(before) || is_word_byte(after) {hit = false}
 			}
 			// Check before updating last_nl: a match starting on a '\n' belongs
 			// to the line that newline terminates, not the one it begins.
+			if hit && s.hidden != nil {
+				switch match_look(s, pt, last_nl + 1, pos + k, mlen, buf[:got], pos) {
+				case .Shown:
+				case .Hidden:
+					hit = false
+				case .Later: // a worker goes on from this match
+					if k > 0 {prev = buf[k - 1]}
+					intrinsics.atomic_add(&s.swept, k)
+					pos += k
+					break scan
+				case .Stop:
+					halted = true
+					break scan
+				}
+			}
 			if hit {
 				// (The byte before a match only matters where whole words are asked for,
 				// and there it is none of a word: 0 says the same.)
-				if !emit(s, {pos + k, n, last_nl, nlines, 0, -1}, len(q), last_nl + 1, nlines + 1) {
+				if !emit(s, pt, {pos + k, n, last_nl, nlines, 0, -1}, mlen, last_nl + 1, nlines + 1) {
 					halted = true // emit published count/done/truncated itself
 					break scan
 				}
 				n += 1
 			}
-			if buf[k] == '\n' {
+			if b == '\n' {
 				last_nl = pos + k
 				nlines += 1
 			}
@@ -1771,8 +2051,25 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto, work_max: int) {
 				if ok && s.whole_word {
 					ok = !is_word_byte(window_byte(&m.text, ms - 1)) && !is_word_byte(window_byte(&m.text, me))
 				}
+				if ok && s.hidden != nil {
+					switch line_look(s, pt, line, m.text.buf[:m.text.hi - m.text.lo], m.text.lo) {
+					case .Shown:
+					case .Hidden:
+						ok = false
+					case .Later: // a worker finds this match again
+						at.pos = a
+						break scan
+					case .Stop:
+						if intrinsics.atomic_load(&s.fault) {
+							s.at = at
+							return
+						}
+						m.stop = .Cancel
+						break scan
+					}
+				}
 				if ok {
-					if !emit(s, {ms, at.n, at.last_nl, at.nlines, 0, at.last}, me - ms, line, at.nlines + 1, m.work - work, m.work) {return} // emit published count/done/truncated itself
+					if !emit(s, pt, {ms, at.n, at.last_nl, at.nlines, 0, at.last}, me - ms, line, at.nlines + 1, m.work - work, m.work) {return} // emit published count/done/truncated itself
 					at.n += 1
 				}
 			}
@@ -2377,7 +2674,7 @@ when NEWTPAD_TESTS {
 // Highlight rectangles for visible matches (dim; behind text and the selection).
 find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
 	f := &doc.find
-	if !f.active || find_total(doc) == 0 {return 0}
+	if !f.active || find_total(doc) == 0 || doc.search.lines {return 0} // a line is no match
 	// The one range-to-rects producer (wordhi.odin), shared with the word
 	// highlight so the two cannot disagree about where a byte range is drawn.
 	return range_rects(doc, t, px, char_w, rows, {find = true}, g_theme[.Find_Match_Bg], out)
@@ -2559,6 +2856,7 @@ find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 	doc.filter_top, doc.filter_top_off = 0, 0
 	if was != on && block_active(doc) {block_clear(doc)}
 	if was && !on {doc.find.jumped, doc.find.aim = true, 0}
+	if was != on && (restore || !on) {hide_switched(doc)}
 	if was != on {
 		// The two views pan over different rows, so neither's widest-row mark is
 		// the other's range; let the next frame's walk re-measure it.
@@ -2568,6 +2866,7 @@ find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
 		// Leaving the list: it no longer owns the keyboard or a held press. The
 		// selection itself is kept (it is the return's to restore, spec).
 		doc.fsel.focus, doc.fsel.drag, doc.fsel.dragging = false, false, false
+		hide_row_close(doc)
 	}
 	if on && !was && restore {filter_return_apply(doc)} // Ctrl+L back after a jump: the same place
 }
@@ -2598,6 +2897,8 @@ Filter_Return :: struct {
 	all, focus:    bool,
 	gen:           u64, // doc.filter_gen at the jump
 	rev:           u64, // doc.revision at the jump
+	next:          bool, // when top_line is not listed, the next line will do
+	y:             f32, // > 0: top_line goes to this height of the window, and not to the top
 	pending:       bool, // waiting for the list to contain top_line, or the search to finish
 }
 
@@ -2639,7 +2940,7 @@ offset_shift :: proc(p: ^int, at, n, d: int) {
 filter_return_apply :: proc(doc: ^Document) {
 	r := &doc.filter_return
 	if !r.valid || !doc.filter {return}
-	if r.key != find_query_key(doc) {
+	if r.key != filter_key(doc) {
 		r^ = {} // a different query: today's fresh start at the top
 		return
 	}
@@ -2650,7 +2951,7 @@ filter_return_apply :: proc(doc: ^Document) {
 	ri := filter_top_resolve(doc, r.top_line, r.top_back)
 	tls, _ := base.pt_line_start_cap(&doc.pt, r.top_line, RENDER_LINE_CAP)
 	trow, _ := filter_row_at(doc, ri)
-	found := ok && trow.line_start == tls
+	found := ok && trow.line_start == tls || r.next && ri < n && trow.line_start >= tls
 	// "Finished" means MERGED to the end, not that the worker is done: `done` can
 	// turn true between a merge's read of the count and this call, with the last
 	// rows still unpublished -- which restored to whatever row happened to be
@@ -2671,6 +2972,7 @@ filter_return_apply :: proc(doc: ^Document) {
 		doc.filter_top = clamp(ri if ok else 0, 0, n - 1)
 		// The sub-row too, when the saved top was mid-line under wrap (F7).
 		doc.filter_top_off = r.top_off if found else 0
+		doc.filter_y = r.y // the next frame moves the list, when the rows' heights are known (filter_clamp_top)
 	}
 	if (r.gen == doc.filter_gen || r.rev == doc.revision) && filter_off_listed(doc, r.anchor) && filter_off_listed(doc, r.caret) {
 		doc.fsel.anchor, doc.fsel.caret, doc.fsel.all = r.anchor, r.caret, r.all
@@ -2744,7 +3046,7 @@ filter_return_save :: proc(doc: ^Document) {
 	if !tok {top_line = 0}
 	doc.filter_return = {
 		valid    = true,
-		key      = find_query_key(doc),
+		key      = filter_key(doc),
 		top_line = top_line,
 		top_off  = doc.filter_top_off,
 		top_back = top_back,

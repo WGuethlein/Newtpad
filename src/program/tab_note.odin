@@ -38,6 +38,7 @@ Tab_Note_Kind :: enum u8 {
 	No_Copy, // the copy could not be made for another reason
 	Large,
 	Backup_Failed,
+	Saving, // in place of those: what they ask for is being done
 	// The drawing.
 	Glyphs,
 }
@@ -45,13 +46,13 @@ Tab_Note_Kind :: enum u8 {
 Tab_Note :: struct {
 	kind: Tab_Note_Kind,
 	text: string,
-	acts: [ui.NOTICE_ACTIONS_MAX]Notice_Action, // cmd .None: "Keep mine" (tab_note_run)
+	acts: [ui.NOTICE_ACTIONS_MAX]Notice_Action, // cmd .None: "Keep mine", or the Cancel of a save (tab_note_run)
 	n:    int,
 }
 
 // What each message says and offers. The words are for a person who has never heard of a
 // cache, a spool or an index.
-tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind) -> (N: Tab_Note) {
+tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind, a: ^App = nil) -> (N: Tab_Note) {
 	N.kind = k
 	set :: proc(N: ^Tab_Note, text: string, acts: ..Notice_Action) {
 		N.text = text
@@ -85,6 +86,8 @@ tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind) -> (N: Tab_Note) {
 		set(&N, "This file is too large for a backup. Save to keep your changes.", save)
 	case .Backup_Failed:
 		set(&N, "Newtpad cannot back up this text at the moment. Save to keep your changes.", save)
+	case .Saving:
+		set(&N, save_run_text(a, d), {SAVE_CANCEL_LABEL, .None, ""})
 	case .Glyphs:
 		set(&N, "Some text cannot be shown at this size. Use a smaller zoom.", {"Zoom out", .Zoom_Out, ""})
 	}
@@ -116,6 +119,7 @@ tab_note_file :: proc(d: ^Document) -> Tab_Note_Kind {
 
 @(private = "file")
 tab_note_backup :: proc(d: ^Document) -> Tab_Note_Kind {
+	if save_run_shows(d) {return .Saving}
 	if refused, why := doc_pin_refused(d); refused {return .No_Room if why == .No_Space else .No_Copy}
 	if doc_backup_skipped(d) {return .Large}
 	if doc_unsaved(d) && d.backup_failed {return .Backup_Failed}
@@ -180,7 +184,7 @@ tab_note_view :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> (V:
 	k := 0
 	for kind in list[:n] {
 		if tab_note_on_card(a, d, kind) {continue}
-		V.notes[k] = tab_note_of(d, kind)
+		V.notes[k] = tab_note_of(d, kind, a)
 		N := &V.notes[k]
 		in_ := &ins[k]
 		in_.text, in_.n_acts = N.text, N.n
@@ -215,6 +219,8 @@ tab_note_short :: proc(k: Tab_Note_Kind) -> string {
 		return "Changed on disk"
 	case .No_Room, .No_Copy, .Large, .Backup_Failed:
 		return "No backup"
+	case .Saving:
+		return "Saving"
 	case .Glyphs:
 		return "Text not shown"
 	}
@@ -299,8 +305,12 @@ when NEWTPAD_TESTS {
 }
 
 // The button under a point, and what it does. The press and the keyboard both end here.
-tab_note_run :: proc(d: ^Document, act: Notice_Action) -> Command_Id {
-	if act.cmd == .None {d.disk_kept = true}
+tab_note_run :: proc(a: ^App, d: ^Document, act: Notice_Action) -> Command_Id {
+	if act.label == SAVE_CANCEL_LABEL {
+		save_run_cancel(a, d)
+	} else if act.cmd == .None {
+		d.disk_kept = true
+	}
 	return act.cmd
 }
 
@@ -309,7 +319,7 @@ tab_note_press :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H, x, y: f32)
 	V := tab_note_view(a, d, text, W, H)
 	r, k, ok := ui.tab_note_hit(V.L, x, y)
 	if !ok {return .None}
-	return tab_note_run(d, V.notes[r].acts[k])
+	return tab_note_run(a, d, V.notes[r].acts[k])
 }
 
 tab_note_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, d: ^Document, w, h: f32) {
@@ -320,7 +330,7 @@ tab_note_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, d: ^Document
 		R, N := &V.rows[r], &V.notes[r]
 		rd.rect(dl, {pos = {R.row.x, R.row.y}, size = {R.row.w, R.row.h}, color = g_theme[.Bg_Panel]})
 		rd.rect(dl, {pos = {R.row.x, R.row.y}, size = {R.row.w, hairline()}, color = g_theme[.Border_Subtle]})
-		icon_draw(dl, .Alert, R.icon.x, R.icon.y, R.icon.w, g_theme[.Danger if N.kind == .Part_Unread || N.kind == .Salvaged || N.kind == .Damaged else .Warning])
+		icon_draw(dl, .Save if N.kind == .Saving else .Alert, R.icon.x, R.icon.y, R.icon.w, g_theme[.Text_Secondary if N.kind == .Saving else .Danger if N.kind == .Part_Unread || N.kind == .Salvaged || N.kind == .Damaged else .Warning])
 		notice_text_draw(dl, text, N.text, R.lines[:R.n_lines], R.cut, R.text)
 		for k in 0 ..< R.n_acts {notice_act_draw(dl, text, N.acts[k].label, R.acts[k], hit && hr == r && hk == k)}
 	}

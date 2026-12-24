@@ -74,7 +74,7 @@ find_all_tick :: proc(app: ^App) {
 	for d in app.docs {if d != nil && d.fcount.s.th != nil {busy += 1}}
 	cost := 0
 	for d in app.docs {
-		if d == nil || d == src || d.kind != .Text {continue}
+		if d == nil || d == src || d.kind != .Text || d.later != nil {continue} // not read yet: no count, and the search is not over
 		if find_count_current(d, key) {
 			if find_count_waiting(d) && busy < FIND_ALL_WORKERS {
 				find_count_go(d)
@@ -180,7 +180,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 // Forward, only from a SETTLED search: an edge that is merely the end of what
 // has been published so far is not the end of the tab.
 find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
-	if doc == nil || !doc.find.active {return}
+	if doc == nil || !doc.find.active || len(doc.find.query) == 0 {return}
 	at, from_caret := find_step_from_caret(doc, forward)
 	if app != nil && find_all_step(app, doc, forward) {return}
 	if from_caret {
@@ -272,13 +272,14 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 	if src == nil {return}
 	replace_undo_reset(app)
 	key := find_query_key(src)
-	for d in app.docs {
+	for d, slot in app.docs {
 		if d == nil || d.kind != .Text {continue}
 		if only != nil {
 			in_set := false
 			for t in only {if t.gen == d.gen {in_set = true;break}}
 			if !in_set {continue}
 		}
+		if !tab_load_now(app, slot) {continue}
 		if d != src {
 			if n, partial := find_all_tab_count(app, d, key); n == 0 && !partial {continue}
 		}
@@ -293,7 +294,13 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 			continue
 		}
 		was_open := d.find.active
-		if d != src {find_all_adopt(d, src)}
+		if d != src {
+			// The hidden texts are the asking tab's own. This one can have a filter too, and it
+			// was asked about, and counted, without it.
+			d.find.hide.off = hide_on(d)
+			find_all_adopt(d, src)
+			if d.find.hide.off {hide_changed(d)}
+		}
 		find_wait(d)
 		before := d.state_id
 		one := find_replace_all_ex(d)
@@ -309,7 +316,9 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 			r.replaced += one.replaced
 			r.tabs += 1
 		}
-		if d != src && !was_open {find_close(d)}
+		hid := d.find.hide.off
+		d.find.hide.off = false
+		if d != src && !was_open {find_close(d)} else if hid {hide_changed(d)}
 	}
 	return
 }

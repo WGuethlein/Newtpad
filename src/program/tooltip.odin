@@ -124,7 +124,7 @@ find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
 // The other controls of Find that have no words, or whose words do not say all: "" for
 // one that needs none (a field, the link).
 @(private = "file")
-find_tip :: proc(V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
+find_tip :: proc(doc: ^Document, t: ^plat.Text, V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
 	#partial switch h.kind {
 	case .Options:
 		return "Search options", V.options
@@ -136,7 +136,17 @@ find_tip :: proc(V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
 		return "Search options", V.chips[h.index].box
 	case .Chip_X:
 		return tip_with_chord(fmt.tprintf("Turn off %s", V.chip_label[h.index]), V.chip_cmd[h.index]), V.chips[h.index].x
+	case .Hide:
+		// A label that is cut says all of it: two texts can begin the same.
+		b := V.hides[h.index]
+		if full := hide_label(doc.find.hide.texts[h.index]); chrome_text_w(t, full, UI_SMALL_PX) > b.x.x - b.tx {return full, b.box}
+		return "Change this text", b.box
+	case .Hide_X:
+		return "Show these lines again", V.hides[h.index].x
+	case .Hide_More:
+		return "Show all the hidden texts", V.more.box
 	case .Replace:
+		if V.hide_typed {break}
 		return tip_with_chord("Replace this match", .Find_Replace_One), V.acts[0]
 	case .Replace_All:
 		return tip_with_chord("Replace every match", .Find_Replace_All), V.acts[1]
@@ -200,7 +210,7 @@ tooltip_target :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		if hit.kind == .Prev || hit.kind == .Next {
 			return {{.Find_Step, 0 if hit.kind == .Prev else 1}, V.prev if hit.kind == .Prev else V.next, find_step_tip(doc, V, hit.kind == .Next)}, true
 		}
-		if s, r := find_tip(V, hit); s != "" {
+		if s, r := find_tip(doc, t, V, hit); s != "" {
 			return {{.Find_Ctl, int(hit.kind) * 8 + hit.index}, r, s}, true
 		}
 		if ui.find_card_eats(V.L, x, y) {return}

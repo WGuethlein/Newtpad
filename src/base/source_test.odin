@@ -437,3 +437,27 @@ scan_clean_matches_reference :: proc(t: ^testing.T) {
 	expect_pair(t, "pt_content_end_cap", ce, cex, ref, true)
 	testing.expect(t, !pt_faulted(&pt), "no refusal, no fault")
 }
+
+// Whole strides keep their hashes; a last one that was short is to be published again.
+@(test)
+stride_hashes_grow_keeps_whole_strides :: proc(t: ^testing.T) {
+	B :: SRC_BLOCK
+	s := stride_hashes_make(2 * B + 10)
+	defer stride_hashes_free(&s)
+	for k in 0 ..< 3 {stride_hash_publish(&s, k, u64(100 + k))}
+	testing.expect(t, stride_hashes_grow(&s, 2 * B + 10, 2 * B + 20)) // inside the last one
+	testing.expect_value(t, len(s.h), 3)
+	testing.expect_value(t, stride_hash_published(&s), 2)
+	testing.expect(t, stride_hash_publish(&s, 2, 7))
+	testing.expect(t, stride_hashes_grow(&s, 2 * B + 20, 5 * B))
+	testing.expect_value(t, len(s.h), 5)
+	testing.expect_value(t, stride_hash_published(&s), 2)
+	for k in 2 ..< 5 {testing.expect(t, stride_hash_publish(&s, k, u64(100 + k)))}
+	for k in 0 ..< 5 {
+		v, ok := stride_hash_get(&s, k)
+		testing.expect(t, ok && v == u64(100 + k))
+	}
+	testing.expect(t, stride_hashes_grow(&s, 5 * B, 5 * B + 1)) // the last one was whole
+	testing.expect_value(t, stride_hash_published(&s), 5)
+	testing.expect(t, !stride_hashes_grow(&s, 5 * B, B)) // never shorter
+}

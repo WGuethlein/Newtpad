@@ -448,10 +448,10 @@ when NEWTPAD_TESTS {
 		d.find.case_sens, d.find.whole_word, d.find.regex, app.find_all = false, false, false, false
 		V := find_card(d, &t, 1280, find_env(&app, d))
 		fc_chk(&bad, V.n_chips == 0, fmt.tprintf("all off: no chips (%d)", V.n_chips))
-		// The Options menu: four rows through the menu producer, checked from
+		// The Options menu: the options and Hide lines with..., through the menu producer, checked from
 		// the live state, each with the chord that works while the card has focus.
 		find_options_open(&app, V)
-		fc_chk(&bad, find_options_menu_open(&app) && len(app.menu.ctx_items) == 5, fmt.tprintf("Options opens the menu (open %v, %d rows)", find_options_menu_open(&app), len(app.menu.ctx_items)))
+		fc_chk(&bad, find_options_menu_open(&app) && len(app.menu.ctx_items) == 7, fmt.tprintf("Options opens the menu (open %v, %d rows)", find_options_menu_open(&app), len(app.menu.ctx_items)))
 		chords := [4]string{"Alt+C", "Alt+W", "Alt+R", "Alt+A"}
 		for o, k in opts {
 			ch := command_chord(o.cmd)

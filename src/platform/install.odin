@@ -973,7 +973,9 @@ exe_cleanup_beside :: proc(target: string) -> int {
 // (session.odin recovered_move): a rename needs no read, so it works on a file
 // another program holds open with share-delete, and it never replaces a file.
 file_move :: proc(from, to: string) -> bool {
-	return move_file(from, to)
+	ok := move_file(from, to)
+	when NEWTPAD_TESTS {if ok {disk_step(to)}}
+	return ok
 }
 
 // A yes/no message box for the uninstall mode (no window, no renderer there; the

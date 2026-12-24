@@ -9,7 +9,12 @@
 //
 //     narrow    [ field ......... count ] ^ v options  x
 //               [ replace field ] Replace  Replace all
+//               labels
 //               chips  lines                                  switch
+//
+// THE LABELS OF THE HIDDEN TEXTS have one row of their own under the fields, or, when there is
+// one and the window is wide, the place behind the chips. One row and never two: what has no
+// room is behind "+7 more", so fifty of them take no more of the text than two.
 //
 // Over a table or the reader, which show every line, a button beside the lines offers the
 // text ("Show as text"), and there is no switch: nothing is hidden for it to bring back.
@@ -17,13 +22,15 @@
 // NOTHING MOVES WHILE A NUMBER GROWS. The left group is placed from the left edge and
 // the right group from the right edge; what gives way is chosen with the widest text
 // the number can come to (lines_w), and the number of rows depends on the window and on
-// Ctrl+H alone (find_bar_height), never on a text.
+// Ctrl+H alone, and on whether the labels have their row (find_bar_height), never on a text.
 package ui
 
 Find_Bar_Metrics :: struct {
 	row:       f32, // 40: the first row
 	row_repl:  f32, // 36: the replace row
 	row_lines: f32, // 32: chips, lines and switch in a narrow window
+	row_hide:  f32, // 32: the labels of the hidden texts
+	hide_min:  f32, // 120: a label beside the chips is cut to this before the other things give way
 	pad_l:     f32, // 14: the field's icon then stands over the text column
 	pad_r:     f32, // 10
 	field_min: f32, // 260
@@ -48,19 +55,53 @@ Find_Bar_In :: struct {
 	end_wide: f32, // ...and the widest they can be: the button keeps that room
 	show_w:   f32, // > 0: the button "Show as text", and no switch
 	line_w:   [2]f32, // that button follows the line text: its width now, long and short
+	hide_row: bool, // the labels have a row of their own
+	hide_w:   []f32, // their texts' widths, as many as FIND_HIDE_MAX
+	hides:    int, // how many there are
+	more_w:   f32, // the widest "+7 more"
 	scan:     f32, // 0..1 while the search runs; < 0 when it does not
 }
 
 // THE ONE FORMULA for the bar's height: the row grid's origin (program's
 // filter_banner_band) and the layout both ask it.
-find_bar_height :: proc(two_rows, replace: bool, m: Find_Bar_Metrics) -> f32 {
-	return m.row + (m.row_repl if replace else 0) + (m.row_lines if two_rows else 0)
+find_bar_height :: proc(two_rows, replace, hide_row: bool, m: Find_Bar_Metrics) -> f32 {
+	return m.row + (m.row_hide if hide_row else 0) + (m.row_repl if replace else 0) + (m.row_lines if two_rows else 0)
+}
+
+// The labels from `x` to `right`: all of them, or as many as leave room for the one that
+// opens the list. The first one is cut rather than left out.
+@(private = "file")
+hides_place :: proc(C: ^Find_Card, in_: Find_Bar_In, m: Find_Card_Metrics, x, y, right: f32) {
+	extra := m.chip_pad_l + m.chip_gap_x + m.chip_x
+	more := m.chip_pad_l * 2 + f32(int(in_.more_w)) + 1
+	all := f32(0)
+	for w in in_.hide_w {all += w + extra + m.chip_gap}
+	whole := in_.hides == len(in_.hide_w) && x + all - m.chip_gap <= right
+	end := right if whole else right - more - m.chip_gap
+	cx := x
+	for w, k in in_.hide_w {
+		if k == FIND_HIDE_MAX {break}
+		bw := w + extra
+		if cx + bw > end {
+			if k > 0 {break}
+			bw = end - cx
+			if bw < extra + m.chip_x {break}
+		}
+		b := fr(cx, y, bw, m.chip_h)
+		C.hides[k] = {box = b, x = {b.x + b.w - fw(m.chip_x), b.y, fw(m.chip_x), b.h}, tx = b.x + fw(m.chip_pad_l)}
+		C.n_hides = k + 1
+		cx += bw + m.chip_gap
+	}
+	if C.n_hides < in_.hides {
+		b := fr(cx, y, min(more, max(0, right - cx)), m.chip_h)
+		C.more = {box = b, tx = b.x + fw(m.chip_pad_l)}
+	}
 }
 
 find_bar_layout :: proc(in_: Find_Bar_In, m: Find_Card_Metrics, b: Find_Bar_Metrics) -> (C: Find_Card) {
 	C.shown, C.bar = true, true
 	C.sw_tx, C.close_tx = -1, -1
-	box := fr(in_.editor.x, in_.editor.y, in_.editor.w, find_bar_height(in_.two_rows, in_.replace, b))
+	box := fr(in_.editor.x, in_.editor.y, in_.editor.w, find_bar_height(in_.two_rows, in_.replace, in_.hide_row, b))
 	C.card = box
 	left, right := box.x + b.pad_l, box.x + box.w - b.pad_r
 
@@ -88,7 +129,7 @@ find_bar_layout :: proc(in_: Find_Bar_In, m: Find_Card_Metrics, b: Find_Bar_Metr
 	if in_.replace {
 		C.row_y[2] = ry
 		rm := ry + b.row_repl * 0.5 - (b.row - m.field_h) * 0.25 // as far under the field as the field is under the edge
-		aw := [2]f32{in_.act_w[0] + 2 * m.act_pad, in_.act_w[1] + 2 * m.act_pad}
+		aw := [2]f32{in_.act_w[0] + 2 * m.act_pad, in_.act_w[1] + 2 * m.act_pad if in_.act_w[1] > 0 else -m.act_gap} // the row of a hidden text has one button
 		ax := C.prev.x
 		fr_r := C.field.x + C.field.w
 		if in_.two_rows {
@@ -98,11 +139,16 @@ find_bar_layout :: proc(in_: Find_Bar_In, m: Find_Card_Metrics, b: Find_Bar_Metr
 		}
 		if ax >= 0 {
 			C.acts[0] = fr(ax, rm - m.act_h * 0.5, aw[0], m.act_h)
-			C.acts[1] = fr(C.acts[0].x + C.acts[0].w + m.act_gap, rm - m.act_h * 0.5, aw[1], m.act_h)
+			if aw[1] > 0 {C.acts[1] = fr(C.acts[0].x + C.acts[0].w + m.act_gap, rm - m.act_h * 0.5, aw[1], m.act_h)}
 		}
 		C.r_field = fr(left, rm - m.field_h * 0.5, fr_r - left, m.field_h)
 		r_field_inner(&C, m)
 		ry += b.row_repl
+	}
+	if in_.hide_row {
+		hm := ry + b.row_hide * 0.5 - (b.row - m.field_h) * 0.25
+		hides_place(&C, in_, m, left, hm - m.chip_h * 0.5, right)
+		ry += b.row_hide
 	}
 
 	// --- the end button, and the row that the lines and the switch are on ---
@@ -130,6 +176,12 @@ find_bar_layout :: proc(in_: Find_Bar_In, m: Find_Card_Metrics, b: Find_Bar_Metr
 		}
 		cw := f32(0)
 		if in_.n_chips > 0 {cw = (fold_width(in_, m) if fold else chips_width(in_, m)) + m.count_gap}
+		hx, hw := lx + cw, f32(0)
+		if in_.hides > 0 && !in_.hide_row {
+			hw = in_.hide_w[0] + m.chip_pad_l + m.chip_gap_x + m.chip_x
+			if level >= 1 {hw = min(hw, b.hide_min)}
+			cw += hw + m.count_gap
+		}
 		need := in_.lines_w[0] if level == 0 else in_.lines_w[1]
 		text_l := lx + cw
 		if in_.two_rows && in_.n_chips == 0 {text_l = lx + m.field_pad} // under the field's icon
@@ -158,6 +210,7 @@ find_bar_layout :: proc(in_: Find_Bar_In, m: Find_Card_Metrics, b: Find_Bar_Metr
 			C.row_y[1] = lmid - m.chip_h * 0.5
 			chips_place(&C, in_, m, lx, lmid - m.chip_h * 0.5, fold)
 		}
+		if hw > 0 {hides_place(&C, in_, m, hx, lmid - m.chip_h * 0.5, hx + hw)}
 		C.lines_long = level == 0
 		room := max(0, r - b.group - text_l)
 		if show_w > 0 {

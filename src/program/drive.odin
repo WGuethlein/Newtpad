@@ -573,7 +573,9 @@ when NEWTPAD_TESTS {
 			if d.search.th != nil && !intrinsics.atomic_load(&d.search.done) {append(&out, fmt.tprintf("doc[%d].search", i))}
 			if d.find.dirty && (d.find.active || d.filter) {append(&out, fmt.tprintf("doc[%d].find", i))}
 		}
+		if len(app.later.jobs) > 0 {append(&out, "tabs not read yet")}
 		if update_running(&app.update) {append(&out, "update")}
+		if save_run_work() {append(&out, "save")}
 		if w.mouse_down {append(&out, "mouse_down")}
 		if app.tab_drag {append(&out, "tab_drag")}
 		return out
@@ -1817,9 +1819,18 @@ when NEWTPAD_TESTS {
 					add(&out, fmt.tprintf("find.chip[%d]", k), ch.box.x, ch.box.y, ch.box.w, ch.box.h, "menu_ctx", .None, k, V.chip_label[k])
 					if ch.x.w > 0 {add(&out, fmt.tprintf("find.chip[%d].x", k), ch.x.x, ch.x.y, ch.x.w, ch.x.h, "command", V.chip_cmd[k], k, V.chip_label[k])}
 				}
-				if V.r_field.w > 0 {add(&out, "find.replace_field", V.r_field.x, V.r_field.y, V.r_field.w, V.r_field.h, "field", .None, 1, string(doc.find.replace[:]))}
-				acts := [2]Command_Id{.Find_Replace_One, .Find_Replace_All}
-				names := [2]string{"Replace", "Replace all"}
+				for k in 0 ..< V.n_hides {
+					ch := V.hides[k]
+					add(&out, fmt.tprintf("hide[%d]", k), ch.box.x, ch.box.y, ch.box.w - ch.x.w, ch.box.h, "command", .Hide_Edit, k, doc.find.hide.texts[k])
+					add(&out, fmt.tprintf("hide[%d].x", k), ch.x.x, ch.x.y, ch.x.w, ch.x.h, "command", .Hide_Remove, k, doc.find.hide.texts[k])
+				}
+				if V.more.box.w > 0 {add(&out, "hide.more", V.more.box.x, V.more.box.y, V.more.box.w, V.more.box.h, "command", .Hide_List, -1, hide_more_label(len(doc.find.hide.texts) - V.n_hides))}
+				if V.r_field.w > 0 {
+					buf, _ := find_row_field(doc, 1)
+					add(&out, "find.replace_field", V.r_field.x, V.r_field.y, V.r_field.w, V.r_field.h, "field", .None, 1, string(buf[:]))
+				}
+				acts := [2]Command_Id{.Hide_Confirm if V.hide_typed else .Find_Replace_One, .Find_Replace_All}
+				names := [2]string{HIDE_BUTTON if V.hide_typed else "Replace", "Replace all"}
 				for k in 0 ..< 2 {
 					a := V.acts[k]
 					if a.w > 0 {add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", acts[k], k, names[k])}
@@ -2528,7 +2539,10 @@ when NEWTPAD_TESTS {
 				if r > 0 {strings.write_byte(b, ',')}
 				jstr(b, TV.notes[r].text)
 			}
-			fmt.sbprintf(b, "],\"revealed\":%v,\"focus\":%v,\"region\":\"%v\",\"region_index\":%d}}", F.revealed, app.footer.focus, focus_current(app, doc), app.focus.index)
+			// ...and `stop`, the control of Find that Tab reached.
+			stop: ui.Find_Hit
+			if app.focus.region == .Find && doc != nil && doc.find.active {stop = find_focus_hit(find_card(doc, text, W, find_env(app, doc)), app.focus.index)}
+			fmt.sbprintf(b, "],\"revealed\":%v,\"focus\":%v,\"region\":\"%v\",\"region_index\":%d,\"stop\":\"%v %d\"}}", F.revealed, app.footer.focus, focus_current(app, doc), app.focus.index, stop.kind, stop.index)
 		}
 
 		if .Notice in secs {
@@ -2602,6 +2616,12 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"filter\":{{\"owns\":%v,\"list_has_keys\":%v,\"rows\":%d,\"top_ri\":%d,\"top_off\":%d,\"gen\":%d", filter_list_owns(doc), find_list_has_keys(doc), filter_row_count(doc), doc.filter_top, doc.filter_top_off, doc.filter_gen)
 			jkv_s(b, "banner", filter_banner_text(doc) if doc.filter && doc.find.active else "")
 			jkv_s(b, "empty", filter_empty_text(doc))
+			strings.write_string(b, ",\"hidden\":[")
+			for text, i in doc.find.hide.texts {
+				if i > 0 {strings.write_byte(b, ',')}
+				jstr(b, text)
+			}
+			fmt.sbprintf(b, "],\"hide_row\":%v", doc.find.hide.row)
 			by, bh := filter_banner_band(doc)
 			fmt.sbprintf(b, ",\"banner_y\":%v,\"banner_h\":%v", by, bh)
 			line_of :: proc(b: ^strings.Builder, doc: ^Document, k: string, off: int) {

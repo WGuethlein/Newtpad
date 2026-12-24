@@ -69,7 +69,11 @@ Save_After :: enum u8 {
 	None,
 	Close_Tab, // the close prompt's Save: close the tab the save was for
 	Close_Window, // the same prompt while the window closes: the tab stays, for the next start
+	Close_Both, // Ctrl+W during a save, and then the window's X
 }
+
+save_closes_tab :: proc(a: Save_After) -> bool {return a == .Close_Tab || a == .Close_Both}
+save_closes_window :: proc(a: Save_After) -> bool {return a == .Close_Window || a == .Close_Both}
 
 QUESTION_QUEUE_MAX :: 64
 
@@ -95,6 +99,9 @@ Question :: struct {
 	// runs (question_save_path). Freed with the question (question_free).
 	target:   string,
 	after:    Save_After,
+	// Save_Changed: .That_One when the person was asked before in this save, about an older
+	// version. Lossy_Encoding hands it on.
+	over:     Save_Over,
 	total:    int, // Replace_Tabs
 	tabs:     int,
 	partial:  bool,
@@ -122,7 +129,7 @@ Question :: struct {
 }
 
 // Is `q` part of a window close: one of its questions, or one that its Save raised?
-question_closing :: proc(q: ^Question) -> bool {return q.closing || q.after == .Close_Window}
+question_closing :: proc(q: ^Question) -> bool {return q.closing || save_closes_window(q.after)}
 
 Question_State :: struct {
 	queue:   [dynamic]Question, // [0] is the one shown
@@ -212,7 +219,7 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	nq.set = slice.clone(q.set) if len(q.set) > 0 else nil
 	// What a Save raises while the window closes is asked now, about the tab the user
 	// has just answered for, not after the questions of the other tabs.
-	if nq.after == .Close_Window {
+	if save_closes_window(nq.after) {
 		inject_at(&app.question.queue, 0, nq)
 		was_empty = true
 	} else {
@@ -403,6 +410,10 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		if d != nil {v.name = name}
 		v.title = fmt.tprintf("%s changed on disk", name)
 		v.body = "Another program changed this file on disk. Save to a new file, or save over the changed one?"
+		if q.over != .No {
+			v.title = fmt.tprintf("%s changed on disk again", name)
+			v.body = "Another program changed this file once more. Save to a new file, or save over whatever is in the file when the save is done?"
+		}
 		if q.unreadable {
 			// The stat failed for a file that exists: nothing is known to have
 			// changed, and saying so would be a guess.
@@ -415,6 +426,11 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.oracle = "confirm_question"
 		v.title = fmt.tprintf("Replace %s%s %s in %s?", count_text(q.total), "+" if q.partial else "", "match" if q.total == 1 && !q.partial else "matches", count_noun(q.tabs, "tab", "tabs"))
 		v.body = "Each tab gets one undo step for its changes."
+		if a := app_active(app); hide_on(a) {
+			v.body = HIDE_ASK + " Each tab gets one undo step for its changes."
+		} else {
+			for x in app.docs {if x != a && hide_on(x) {v.body = HIDE_ASK_OTHER + " Each tab gets one undo step for its changes."}}
+		}
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable
 	case .Delete_Copy:
@@ -760,9 +776,9 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 	}
 	// A save this question starts, and the Save as dialog of one: while the window
 	// closes, a save that did not happen ends the close (window_close_stop).
-	save :: proc(app: ^App, q: ^Question, d: ^Document, slot: int, path: string, w: ^plat.Window, skip_damaged := false, skip_lossy := false) {
+	save :: proc(app: ^App, q: ^Question, d: ^Document, slot: int, path: string, w: ^plat.Window, skip_damaged := false, skip_lossy := false, over := Save_Over.No) {
 		after := Save_After.Close_Window if q.closing else q.after
-		if save_request(app, d, path, w, after, skip_damaged, skip_lossy) == .Failed && question_closing(q) {window_close_stop(app, slot)}
+		if save_request(app, d, path, w, after, skip_damaged, skip_lossy, over) == .Failed && question_closing(q) {window_close_stop(app, slot)}
 	}
 	save_as_path :: proc(app: ^App, q: ^Question, d: ^Document, slot: int, w: ^plat.Window) -> (path: string, ok: bool) {
 		path, ok = plat.file_save_dialog(w.hwnd if w != nil else nil, save_as_name(d))
@@ -823,15 +839,15 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			d.enc = .UTF8
 			d.had_bom = false
 			doc_modified_settle(d) // the file holds it in the old encoding until the save below lands
-			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true)
+			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true, over = q.over)
 		case .Other:
 			// The loss was chosen with its count in front of the user: a count that
 			// has moved since is not the one they chose.
 			if question_target_changed(q, d) {
-				save(app, q, d, slot, p, w, skip_damaged = true)
+				save(app, q, d, slot, p, w, skip_damaged = true, over = q.over)
 				return
 			}
-			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true)
+			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true, over = q.over)
 		case .Cancel, .None:
 		}
 	case .Save_Damaged:
@@ -854,7 +870,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			p := question_save_path(q, d)
 			s, why := plat.file_stamp_why(p)
 			d.save_over, d.save_over_unreadable = s, !s.ok && why == .Other
-			save(app, q, d, slot, p, w, skip_damaged = true)
+			save(app, q, d, slot, p, w, skip_damaged = true, over = .That_One)
 		case .Cancel, .None:
 		}
 	case .Save_Changed:
@@ -866,11 +882,11 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			// The same file picked again is asked about again (the stage runs).
 			save(app, q, d, slot, np, w)
 		case .Other:
-			// No skip flag: the stage runs again and passes only while the disk is
-			// still the version the user was shown. Changed again under the
-			// question, it asks again.
+			// The first time, the stage runs again and passes only while the disk is still
+			// the version the user was shown. Changed again, under the question or while the
+			// save ran, it asks once more, and that answer counts for whatever is there.
 			d.save_over, d.save_over_unreadable = q.stamp, q.unreadable
-			save(app, q, d, slot, question_save_path(q, d), w, skip_damaged = true)
+			save(app, q, d, slot, question_save_path(q, d), w, skip_damaged = true, over = .Any if q.over != .No else .That_One)
 		case .Cancel, .None:
 		}
 	case .Replace_Tabs:
@@ -898,7 +914,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			}
 			if changed {
 				app_note(app, "A tab changed while the question was open, so it is asked again.")
-				replace_tabs_ask(app, ad)
+				replace_tabs_start(app, ad)
 				return
 			}
 		}

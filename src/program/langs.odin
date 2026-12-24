@@ -461,7 +461,7 @@ langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 			if d != nil && lang_slot_of(d.file_type) >= 0 {lex_index_restart_stopped(d)}
 		}
 		for d in app.docs {
-			if d == nil || d.kind != .Text {continue}
+			if d == nil || d.kind != .Text || d.later != nil {continue} // decided when its text is there
 			// A document whose row has just emptied falls back to Plain Text.
 			if lang_slot_of(d.file_type) >= 0 && FILE_TYPES[d.file_type].name == "" {doc_type_set(d, .Plain, .Default)}
 			doc_type_resolve(d, .Langs_Changed)

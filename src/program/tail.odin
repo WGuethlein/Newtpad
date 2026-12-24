@@ -125,6 +125,9 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 		// growing every second, forever. So nothing happens: disk_stamp stays,
 		// and the watcher reports the change again on its next poll, by when the
 		// pass may be done. A shrink or a rewrite does not wait (it reloads).
+	} else if doc_growth_reads_again(d, stamp) && doc_reload(d) {
+		// Read in blocks from here on, whatever had been in memory of it.
+		d.no_source = d.fsrc == nil
 	} else if doc_absorb_append(d, stamp) {
 		// Absorbed, and only after proving it was an append (06-01). It set
 		// disk_stamp itself, to the bytes it actually took.
@@ -135,6 +138,28 @@ doc_merge_disk_change :: proc(d: ^Document, stamp: plat.File_Stamp, t: ^plat.Tex
 		d.disk_stamp = stamp
 	}
 	if d.revision != rev {doc_tail_follow(d, t, pinned, old_len)}
+}
+
+// A growth that is better read again than put at the end of the text. A log that was small
+// when it was opened is in memory whole, and each new line went there too, for as long as
+// the program runs; from doc_source_threshold on it is read in blocks like any large file.
+// And after a night with the PC asleep a log can have grown by more than a frame may read
+// (56 MB take 60 ms): its lines are counted by the worker then.
+//
+// Only a tab with no history: a reload has nothing to go back to. And only once for a file
+// that cannot be read in blocks after all.
+GROW_MAX :: 256 * 1024 * 1024
+
+doc_growth_reads_again :: proc(d: ^Document, now: plat.File_Stamp) -> bool {
+	if !now.ok || now.size <= d.disk_stamp.size || d.modified || len(d.undo) > 0 || len(d.redo) > 0 {return false}
+	if d.fsrc != nil {return now.size - d.disk_stamp.size > grow_max}
+	return !d.no_source && d.enc == .UTF8 && !d.had_bom && now.size >= i64(doc_source_threshold) && plat.drive_is_fixed_live(d.path)
+}
+
+when NEWTPAD_TESTS {
+	grow_max := i64(GROW_MAX) // loggrowtest
+} else {
+	grow_max :: i64(GROW_MAX)
 }
 
 // --- is a larger file really the old one, grown? ---------------------------
@@ -687,6 +712,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		case_sens    = f.case_sens,
 		whole_word   = f.whole_word,
 		show_context = f.show_context,
+		hide         = f.hide,
 		owed         = f.owed, // it ends there, with a word (replace_all_tick)
 		query        = f.query,
 		replace      = f.replace,
@@ -698,7 +724,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		current      = -1,
 		last_current = -1,
 	}
-	f.query, f.replace, f.good, f.history = {}, {}, {}, {}
+	f.query, f.replace, f.good, f.history, f.hide = {}, {}, {}, {}, {}
 	c.find.owed.search = max(u64) // no search of the new text has this number
 	// The text's own history goes with the old text, so its order against the fields'
 	// goes too: what was typed in Find stays, and is all there is to take back.

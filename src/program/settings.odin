@@ -503,7 +503,7 @@ settings_parse :: proc(data: string) -> Settings {
 			// Cloned unconditionally, same as font_family above -- see the
 			// Settings.theme_name field comment for why an availability check
 			// here is actively harmful rather than merely redundant.
-			s.theme_name = strings.clone(parts[1])
+			s.theme_name = strings.clone(theme_name_now(parts[1]))
 		}
 	}
 	return s

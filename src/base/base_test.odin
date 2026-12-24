@@ -4,6 +4,7 @@ import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 
 @(test)
 test_detect_encoding :: proc(t: ^testing.T) {
@@ -326,4 +327,63 @@ test_encoding_no_memory :: proc(t: ^testing.T) {
 		testing.expectf(t, !bok && b == nil, "encode %v: %v, %d bytes", enc, bok, len(b))
 	}
 	testing.expect(t, convert_line_endings([]u8{'a', '\n'}, .CRLF, none) == nil)
+}
+
+// The way through runs of ASCII gives what the way character by character gives, wherever the
+// runs begin and end: random text, cut into every alignment, against a decoder that knows
+// nothing of runs.
+@(test)
+test_decode_ascii_runs :: proc(t: ^testing.T) {
+	slow :: proc(data: []u8, enc: Encoding) -> (out: [dynamic]u8) {
+		out = make([dynamic]u8, context.temp_allocator)
+		if enc == .CP1252 {
+			for b in data {
+				e, n := utf8.encode_rune(cp1252_to_rune(b))
+				append(&out, ..e[:n])
+			}
+			return
+		}
+		for i := 0; i + 1 < len(data); i += 2 {
+			u := u16(data[i]) | u16(data[i + 1]) << 8 if enc == .UTF16LE else u16(data[i]) << 8 | u16(data[i + 1])
+			switch { // no surrogates in this test
+			case u < 0x80:
+				append(&out, u8(u))
+			case u < 0x800:
+				append(&out, u8(0xC0 | u >> 6), u8(0x80 | u & 0x3F))
+			case:
+				append(&out, u8(0xE0 | u >> 12), u8(0x80 | (u >> 6) & 0x3F), u8(0x80 | u & 0x3F))
+			}
+		}
+		return
+	}
+	s := u64(88172645463325252)
+	rnd :: proc(s: ^u64) -> u64 {
+		s^ ~= s^ << 13
+		s^ ~= s^ >> 7
+		s^ ~= s^ << 17
+		return s^
+	}
+	units := []u16{0x7F, 0x80, 0xFF, 0x100, 0x7FF, 0x800, 0x4100, 0x0041, 0xFF41, 0x8000, 0xD7FF, 0xE000, 0xFFFD, 0}
+	for enc in ([]Encoding{.CP1252, .UTF16LE, .UTF16BE}) {
+		for round in 0 ..< 3000 {
+			data := make([dynamic]u8, context.temp_allocator)
+			n := int(rnd(&s) % 60)
+			for _ in 0 ..< n {
+				u := u16(rnd(&s) % 0x80) if rnd(&s) % 6 != 0 else units[rnd(&s) % u64(len(units))]
+				switch enc {
+				case .UTF8:
+				case .CP1252:
+					append(&data, u8(u))
+				case .UTF16LE:
+					append(&data, u8(u), u8(u >> 8))
+				case .UTF16BE:
+					append(&data, u8(u >> 8), u8(u))
+				}
+			}
+			d, ok := decode_to_utf8(data[:], enc, 0, context.temp_allocator)
+			want := slow(data[:], enc)
+			if !testing.expectf(t, ok && string(d.text) == string(want[:]), "%v %v: %v, want %v", enc, data[:], d.text, want[:]) {return}
+			if round % 500 == 0 {free_all(context.temp_allocator)}
+		}
+	}
 }

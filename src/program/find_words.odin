@@ -113,6 +113,8 @@ filter_empty_text :: proc(doc: ^Document) -> string {
 	case search_faulted(doc):
 		return FIND_UNREADABLE // not "No lines": part of the text was never looked at
 	}
+	if hide_on(doc) && find_shown_query(doc) == "" {return "All lines are hidden."}
+	if hide_on(doc) {return fmt.tprintf("No lines with \"%s\" that are not hidden", find_shown_query(doc))}
 	return fmt.tprintf("No lines with \"%s\"", find_shown_query(doc))
 }
 

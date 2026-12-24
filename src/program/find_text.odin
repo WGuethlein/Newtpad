@@ -22,6 +22,7 @@ find_fields_free :: proc(f: ^Find) {
 	delete(f.replace)
 	delete(f.good.query)
 	find_history_free(&f.history)
+	hide_free(&f.hide)
 	f.query, f.replace, f.good = {}, {}, {}
 }
 

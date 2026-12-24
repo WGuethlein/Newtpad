@@ -187,7 +187,7 @@ doc_top_inset :: proc(doc: ^Document) -> f32 {
 // never move while the search runs.
 filter_banner_band :: proc(doc: ^Document) -> (y, h: f32) {
 	if doc == nil || !doc.filter || !doc.find.active {return CHROME_TOP, 0}
-	return CHROME_TOP, ui.find_bar_height(FILTER_BAR_TWO_ROWS, find_replace_row(doc), find_bar_metrics())
+	return CHROME_TOP, ui.find_bar_height(FILTER_BAR_TWO_ROWS, find_replace_row(doc), hide_row_shown(doc), find_bar_metrics())
 }
 
 // Scale a 96-DPI offset. Sign-preserving, and never rounds a non-zero value away
@@ -1402,6 +1402,15 @@ filter_clamp_top :: proc(doc: ^Document, t: ^plat.Text, rows: int) {
 		return
 	}
 	doc.filter_top = clamp(doc.filter_top, 0, n - 1)
+	if y := doc.filter_y; y > 0 {
+		doc.filter_y = 0
+		if rc := active_render_ctx; rc != nil && rc.px > 0 {
+			// From where the first row will be, not from where it was: the bar can have another
+			// height now.
+			k := int((y - CONTENT_TOP - doc_top_inset(doc)) / line_height(rc.px) + 0.5)
+			filter_set_top_vpos(doc, filter_vpos_back(doc, t, filter_top_vpos(doc, t), clamp(k, 0, max(0, rows - 1))))
+		}
+	}
 	if !doc_wraps(doc) {
 		doc.filter_top = min(doc.filter_top, doc_filter_max_top(doc, rows))
 		doc.filter_top_off = 0
@@ -1467,13 +1476,18 @@ Filter_Row :: struct {
 // counting needs no byte: the search counts match i's row as it goes
 // (Store_Line.row), and a row index maps to (match, offset) by binary search. Only the
 // line STARTS of drawn context rows are read, by bounded walks from the match, cached
-// by row.
+// by line number.
+//
+// A HIDDEN LINE (find_hide.odin) IS NO ROW. The lines near a match are the same ones, less
+// those that hold a hidden text, so here a line near a match has to be read to know whether
+// it is a row. The scan counts them (near_gone) and the rows below ask the same question
+// (near_line); both walk with near_fwd and near_back, so they cannot come to two answers.
 FILTER_CONTEXT_LINES :: 3
 // Per context line, each direction: a walk that finds no line break within this
 // many bytes stops, and that line and every line beyond it in that direction are
 // .Unread gaps. Measured in filterctxperf.
 FILTER_CTX_SCAN_CAP :: 64 * 1024
-FILTER_CTX_LC :: 256 // line-start cache slots, direct-mapped by row index
+FILTER_CTX_LC :: 256 // line cache slots, direct-mapped by line number
 
 Filter_Ctx :: struct {
 	n:          int, // the radius in effect; 0 = the rows ARE the matches
@@ -1481,17 +1495,23 @@ Filter_Ctx :: struct {
 	view:       Match_View, // ...and the lines
 	store_gen:  u64,
 	last_row:   int, // the row of the last of them
+	last_no:    int, // ...and its line number
+	hidden:     ^base.Text_Set, // the texts whose lines are no rows, nil: none
 	count:      int, // rows in all
-	tail_after: int, // after-lines that exist past the last match...
+	tail_after: int, // lines that exist past the last match, hidden ones too...
+	tail_rows:  int, // ...and how many of them are rows
 	tail_len:   int, // ...measured at this pt.length (-1 = not yet)
 	tail_ls:    int, // ...from this last match line start
 	lc_epoch:   u64, // the doc.offset_epoch the cache was filled at
-	lc_ri:      [FILTER_CTX_LC]int, // row index + 1 (0 = empty)
+	lc_no:      [FILTER_CTX_LC]int, // line number (0 = empty)
 	lc_off:     [FILTER_CTX_LC]int, // its line start, or -1 = not found within the cap
+	lc_hid:     [FILTER_CTX_LC]Near, // whether it holds a hidden text
 }
 
-// The radius the user asked for.
+// The radius the user asked for. None when nothing is searched for: the list is every line
+// that is not hidden then, so there is no line to add.
 filter_ctx_radius :: proc(doc: ^Document) -> int {
+	if st := doc.find.view.st; st != nil && st.spec.lines {return 0}
 	return FILTER_CONTEXT_LINES if doc.find.show_context else 0
 }
 
@@ -1504,12 +1524,12 @@ filter_ctx_sync :: proc(doc: ^Document) {
 	if n != c.n || c.gen != doc.filter_gen {
 		c.n, c.gen, c.view = n, doc.filter_gen, {}
 		c.tail_len = -1
-		c.lc_ri = {}
+		c.lc_no = {}
 	}
 	if c.lc_epoch != doc.offset_epoch {
 		// A write that moved existing offsets: every cached line start is suspect.
 		c.lc_epoch = doc.offset_epoch
-		c.lc_ri = {}
+		c.lc_no = {}
 		c.tail_len = -1
 	}
 	if n == 0 {
@@ -1525,16 +1545,25 @@ filter_ctx_sync :: proc(doc: ^Document) {
 		last, ok := find_line(doc, v.lines - 1)
 		if !ok {return} // it could not be read: the count of the frame before
 		// The lines after the old last match can have become others.
-		floor := 0 if v.st != c.view.st || gen != c.store_gen else c.last_row
-		for k in 0 ..< FILTER_CTX_LC {if c.lc_ri[k] - 1 >= floor {c.lc_ri[k] = 0}}
-		c.view, c.store_gen, c.last_row = v, gen, last.row
+		filter_ctx_forget(c, 0 if v.st != c.view.st || gen != c.store_gen else c.last_no)
+		c.view, c.store_gen, c.last_row, c.last_no = v, gen, last.row, last.no
+		c.hidden = v.st.spec.hidden
 		c.tail_len, c.tail_ls = -1, last.ls
 	}
 	if c.tail_len != doc.pt.length {
+		filter_ctx_forget(c, c.last_no) // the last line of the text can have got longer
 		c.tail_after = filter_ctx_tail_walk(doc, c.tail_ls, n)
 		c.tail_len = doc.pt.length
+		c.tail_rows = c.tail_after
+		if c.hidden != nil {c.tail_rows = filter_ctx_group(doc, v.lines - 1).after}
 	}
-	c.count = c.last_row + 1 + c.tail_after
+	c.count = c.last_row + 1 + c.tail_rows
+}
+
+// What is known of line `no` and the ones after it is not so any more.
+@(private = "file")
+filter_ctx_forget :: proc(c: ^Filter_Ctx, no: int) {
+	for &k in c.lc_no {if k >= no {k = 0}}
 }
 
 // How many of the `n` lines after the one starting at `ls` exist. Bounded: a
@@ -1545,7 +1574,7 @@ filter_ctx_sync :: proc(doc: ^Document) {
 filter_ctx_tail_walk :: proc(doc: ^Document, ls, n: int) -> int {
 	p, cnt := ls, 0
 	for cnt < n {
-		nx, ok := filter_ctx_step_fwd(doc, p)
+		nx, ok := near_fwd(&doc.pt, p)
 		if !ok || nx >= doc.pt.length {break}
 		cnt += 1
 		p = nx
@@ -1556,33 +1585,78 @@ filter_ctx_tail_walk :: proc(doc: ^Document, ls, n: int) -> int {
 // The line start after the line starting at `s`, or ok=false when no '\n' is
 // found within FILTER_CTX_SCAN_CAP (or the buffer ends first). The byte AT the
 // cap is checked, so a line of exactly the cap is found, not refused.
-@(private = "file")
-filter_ctx_step_fwd :: proc(doc: ^Document, s: int) -> (int, bool) {
-	e := base.pt_line_end_cap(&doc.pt, s, FILTER_CTX_SCAN_CAP)
-	if e >= doc.pt.length || byte_at(doc, e) != '\n' {return -1, false}
+near_fwd :: proc(pt: ^base.Piece_Table, s: int) -> (int, bool) {
+	e := base.pt_line_end_cap(pt, s, FILTER_CTX_SCAN_CAP)
+	b: [1]u8
+	if e >= pt.length || base.pt_read(pt, e, b[:]) != 1 || b[0] != '\n' {return -1, false}
 	return e + 1, true
 }
 
 // The start of the line before the one starting at `s`, bounded the same way;
 // pt_line_start_cap's `exact` is the honesty bit.
-@(private = "file")
-filter_ctx_step_back :: proc(doc: ^Document, s: int) -> (int, bool) {
+near_back :: proc(pt: ^base.Piece_Table, s: int) -> (int, bool) {
 	if s <= 0 {return -1, false}
-	ls, exact := base.pt_line_start_cap(&doc.pt, s - 1, FILTER_CTX_SCAN_CAP)
+	ls, exact := base.pt_line_start_cap(pt, s - 1, FILTER_CTX_SCAN_CAP)
 	if !exact {return -1, false}
 	return ls, true
 }
 
+Near :: enum u8 {
+	Unasked,
+	Shown,
+	Hidden, // it holds a hidden text
+	Long, // none within the cap, and the line goes on: its row says that it is too long to show
+}
+
+// Does the line at `ls` hold a hidden text?
+near_line :: proc(pt: ^base.Piece_Table, set: ^base.Text_Set, ls: int) -> Near {
+	buf: [1 << 10]u8
+	state: i32
+	for p := ls; p < min(pt.length, ls + FILTER_CTX_SCAN_CAP); {
+		n := base.pt_read(pt, p, buf[:])
+		if n == 0 {return .Long}
+		_, why := base.text_set_read(set, &state, buf[:n])
+		if why != 0 {return .Hidden if why == base.TEXT_SET_HIT else .Shown}
+		p += n
+	}
+	return .Shown if pt.length <= ls + FILTER_CTX_SCAN_CAP else .Long
+}
+
+// How many of the lines that the rows between two matches are for hold a hidden text: those
+// after the match in line `prev`, and those before the one in line `no`, which starts at
+// `ls`. `first`: there is no match before this one. It asks what filter_ctx_group asks.
+near_gone :: proc(pt: ^base.Piece_Table, set: ^base.Text_Set, prev: Store_Line, first: bool, ls, no: int) -> (gone: int) {
+	between := no - 1 if first else no - prev.no - 1
+	after := 0 if first else min(FILTER_CONTEXT_LINES, between)
+	at, ok := prev.ls, true
+	for _ in 0 ..< after {
+		at, ok = near_fwd(pt, at)
+		if !ok {break}
+		if near_line(pt, set, at) == .Hidden {gone += 1}
+	}
+	at = ls
+	for _ in 0 ..< min(FILTER_CONTEXT_LINES, between - after) {
+		at, ok = near_back(pt, at)
+		if !ok {break}
+		if near_line(pt, set, at) == .Hidden {gone += 1}
+	}
+	return
+}
+
 // Match i's row counts, by arithmetic on line numbers (the block comment above), and its
-// own row.
+// own row. The k-th row before it (from 1) is the line `back[k - 1]` lines above it, and the
+// k-th one after it `fwd[k - 1]` below: k, but for hidden lines.
 Filter_Group :: struct {
 	line:                       Store_Line,
 	gap, hidden, before, after: int,
+	lines_before:               int, // near it, hidden ones too
+	back, fwd:                  [FILTER_CONTEXT_LINES]int,
 	ok:                         bool,
 }
 
 filter_ctx_group :: proc(doc: ^Document, i: int) -> (g: Filter_Group) {
 	N := doc.filter_ctx.n
+	after := 0
 	g.line, g.ok = find_line(doc, i)
 	if !g.ok {return}
 	L := g.line.no
@@ -1593,47 +1667,74 @@ filter_ctx_group :: proc(doc: ^Document, i: int) -> (g: Filter_Group) {
 		prev_hi = p.no + clamp(L - 1 - p.no, 0, N)
 	}
 	lo := min(max(L - N, prev_hi + 1, 1), L)
-	g.before = max(0, L - lo)
+	g.lines_before = max(0, L - lo)
 	if i > 0 && lo > prev_hi + 1 {
 		g.gap, g.hidden = 1, lo - prev_hi - 1
 	}
 	if i + 1 < find_line_count(doc) {
 		q, ok := find_line(doc, i + 1)
 		if !ok {return {}}
-		g.after = clamp(q.no - 1 - L, 0, N)
+		after = clamp(q.no - 1 - L, 0, N)
 	} else {
-		g.after = doc.filter_ctx.tail_after
+		after = doc.filter_ctx.tail_after
+	}
+	for d in 1 ..= g.lines_before {
+		if doc.filter_ctx.hidden != nil {if _, near := filter_ctx_near(doc, g.line, -d); near == .Hidden {continue}}
+		g.back[g.before] = d
+		g.before += 1
+	}
+	for d in 1 ..= after {
+		if doc.filter_ctx.hidden != nil {if _, near := filter_ctx_near(doc, g.line, d); near == .Hidden {continue}}
+		g.fwd[g.after] = d
+		g.after += 1
 	}
 	return
 }
 
-// The line start of match i's context line at distance `d` (d < 0 before, d > 0
-// after), whose row index is `ri`: one bounded step from its neighbor toward
+// The line start of the line at distance `d` (d < 0 before, d > 0
+// after) of match line `m`: one bounded step from its neighbor toward
 // the match, which is itself cached, so a drawn group costs each line once.
 // ok=false = .Unread: that line, or one between it and the match, has no break
 // within the cap.
-filter_ctx_line_start :: proc(doc: ^Document, i, d, ri: int) -> (ls: int, ok: bool) {
-	if d == 0 {
-		l, lok := find_line(doc, i)
-		return l.ls, lok
-	}
+filter_ctx_line_start :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int, ok: bool) {
+	if d == 0 {return m.ls, true}
 	c := &doc.filter_ctx
-	slot := ri % FILTER_CTX_LC
-	if c.lc_ri[slot] == ri + 1 {
+	no := m.no + d
+	slot := no % FILTER_CTX_LC
+	if c.lc_no[slot] == no {
 		v := c.lc_off[slot]
 		return v, v >= 0
 	}
 	from: int
 	fok: bool
 	if d < 0 {
-		from, fok = filter_ctx_line_start(doc, i, d + 1, ri + 1)
-		if fok {ls, ok = filter_ctx_step_back(doc, from)}
+		from, fok = filter_ctx_line_start(doc, m, d + 1)
+		if fok {ls, ok = near_back(&doc.pt, from)}
 	} else {
-		from, fok = filter_ctx_line_start(doc, i, d - 1, ri - 1)
-		if fok {ls, ok = filter_ctx_step_fwd(doc, from)}
+		from, fok = filter_ctx_line_start(doc, m, d - 1)
+		if fok {ls, ok = near_fwd(&doc.pt, from)}
 	}
-	c.lc_ri[slot], c.lc_off[slot] = ri + 1, ls if ok else -1
+	c.lc_no[slot], c.lc_off[slot], c.lc_hid[slot] = no, ls if ok else -1, .Unasked
 	return ls if ok else -1, ok
+}
+
+// What that line is. One whose start cannot be found within the cap is .Long too.
+@(private = "file")
+filter_ctx_near :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int, near: Near) {
+	c := &doc.filter_ctx
+	at, ok := filter_ctx_line_start(doc, m, d)
+	if !ok {return -1, .Long}
+	if c.hidden == nil || d == 0 {return at, .Shown}
+	h := &c.lc_hid[(m.no + d) % FILTER_CTX_LC]
+	if h^ == .Unasked {h^ = near_line(&doc.pt, c.hidden, at)}
+	return at, h^
+}
+
+// The start of a line that is a row and can be shown.
+@(private = "file")
+filter_ctx_row_start :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int, ok: bool) {
+	at, near := filter_ctx_near(doc, m, d)
+	return at, near == .Shown
 }
 
 // The start of match i's first READABLE row: its deepest readable before-line,
@@ -1642,8 +1743,8 @@ filter_ctx_line_start :: proc(doc: ^Document, i, d, ri: int) -> (ls: int, ok: bo
 @(private = "file")
 filter_ctx_group_start :: proc(doc: ^Document, i: int) -> int {
 	g := filter_ctx_group(doc, i)
-	for d := -g.before; d < 0; d += 1 {
-		if ls, ok := filter_ctx_line_start(doc, i, d, g.line.row + d); ok {return ls}
+	for k := g.before; k > 0; k -= 1 {
+		if ls, ok := filter_ctx_row_start(doc, g.line, -g.back[k - 1]); ok {return ls}
 	}
 	return g.line.ls
 }
@@ -1673,16 +1774,18 @@ filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
 	r.fi = i
 	if d < -g.before {
 		r.kind, r.gap, r.hidden = .Gap, .Hidden, g.hidden
-		r.line_no = g.line.no - g.before - g.hidden
+		r.line_no = g.line.no - g.lines_before - g.hidden
 		r.line_start = filter_ctx_group_start(doc, i)
 		return r, true
 	}
-	r.line_no = g.line.no + d
 	if d == 0 {
-		r.kind, r.line_start = .Match, g.line.ls
+		r.kind, r.line_start, r.line_no = .Match, g.line.ls, g.line.no
 		return r, true
 	}
-	if ls, lok := filter_ctx_line_start(doc, i, d, ri); lok {
+	if d > g.after {return {}, false} // (the counts and the text are of two moments)
+	dist := -g.back[-d - 1] if d < 0 else g.fwd[d - 1]
+	r.line_no = g.line.no + dist
+	if ls, lok := filter_ctx_row_start(doc, g.line, dist); lok {
 		r.kind, r.line_start = .Context, ls
 		return r, true
 	}
@@ -1690,8 +1793,8 @@ filter_row_at :: proc(doc: ^Document, ri: int) -> (r: Filter_Row, ok: bool) {
 	r.kind, r.gap, r.hidden = .Gap, .Unread, 1
 	if d < 0 {
 		r.line_start = g.line.ls
-		for dd := d + 1; dd < 0; dd += 1 {
-			if ls, lok := filter_ctx_line_start(doc, i, dd, ri + (dd - d)); lok {
+		for k := -d - 1; k > 0; k -= 1 {
+			if ls, lok := filter_ctx_row_start(doc, g.line, -g.back[k - 1]); lok {
 				r.line_start = ls
 				break
 			}
@@ -1727,10 +1830,10 @@ filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	// deepest-numbered (closest to the match) one at or before off wins.
 	if j := i + 1; j < find_line_count(doc) {
 		g := filter_ctx_group(doc, j)
-		for d := -1; d >= -g.before; d -= 1 {
-			ls, lok := filter_ctx_line_start(doc, j, d, g.line.row + d)
-			if !lok {break}
-			if ls <= off {return g.line.row + d, true}
+		for k in 1 ..= g.before {
+			ls, lok := filter_ctx_row_start(doc, g.line, -g.back[k - 1])
+			if !lok {continue}
+			if ls <= off {return g.line.row - k, true}
 		}
 	}
 	if i < 0 {return 0, false}
@@ -1738,10 +1841,11 @@ filter_row_of :: proc(doc: ^Document, off: int) -> (ri: int, ok: bool) {
 	if !g.ok {return 0, false}
 	mri, after := g.line.row, g.after
 	best := 0
-	for d in 1 ..= after {
-		ls, lok := filter_ctx_line_start(doc, i, d, mri + d)
-		if !lok || ls > off {break}
-		best = d
+	for k in 1 ..= after {
+		ls, lok := filter_ctx_row_start(doc, g.line, g.fwd[k - 1])
+		if !lok {continue}
+		if ls > off {break}
+		best = k
 	}
 	return mri + best, true
 }
@@ -2158,7 +2262,7 @@ filter_sel_recheck :: proc(doc: ^Document) {
 // line of text (filter_empty_text), never the whole file under words that say "no
 // lines". So every reader of the rows must accept zero of them.
 doc_filtering :: proc(doc: ^Document) -> bool {
-	return doc.filter && (find_line_count(doc) > 0 || (doc.find.active && len(doc.find.query) > 0))
+	return doc.filter && (find_line_count(doc) > 0 || (doc.find.active && find_asks(doc)))
 }
 
 // The line the filter view drew at client-space y, as a byte offset, if any.
@@ -2455,15 +2559,27 @@ Edit_Run :: enum u8 {
 UNDO_MAX :: 10_000
 UNDO_BYTES_MAX :: 256 * 1024 * 1024
 UNDO_KEEP :: 200
+
+// THE TEXT THAT ONLY THE HISTORY NEEDS has a limit of its own. A step that wrote much new text
+// (a Replace All in many places, a large paste, another line ending) keeps it for as long as
+// it can be undone or redone, and the bytes above do not count it: a Replace All in a file of
+// 80 MB kept 80 MB each time, twelve of them 1 GB, and nothing ever ended that. Past this many
+// bytes the oldest steps go (history_trim_text), a quarter of it when memory is short.
+//
+// The newest step stays, whatever it takes, and so does the newest one that holds such text,
+// while there is memory: the last Replace All can be undone, also after some typing.
+UNDO_TEXT_MAX :: 1024 * 1024 * 1024
 // One tree node on the heap, as measured (undomemtest).
 UNDO_NODE_BYTES :: 80
 
 when NEWTPAD_TESTS {
 	undo_max := UNDO_MAX
 	undo_bytes_max := UNDO_BYTES_MAX
+	undo_text_max := UNDO_TEXT_MAX
 } else {
 	undo_max :: UNDO_MAX
 	undo_bytes_max :: UNDO_BYTES_MAX
+	undo_text_max :: UNDO_TEXT_MAX
 }
 
 Snapshot :: struct {
@@ -2568,6 +2684,8 @@ Document :: struct {
 	pt:         base.Piece_Table,
 	path:       string, // "" for an unnamed scratch buffer
 	path_owned: bool, // doc.path is heap-owned (freed on close/re-save)
+	// The file is not read yet (tab_later.odin): the text is empty, and says nothing.
+	later:      ^Later_Job,
 	had_bom:    bool, // whether the file opened with a BOM (preserved on save)
 	// WHAT THE FILE HOLDS THAT IS NO TEXT (encoding.odin, base). Bytes that are not
 	// UTF-8 and unpaired surrogates are in the text as they are; how many there were at
@@ -2993,6 +3111,8 @@ Document :: struct {
 	save_over_unreadable: bool,
 	disk_gone:    bool, // it stopped existing
 	appended:     int, // bytes absorbed from the file's tail since it was opened
+	// The file is large enough for a file source, and has none (doc_growth_reads_again).
+	no_source:    bool,
 	// Bytes of the file captured at open, for doc_absorb_append to verify a
 	// growth against when the buffer's own bytes cannot be the witness: a file
 	// source reads the file itself, so comparing it with the disk compares the
@@ -3149,6 +3269,7 @@ Document :: struct {
 	// A state that a replace made is gone from the history: the new text that it brought can
 	// be of no use any more (doc_arena_tick).
 	arena_loose:  bool,
+	arena_seen:   int, // the arena's size when history_trim_text last looked
 	filter_top:   int, // index into the row model (filter_row_at)
 	// Bumped by every search restart (search_reset): a query change, a toggle,
 	// an edit-driven re-run. The filter selection records the generation it was
@@ -3163,6 +3284,7 @@ Document :: struct {
 	// Where Ctrl+L goes back to after a jump out of the filter view (find.odin,
 	// Filter_Return). Shifted by edits in pt_edit_replace.
 	filter_return: Filter_Return,
+	filter_y:      f32, // > 0: the row at filter_top is to be at this height of the window (filter_return_apply)
 	// Wrap only: the first visual row's start within filter_top's line, relative
 	// to the line start (0 = the line start). See filter_top_start.
 	filter_top_off: int,
@@ -3201,7 +3323,7 @@ Find :: struct {
 	// Caret and selection of each field, [0] query and [1] replace (Hearth batch
 	// 2, chrome_field.odin). Zero is fine: field_sync adopts whatever the buffer
 	// holds with the caret at its end.
-	fstate:       [2]Field_State,
+	fstate:       [3]Field_State, // [2]: a hidden text's row (find_row_field)
 	// `bad`: the text in the field is a regex that does not compile. The results on
 	// screen are then `good`'s, the last search text that did (find_query_changed).
 	bad:          bool,
@@ -3221,6 +3343,7 @@ Find :: struct {
 	// Replace All was pressed while the search still ran: it is done when the search is
 	// (replace_all_tick).
 	owed:         Replace_Owed,
+	hide:         Find_Hide, // the texts whose lines the filter does not show
 	// The most recently published result, kept so the status text does not read
 	// "(no matches)" during the frames between an edit clearing the matches and
 	// the worker republishing. A rapid replace otherwise flickers to zero.
@@ -3321,9 +3444,12 @@ when NEWTPAD_TESTS {
 //
 // `why` gets the reason of a failure. A file that cannot be read whole is one: a
 // document never shows a part of a file as if it were all of it.
+//
+// `typed` false: on a worker (tab_later.odin). What the document is, is asked later, on the
+// main thread, whose tables the answer comes from.
 @(optimization_mode = "favor_size")
-doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil, why: ^plat.Open_Why = nil) -> (ok: bool) {
-	if dok, took := doc_open_source(doc, path, force_enc, why); took {return dok}
+doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding) = nil, why: ^plat.Open_Why = nil, typed := true) -> (ok: bool) {
+	if dok, took := doc_open_source(doc, path, force_enc, why, typed); took {return dok}
 	// Everything else is a private copy: under the threshold, a volume the file
 	// source refuses (network, removable, FAT, no file IDs), or an encoding that
 	// is transcoded (which reads every byte into private memory anyway).
@@ -3385,7 +3511,10 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 		doc.disk_hash_size = i64(len(fv.bytes))
 		doc.disk_hash_ok = true
 	}
-	doc_type_resolve(doc, .Open)
+	// The text of any other encoding than UTF-8 is a copy, and the file's bytes are of no
+	// more use: a log of 1 GB kept 1 GB of them.
+	if d.allocated {plat.file_close(&doc.fv)}
+	if typed {doc_type_resolve(doc, .Open)}
 	return true
 }
 
@@ -3406,7 +3535,7 @@ doc_open_into :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encodi
 // (plat.file_source_ready), and the end and the samples that the verify witness is
 // made from. What only a later read finds is said then (open_fails_say).
 @(private = "file")
-doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding), why: ^plat.Open_Why) -> (ok, took: bool) {
+doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Encoding), why: ^plat.Open_Why, typed: bool) -> (ok, took: bool) {
 	// The drive first, which costs nothing: a share gets no source, and on a server that
 	// does not answer the look at the file waits as long as the open after it.
 	if !plat.drive_is_fixed_live(path) {return}
@@ -3476,7 +3605,7 @@ doc_open_source :: proc(doc: ^Document, path: string, force_enc: Maybe(base.Enco
 	doc.shash = plat.file_source_hashes(fs) // the source owns them
 	doc.eol = base.detect_line_ending(head[min(bom, n):n])
 	doc.disk_stamp = st
-	doc_type_resolve(doc, .Open)
+	if typed {doc_type_resolve(doc, .Open)}
 	return
 }
 
@@ -3620,6 +3749,7 @@ doc_index_start :: proc(doc: ^Document) {
 
 doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: enter")
+	tab_later_let_go(doc)
 	intrinsics.atomic_store(&doc.pre_ok, false)
 	snapshot_free(doc.run_pre) // never left set, but owned
 	doc.run_pre = {}
@@ -3634,6 +3764,7 @@ doc_close :: proc(doc: ^Document) {
 		doc.idx.th = nil
 	}
 	perf_mark("  doc_close: line index joined")
+	save_run_stop(doc) // a save of it never lands now
 	// After the join, never before: the worker writes into this array.
 	delete(doc.idx.ckpts)
 	doc.idx.ckpts = nil // same freed-but-live header hazard as lex_idx below
@@ -3688,6 +3819,7 @@ doc_close :: proc(doc: ^Document) {
 	md_layout_reset(doc)
 	verify_snap_free(&doc.vsnap)
 	doc.shash = nil // the source's own; file_source_close frees it
+	save_run_keep(doc) // a save that Windows does not give back reads what goes below: it gets it
 	base.pt_destroy(&doc.pt)
 	if doc.owned_orig {
 		delete(doc.original)
@@ -4049,7 +4181,21 @@ doc_pin_poll :: proc(d: ^Document) {
 // history -- and the document is read again at its end (doc_save_reread).
 doc_pin_settle :: proc(d: ^Document) -> bool {
 	fs := d.fsrc
-	if fs == nil || plat.file_source_pinned(fs) {return true}
+	if fs == nil {return true}
+	if !doc_pin_ask(d) {return false}
+	for {
+		st, _, _, _ := plat.file_source_pin_poll(fs)
+		if st != .Running {break}
+		time.sleep(time.Millisecond)
+	}
+	return plat.file_source_pinned(fs)
+}
+
+// The copy is done, or it runs now: started when it never was, or when it failed for a
+// reason that can go away. Does not wait.
+doc_pin_ask :: proc(d: ^Document) -> bool {
+	fs := d.fsrc
+	if plat.file_source_pinned(fs) {return true}
 	when NEWTPAD_TESTS {if doc_pin_disabled {return false}}
 	st, _, _, _ := plat.file_source_pin_poll(fs)
 	if st == .Failed && !plat.file_source_pin_reset(fs) {return false}
@@ -4057,12 +4203,7 @@ doc_pin_settle :: proc(d: ^Document) -> bool {
 		spool, ok := spool_path_new()
 		if !ok || !plat.file_source_pin_start(fs, spool) {return false}
 	}
-	for {
-		st, _, _, _ = plat.file_source_pin_poll(fs)
-		if st != .Running {break}
-		time.sleep(time.Millisecond)
-	}
-	return plat.file_source_pinned(fs)
+	return true
 }
 
 // A pin refused for a reason that can go away -- the volume was full, the spool
@@ -4208,6 +4349,7 @@ doc_save_lost :: proc(doc: ^Document) -> (lost: int) {
 doc_save_before :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (nothing, reread: bool) {
 	if doc.fsrc == nil {return}
 	if doc.src_damaged || doc.recovered {return false, true}
+	if doc_save_nothing(doc, path) {return true, false}
 	if save_same_file(doc, path) == .Different {
 		// The new file is the tab's from now on, and the old one is nobody's: a program
 		// may empty or delete it an hour later, and the watcher looks at the new path. So
@@ -4221,12 +4363,14 @@ doc_save_before :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (n
 		doc_pin_begin(doc)
 		return
 	}
-	// Only while the text is not in Newtpad's hands: there is nothing to copy for one
-	// that is, and a stamp that looks right is no proof of what the file holds.
-	if !doc_text_here(doc) && !doc.modified && !doc.disk_changed && doc.disk_stamp.ok && save_same_path(path, doc.path) {
-		if plat.file_stamp_same(plat.file_stamp_id(path), doc.disk_stamp) {return true, false}
-	}
 	return false, !doc_pin_settle(doc)
+}
+
+// Only while the text is not in Newtpad's hands: there is nothing to copy for one
+// that is, and a stamp that looks right is no proof of what the file holds.
+doc_save_nothing :: proc(doc: ^Document, path: string) -> bool {
+	if doc_text_here(doc) || doc.src_damaged || doc.recovered || doc.modified || doc.disk_changed || !doc.disk_stamp.ok || !save_same_path(path, doc.path) {return false}
+	return plat.file_stamp_same(plat.file_stamp_id(path), doc.disk_stamp)
 }
 
 // THE LAST STEP of a save that doc_save_before said `reread` about: the file holds the
@@ -4256,26 +4400,17 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 // through the link.
 doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App = nil) -> (out: Save_Outcome) {
 	if t.err != .None {return {err = t.err, code = t.code}}
+	if doc_unread(doc) {return {err = .Incomplete}}
 	// What an earlier save left behind for this file, whichever way it is written now.
 	half := half_saved_of(t)
 	nothing, reread := doc_save_before(doc, path, t)
 	if nothing {return {}}
-	doc_form_settle(doc)
+	doc_save_form(doc)
+	what := save_text(doc)
 	// The path first: without it the tab would lose the name of the file it has just
 	// written. (`path` may alias doc.path, so it is copied before that one is freed.)
 	newpath := strings.clone(path)
 	if len(newpath) != len(path) {return {err = .Incomplete}}
-	defer if out.err != .None {delete(newpath)}
-	// A BOM-less UTF-16 document keeps its bytes only when the next open will
-	// read them as the same encoding. When it would not (a short file, a start
-	// in Cyrillic, Greek or CJK, often one the user reopened as UTF-16 by hand),
-	// the BOM goes in, or the next open shows mojibake and a save then damages it.
-	if !doc.had_bom && (doc.enc == .UTF16LE || doc.enc == .UTF16BE) {
-		probe: [base.UTF16_BOM_PROBE]u8
-		pn := base.pt_read(&doc.pt, 0, probe[:min(len(probe), doc.pt.length)])
-		if pn < doc.pt.length {if a := base.utf8_complete_len(probe[:pn]); a > 0 {pn = a}}
-		if base.utf16_needs_bom(probe[:pn], doc.enc) {doc.had_bom = true}
-	}
 
 	// `sum`: how many bytes the file holds the instant the save lands, and so what
 	// its stamp must say, and their hash (below).
@@ -4286,6 +4421,47 @@ doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App
 		into = out.err == .Create_Temp && t.exists && plat.save_beside_refused(t.real, out.code)
 	}
 	if into {sum, out = doc_save_into(doc, path, t, &half)}
+	doc_save_failed(doc, path, t, &out)
+	if out.err != .None {
+		delete(newpath)
+		return
+	}
+	doc_save_landed(doc, app, newpath, t, what, sum, half, reread)
+	return {}
+}
+
+// The text and its form as a save writes them: which state of the tab it is.
+Save_Text :: struct {
+	form:               Save_Form,
+	state_id, revision: u64,
+	length:             int,
+}
+
+save_text :: proc(d: ^Document) -> Save_Text {return {save_form(d), d.state_id, d.revision, d.pt.length}}
+
+// Is it still what the tab has?
+save_text_same :: proc(d: ^Document, s: Save_Text) -> bool {
+	return d.state_id == s.state_id && d.pt.length == s.length && save_form(d) == s.form
+}
+
+// Before the first byte: how the file is to be written.
+doc_save_form :: proc(doc: ^Document) {
+	doc_form_settle(doc)
+	// A BOM-less UTF-16 document keeps its bytes only when the next open will
+	// read them as the same encoding. When it would not (a short file, a start
+	// in Cyrillic, Greek or CJK, often one the user reopened as UTF-16 by hand),
+	// the BOM goes in, or the next open shows mojibake and a save then damages it.
+	if !doc.had_bom && (doc.enc == .UTF16LE || doc.enc == .UTF16BE) {
+		probe: [base.UTF16_BOM_PROBE]u8
+		pn := base.pt_read(&doc.pt, 0, probe[:min(len(probe), doc.pt.length)])
+		if pn < doc.pt.length {if a := base.utf8_complete_len(probe[:pn]); a > 0 {pn = a}}
+		if base.utf16_needs_bom(probe[:pn], doc.enc) {doc.had_bom = true}
+	}
+}
+
+// After the write, with whatever it came to: the reason in the words that a person can use,
+// and the file that a commit left behind (.Kept).
+doc_save_failed :: proc(doc: ^Document, path: string, t: plat.Save_Target, out: ^Save_Outcome) {
 	if out.err == .Create_Temp {out.err = plat.write_begin_error(t.real, out.code)}
 	if out.err == .Write || (out.err == .Flush && plat.write_error_of(out.code, .Flush) == .Disk_Full) {out.err = plat.write_error_of(out.code, out.err)}
 	if (out.err == .None || out.err == .Kept) && doc.save_kept != "" {
@@ -4298,23 +4474,34 @@ doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App
 		// The tab's file is gone: no undo makes the tab clean.
 		if save_same_path(path, doc.path) {doc.saved_id, doc.modified = STATE_NONE, true}
 	}
-	if out.err != .None {return}
+}
+
+// THE FILE HOLDS THE TEXT `what`: everything that follows from it, in one step. `newpath` is
+// the tab's from now on. The tab's own text can be a newer one (save_run.odin): then it is
+// unsaved, and nothing of what was made since is touched.
+doc_save_landed :: proc(doc: ^Document, app: ^App, newpath: string, t: plat.Save_Target, what: Save_Text, sum: Save_Sum, half: Half_Saved, reread: bool) {
+	same := save_text_same(doc, what)
 	doc.form_unknown = false // the file is the tab's own now
-	if doc.enc != .UTF16LE && doc.enc != .UTF16BE {doc.odd = false} // ...and does not have the byte any more
-	path_changed := doc.path != path
+	if what.form.enc != .UTF16LE && what.form.enc != .UTF16BE {doc.odd = false} // ...and does not have the byte any more
+	path_changed := doc.path != newpath
 	if doc.path_owned {
 		delete(doc.path)
 	}
 	doc.path = newpath
 	doc.path_owned = true
-	doc_saved_mark(doc)
+	doc.saved_id = what.state_id
+	doc.saved_enc, doc.saved_bom = what.form.enc, what.form.bom
+	doc.saved_len = what.length
+	doc.modified = !same
 	// The saved text is a state an undo can stop at: a run of typing or of column
-	// presses that went on over it would undo past it in one step.
-	doc.last_edit = .None
-	doc.last_block_run = 0
+	// presses that went on over it would undo past it in one step. (With a newer text the
+	// run ended when the save began.)
+	if same {doc_run_end(doc)}
 	// The backup holds an older text than the file now does: nothing may name it
-	// (session_save's failed-write path, the crash journal) as this tab's text.
-	doc.backup_good = false
+	// (session_save's failed-write path, the crash journal) as this tab's text. One that
+	// was written since the save began is newer.
+	if same || doc.backup_rev <= what.revision {doc.backup_good = false}
+	backup_run_void(doc)
 	when NEWTPAD_TESTS {if save_commit_hook != nil {save_commit_hook(t.real)}}
 	// Record the file as we just left it, or the watcher reports our own write
 	// as an external change on its next pass. The mtime and the ID are read
@@ -4348,7 +4535,6 @@ doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App
 	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
 	if reread {doc_save_reread(doc)}
 	half_saved_drop(app, half) // last: the document can have read its text from the copy
-	return {}
 }
 
 // Materialize the buffer as a string (debug/test only; leaks).
@@ -5433,10 +5619,61 @@ history_trim :: proc(doc: ^Document) {
 	if drop > 0 {remove_range(&doc.undo, 0, drop)}
 }
 
+// Drop the oldest steps while the text that nothing but the history names is over its limit
+// (UNDO_TEXT_MAX). Never the newest step, and never one whose going gives nothing back. The
+// memory itself goes with the next look for text without an owner (doc_arena_tick).
+//
+// Once per frame from there, and it looks only when the arena has grown past the limit since
+// the last time: finding out who names what is a walk through every step.
+history_trim_text :: proc(doc: ^Document) {
+	bytes := base.pt_arena_bytes(&doc.pt)
+	if bytes <= undo_text_max / 4 || bytes == doc.arena_seen || doc.batch {return}
+	short := memory_short()
+	limit := undo_text_max / 4 if short else undo_text_max
+	if bytes <= limit {return}
+	n := len(doc.undo)
+	// The newest step that needs each chunk; `n`: the text now, or a redo.
+	last := make([]int, len(doc.pt.add_chunks), context.temp_allocator)
+	gives := make([]int, n + 1, context.temp_allocator)
+	if len(last) != len(doc.pt.add_chunks) || len(gives) != n + 1 {return} // no memory to find out: later
+	doc.arena_seen = bytes
+	mark :: proc(t: ^base.Node, last: []int, step: int) {
+		if t == nil {return}
+		if t.piece.from_add {last[t.piece.chunk] = step + 1}
+		mark(t.left, last, step)
+		mark(t.right, last, step)
+	}
+	for s, i in doc.undo {mark(s.root, last, i)}
+	for s in doc.redo {mark(s.root, last, n)}
+	mark(doc.run_pre.root, last, n)
+	mark(doc.pt.root, last, n)
+	for s in doc.absorbed {last[s.chunk] = n + 1}
+	held := 0
+	for l, i in last {
+		if l == 0 || l > n {continue}
+		gives[l - 1] += len(doc.pt.add_chunks[i])
+		held += len(doc.pt.add_chunks[i])
+	}
+	stay := n - 1
+	if !short {for stay > 0 && gives[stay] == 0 {stay -= 1}}
+	drop := 0
+	for i := 0; i < stay && held > limit; i += 1 {
+		if gives[i] == 0 {continue}
+		held -= gives[i]
+		drop = i + 1
+	}
+	if drop == 0 {return}
+	for s in doc.undo[:drop] {
+		doc.hist_bytes -= s.bytes
+		snapshot_free(s)
+	}
+	remove_range(&doc.undo, 0, drop)
+	doc.arena_loose = true
+}
+
 // Less than 2 GB free, and less than a quarter of the PC's memory: 15 GB free on a PC
 // with 64 is plenty, and so is 1 GB on one with 2.
 MEMORY_SHORT :: 2 * 1024 * 1024 * 1024
-@(private = "file")
 memory_short :: proc() -> bool {
 	free, total := plat.memory_free()
 	return free < min(total / 4, MEMORY_SHORT)
@@ -5889,16 +6126,21 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	if !same {return false}
 	// 2. Prefix.
 	if !whole && !doc_verify_prefix(doc, &r, int(old)) {return false}
-	// 3. The new bytes, from the same handle.
+	// 3. The new bytes, from the same handle: a file that is read in blocks gets longer
+	// (doc_grow), any other text gets a copy.
+	if grown, any := doc_grow(doc, &r, s0, now.size); any {
+		doc_absorbed(doc, s0, grown)
+		return true
+	}
 	// Read into the arena they stay in. Without memory for them, or for the note of
 	// where they lie (undo puts them back from it), nothing is absorbed, and the caller
 	// reloads.
-	size, seen, grown := int(now.size - old), "", base.Decoded{}
+	size, seen, all := int(now.size - old), "", base.Decoded{}
 	if whole {
 		tok: bool
-		_, grown, tok = doc_disk_text(doc, now)
-		if !tok || len(grown.text) <= doc.pt.length || !doc_text_equal(doc, 0, grown.text[:doc.pt.length]) {return false}
-		seen = string(grown.text[doc.pt.length:])
+		_, all, tok = doc_disk_text(doc, now)
+		if !tok || len(all.text) <= doc.pt.length || !doc_text_equal(doc, 0, all.text[:doc.pt.length]) {return false}
+		seen = string(all.text[doc.pt.length:])
 		size = len(seen)
 	}
 	if !room_for(&doc.absorbed, 1) || !base.pt_ready(&doc.pt) {return false}
@@ -5922,11 +6164,19 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
 	pt_edit_replace(doc, doc.pt.length, 0, chunk, span)
-	if whole {doc.odd, doc.odd_byte = grown.odd, grown.odd_byte} // an odd byte got its other half, or is new
+	if whole {doc.odd, doc.odd_byte = all.odd, all.odd_byte} // an odd byte got its other half, or is new
 	append(&doc.absorbed, span)
 	doc.absorbed_n = len(doc.absorbed)
 	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
 	doc.appended += len(chunk)
+	verify_snap_absorbed(doc, chunk)
+	doc_absorbed(doc, s0, now.size)
+	return true
+}
+
+// The text has what the file grew by: it is the file again, `size` bytes of the version `s`.
+@(private = "file")
+doc_absorbed :: proc(doc: ^Document, s: plat.File_Stamp, size: i64) {
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
 	// A new text, and the file's: the buffer is the file again.
 	was := doc.state_id
@@ -5943,18 +6193,71 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// taken before the appended tail, and one Ctrl+Z would discard bytes that
 	// came from disk, not from the user's edit.
 	doc.last_block_run = 0
-	doc.disk_stamp = s0
-	doc.disk_stamp.size = now.size
+	doc.disk_stamp = s
+	doc.disk_stamp.size = size
 	// The witness described the file before the growth. Extending it would need
 	// the old hash state, which is not kept: unknown instead, so a save of this
 	// tab asks on a stamp change rather than trusting a stale hash.
 	doc.disk_hash_ok = false
-	verify_snap_absorbed(doc, chunk)
 	// An empty .txt log that has just started filling: the open saw too little
 	// to judge, so this append gets a look. Bounded by doc_type_append_resniffs
 	// to files the last look read WHOLE and found too short.
 	doc_type_resolve(doc, .Appended)
-	return true
+}
+
+// How much of a growth is in memory at once, on its way through the hashes and the line
+// count. A whole number of strides.
+GROW_WINDOW :: 4 * 1024 * 1024
+#assert(GROW_WINDOW % base.SRC_BLOCK == 0)
+
+// A followed log: the document's source gets as long as the file, and its text one longer
+// piece. Nothing of it stays in memory. `size`: how much of the file the text has now; `any`
+// false, with nothing changed: this document cannot grow like that (now), so it copies.
+//
+// Not with a history. A step of it is a text without the new lines, and an undo puts them
+// back at its end from the copies in the arena (absorbed_put_back). And not while a search
+// reads the source: the next growth, a second later, is taken like this again. After such a
+// copy the source still gets all of the file, and the text only the part it does not have.
+//
+// A read that fails on the way, or a file that is another one by then: the text has the
+// windows before that one, and the watcher reports the rest again.
+@(private = "file")
+doc_grow :: proc(doc: ^Document, r: ^plat.File_Reader, s0: plat.File_Stamp, to: i64) -> (size: i64, any: bool) {
+	fs := doc.fsrc
+	if fs == nil || len(doc.undo) > 0 || len(doc.redo) > 0 || doc.html != nil || !doc_index_done(doc) || !plat.file_source_can_grow(fs) {return}
+	busy :: proc(s: ^Search) -> bool {return s.th != nil && !intrinsics.atomic_load(&s.done)}
+	if busy(&doc.search) || busy(&doc.fcount.s) {return}
+	buf := make([]u8, min(GROW_WINDOW, int(to) - doc.pt.src.len / base.SRC_BLOCK * base.SRC_BLOCK))
+	if len(buf) == 0 {return}
+	defer delete(buf)
+	size = i64(doc.pt.length)
+	for doc.pt.src.len < int(to) {
+		from := doc.pt.src.len / base.SRC_BLOCK * base.SRC_BLOCK
+		end := min(int(to), from + GROW_WINDOW)
+		b := buf[:end - from]
+		if plat.file_reader_read(r, i64(from), b) != len(b) {return}
+		now := plat.file_reader_stamp(r)
+		if !now.ok || now.size < s0.size || !plat.file_stamp_same_file(now, s0) {return}
+		at := doc.pt.length
+		if !base.pt_ready(&doc.pt) || !plat.file_source_grow(fs, from, b) {return}
+		base.pt_grow_src(&doc.pt, end)
+		if end <= at {continue} // the text has these, from a copy
+		text := b[at - from:]
+		floor := doc.idx.edit_floor
+		pt_edit_replace(doc, at, 0, text, {base.SPAN_ORIGINAL, at, end - at})
+		// The line index is about the original, and that has these lines now. So it is the
+		// index that counts them, and not nl_delta, and no edit has touched it.
+		n := 0
+		for c in text {if c == '\n' {n += 1}}
+		doc.idx.src, doc.idx.total, doc.idx.edit_floor = doc.pt.src, end, floor
+		intrinsics.atomic_store(&doc.idx.indexed, end)
+		intrinsics.atomic_add(&doc.idx.line_count, n)
+		doc.appended += len(text)
+		verify_snap_absorbed(doc, text)
+		size, any = i64(end), true
+	}
+	if any {plat.file_source_grown(fs, size, s0.mtime)}
+	return
 }
 
 // Re-open from disk, discarding the buffer. Used when the change was not a

@@ -17,6 +17,11 @@ Piece :: struct {
 // Bytes that lie in the add arena: what one pt_insert wrote. Chunks never move,
 // shrink or go away before pt_destroy, so a span stays readable for the life of
 // the table, whatever the tree does with the pieces over it.
+//
+// With `chunk` SPAN_ORIGINAL it is a range of the original instead (pt_grow_src): only
+// pt_insert_span takes such a one, and pt_span_bytes has nothing for it.
+SPAN_ORIGINAL :: i32(-1)
+
 Span :: struct {
 	chunk:      i32,
 	start, len: int,
@@ -307,10 +312,11 @@ pt_insert :: proc(pt: ^Piece_Table, pos: int, text: []u8) -> (s: Span, ok: bool)
 	return s, true
 }
 
-// Make the piece that ends at `pos` longer by `n`, when it is an add piece that ends
-// at `end` in `chunk`. False, with nothing changed, when it is not.
+// Make the piece that ends at `pos` longer by `n`, when it is one of the add arena that ends
+// at `end` in `chunk`, or one of the original that ends at `end`. False, with nothing
+// changed, when it is not.
 @(private = "file")
-grow_piece :: proc(root: ^Node, pos: int, chunk: i32, end, n: int) -> bool {
+grow_piece :: proc(root: ^Node, pos: int, from_add: bool, chunk: i32, end, n: int) -> bool {
 	if pos <= 0 {return false}
 	// The node that holds byte pos-1.
 	t, p := root, pos
@@ -325,7 +331,7 @@ grow_piece :: proc(root: ^Node, pos: int, chunk: i32, end, n: int) -> bool {
 		p -= t.piece.len
 		t = t.right
 	}
-	if t == nil || p != t.piece.len || !t.piece.from_add || t.piece.chunk != chunk || t.piece.start + t.piece.len != end {return false}
+	if t == nil || p != t.piece.len || t.piece.from_add != from_add || (from_add && t.piece.chunk != chunk) || t.piece.start + t.piece.len != end {return false}
 	// Its byte count, and that of every node above it.
 	last := t
 	p = pos
@@ -357,18 +363,23 @@ pt_span_bytes :: proc(pt: ^Piece_Table, s: Span) -> []u8 {
 // pieces may name the same bytes (an undo snapshot's do). False, with nothing changed,
 // for a span that is not in the arena, or without memory for a node.
 pt_insert_span :: proc(pt: ^Piece_Table, pos: int, s: Span) -> bool {
-	if pt_span_bytes(pt, s) == nil {return false}
+	add := s.chunk != SPAN_ORIGINAL
+	if add ? pt_span_bytes(pt, s) == nil : (s.start < 0 || s.len <= 0 || s.start + s.len > pt.src.len) {return false}
 	at := clamp(pos, 0, pt.length)
-	if grow_piece(pt.root, at, s.chunk, s.start, s.len) {
+	if grow_piece(pt.root, at, add, s.chunk, s.start, s.len) {
 		pt.length += s.len
 		return true
 	}
 	if !pt_ready(pt, NODES_PER_INSERT) {return false}
 	l, r := split(pt, pt.root, at)
-	pt.root = merge(merge(l, mk(pt, Piece{true, s.chunk, s.start, s.len})), r)
+	pt.root = merge(merge(l, mk(pt, Piece{add, s.chunk if add else 0, s.start, s.len})), r)
 	pt.length += s.len
 	return true
 }
+
+// The original has `len` bytes now, the old ones and more after them (a file that grew). The
+// text is the same as before: pt_insert_span with SPAN_ORIGINAL puts the new ones in it.
+pt_grow_src :: proc(pt: ^Piece_Table, len: int) {if pt.src.len < len {pt.src.len = len}}
 
 // False, with nothing changed, without memory for the nodes the cuts need.
 pt_delete :: proc(pt: ^Piece_Table, pos, count: int) -> bool {

@@ -1093,7 +1093,14 @@ link_activate :: proc(app: ^App, txt: ^plat.Text, t: Link_Target) -> bool {
 		d := app_active(app)
 		// A line that cannot be found (a refused read) leaves the caret, and no
 		// column is applied from wherever it was.
+		if filter_list_owns(d) { // the filter's own caret, or the filter ends when the line is hidden
+			doc_view_goto_line(d, t.line)
+			return true
+		}
 		if d != nil && doc_goto_line(d, t.line) {
+			// This tab was not in front when the frame began, so its caret has not "moved" in
+			// this frame: ask for the view to follow it.
+			d.fsel.reveal = true
 			if t.col > 1 {
 				// The column is 1-based cells (what the status bar reports), not
 				// bytes: on a CJK/tab line those differ, so a byte offset landed the

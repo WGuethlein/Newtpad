@@ -23,24 +23,17 @@ import plat "src:platform"
 
 WATCH_INTERVAL_MS :: 1000
 
-// Upper bound on watched files, and it is the WATCHER's budget only -- tabs
-// themselves are unlimited (app_add caps nothing) and a session restores at most
-// MAX_SESSION_TABS. This used to be spelled `MAX_TABS` over in app.odin, whose
-// own comment had to say it was "independent of the session's tab limit"
-// precisely because the name claimed otherwise; it was referenced from this one
-// line and nowhere else, and it still got read as a tab limit. The name was the
-// bug, so the constant now lives where it is used and says what it bounds.
+// How many files the worker looks at in one cycle. EVERY file of a tab is watched: the one
+// in front in every cycle, and the others in turn, so with up to this many tabs each is
+// looked at once a second, and with 1,000 every 16 seconds. A tab that comes to the front is
+// looked at within a second, and a save looks for itself (doc_save_before), so a late look
+// costs a late message and no text.
 //
-// 64 rather than 32 so a fully restored session is covered end to end -- a file
-// that was open last time is a file the user expects to be watched.
-//
-// The cap is NOT about CPU: a stat on a local file is microseconds, and the
-// worker sleeps a second between cycles. It is about the worst case in
-// watch_worker below -- a stat "can block for many seconds on an unreachable
-// share" -- so an unbounded list of dead UNC paths would stretch a cycle without
-// limit. Raising the number therefore trades a wider covered set against a worse
-// tail, which is why this is 64 and not "no cap".
-WATCH_MAX :: 64
+// Two reasons for a budget. A look at a local file takes about 25 us, and 1,000 of them each
+// second would keep a core of an idle PC 3 % busy, for nothing. And a look "can block for
+// many seconds on an unreachable share" (watch_worker): a cycle over all of them would keep
+// the file in front waiting for as many dead paths as there are tabs.
+WATCH_PER_CYCLE :: 64
 
 // One watched file. `gen` guards against a slot being reused by a different
 // document while the worker is mid-stat: the result is discarded unless the
@@ -60,7 +53,8 @@ Watcher :: struct {
 	// immediately. See watch_worker's wait and watcher_stop.
 	wake:    sync.Sema,
 	mu:      sync.Mutex, // guards `want` and `found`
-	want:    [dynamic]Watch_Entry, // what the main thread asked to watch
+	want:    [dynamic]Watch_Entry, // what the main thread asked to watch, the active tab first
+	lead:    bool, // ...when it has a file: `want[0]` is looked at in every cycle
 	found:   [dynamic]Watch_Entry, // stamps the worker observed as changed
 	pending: bool, // atomic: `found` is non-empty
 	// What the worker's own temp arena still holds at the end of a cycle, and how
@@ -107,42 +101,54 @@ watcher_stop :: proc(w: ^Watcher) {
 }
 
 // Publish the current watch list. Called once per frame from the main thread;
-// paths are cloned so the worker never aliases doc.path (freed on save/close).
+// paths are cloned so the worker never aliases doc.path (freed on save/close). An entry
+// whose path is the same as in the last frame keeps its copy: with many tabs, that is all.
 watcher_publish :: proc(w: ^Watcher, app: ^App) {
 	if w.th == nil {return}
 	sync.mutex_lock(&w.mu)
 	defer sync.mutex_unlock(&w.mu)
-	for e in w.want {delete(e.path)}
-	clear(&w.want)
-
-	// One publisher for a slot, so the cap check and the clone cannot diverge
-	// between the two passes below.
-	add :: proc(w: ^Watcher, app: ^App, slot: int) {
+	n := 0
+	put :: proc(w: ^Watcher, app: ^App, slot: int, n: ^int) {
 		if slot < 0 || slot >= len(app.docs) {return}
 		d := app.docs[slot]
-		if d == nil || d.path == "" || len(w.want) >= WATCH_MAX {return}
-		append(&w.want, Watch_Entry{slot = slot, gen = d.gen, path = strings.clone(d.path), stamp = watch_stamp_of(d)})
+		if d == nil || d.path == "" || d.later != nil {return} // not read yet: what is read is the newest
+		if n^ == len(w.want) {append(&w.want, Watch_Entry{})}
+		if n^ == len(w.want) {return} // no memory: the next frame tries again
+		e := &w.want[n^]
+		if e.path != d.path {
+			delete(e.path)
+			e.path = strings.clone(d.path)
+		}
+		e.slot, e.gen, e.stamp = slot, d.gen, watch_stamp_of(d)
+		n^ += 1
 	}
-
-	// THE ACTIVE DOCUMENT FIRST, before the cap can be spent on anything else.
-	//
-	// This used to walk slots in order and take the first WATCH_MAX with a path,
-	// which meant the cap fell on whichever tabs happened to sit in high slots --
-	// silently, with no indicator and no reload prompt. "Never lock the user's
-	// file" is what makes timestamp polling the whole safety
-	// mechanism here, so a file dropping out of it is not cosmetic.
-	//
-	// A cap has to fall somewhere, but it must not fall on the file being looked
-	// at: an external change to the ACTIVE document is the case where missing it
-	// costs the most, because that is the buffer the user is about to save over.
-	// Publishing it first makes that impossible regardless of its slot. The rest
-	// still fill in slot order -- recency would be better still, but App keeps no
-	// MRU list today and inventing one for this would be a bigger change than the
-	// problem warrants.
-	add(w, app, app.active)
+	// THE ACTIVE DOCUMENT FIRST: an external change to it is the case where missing it
+	// costs the most, because that is the buffer the user is about to save over. The rest
+	// in slot order, and not the active one again: it would be reported twice.
+	put(w, app, app.active, &n)
+	w.lead = n > 0
 	for _, slot in app.docs {
-		if slot == app.active {continue} // published above; a second entry would double-stat it
-		add(w, app, slot)
+		if slot != app.active {put(w, app, slot, &n)}
+	}
+	for len(w.want) > n {
+		e := pop(&w.want)
+		delete(e.path)
+	}
+}
+
+// Which entries of a list of `n` the next cycle looks at: the first one when it `leads`, and
+// then the others in turn, from where the last cycle ended (`next`). Appends indexes.
+watch_turn :: proc(n: int, leads: bool, next: ^int, out: ^[dynamic]int) {
+	if n <= WATCH_PER_CYCLE {
+		for i in 0 ..< n {append(out, i)}
+		return
+	}
+	first := 1 if leads else 0
+	if leads {append(out, 0)}
+	for _ in first ..< WATCH_PER_CYCLE {
+		if next^ < first || next^ >= n {next^ = first}
+		append(out, next^)
+		next^ += 1
 	}
 }
 
@@ -203,7 +209,9 @@ watch_report_current :: proc(d: ^Document, c: Watch_Entry) -> bool {
 // One report of the worker, as the frame loop takes it. True when the session must be
 // written again: the tab's file is gone, is back, or changed.
 watch_report_take :: proc(a: ^App, d: ^Document, c: Watch_Entry, t: ^plat.Text) -> bool {
-	if !watch_report_current(d, c) {return false}
+	// While the tab is saved, the landing looks at the file itself (save_run_finish), and
+	// taking in what is new there would only make the text another one than the one written.
+	if !watch_report_current(d, c) || save_run_of(d) != nil {return false}
 	was_gone := d.disk_gone
 	if !doc_take_disk_report(d, c.stamp, t) {return false}
 	if was_gone && c.stamp.ok {disk_remade_notice(a, d)}
@@ -220,7 +228,10 @@ WATCH_GONE_AGAIN_MS :: 200
 watch_worker :: proc(data: rawptr) {
 	w := (^Watcher)(data)
 	local: [dynamic]Watch_Entry
+	turn: [dynamic]int
+	next := 0
 	defer delete(local)
+	defer delete(turn)
 	cycle: for !intrinsics.atomic_load(&w.cancel) {
 		// Copy the request list, then stat with the lock released — a stat can
 		// block for many seconds on an unreachable share and must not hold the
@@ -228,7 +239,14 @@ watch_worker :: proc(data: rawptr) {
 		sync.mutex_lock(&w.mu)
 		for e in local {delete(e.path)}
 		clear(&local)
-		for e in w.want {append(&local, Watch_Entry{e.slot, e.gen, strings.clone(e.path), e.stamp, {}})}
+		clear(&turn)
+		watch_turn(len(w.want), w.lead, &next, &turn)
+		for i in turn {
+			e := w.want[i]
+			p := strings.clone(e.path)
+			if p == "" {continue} // no memory: no path is no answer about the file
+			append(&local, Watch_Entry{e.slot, e.gen, p, e.stamp, {}})
+		}
 		sync.mutex_unlock(&w.mu)
 
 		ms := WATCH_INTERVAL_MS if w.interval_ms <= 0 else w.interval_ms

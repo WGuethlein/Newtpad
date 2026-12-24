@@ -693,6 +693,7 @@ Window :: struct {
 	alt_down:       bool,
 	alt_used:       bool, // another key was pressed while Alt was held
 	full:           Full_Screen, // F11 (fullscreen.odin)
+	caret:          System_Caret, // what Windows has now (caret.odin)
 	// mouse (client coords)
 	mouse_x:       i32,
 	mouse_y:       i32,
@@ -1504,6 +1505,7 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// cursor that is now driving a different window.
 		w.active = (wparam & 0xFFFF) != 0
 		if !w.active {
+			window_caret_set(w, {}) // now, not at the next frame: another window may make its own
 			window_input_push(w, {kind = .Focus_Lost})
 			w.alt_down, w.alt_used = false, false
 			w.down_vk = 0 // its key-up goes to the other window

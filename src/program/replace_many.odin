@@ -260,20 +260,26 @@ ckpts_fill :: proc(doc: ^Document) {
 
 // A text shorter than this is not worth the look through the whole history.
 ARENA_SWEEP_MIN :: 16 << 20
+when NEWTPAD_TESTS {
+	arena_sweep_min := ARENA_SWEEP_MIN // undobytestest
+} else {
+	arena_sweep_min :: ARENA_SWEEP_MIN
+}
 
 // Once per frame, for each tab (find_all_tick). A Replace all can write the whole text again.
 // When it was undone and its redo is gone, or its state is the oldest one and was dropped,
 // nothing names that text any more, and it goes: else each Replace all of a large file that is
 // undone keeps the size of the file until the tab closes.
 doc_arena_tick :: proc(doc: ^Document) {
+	history_trim_text(doc)
 	if !doc.arena_loose || doc.batch {return}
-	if base.pt_arena_bytes(&doc.pt) < ARENA_SWEEP_MIN {
+	if base.pt_arena_bytes(&doc.pt) < arena_sweep_min {
 		doc.arena_loose = false
 		return
 	}
 	// The workers read views, and a view names the arena too. One that has ended reads no more.
 	reads :: proc(th: rawptr, done: ^bool) -> bool {return th != nil && !intrinsics.atomic_load(done)}
-	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || doc.html != nil && reads(doc.html.job.th, &doc.html.job.done) {return}
+	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || doc.html != nil && reads(doc.html.job.th, &doc.html.job.done) || save_run_reads(doc) {return}
 	roots := make([dynamic]^base.Node, context.temp_allocator)
 	for s in doc.undo {append(&roots, s.root)}
 	for s in doc.redo {append(&roots, s.root)}

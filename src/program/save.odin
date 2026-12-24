@@ -142,8 +142,21 @@ read_doc :: proc(src: rawptr, at: int, dst: []u8) -> int {return base.pt_read(&(
 @(private = "file")
 save_read_failure :: proc(doc: ^Document) -> u32 {return plat.file_source_failure(doc.fsrc) if doc.fsrc != nil else 0}
 
+// One piece into the new file, on whatever thread writes it.
+save_beside_put :: proc(aw: ^plat.Atomic_Write, bytes: []u8) -> bool {
+	when NEWTPAD_TESTS {
+		if save_write_fault != 0 {
+			plat.last_error_set_for_test(save_write_fault)
+			return false
+		}
+		if save_write_lost {return true}
+	}
+	return plat.atomic_write(aw, bytes)
+}
+
 // A save into a new file beside the old one, which then takes its place: a crash
-// leaves the old file or the new one, never a mix.
+// leaves the old file or the new one, never a mix. (save_run.odin does the same with the
+// write on a worker.)
 doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (sum: Save_Sum, out: Save_Outcome) {
 	bufs := save_bufs_make(doc.enc)
 	defer save_bufs_free(&bufs)
@@ -152,14 +165,7 @@ doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target) -> (s
 	if !ok {return {}, {err = .Create_Temp, code = plat.last_error()}}
 	aw.old_gone = doc.save_kept != "" && save_same_path(path, doc.path)
 	sum, out = save_pieces(&bufs, form, doc.pt.length, doc, read_doc, &aw, proc(sink: rawptr, text, bytes: []u8) -> bool {
-		when NEWTPAD_TESTS {
-			if save_write_fault != 0 {
-				plat.last_error_set_for_test(save_write_fault)
-				return false
-			}
-			if save_write_lost {return true}
-		}
-		return plat.atomic_write((^plat.Atomic_Write)(sink), bytes)
+		return save_beside_put((^plat.Atomic_Write)(sink), bytes)
 	})
 	// A read of the original failed somewhere in the stream: pt_read
 	// zero-filled those bytes and still reported the full count, so the new file
@@ -364,6 +370,8 @@ save_error_text :: proc(out: Save_Outcome, path: string) -> string {
 		why = "Another program may have the file open; your changes are not saved."
 	case .Flush:
 		why = "The disk or network share did not confirm the write; the file on disk was not changed."
+	case .Target_Changed:
+		why = "Another program changed that file while Newtpad was saving. Nothing was written."
 	case .Source_Changed:
 		why = "The original changed on disk while saving; nothing was written. Use Save as."
 		if out.code != 0 {why = "Newtpad cannot read all of the original file, so nothing was written."}

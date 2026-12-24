@@ -218,7 +218,9 @@ chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, ca
 		}
 	}
 	if focused {
-		rd.rect(dl, {pos = {chrome_field_caret_x(cf), cf.y + (cf.h - sx(15)) * 0.5}, size = {max(1, sx(2)), sx(15)}, color = caret_col})
+		x, y, w, h := chrome_field_caret_x(cf), cf.y + (cf.h - sx(15)) * 0.5, max(1, sx(2)), sx(15)
+		rd.rect(dl, {pos = {x, y}, size = {w, h}, color = caret_col})
+		caret_drawn(x, y, w, h)
 	}
 }
 

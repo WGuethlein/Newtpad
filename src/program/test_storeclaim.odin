@@ -221,7 +221,9 @@ when NEWTPAD_TESTS {
 			app_new_scratch(&a)
 			n := session_adopt_orphans(&a)
 			sc_chk(&bad, mok && n == 1 && sc_tabs_with(&a, "orphan under a live pid\n") == 1, fmt.tprintf("the dead store is adopted though its pid lives; the held one is not (%d adopted)", n))
-			sc_chk(&bad, sc_windows(root) == 1, fmt.tprintf("the live child's store is still there (%d stores)", sc_windows(root)))
+			before := sc_windows(root)
+			session_save(&a)
+			sc_chk(&bad, before == 2 && sc_windows(root) == 1, fmt.tprintf("after the save only the live child's store is there (%d stores, then %d)", before, sc_windows(root)))
 			app_destroy(&a)
 			sc_wait(h)
 			plat.main_lock_release()
@@ -246,6 +248,7 @@ when NEWTPAD_TESTS {
 			a: App
 			app_new_scratch(&a)
 			n := session_adopt_orphans(&a)
+			session_save(&a)
 			g_adopt_dropped_hook = nil
 			sc_chk(&bad, n == 1 && second == 0, fmt.tprintf("the first adopts it; the second, in the gap, finds nothing (%d, %d)", n, second))
 			sc_chk(&bad, sc_tabs_with(&a, "race text\n") == 1, "...and the text is in one tab")

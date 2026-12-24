@@ -19,7 +19,7 @@ CM :: Find_Card_Metrics {
 
 @(private = "file")
 BM :: Find_Bar_Metrics {
-	row = 40, row_repl = 36, row_lines = 32, pad_l = 14, pad_r = 10, field_min = 260, field_max = 440, share = 0.28,
+	row = 40, row_repl = 36, row_lines = 32, row_hide = 32, hide_min = 120, pad_l = 14, pad_r = 10, field_min = 260, field_max = 440, share = 0.28,
 	gap = 12, group = 16, sw_w = 32, sw_h = 18, sw_gap = 8, end_pad = 8, end_gap = 6, progress = 2,
 }
 
@@ -153,7 +153,7 @@ find_bar_seam :: proc(t: ^testing.T) {
 				replace, table := shape == 1, shape == 2
 				C := find_bar_layout(bar_in(w, chips, replace, two, table = table), CM, BM)
 				tag := fmt.tprintf("w=%v chips=%d replace=%v table=%v", w, chips, replace, table)
-				testing.expect_value(t, C.card.h, find_bar_height(two, replace, BM))
+				testing.expect_value(t, C.card.h, find_bar_height(two, replace, false, BM))
 				rs: [20]Rect
 				kinds: [20]Find_Hit_Kind
 				n := 0
@@ -255,4 +255,47 @@ find_bar_gives_way :: proc(t: ^testing.T) {
 	T := find_bar_layout(bar_in(1280, 0, false, false, table = true), CM, BM)
 	testing.expect_value(t, T.show.x, T.lines.x + 271 + BM.gap)
 	testing.expect_value(t, find_card_hit(M, M.chips[0].box.x + 4, M.chips[0].box.y + 4).kind, Find_Hit_Kind.Chip)
+}
+
+// The labels of the hidden texts: one row whatever their number, inside the bar and apart from
+// each other, and a label that opens the rest when they are not all there.
+@(test)
+find_bar_hidden_texts :: proc(t: ^testing.T) {
+	long: [FIND_HIDE_MAX]f32
+	for &w, i in long {w = f32(60 + (i * 37) % 161)}
+	for w := f32(1600); w >= 340; w -= 1 {
+		two := w < 900
+		for n in ([]int{1, 2, 3, 10, 50, 500}) {
+			for chips in ([]int{0, 3}) {
+				in_ := bar_in(w, chips, false, two)
+				in_.hides, in_.hide_w, in_.more_w = n, long[:min(n, FIND_HIDE_MAX)], 60
+				in_.hide_row = n > 1 || two
+				C := find_bar_layout(in_, CM, BM)
+				tag := fmt.tprintf("w=%v hidden=%d chips=%d", w, n, chips)
+				testing.expect_value(t, C.card.h, find_bar_height(two, false, in_.hide_row, BM))
+				testing.expectf(t, C.card.h <= 40 + 32 + 32, "%s: the bar is never higher than three rows (%v)", tag, C.card.h)
+				testing.expectf(t, C.n_hides >= 1 && (C.n_hides == n) == (C.more.box.w == 0), "%s: %d labels, and the one for the rest %v", tag, C.n_hides, C.more.box)
+				rs: [FIND_HIDE_MAX + 8]Rect
+				k := 0
+				for h in C.hides[:C.n_hides] {rs[k] = h.box;k += 1}
+				for r in ([]Rect{C.more.box, C.field, C.lines, C.sw, C.close, C.options}) {if r.w > 0 {rs[k] = r;k += 1}}
+				for c in C.chips[:C.n_chips] {if k < len(rs) {rs[k] = c.box;k += 1}}
+				for i in 0 ..< k {
+					testing.expectf(t, inside(rs[i], C.card), "%s: %v is inside the bar %v", tag, rs[i], C.card)
+					for j in i + 1 ..< k {testing.expectf(t, !overlap(rs[i], rs[j]), "%s: %v and %v do not overlap", tag, rs[i], rs[j])}
+				}
+				for h, i in C.hides[:C.n_hides] {
+					x := find_card_hit(C, h.x.x + h.x.w * 0.5, h.x.y + 5)
+					b := find_card_hit(C, h.box.x + 3, h.box.y + 5)
+					testing.expectf(t, x == {.Hide_X, i} && b == {.Hide, i} && inside(h.x, h.box), "%s: label %d and its x are two targets (%v, %v)", tag, i, b, x)
+				}
+				if C.more.box.w > 0 {testing.expect_value(t, find_card_hit(C, C.more.box.x + 3, C.more.box.y + 5).kind, Find_Hit_Kind.Hide_More)}
+				buf: [FIND_STOP_MAX]Find_Stop
+				ns := find_card_stops(C, &buf)
+				got := 0
+				for s in buf[:ns] {if s.hit.kind == .Hide || s.hit.kind == .Hide_More {got += 1}}
+				testing.expectf(t, got == C.n_hides + (1 if C.more.box.w > 0 else 0) && buf[ns - 1].hit.kind == .Close, "%s: Tab comes to each of them (%d)", tag, got)
+			}
+		}
+	}
 }

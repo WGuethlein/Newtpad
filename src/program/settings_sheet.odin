@@ -1266,6 +1266,7 @@ text_c :: proc(dl: ^rd.Draw_List, t: ^plat.Text, s: string, r: ui.Rect, px: f32,
 sheet_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, W, H: f32) {
 	st := &app.sheet
 	if !st.open {return}
+	caret_drawn_under()
 	L, m := sheet_layout_for(app, text, W, H)
 	if !L.shown {return}
 	rd.rect(dl, {pos = {0, 0}, size = {W, H}, color = g_theme[.Scrim]})

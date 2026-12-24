@@ -122,7 +122,7 @@ find_focus_stops :: proc(V: Find_Card_View) -> []Focus_Stop {
 	out := make([]Focus_Stop, n, context.temp_allocator)
 	for k in 0 ..< n {
 		rad := sx(6)
-		if buf[k].hit.kind == .Chip || buf[k].hit.kind == .Chip_X || buf[k].hit.kind == .Link {rad = sx(4)}
+		if buf[k].hit.kind == .Chip || buf[k].hit.kind == .Chip_X || buf[k].hit.kind == .Link || buf[k].hit.kind == .Hide || buf[k].hit.kind == .Hide_More {rad = sx(4)}
 		out[k] = {.Find, k, buf[k].rect, rad, {}}
 	}
 	return out
@@ -426,6 +426,7 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 			return .None
 		}
 		if h.kind == .Link || h.kind == .Close {app.focus = {}}
+		app.menu.ctx_payload = h.index // which label of a hidden text
 		return find_hit_cmd(V, h)
 	case .Notice_Action:
 		app.focus = {}
@@ -436,7 +437,7 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 	case .Tab_Note:
 		app.focus = {}
 		V := tab_note_view(app, doc, t, f32(win.width), f32(win.height))
-		for &N in V.notes[:V.n] {if N.kind == s.button.row {return tab_note_run(doc, N.acts[s.button.act])}}
+		for &N in V.notes[:V.n] {if N.kind == s.button.row {return tab_note_run(app, doc, N.acts[s.button.act])}}
 	case .Sheet, .Question: // their own keys activate them (sheet_key, question_key)
 	}
 	return .None

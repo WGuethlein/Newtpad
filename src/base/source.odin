@@ -150,6 +150,24 @@ stride_hashes_make :: proc(len: int, allocator := context.allocator) -> Stride_H
 	return Stride_Hashes{h = make([]u64, stride_count(len), allocator)}
 }
 
+// The original grew from `old` bytes to `len`, at its end. The strides that were whole keep
+// their hashes; a last one that was not is another stride now, and its hash and those of the
+// new ones are still to be published, in order. False, with nothing changed, without memory.
+// No other thread may be reading `s`: this moves the array.
+stride_hashes_grow :: proc(s: ^Stride_Hashes, old, len_: int, allocator := context.allocator) -> bool {
+	if len_ < old {return false}
+	keep := min(old / SRC_BLOCK, intrinsics.atomic_load(&s.n))
+	if stride_count(len_) > len(s.h) {
+		h := make([]u64, stride_count(len_), allocator)
+		if len(h) == 0 {return false}
+		copy(h, s.h[:keep])
+		delete(s.h, allocator)
+		s.h = h
+	}
+	intrinsics.atomic_store(&s.n, keep)
+	return true
+}
+
 stride_hashes_free :: proc(s: ^Stride_Hashes, allocator := context.allocator) {
 	delete(s.h, allocator)
 	s^ = {}

@@ -831,11 +831,12 @@ when NEWTPAD_TESTS {
 			extra := bf_add(&a, "the 65th tab\n")
 			session_save(&a, true)
 			all := strings.split_lines(strings.trim_right(bf_disk(fmt.tprintf("%s\\session.txt", store)), "\n"), context.temp_allocator)
-			// The tab lines: not the trailing `seq` line (emergency.odin's base).
-			lines := all[:len(all) - 1] if len(all) > 0 && strings.has_prefix(all[len(all) - 1], "seq ") else all
+			// The tab lines: not the `seq` and `order` lines after them.
+			lines := all
+			for len(lines) > 0 && (strings.has_prefix(lines[len(lines) - 1], "seq ") || strings.has_prefix(lines[len(lines) - 1], "order ")) {lines = lines[:len(lines) - 1]}
 			eb := bf_disk(bf_backup(store, extra.backup_slot - 1)) if extra.backup_slot > 0 else "<none>"
 			left, _ := plat.dir_entries(dir, context.temp_allocator)
-			bf_chk(&bad, len(lines) - 2 == MAX_SESSION_TABS + 1 && eb == "the 65th tab\n" && !extra.backup_failed && len(left) == 7 && bf_disk(other) == "mine\n", fmt.tprintf("C4 tabs in session.txt %d; the 65th tab's backup %q; files left in Recovered %d (6 + the user's own, which holds %q)", len(lines) - 2, eb, len(left), bf_disk(other)))
+			bf_chk(&bad, len(lines) - 2 == MAX_SESSION_TABS + 1 && eb == "the 65th tab\n" && !extra.backup_failed && len(left) == 7 && bf_disk(other) == "mine\n", fmt.tprintf("C4 tabs in session.txt %d; the tab over the limit's backup %q; files left in Recovered %d (6 + the user's own, which holds %q)", len(lines) - 2, eb, len(left), bf_disk(other)))
 			app_destroy(&a)
 		}
 		{

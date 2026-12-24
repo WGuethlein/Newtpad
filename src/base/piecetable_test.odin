@@ -627,6 +627,41 @@ test_pt_insert_span :: proc(t: ^testing.T) {
 
 	// A span outside the arena changes nothing.
 	n := pt_len(&pt)
-	for bad in ([]Span{{}, {99, 0, 1}, {-1, 0, 1}, {0, ADD_CHUNK_MIN - 1, 2}, {0, -1, 2}}) {pt_insert_span(&pt, 0, bad)}
+	for bad in ([]Span{{}, {99, 0, 1}, {-2, 0, 1}, {SPAN_ORIGINAL, pt.src.len, 1}, {SPAN_ORIGINAL, -1, 1}, {SPAN_ORIGINAL, 0, 0}, {0, ADD_CHUNK_MIN - 1, 2}, {0, -1, 2}}) {pt_insert_span(&pt, 0, bad)}
 	testing.expect_value(t, pt_len(&pt), n)
+}
+
+// An original that gets longer, as a followed log's does: the text gets the new part when it
+// is put in, as one longer piece, and whatever stands between is kept.
+@(test)
+test_pt_grow_src :: proc(t: ^testing.T) {
+	file := "abcdefghijklmnop"
+	pt := pt_init(transmute([]u8)file[:4])
+	defer pt_destroy(&pt)
+	pt.src.bytes = transmute([]u8)file
+	is :: proc(t: ^testing.T, pt: ^Piece_Table, want: string, pieces: int, loc := #caller_location) {
+		got := pt_collect(pt)
+		defer delete(got)
+		testing.expect_value(t, string(got), want, loc)
+		testing.expect_value(t, pt_piece_count(pt), pieces, loc)
+	}
+	pt_grow_src(&pt, 8)
+	is(t, &pt, "abcd", 1)
+	testing.expect(t, pt_insert_span(&pt, 4, {SPAN_ORIGINAL, 4, 4}))
+	is(t, &pt, "abcdefgh", 1)
+	testing.expect(t, pt_is_original(&pt))
+	// Four bytes come as a copy, and the ones after them from the original again.
+	pt_insert(&pt, 8, transmute([]u8)file[8:12])
+	pt_grow_src(&pt, 16)
+	testing.expect(t, pt_insert_span(&pt, 12, {SPAN_ORIGINAL, 12, 2}))
+	testing.expect(t, pt_insert_span(&pt, 14, {SPAN_ORIGINAL, 14, 2}))
+	is(t, &pt, file, 3)
+	// A snapshot of it, and a view, are the text as it was.
+	root := pt_snapshot(&pt)
+	pt_delete(&pt, 0, 13)
+	is(t, &pt, "nop", 1)
+	pt_restore(&pt, root, 16)
+	is(t, &pt, file, 3)
+	pt_grow_src(&pt, 3) // never shorter
+	testing.expect_value(t, pt.src.len, 16)
 }

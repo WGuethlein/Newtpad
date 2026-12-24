@@ -479,7 +479,10 @@ when NEWTPAD_TESTS {
 				nm_c = {}
 			}
 			h, there := handover_read(to, context.temp_allocator)
-			if ok != (there && string(h.content) == NM_TEXT) {
+			// Not written, and the file is there: it could not be read back, and with every request
+			// refused its path cannot be made either to delete it. The tab stays, so nothing is lost.
+			whole_there := there && string(h.content) == NM_TEXT
+			if ok != whole_there && !(on && !ok) {
 				wrong += 1
 				if first == "" {first = fmt.tprintf(" -- request %d refused (%v): returned %v, the file holds %d bytes", at, on, ok, len(h.content))}
 			}

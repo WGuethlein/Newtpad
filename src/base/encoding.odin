@@ -3,6 +3,7 @@
 // internal representation; wide/UTF-16 is decoded at the seam.
 package base
 
+import "base:intrinsics"
 import "core:unicode/utf8"
 
 Encoding :: enum {
@@ -485,10 +486,27 @@ decode_to_utf8 :: proc(data: []u8, enc: Encoding, bom_len: int, allocator := con
 		whole -= 1
 		d.odd, d.odd_byte = true, body[whole]
 	}
+	// Most of a log is ASCII, and that goes eight bytes at a time: 4 units or 8 characters.
+	// `ascii` has the bits that are none of ASCII's.
+	ascii: u64
+	switch enc {
+	case .UTF8, .CP1252:
+		ascii = 0x8080_8080_8080_8080
+	case .UTF16LE:
+		ascii = 0xFF80_FF80_FF80_FF80
+	case .UTF16BE:
+		ascii = 0x80FF_80FF_80FF_80FF // as a little-endian load has them
+	}
+	eight :: #force_inline proc(body: []u8, i: int) -> u64 #no_bounds_check {return intrinsics.unaligned_load((^u64)(&body[i]))}
 	// Twice, so that the size is known before the memory is asked for: an append that
 	// ran out half-way would open a part of the file.
 	total := 0
 	for i := 0; i < whole; {
+		if i + 8 <= whole && eight(body, i) & ascii == 0 {
+			total += 8 if enc == .CP1252 else 4
+			i += 8
+			continue
+		}
 		r, size := next(body, i, enc)
 		switch {
 		case r < 0x80:
@@ -507,6 +525,23 @@ decode_to_utf8 :: proc(data: []u8, enc: Encoding, bom_len: int, allocator := con
 	d.allocated = true
 	n := 0
 	for i := 0; i < whole; {
+		if i + 8 <= whole {
+			if w := eight(body, i); w & ascii == 0 {
+				if enc == .CP1252 {
+					intrinsics.unaligned_store((^u64)(&d.text[n]), w)
+					n += 8
+				} else {
+					if enc == .UTF16BE {w >>= 8}
+					// Four characters, each in the low byte of its unit.
+					w = (w | w >> 8) & 0x0000_FFFF_0000_FFFF
+					w |= w >> 16
+					intrinsics.unaligned_store((^u32)(&d.text[n]), u32(w))
+					n += 4
+				}
+				i += 8
+				continue
+			}
+		}
 		r, size := next(body, i, enc)
 		i += size
 		if r < 0x80 {

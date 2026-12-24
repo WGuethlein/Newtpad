@@ -236,6 +236,15 @@ Command_Id :: enum u8 {
 	// The Undo button of the "Replaced" notice: that replace and nothing else
 	// (find_undo.odin). Not Undo, which takes back whatever is the newest change.
 	Replace_Undo,
+	// The texts whose lines the filter hides (find_hide.odin). Which one: Menu_State.ctx_payload.
+	Hide_Lines, // a context menu's "Hide lines with ...": the selection, or the word
+	Hide_Type, // open the row where one is typed
+	Hide_Confirm, // that row's Enter
+	Hide_Edit, // a label's text: correct it
+	Hide_Remove, // a label's x
+	Hide_Delete, // Delete with the keyboard on a label, or on a row of the list
+	Hide_List, // "+7 more"
+	Hide_Clear, // "Show all of these again"
 	Show_As_Text, // the filter bar's button over a table and in the reader
 	Find_Filter_Page_Up,
 	Find_Filter_Page_Down,
@@ -388,6 +397,14 @@ command_table := [Command_Id]Command {
 	.Replace_Open             = {"Replace", "Search", .Active},
 	.Filter_Open              = {"Filter to Matching Lines", "Search", .Active},
 	.Goto_Line                = {"Go to Line…", "Cursor", .Active},
+	.Hide_Lines               = {title = "Hide Lines With This Text", category = "Search", target = .Menu},
+	.Hide_Type                = {"Hide Lines With…", "Search", .Active},
+	.Hide_Confirm             = {title = "Hide Lines: Confirm", category = "Search", target = .Menu},
+	.Hide_Edit                = {title = "Hide Lines: Correct a Text", category = "Search", target = .Menu},
+	.Hide_Remove              = {title = "Hide Lines: Show Again", category = "Search", target = .Menu},
+	.Hide_Delete              = {title = "Hide Lines: Delete", category = "Search", target = .Menu},
+	.Hide_List                = {title = "Hide Lines: All Texts", category = "Search", target = .Menu},
+	.Hide_Clear               = {"Show All Hidden Lines Again", "Search", .Active},
 	.Open_Link                = {"Open Link Under Cursor", "File", .Active},
 	.Clear_Selection          = {"Clear Selection", "Cursor", .Active},
 	.Move_Line_Up             = {"Move Line Up", "Edit", .Active},
@@ -831,6 +848,8 @@ default_bindings := []Binding {
 	{.Right, false, false, .Region, .Region_Item_Next, false},
 	{.Tab, false, false, .Region, .Region_Item_Next, false}, // Shift+Tab goes back
 	{.Enter, false, false, .Region, .Region_Activate, false},
+	{.Delete, false, false, .Region, .Hide_Delete, false}, // on the label of a hidden text
+	{.Delete, false, false, .Menu, .Hide_Delete, false}, // ...or its row in the list
 	// --- the standard keys ---
 	{.Delete, true, false, .Editor, .Delete_Word_Fwd, false}, // Ctrl+Del
 	{.F3, false, false, .Editor, .Find_Step_Next, false}, // with the card closed: the last search again
@@ -1054,6 +1073,7 @@ Save_Result :: enum u8 {
 	Failed,
 	Saved,
 	Asked,
+	Running, // it goes on beside the window, and lands in a later frame (save_run.odin)
 }
 
 // Save, after the three checks that may need a question, in this order: the
@@ -1090,7 +1110,11 @@ save_reread_others :: proc(app: ^App, doc: ^Document, path: string) {
 	}
 }
 
-save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false) -> Save_Result {
+save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false, over := Save_Over.No) -> Save_Result {
+	if doc_unread(doc) {
+		app_note(app, fmt.tprintf("Newtpad is still reading %s. Try again in a moment.", save_error_name(doc.path)))
+		return .Failed
+	}
 	// An open grid cell is committed BEFORE anything reads the buffer: what is
 	// written is what the user sees (table_edit_settle). Here rather than in the
 	// .Save arm so Save As and the close prompt's Save get it too.
@@ -1105,12 +1129,14 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		report_save(app, {err = target.err, code = target.code}, path, doc)
 		return .Failed
 	}
+	if res, taken := save_run_meets(app, doc, path, target.real, after); taken {return res}
 	// Is the target the document's own file, however it is spelled? Asked once,
 	// by file identity (save_same_file; data safety spec): a Save As dialog
 	// hands back its own spelling, and an 8.3 name, a mapped drive, a junction or
 	// a hard link passed a string compare as "another file". Unknown is Same:
 	// the stages below decide whether to ask, and their unknown cases ask.
 	own := save_same_file(doc, path)
+	agreed := false // "Save over it" was the answer, and it is about the file as it is now
 	// Another spelling of the same (or maybe the same) file: the question carries
 	// the path the user picked, and "Save over it" writes there, not to doc.path.
 	alias := own != .Different && !save_same_path(path, doc.path)
@@ -1130,7 +1156,8 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// that window is not known to the tab at all, clean or dirty -- so the file is
 	// stat'd NOW. Only a save onto the document's own file: Save As elsewhere
 	// asked about its target in the system dialog. No skip flag: a "Save over it"
-	// answer re-enters with save_over set, and this stage stats again.
+	// answer re-enters with save_over set, and this stage stats again. `over`: the
+	// second such answer in one save is about whatever is there.
 	if own != .Different {
 		// A stat on the UI thread, beside the write to the same path that follows
 		// (plat.file_stamp's list of such callers). WITH its failure class: only a
@@ -1146,7 +1173,8 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 		if now.ok || unreadable {
 			// file_stamp_same, never ==: `now` carries no file ID.
 			changed := unreadable || doc.disk_changed || !plat.file_stamp_same(now, doc.disk_stamp)
-			if changed && !save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable) {
+			agreed = changed && save_over_matches(doc.save_over, doc.save_over_unreadable, now, unreadable)
+			if changed && !agreed && over != .Any {
 				if !unreadable && save_disk_same_bytes(doc, now, target.real) {
 					// A new timestamp over the same bytes (a sync tool, a touch, a
 					// save of identical text): nothing of theirs to lose.
@@ -1154,7 +1182,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 					doc.disk_changed = false
 				} else {
 					if app == nil {return .Failed}
-					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable, target = question_target}, doc)
+					question_ask(app, Question{kind = .Save_Changed, after = after, stamp = now, unreadable = unreadable, target = question_target, over = over}, doc)
 					return .Asked
 				}
 			}
@@ -1165,7 +1193,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 			if app == nil {return .Failed}
 			// A Save As target travels whole (question_ask keeps a heap copy); the
 			// document's own path does not travel at all.
-			question_ask(app, Question{kind = .Lossy_Encoding, after = after, enc = doc.enc, lost = lost - int(doc_odd_lost(doc)), odd = doc_odd_lost(doc), target = path}, doc)
+			question_ask(app, Question{kind = .Lossy_Encoding, after = after, over = over, enc = doc.enc, lost = lost - int(doc_odd_lost(doc)), odd = doc_odd_lost(doc), target = path}, doc)
 			return .Asked
 		}
 	}
@@ -1173,14 +1201,21 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	// actions run on that tab or on none (notice_press), never on whatever tab
 	// happens to be active, and never on a card posted earlier.
 	if !save_secure_others(app, doc, path) {return .Failed}
-	saved := report_save(app, doc_save_to(doc, path, target, app), path, doc)
+	if res, ran := save_run_start(app, doc, path, target, w, own != .Different, agreed, over, after, skip_damaged, skip_lossy); ran {return res}
+	return save_done(app, doc, path, doc_save_to(doc, path, target, app), after, w)
+}
+
+// What follows a save, whichever way it went.
+save_done :: proc(app: ^App, doc: ^Document, path: string, out: Save_Outcome, after: Save_After, w: ^plat.Window) -> Save_Result {
+	saved := report_save(app, out, path, doc)
 	if saved && app != nil {
 		save_reread_others(app, doc, path)
 		// The UI design 13: "Saved for 1.5s in success, then gone. No toast, no dialog,
 		// no sound." A save that succeeds currently says nothing at all, so the
 		// only confirmation is the asterisk disappearing from a tab you may not be
 		// looking at. app_note already owns the transient-message lifetime.
-		app_note(app, "Saved", .Success)
+		// (The person can be in another tab by the end of a long save.)
+		if doc == app_active(app) {app_note(app, "Saved", .Success)} else {app_note_program(app, fmt.tprintf("%s is saved.", save_error_name(path)))}
 		// Saving the active theme's own file re-applies it -- this is the loop
 		// that makes tuning a theme possible without a rebuild. `path`, not
 		// doc.path: doc_save_err frees and reallocates doc.path.
@@ -1201,7 +1236,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	}
 	if !saved {return .Failed}
 	// The close prompt's Save: the tab closes only once its text is on disk.
-	if after == .Close_Tab && app != nil {
+	if save_closes_tab(after) && app != nil {
 		for d, i in app.docs {
 			if d == doc {
 				close_now(app, i)
@@ -1245,7 +1280,7 @@ reopen_transcode_max_bytes := REOPEN_TRANSCODE_MAX_BYTES
 // run AGAIN -- the file may have grown while the question showed -- and the
 // question is not asked twice.
 reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: base.Encoding, confirmed := false) {
-	if doc == nil || doc.path == "" {return}
+	if doc == nil || doc.path == "" || save_run_busy(app, doc) {return}
 	// Before the confirm, not after: refusing is not a decision the user should
 	// be asked to discard unsaved work for first. Only the transcoding rows are
 	// capped -- doc_open takes the private copy only when the resolved encoding
@@ -1341,6 +1376,7 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	}
 	d := app.docs[slot]
 	needs := close_needs_prompt(d)
+	if save_run_close_tab(d) {return}
 	// The file was replaced and the open cell could not be written. The tab stays, and the
 	// card with its text shows (table_lost_tick).
 	if table_lost_due() {return}
@@ -1384,7 +1420,7 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 	question_drop_all(app)
 	app_settle_cell_edits(app)
 	// An open cell could not be written: its text is shown first (table_lost_tick).
-	if table_lost_due() && !w.destroyed {
+	if (table_lost_due() || save_run_close_window(app)) && !w.destroyed {
 		w.should_close = false
 		return true
 	}
@@ -1430,7 +1466,7 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 // close goes on, through the gate again. And what a sign-out would be told now.
 window_close_settle :: proc(app: ^App, w: ^plat.Window, owns: bool) {
 	w.end_session_block = session_risk_known(app, owns)
-	if app.closing && !question_active(app) {w.should_close = true}
+	if app.closing && !question_active(app) && !save_run_any() {w.should_close = true}
 }
 
 // The close ends here and the window stays open, at the tab in `slot`: Cancel, or a
@@ -1905,7 +1941,7 @@ find_step_shown :: proc(app: ^App, doc: ^Document, forward: bool) {
 @(private = "file")
 replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) {
 	if doc == nil {return}
-	if !doc.find.active || !doc.find.replace_mode || len(doc.find.query) == 0 {
+	if !doc.find.active || !doc.find.replace_mode || len(doc.find.query) == 0 || doc.find.hide.row { // that row covers the replacement
 		find_open(doc, true)
 		return
 	}
@@ -1917,11 +1953,10 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 		app_note(app, REGEX_BAD_NOTE)
 		return
 	}
-	// Find in All Tabs: one question for the whole operation, with the number
-	// the bar shows (a floor, marked `+`, while a count is still running), then
-	// one undo step per tab (find_all_replace_all).
+	// Find in All Tabs: one question for the whole operation, then one undo step per tab
+	// (find_all_replace_all).
 	if app != nil && find_scope(app).on && app_active(app) == doc {
-		replace_tabs_ask(app, doc)
+		replace_tabs_start(app, doc)
 		return
 	}
 	replace_one_tab_run(app, doc)
@@ -1970,6 +2005,19 @@ replace_ended_text :: proc(app: ^App, doc: ^Document) -> string {
 	return fmt.tprintf("No more matches below. %s goes on %s.", ch, how)
 }
 
+// THE NUMBER IN THE QUESTION IS THE NUMBER THAT IS REPLACED. So the question waits until every
+// tab is counted, also those whose files are still to be read, as Replace all in one tab waits
+// for its search (Replace_Owed; replace_all_tick goes on from here).
+replace_tabs_start :: proc(app: ^App, doc: ^Document) {
+	if find_settled(doc) && !find_all_running(app) {
+		replace_tabs_ask(app, doc)
+		return
+	}
+	find_merge(doc)
+	doc.find.owed = replace_owed_now(app, doc)
+	notice_post(app, REPLACE_TABS_OWED_NOTE, .Info, .Replace_Owed, gen = doc.gen)
+}
+
 // Ask Replace_Tabs about the tabs as they are now, and FREEZE what was asked
 // about: each tab that holds (or may hold) a match, by gen, with its change
 // witness, and the query. The answer replaces in exactly those tabs, and re-asks
@@ -1997,6 +2045,7 @@ replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 	note := fmt.tprintf("Replaced %s in %s.", count_noun(r.replaced, "match", "matches"), count_noun(r.tabs, "tab", "tabs"))
 	if r.skipped > 0 {note = fmt.tprintf("%s %s skipped.", note, count_noun(r.skipped, "read-only view", "read-only views"))}
 	if r.refused != "" {note = fmt.tprintf("%s Not in %s: %s", note, r.refused, r.why)}
+	if hide_on(app_active(app)) {note = fmt.tprintf("%s In %s: %s", note, doc_display_name(app_active(app)), HIDE_REPLACED)}
 	replaced_notice(app, note, 0)
 }
 
@@ -2063,11 +2112,14 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	if r.replaced == 0 {
 		app_note(app, "No matches to replace.")
 	} else {
-		replaced_notice(app, fmt.tprintf("Replaced %s.", count_noun(r.replaced, "match", "matches")), doc.gen)
+		note := fmt.tprintf("Replaced %s.", count_noun(r.replaced, "match", "matches"))
+		if hide_on(doc) {note = fmt.tprintf("%s %s", note, HIDE_REPLACED)}
+		replaced_notice(app, note, doc.gen)
 	}
 }
 
 REPLACE_OWED_NOTE :: "The search still runs. All matches are replaced when it is done."
+REPLACE_TABS_OWED_NOTE :: "The search still runs. Newtpad asks you when all tabs are counted."
 
 // Why nothing was replaced, or "".
 replace_refused_text :: proc(doc: ^Document, r: Replace_All) -> string {
@@ -2096,7 +2148,7 @@ REPLACE_ENDED_TAB :: "Nothing was replaced, because you went to another tab."
 
 @(private = "file")
 replace_owed_now :: proc(app: ^App, doc: ^Document) -> Replace_Owed {
-	h := find_query_key(doc)
+	h := filter_key(doc)
 	for b in doc.find.replace {h = (h ~ u64(b)) * 1099511628211}
 	h = (h ~ u64(len(doc.find.replace))) * 1099511628211
 	if find_scope(app).on {h += 1}
@@ -2121,8 +2173,13 @@ replace_all_tick :: proc(app: ^App) {
 			why = REPLACE_ENDED_TEXT
 		case doc_read_only_view(d):
 			why = REPLACE_VIEW_NOTE
-		case !find_settled(d):
+		case !find_settled(d) || (find_scope(app).on && find_all_running(app)):
 			continue
+		case find_scope(app).on:
+			d.find.owed = {}
+			notice_clear_for(app, .Replace_Owed, d.gen)
+			replace_tabs_ask(app, d)
+			return
 		case:
 			if edit_may_begin(app, d) {
 				replace_one_tab_run(app, d)
@@ -2389,7 +2446,7 @@ line_cmd_dispatch :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 // away.
 command_keeps_menu_open :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
-	case .Table_Filter_Toggle, .Table_Filter_All:
+	case .Table_Filter_Toggle, .Table_Filter_All, .Hide_Remove:
 		return true
 	}
 	return false
@@ -2702,6 +2759,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// The find bar's state and fields, and the list's own focus and paging.
 	case .Find_Close, .Find_Backspace, .Find_Paste, .Find_Field_Toggle, .Find_Toggle_Regex, .Find_Toggle_Case, .Find_Toggle_Word,
+	     .Hide_Lines, .Hide_Type, .Hide_Confirm, .Hide_Edit, .Hide_Remove, .Hide_Delete, .Hide_List, .Hide_Clear,
 	     .Find_Toggle_Filter, .Find_Toggle_Replace_Mode, .Show_As_Text, .Find_Filter_Page_Up, .Find_Filter_Page_Down, .Filter_Focus_List, .Filter_Focus_Field:
 		return .Pass
 	// The chrome fields' caret keys: a field's bytes and caret, never the
@@ -2792,7 +2850,7 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		// Replace Match from the list (or Enter in the replace field while the
 		// list has the keys) is a write at the current match the user is not
 		// looking at from there: refused. Everything else is the bar's.
-		if focus && (cmd == .Find_Replace_One || (cmd == .Find_Confirm && doc.find.field == 1)) {
+		if focus && (cmd == .Find_Replace_One || (cmd == .Find_Confirm && doc.find.field == 1 && !doc.find.hide.row)) {
 			app_note(app, FILTER_READ_ONLY_NOTE)
 			return true
 		}
@@ -2871,6 +2929,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	}
 	doc := app_active(app)
 	defer find_row_settle(app_active(app))
+	// In the row where a hidden text is typed, the keys of the two replaces are Enter: the
+	// replacement is not on the screen there.
+	cmd := cmd
+	if (cmd == .Find_Replace_One || cmd == .Find_Replace_All) && !command_named(ev) && doc != nil && doc.find.hide.row && doc.find.field == 1 && find_field_has_keys(doc) {cmd = .Hide_Confirm}
 	// A pending task-checkbox click is CONSUMED by the first dispatch after it was
 	// set, whatever that dispatch does: if a guard below refuses the click's
 	// Md_Toggle_Task, the click must not survive to be acted on by a later palette
@@ -2886,7 +2948,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	if !command_allowed_on(cmd, doc) {return}
 	// Ctrl+Z with the keyboard in Find: the last action first (find_undo.odin). Ahead of
 	// the read-only guards, which are about the text: a field is always editable.
-	if (cmd == .Undo || cmd == .Redo) && find_undo_run(app, doc, cmd == .Redo) {return}
+	if cmd == .Undo || cmd == .Redo {
+		label, _ := hide_focused(app, doc, w, t)
+		if find_undo_run(app, doc, cmd == .Redo) {
+			hide_focus_settle(app, doc, w, t, label)
+			return
+		}
+	}
 	// A rendered view is read-only. Block every document-mutating command so a
 	// caret left over from text view can't silently corrupt the file at an
 	// unrelated offset, and so an in-cell edit's captured byte span can't be
@@ -2921,7 +2989,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Read view draws no caret: its keys move the view. The table has a current cell.
 	if view_key(app, doc, t, w, cmd, ev, rows) {return}
 	// Enter in the search field finds; in the replace field it replaces.
-	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && doc.find.field == 0) && !edit_may_begin(app, doc) {return}
+	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && (doc.find.field == 0 || doc.find.hide.row)) && !edit_may_begin(app, doc) {return}
 	// Every caret command ends with the caret on screen (the frame reads the request).
 	if doc != nil && command_shows_caret(cmd) {doc.fsel.reveal = true}
 	// A live rectangle is only meaningful to the handful of commands that know
@@ -3216,7 +3284,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 	case .Save:
 		p := doc.path
-		if p == "" {
+		if r := save_run_of(doc); r != nil {
+			p = strings.clone(r.path, context.temp_allocator) // the name it is getting
+		} else if p == "" {
 			if np, ok := plat.file_save_dialog(w.hwnd, save_as_name(doc)); ok {
 				p = np
 			}
@@ -3232,6 +3302,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			save_request(app, doc, p, w)
 		}
 	case .Save_As:
+		if save_run_busy(app, doc) {break}
 		if p, ok := plat.file_save_dialog(w.hwnd, save_as_name(doc)); ok {
 			save_request(app, doc, p, w)
 		}
@@ -4027,7 +4098,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// Discards unsaved edits, so confirm when there are any. The buffer is
 		// still in the session backup at this point, which is what makes the
 		// choice recoverable rather than terminal.
-		if doc.path == "" {break}
+		if doc.path == "" || save_run_busy(app, doc) {break}
 		// A user-asked reload: the confirm is keyed on `modified`, so an open grid
 		// cell's text goes into the buffer first or it would be discarded unasked.
 		table_edit_settle(doc)
@@ -4223,6 +4294,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// once. The end button and the palette (no key) always end it. Either way the
 		// text, its options and the place in the list stay in the tab, and Ctrl+L brings
 		// them back.
+		//
+		// In the row where a hidden text is typed, Esc takes that row away and nothing else.
+		if ev.key == .Escape && doc.find.hide.row && doc.find.field == 1 && find_field_has_keys(doc) && app.focus.region != .Find {
+			hide_row_close(doc)
+			return
+		}
 		if ev.key == .Escape && !find_list_has_keys(doc) && filter_focus_list(doc) {return}
 		filter_end(doc)
 		find_close(doc)
@@ -4258,7 +4335,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Find_Step_Prev:
 		if doc.find.active {find_step_shown(app, doc, false)} else {find_again(app, doc, false)}
 	case .Find_Confirm:
-		if doc.find.field == 1 {
+		if doc.find.field == 1 && doc.find.hide.row {
+			hide_row_commit(app, doc)
+		} else if doc.find.field == 1 {
 			// Replace is a buffer write, and this is the one that got away: it
 			// cannot go on command_mutates_doc (in the SEARCH field the very same
 			// command is find_next/find_prev, which a read-only view must still
@@ -4275,6 +4354,56 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		} else {
 			find_step_shown(app, doc, !ev.shift)
 		}
+	case .Hide_Lines:
+		if doc == nil || doc.kind != .Text {break}
+		if text, ok := hide_ctx_text(app); ok {hide_run(app, doc, text)} else {command_dispatch(.Hide_Type, ev, app, w, t, rows)}
+	case .Hide_Type:
+		if doc == nil || doc.kind != .Text {break}
+		if doc_read_only_view(doc) {
+			app_note(app, HIDE_VIEW_NOTE)
+			break
+		}
+		if !doc.filter || !doc.find.active {
+			// As the filter's own command, but no selection becomes the search text.
+			find_set_filter(doc, true, restore = false)
+			find_open_seeded(doc, false, "", false, no_jump = true)
+			filter_return_apply(doc)
+		}
+		focus_chrome_leave(app)
+		hide_row_open(doc)
+	case .Hide_Confirm:
+		if doc != nil {hide_row_commit(app, doc)}
+	case .Hide_Edit:
+		if doc == nil || !doc.find.active || !doc.filter {break}
+		if doc_read_only_view(doc) { // it has no row to type in
+			app_note(app, HIDE_VIEW_NOTE)
+			break
+		}
+		focus_chrome_leave(app)
+		hide_row_open(doc, app.menu.ctx_payload)
+	case .Hide_Remove:
+		if doc == nil {break}
+		hide_remove(doc, app.menu.ctx_payload)
+		if hide_list_open_now(app) {hide_list_again(app, doc)}
+	case .Hide_Delete:
+		if doc == nil || w == nil {break}
+		if hide_list_open_now(app) {
+			hide_remove(doc, app.menu.item)
+			hide_list_again(app, doc)
+			break
+		}
+		if menu_is_active(app) {break}
+		if i, more := hide_focused(app, doc, w, t); i >= 0 && !more {
+			hide_remove(doc, i)
+			hide_focus_settle(app, doc, w, t, i)
+		}
+	case .Hide_List:
+		if doc == nil || w == nil || !doc.find.active {break}
+		if V := find_card(doc, t, f32(w.width), find_env(app, doc)); V.more.box.w > 0 {hide_list_open(app, doc, V.more.box, app.focus.region == .Find)}
+	case .Hide_Clear:
+		if doc == nil || doc.kind != .Text {break}
+		if len(doc.find.hide.texts) == 0 {app_note(app, HIDE_NONE_NOTE)}
+		hide_clear(doc)
 	case .Find_Field_Toggle:
 		// Tab, from a field or from the list: one place on in the round of Find --
 		// the search field, the replace field, the list, then the buttons and the

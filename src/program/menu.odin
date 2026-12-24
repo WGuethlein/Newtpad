@@ -141,7 +141,12 @@ Menu_Item :: struct {
 	// A flyout's note row (spec: 12 px Text_Muted, Border_Subtle above): a
 	// Label row drawn as plain words instead of the column filter's sunk field.
 	note:    bool,
+	// An x at the row's end, a target of its own: the row's text goes (hide_list_items).
+	cross:   bool,
 }
+
+// Where that x takes a press, in the row's rect: the draw and the hit test.
+menu_cross_rect :: proc(r: ui.Rect) -> ui.Rect {return {r.x + r.w - sx(30), r.y, sx(30), r.h}}
 
 // The lists a submenu row can open. An id rather than a slice on the row: a
 // package-level table cannot name another package-level slice in its initializer,
@@ -305,6 +310,9 @@ can_then_by :: proc(app: ^App) -> bool {
 }
 
 @(private = "file")
+can_hide :: proc(app: ^App) -> bool {d := app_active(app);return d != nil && d.kind == .Text && !doc_read_only_view(d)}
+
+@(private = "file")
 has_live_filter :: proc(app: ^App) -> bool {return table_filtered(app_active(app))}
 
 // --- the column filter's generated dropdown --------------------------------
@@ -338,7 +346,7 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	// ticks, not the rows, so this is a property of the row set alone.
 	// A PLACEHOLDER, filled in at the bottom of this procedure. The label reports
 	// how many values the loop below kept, and computing that up front would mean a
-	// second menu_contains_fold pass over every distinct value on every keystroke --
+	// second pass over every distinct value on every keystroke --
 	// affordable at the old 512-value cap and not at a list that is now allowed to
 	// run to TABLE_SORT_MAX. Index 0 is fixed by these three appends, so the write
 	// at the end cannot land on the wrong row.
@@ -346,11 +354,12 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	append(&app.filter_items, Menu_Item{cmd = .Table_Filter_All, checked = filter_all_on})
 	append(&app.filter_items, sep)
 	shown := 0
+	qt, _ := base.fold_text_make(transmute([]u8)q, true, context.temp_allocator)
 	for v, i in f.values {
 		// THE PAYLOAD IS THE TRUE VALUE INDEX, not the row's position, so a search
 		// that hides rows cannot make a click tick the wrong value. That separation
 		// is the whole reason the filter survives being typed into.
-		if q != "" && !menu_contains_fold(v, q) {continue}
+		if q != "" && !base.fold_has(&qt, v) {continue}
 		append(&app.filter_items, Menu_Item{cmd = .Table_Filter_Toggle, checked = filter_value_on, payload = i})
 		shown += 1
 	}
@@ -368,24 +377,6 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 		app.filter_items[0].text = fmt.bprintf(app.menu.query_label[:], "Search: %s_ (%d of %d)", q, shown, len(f.values))
 	}
 	return app.filter_items[:]
-}
-
-// Is `q` in `s`, ignoring ASCII case? Hand-rolled and ASCII-only on purpose: a
-// full Unicode case fold is a table this layer has no business carrying, and the
-// values being searched are the column's own text, where matching `active`
-// against `ACTIVE` is the whole of what anyone wants.
-@(private = "file")
-menu_contains_fold :: proc(s, q: string) -> bool {
-	if len(q) > len(s) {return false}
-	lower :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
-	for i in 0 ..= len(s) - len(q) {
-		ok := true
-		for j in 0 ..< len(q) {
-			if lower(s[i + j]) != lower(q[j]) {ok = false;break}
-		}
-		if ok {return true}
-	}
-	return false
 }
 
 // Feed one typed character to the filter dropdown's search box. Returns true when
@@ -513,6 +504,10 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		// "Filter…" there does not say which of the cell's two things it filters
 		// by. The header's menu IS the column, so it keeps the short title.
 		if app.menu.ctx && app.menu.target.surface == .Table_Cell {return "Filter Column…"}
+	case .Hide_Lines:
+		if text, ok := hide_ctx_text(app); ok && app.menu.ctx {return fmt.tprintf("Hide lines with \"%s\"", menu_quote_24(hide_shown(text)))}
+	case .Hide_Edit:
+		if d := app_active(app); d != nil && it.cross && it.payload >= 0 && it.payload < len(d.find.hide.texts) {return hide_shown(d.find.hide.texts[it.payload])}
 	case .Find_Open, .Filter_Open:
 		// The UI design, "name the word": on the editor's context menu, the
 		// selection or the word under the pointer, in straight quotes, cut to 24
@@ -1235,11 +1230,14 @@ editor_ctx_items := []Menu_Item {
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
+	{cmd = .Insert_Time_Date, text = "Time and date", enabled = has_doc},
+	sep,
 	// Both seed their query from the selection the target carries (find_seed reads
 	// the selection menu_target_apply has just put back) -- or, with none, from
 	// the word under the pointer, which the label names (menu_ctx_word).
 	{cmd = .Find_Open, text = "Find…", enabled = has_doc, icon = ui.Icon_Id.Search},
 	{cmd = .Filter_Open, text = "Show only matching lines", enabled = has_doc, icon = ui.Icon_Id.Lines},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 }
 
 // The editor's menus on a Markdown tab: Markdown view ▸ joins them.
@@ -1253,8 +1251,11 @@ editor_md_ctx_items := []Menu_Item {
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
+	{cmd = .Insert_Time_Date, text = "Time and date", enabled = has_doc},
+	sep,
 	{cmd = .Find_Open, text = "Find…", enabled = has_doc, icon = ui.Icon_Id.Search},
 	{cmd = .Filter_Open, text = "Show only matching lines", enabled = has_doc, icon = ui.Icon_Id.Lines},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 	sep,
 	{cmd = .Menu_Sub, text = "Markdown view", sub = .Md_View, enabled = can_md_view},
 }
@@ -1267,8 +1268,11 @@ editor_md_link_ctx_items := []Menu_Item {
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
+	{cmd = .Insert_Time_Date, text = "Time and date", enabled = has_doc},
+	sep,
 	{cmd = .Find_Open, text = "Find…", enabled = has_doc, icon = ui.Icon_Id.Search},
 	{cmd = .Filter_Open, text = "Show only matching lines", enabled = has_doc, icon = ui.Icon_Id.Lines},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 	sep,
 	{cmd = .Menu_Sub, text = "Markdown view", sub = .Md_View, enabled = can_md_view},
 	{cmd = .Open_Link_At, enabled = target_has_link},
@@ -1287,8 +1291,11 @@ editor_link_ctx_items := []Menu_Item {
 	{cmd = .Paste, enabled = has_doc, icon = ui.Icon_Id.Paste},
 	{cmd = .Select_All, enabled = has_doc},
 	sep,
+	{cmd = .Insert_Time_Date, text = "Time and date", enabled = has_doc},
+	sep,
 	{cmd = .Find_Open, text = "Find…", enabled = has_doc, icon = ui.Icon_Id.Search},
 	{cmd = .Filter_Open, text = "Show only matching lines", enabled = has_doc, icon = ui.Icon_Id.Lines},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 	sep,
 	{cmd = .Open_Link_At, enabled = target_has_link},
 }
@@ -1314,6 +1321,7 @@ filter_ctx_items := []Menu_Item {
 	sep,
 	{cmd = .Filter_Jump, enabled = has_doc},
 	{cmd = .Filter_Context_Toggle, checked = is_show_context, enabled = has_doc},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 	sep,
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
 }
@@ -1324,6 +1332,7 @@ filter_link_ctx_items := []Menu_Item {
 	sep,
 	{cmd = .Filter_Jump, enabled = has_doc},
 	{cmd = .Filter_Context_Toggle, checked = is_show_context, enabled = has_doc},
+	{cmd = .Hide_Lines, text = "Hide lines with…", enabled = can_hide},
 	sep,
 	{cmd = .Bookmark_Toggle, enabled = has_doc},
 	{cmd = .Open_Link_At, enabled = target_has_link},
@@ -1949,7 +1958,7 @@ menu_mode_toggle :: proc(app: ^App) {
 
 is_menu_cmd :: proc(c: Command_Id) -> bool {
 	#partial switch c {
-	case .Menu_Mode, .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Menu_First, .Menu_Last:
+	case .Menu_Mode, .Menu_Close, .Menu_Next, .Menu_Prev, .Menu_Item_Next, .Menu_Item_Prev, .Menu_Activate, .Menu_Search_Back, .Menu_First, .Menu_Last, .Hide_Delete:
 		return true
 	}
 	return false
@@ -2125,6 +2134,9 @@ menu_hit_test :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w, h: f32) ->
 						if !(app.menu.depth > lv && app.menu.subs[lv].parent == row) {menu_sub_open(app, lv, row, false)}
 					} else {
 						it = r
+						if r.cross {
+							for o in C.L[lv].P.rows {if o.i == row && ui.rect_hit(menu_cross_rect(o.r), mx, my) {it.cmd = .Hide_Remove}}
+						}
 					}
 				}
 			}
@@ -2611,7 +2623,7 @@ menu_rows_in :: proc(t: ^plat.Text, app: ^App, items: []Menu_Item) -> []ui.Menu_
 		switch k {
 		case .Item:
 			out[i].label_w = menu_text_w(t, menu_row_label(app, it), UI_PX)
-			out[i].hint_w = menu_hint_budget(t, it)
+			out[i].hint_w = sx(12) if it.cross else menu_hint_budget(t, it)
 			out[i].has_sub = it.cmd == .Menu_Sub
 		case .Label:
 			out[i].label_w = menu_text_w(t, it.text, UI_PX)
@@ -3031,6 +3043,13 @@ menu_draw_panel :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, C: ^Menu_Ch
 			}
 			tw := menu_text_w(t, trailing, UI_SMALL_PX)
 			room := P.hint_r - P.label_x - (tw + mm.hint_gap if tw > 0 else 0)
+			if it.cross {
+				x := menu_cross_rect(r)
+				room = x.x - P.label_x
+				xi := sx(12)
+				hot := o.i == hov && app.menu.ptr_seen && ui.rect_hit(x, app.menu.ptr.x, app.menu.ptr.y)
+				icon_draw(dl, .Close, x.x + (x.w - xi) * 0.5, x.y + f32(int((x.h - xi) * 0.5)), xi, g_theme[.Text_Primary] if hot else on_hover(hl, g_theme[.Text_Muted]))
+			}
 			label := chrome_text_fit(t, menu_row_label(app, it), max(0, room), UI_PX)
 			chrome_text(dl, label, P.label_x, ty, UI_PX, on_hover(hl, g_theme[.Text_Primary] if on else g_theme[.Text_Dim]))
 			if tw > 0 {

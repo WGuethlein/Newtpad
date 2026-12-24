@@ -4274,7 +4274,9 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x0, b.y}, size = {x1 - x0, b.h}, color = g_theme[.Selection_Doc]}})
 				plat.text_draw(gfx, text, string(buf[lo:hi]), x0, b.base_y, px, theme_on_selection(g_theme[.Text_Bright]), .Doc)
 			}
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {at(text, buf, b, doc.table_edit_caret, char_w), b.y + sx(4)}, size = {sx(2), b.h - 2 * sx(4)}, color = g_theme[.Caret]}})
+			caret := plat.Quad{pos = {at(text, buf, b, doc.table_edit_caret, char_w), b.y + sx(4)}, size = {sx(2), b.h - 2 * sx(4)}, color = g_theme[.Caret]}
+			plat.quads_draw(gfx, qp, []plat.Quad{caret})
+			caret_drawn(caret.pos.x, caret.pos.y, caret.size.x, caret.size.y)
 			table_frame_draw(gfx, qp, {b.x, b.y, b.w, b.h})
 		}
 	}

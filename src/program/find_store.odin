@@ -63,6 +63,12 @@ STORE_BLOCKS :: 40
 Scan_Spec :: struct {
 	query:                        []u8,
 	regex, case_sens, whole_word: bool,
+	// The filter's hidden texts: no match is in a line that holds one of them. nil: none.
+	// Find.hide owns it, and lets go of it only when no search and no store has it.
+	hidden:                       ^base.Text_Set,
+	// Nothing is searched for: each line that is not hidden has one match of no length at
+	// its start.
+	lines:                        bool,
 }
 
 // A line that has a match. `row` is the row it is on when the filter shows the lines around
@@ -99,7 +105,7 @@ Store_Slot :: struct {
 Match_Store :: struct {
 	spec:   Scan_Spec,
 	total:  int, // the length of the text that was searched
-	fixed:  int, // a literal's matches all have this length; -1 for a regex
+	fixed:  int, // a literal's matches all have this length; -1: they differ
 	blocks: [STORE_BLOCKS][^]Match_Piece,
 	np:     int, // atomic: pieces published
 	full:   bool, // atomic: there was no memory for the next one
@@ -157,7 +163,12 @@ store_new :: proc(spec: Scan_Spec, total: int) -> ^Match_Store {
 	}
 	copy(st.spec.query, spec.query)
 	st.total = total
-	st.fixed = -1 if spec.regex else len(spec.query)
+	st.fixed = -1
+	if !spec.regex { // a letter's two forms can differ in length
+		t, ok := base.fold_text_make(spec.query, !spec.case_sens)
+		if ok {st.fixed = t.fixed}
+		base.fold_text_free(&t)
+	}
 	return st
 }
 
@@ -211,12 +222,13 @@ store_view :: proc(st: ^Match_Store) -> (v: Match_View) {
 // --- the writer --------------------------------------------------------------------------
 
 // A line's row when the lines around each match show too: the one before it, that one's
-// neighbors and its own, or a row that stands for the lines between.
+// neighbors and its own, or a row that stands for the lines between. `gone`: how many of those
+// neighbors are hidden lines, which are no rows (near_gone).
 @(private = "file")
-store_line_row :: #force_inline proc(prev: Store_Line, first: bool, no: int) -> int {
-	if first {return min(FILTER_CONTEXT_LINES, no - 1)}
+store_line_row :: #force_inline proc(prev: Store_Line, first: bool, no, gone: int) -> int {
+	if first {return min(FILTER_CONTEXT_LINES, no - 1) - gone}
 	d := no - prev.no - 1
-	return prev.row + 1 + (d if d <= 2 * FILTER_CONTEXT_LINES else 2 * FILTER_CONTEXT_LINES + 1)
+	return prev.row + 1 - gone + (d if d <= 2 * FILTER_CONTEXT_LINES else 2 * FILTER_CONTEXT_LINES + 1)
 }
 
 @(private = "file")
@@ -230,9 +242,9 @@ put_number :: #force_inline proc(b: []u8, n: ^int, v: int) {
 	b[n^] = u8(v)
 	n^ += 1
 }
-// The most bytes that one match takes: four numbers of up to ten bytes.
+// The most bytes that one match takes: five numbers of up to ten bytes.
 @(private = "file")
-STORE_MATCH_BYTES :: 40
+STORE_MATCH_BYTES :: 50
 
 @(private = "file")
 get_number :: #force_inline proc(b: []u8, i: ^int) -> int {
@@ -249,8 +261,9 @@ get_number :: #force_inline proc(b: []u8, i: ^int) -> int {
 
 // The next match, [at.pos, at.pos + length), in line `no`, which starts at `ls`. `at` is
 // the state from which the scan finds it as the next one. `find`: what the search for it
-// alone cost, and `work` what the scan has cost so far (Machine.work). False: no memory.
-store_put :: proc(st: ^Match_Store, at: Scan_State, length, ls, no: int, find := 0, work := 0) -> bool {
+// alone cost, and `work` what the scan has cost so far (Machine.work). `gone`: for a line that
+// has no match yet, near_gone. False: no memory.
+store_put :: proc(st: ^Match_Store, at: Scan_State, length, ls, no: int, find := 0, work := 0, gone := 0) -> bool {
 	o := &st.open
 	m := at.pos
 	if o.n > 0 && (m - o.at.pos >= STORE_SPAN || o.n >= STORE_PIECE_MAX || o.n >= STORE_KEEP_N && o.cost >= STORE_WORK) {
@@ -277,8 +290,9 @@ store_put :: proc(st: ^Match_Store, at: Scan_State, length, ls, no: int, find :=
 	if new_line {
 		put_number(o.buf[:], &n, m - ls)
 		put_number(o.buf[:], &n, no - o.prev_no)
+		if st.spec.hidden != nil {put_number(o.buf[:], &n, gone)}
 		o.prev_no = no
-		st.line = {ls, no, store_line_row(st.line, st.lines == 0, no)}
+		st.line = {ls, no, store_line_row(st.line, st.lines == 0, no, gone)}
 		st.lines += 1
 		o.lines += 1
 	}
@@ -360,13 +374,19 @@ store_slot_clear :: proc(s: ^Store_Slot) {
 	clear(&s.l)
 }
 
+// The line before the one at `ls`, and whether that one is new.
+store_slot_line :: proc(s: ^Store_Slot, before: Store_Line, line0, ls: int) -> (prev: Store_Line, first, new_line: bool) {
+	prev = s.l[len(s.l) - 1] if len(s.l) > 0 else before
+	first = line0 == 0 && len(s.l) == 0
+	return prev, first, first || ls != prev.ls
+}
+
 // One match of a piece that is searched again. False when it was the last one (`want`), or
 // there is no memory.
-store_slot_add :: proc(s: ^Store_Slot, before: Store_Line, line0, want, at, length, ls, no: int) -> bool {
-	prev := s.l[len(s.l) - 1] if len(s.l) > 0 else before
-	first := line0 == 0 && len(s.l) == 0
-	if first || ls != prev.ls {
-		if n, _ := append(&s.l, Store_Line{ls, no, store_line_row(prev, first, no)}); n != 1 {return false}
+store_slot_add :: proc(s: ^Store_Slot, before: Store_Line, line0, want, at, length, ls, no, gone: int) -> bool {
+	prev, first, new_line := store_slot_line(s, before, line0, ls)
+	if new_line {
+		if n, _ := append(&s.l, Store_Line{ls, no, store_line_row(prev, first, no, gone)}); n != 1 {return false}
 	}
 	n, _ := append(&s.m, Store_Match{at, length})
 	return n == 1 && len(s.m) < want
@@ -386,7 +406,8 @@ store_read :: proc(doc: ^Document, st: ^Match_Store, i: int, s: ^Store_Slot, str
 			if v & 1 != 0 {
 				ls := at - get_number(p.data, &k)
 				no := line.no + get_number(p.data, &k)
-				line = {ls, no, store_line_row(line, p.line0 == 0 && len(s.l) == 0, no)}
+				gone := get_number(p.data, &k) if st.spec.hidden != nil else 0
+				line = {ls, no, store_line_row(line, p.line0 == 0 && len(s.l) == 0, no, gone)}
 				append(&s.l, line)
 			}
 			append(&s.m, Store_Match{at, n})

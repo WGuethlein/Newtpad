@@ -18,6 +18,7 @@ foreign import kernel32_fs "system:Kernel32.lib"
 foreign kernel32_fs {
 	GetDriveTypeW :: proc(lpRootPathName: win.wstring) -> u32 ---
 	GetSystemWindowsDirectoryW :: proc(lpBuffer: [^]u16, uSize: u32) -> u32 ---
+	CancelSynchronousIo :: proc(hThread: win.HANDLE) -> win.BOOL ---
 	ReplaceFileW :: proc(lpReplacedFileName, lpReplacementFileName, lpBackupFileName: win.wstring, dwReplaceFlags: win.DWORD, lpExclude, lpReserved: rawptr) -> win.BOOL ---
 }
 DRIVE_UNKNOWN :: 0
@@ -782,12 +783,35 @@ Atomic_Write :: struct {
 	// An earlier commit of the caller took the old file (.Kept): this text is again the
 	// only one that a file has.
 	old_gone: bool,
+	// The new file has the "delete when closed" mark: a process that ends in the middle
+	// takes it along. The commit takes the mark off.
+	vanishes: bool,
+	// atomic_write_flush has run, and what it came to.
+	flushed:   enum u8 {
+		Not_Yet,
+		Yes,
+		No,
+	},
+	flush_err: win.DWORD,
 }
 
-atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
-	h, tmp := atomic_tmp_create(path)
+// `vanishes`: for a write that can take long. Where Windows does not give the right to
+// delete, or the file system has no such mark, the new file is an ordinary one.
+atomic_write_begin :: proc(path: string, vanishes := false) -> (aw: Atomic_Write, ok: bool) {
+	h := win.INVALID_HANDLE_VALUE
+	tmp: string
+	if vanishes {h, tmp = atomic_tmp_create(path, win.DELETE)}
+	if h == win.INVALID_HANDLE_VALUE {h, tmp = atomic_tmp_create(path)} else {aw.vanishes = tmp_vanishes_set(h, true)}
+	when NEWTPAD_TESTS {if atomic_vanish_off && aw.vanishes {aw.vanishes = !tmp_vanishes_set(h, false)}}
 	if h == win.INVALID_HANDLE_VALUE {return {}, false}
-	return Atomic_Write{h = h, tmp = tmp, dst = strings.clone(path)}, true
+	aw.h, aw.tmp, aw.dst = h, tmp, strings.clone(path)
+	return aw, true
+}
+
+@(private = "file")
+tmp_vanishes_set :: proc(h: win.HANDLE, on: bool) -> bool {
+	del := win.BOOLEAN(on)
+	return bool(win.SetFileInformationByHandle(h, .FileDispositionInfo, &del, size_of(del)))
 }
 
 // A NEW file beside `path` to write into, with its name (heap). Never a file that
@@ -801,7 +825,7 @@ atomic_write_begin :: proc(path: string) -> (aw: Atomic_Write, ok: bool) {
 // Any other error ends it. A FOLDER with the first name is one: Windows answers
 // "access denied", not "file exists". The tests of a failed save stand on that.
 @(private = "file")
-atomic_tmp_create :: proc(path: string) -> (h: win.HANDLE, tmp: string) {
+atomic_tmp_create :: proc(path: string, also: win.DWORD = 0) -> (h: win.HANDLE, tmp: string) {
 	head, cut := atomic_tmp_head(path)
 	seed := u64(time.tick_now()._nsec) ~ u64(win.GetCurrentProcessId()) << 32
 	for i in 0 ..< 32 {
@@ -816,11 +840,17 @@ atomic_tmp_create :: proc(path: string) -> (h: win.HANDLE, tmp: string) {
 			}
 			tmp = strings.concatenate({head, string(other[:cut]), ".newtpad~"})
 		}
-		h = atomic_tmp_open(tmp)
+		h = atomic_tmp_open(tmp, also)
 		if h != win.INVALID_HANDLE_VALUE {return}
 		e := win.GetLastError()
+		// A file with the "delete when closed" mark that is still open: another save writes
+		// it, or one that was canceled has not let go of it. Windows says "access denied",
+		// for the name itself as well. Without the look, that would read as a folder that
+		// takes no new files, and the save would go into the old file.
+		taken := e == win.ERROR_ACCESS_DENIED && win.GetFileAttributesW(wide_path(tmp)) == win.INVALID_FILE_ATTRIBUTES && win.GetLastError() == win.ERROR_ACCESS_DENIED
+		win.SetLastError(e)
 		delete(tmp)
-		if e != win.ERROR_FILE_EXISTS && e != win.ERROR_ALREADY_EXISTS {break}
+		if e != win.ERROR_FILE_EXISTS && e != win.ERROR_ALREADY_EXISTS && !taken {break}
 	}
 	return win.INVALID_HANDLE_VALUE, ""
 }
@@ -853,7 +883,7 @@ atomic_tmp_is_of :: proc(name, of: string) -> bool {
 }
 
 @(private = "file")
-atomic_tmp_open :: proc(tmp: string) -> win.HANDLE {
+atomic_tmp_open :: proc(tmp: string, also: win.DWORD) -> win.HANDLE {
 	// wide_path on `tmp`, not on `path`: the prefix is a property of the string
 	// handed to the syscall, and the suffix is nine characters longer than the
 	// target. So the temp is thresholded on its own length and crosses the
@@ -861,7 +891,7 @@ atomic_tmp_open :: proc(tmp: string) -> win.HANDLE {
 	// 239-247 character save with a prefixed temp beside a plain destination.
 	// atomic_write_commit hands ReplaceFileW one of each; longpathtest's
 	// mixed-pair row is what says Win32 accepts that.
-	return win.CreateFileW(wide_path(tmp), win.GENERIC_WRITE, 0, nil, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, nil)
+	return win.CreateFileW(wide_path(tmp), win.GENERIC_WRITE | also, 0, nil, win.CREATE_NEW, win.FILE_ATTRIBUTE_NORMAL, nil)
 }
 
 // Write one chunk; false on any write failure (disk full). Caller then aborts.
@@ -940,6 +970,14 @@ when NEWTPAD_TESTS {
 	// and it is most of the cost of a save: savedstatetest's random runs save
 	// thousands of times. False outside them.
 	atomic_flush_skip: bool
+	// saveruntest: every atomic_write_push fails with this Windows error, and every
+	// atomic_write_flush with that one, after the real call ran.
+	atomic_push_fault:  u32
+	// A file system that has no "delete when closed" mark.
+	atomic_vanish_off:  bool
+	atomic_flush_fault: u32
+	// The last flush ran on another thread than thread_main_for_test's.
+	atomic_flush_elsewhere: bool
 }
 
 // The flush errors that mean "this driver has no flush", not "the data did not
@@ -954,40 +992,78 @@ commit_retryable :: proc(e: u32) -> bool {
 	return e == u32(win.ERROR_SHARING_VIOLATION) || e == u32(win.ERROR_ACCESS_DENIED) || e == 1175 || e == 1176
 }
 
-// `kept`: with .Kept, the name of the file that has the new text (temp-allocated).
-// After any other failure plat.last_error() is Windows' reason.
-//
-// A file is kept only when an old one was there and is gone now: once, and not one more
-// for every try of a caller that tries again by itself.
-atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Error {
+// Have the bytes reached the disk? Any thread, once, before the commit: it can take as long
+// as the write itself. A full disk or a dropped share says no here, to data that the writes
+// left in the cache.
+atomic_write_flush :: proc(aw: ^Atomic_Write) -> bool {
 	when NEWTPAD_TESTS {
 		if atomic_flush_readonly {
 			win.CloseHandle(aw.h)
 			aw.h = win.CreateFileW(wide_path(aw.tmp), win.GENERIC_READ, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_EXISTING, 0, nil)
 		}
 	}
-	// Both results decide the commit. The flush is where a full disk or
-	// a dropped share says no to data the writes left in the cache; a commit past
-	// it put a short or zero-filled file in place of the original and said
-	// "Saved". A close that fails after a good flush (a redirector's deferred
-	// write error, or a bad handle) leaves the temp unconfirmed and maybe still
-	// open, so it is the same answer: no commit, the target untouched.
+	// Both results decide the commit, this one and the close's: a commit past a
+	// flush that failed put a short or zero-filled file in place of the original and said
+	// "Saved". A close that fails after a good flush (a redirector's deferred write error, or
+	// a bad handle) leaves the temp unconfirmed and maybe still open, so it is the same
+	// answer: no commit, the target untouched.
 	skip := false
 	when NEWTPAD_TESTS {skip = atomic_flush_skip}
-	flushed := skip || bool(win.FlushFileBuffers(aw.h))
-	flush_err: win.DWORD = 0 if flushed else win.GetLastError()
+	ok := skip || bool(win.FlushFileBuffers(aw.h))
+	aw.flush_err = 0 if ok else win.GetLastError()
 	when NEWTPAD_TESTS {
 		if atomic_flush_unsupported {
-			flushed = false
-			flush_err = win.ERROR_INVALID_FUNCTION
+			ok = false
+			aw.flush_err = win.ERROR_INVALID_FUNCTION
 		}
+		if atomic_flush_fault != 0 {ok, aw.flush_err = false, win.DWORD(atomic_flush_fault)}
+		atomic_flush_elsewhere = thread_is_other_for_test()
 	}
-	if !flushed && flush_unsupported(flush_err) {
+	if !ok && flush_unsupported(aw.flush_err) {
 		// A driver that does not implement flush (some RAM disks, user-mode file
 		// systems, shared folders): it was never a durability promise there, and
 		// refusing would fail every save on that volume. Commit as before A3.
-		base.log_info("flush not supported (error %d) for %s; committing without it", flush_err, aw.dst)
-		flushed = true
+		base.log_info("flush not supported (error %d) for %s; committing without it", aw.flush_err, aw.dst)
+		ok = true
+	}
+	aw.flushed = .Yes if ok else .No
+	return ok
+}
+
+// The bytes so far, on their way to the disk. For a long write, whose progress would else be
+// that of the cache. A no from the disk is a failed write (last_error): the flush at the end
+// can say yes to the rest and not speak of these.
+atomic_write_push :: proc(aw: ^Atomic_Write) -> bool {
+	when NEWTPAD_TESTS {
+		if atomic_push_fault != 0 {
+			win.SetLastError(win.DWORD(atomic_push_fault))
+			return flush_unsupported(win.DWORD(atomic_push_fault))
+		}
+		if atomic_flush_skip {return true}
+	}
+	return bool(win.FlushFileBuffers(aw.h)) || flush_unsupported(win.GetLastError())
+}
+
+// Which file the new text is in. Before another thread writes it: a look at the file waits
+// for the write that is under way.
+atomic_write_stamp :: proc(aw: ^Atomic_Write) -> File_Stamp {return handle_stamp(aw.h)}
+
+// The write that another thread waits in ends now, and fails. Only what a thread waits for in
+// Windows itself: an open, a write, a flush, whatever it is at. So the caller has to know that
+// it is at a file that nobody needs (save_run_io, program/save_run.odin). `th`: its handle.
+thread_io_cancel :: proc(th: rawptr) -> bool {return bool(CancelSynchronousIo(win.HANDLE(th)))}
+
+// `kept`: with .Kept, the name of the file that has the new text (temp-allocated).
+// After any other failure plat.last_error() is Windows' reason.
+//
+// A file is kept only when an old one was there and is gone now: once, and not one more
+// for every try of a caller that tries again by itself.
+atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Error {
+	if aw.flushed == .Not_Yet {atomic_write_flush(aw)}
+	flushed, flush_err := aw.flushed == .Yes, aw.flush_err
+	if flushed && aw.vanishes && !tmp_vanishes_set(aw.h, false) {
+		// The close would delete it.
+		flushed, flush_err = false, win.GetLastError()
 	}
 	new_is := handle_stamp(aw.h) // which file the new text is in, for a failure below
 	closed := bool(win.CloseHandle(aw.h))
@@ -1032,11 +1108,17 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 	had_old := win.GetFileAttributesW(wdst) != win.INVALID_FILE_ATTRIBUTES
 	if had_old {
 		ok, e := attempt("replace", wdst, wtmp, aw.dst, aw.tmp)
-		if ok {return .None}
+		if ok {
+			when NEWTPAD_TESTS {disk_step(aw.dst)}
+			return .None
+		}
 		first = e
 	}
 	ok, e := attempt("move", wdst, wtmp, aw.dst, aw.tmp)
-	if ok {return .None}
+	if ok {
+		when NEWTPAD_TESTS {disk_step(aw.dst)}
+		return .None
+	}
 
 	// WHAT IS ON THE DISK DECIDES, not the error. ReplaceFileW can fail with the old
 	// file already gone (1176) or under a name that Windows chose (1177), and a call
@@ -1154,6 +1236,7 @@ file_save_dialog :: proc(owner: win.HWND, name := "") -> (path: string, ok: bool
 		Flags        = u32(win.OFN_OVERWRITEPROMPT | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
 	when NEWTPAD_TESTS {if drive_trip("file_save_dialog") {return "", false}}
+	dialog_dlls_load()
 	if !win.GetSaveFileNameW(&ofn) {
 		return "", false
 	}
@@ -1189,6 +1272,7 @@ file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 		Flags        = u32(win.OFN_FILEMUSTEXIST | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
 	when NEWTPAD_TESTS {if drive_trip("file_open_dialog") {return "", false}}
+	dialog_dlls_load()
 	if !win.GetOpenFileNameW(&ofn) {
 		return "", false
 	}
@@ -1298,6 +1382,9 @@ Write_Error :: enum {
 	// The commit failed after the old file was already gone. The new text is whole in
 	// the temp file, which stays: atomic_write_commit says its name.
 	Kept,
+	// Another program changed the file that a Save as was going to replace, after the
+	// person had chosen it. The new file was thrown away.
+	Target_Changed,
 }
 
 write_error_text :: proc(e: Write_Error, path: string) -> string {
@@ -1310,6 +1397,8 @@ write_error_text :: proc(e: Write_Error, path: string) -> string {
 		return strings.concatenate({"Could not replace\n", path, "\n\nAnother program may have the file open. Your changes have NOT been saved."}, context.temp_allocator)
 	case .Flush:
 		return strings.concatenate({"Could not write\n", path, "\n\nThe disk or network share did not confirm the data. The file was not changed."}, context.temp_allocator)
+	case .Target_Changed:
+		return strings.concatenate({"Another program changed\n", path, "\n\nwhile Newtpad was saving. Nothing was written."}, context.temp_allocator)
 	case .Source_Changed:
 		return strings.concatenate({"The original file changed on disk while saving\n", path, "\n\nNothing was written; use Save As."}, context.temp_allocator)
 	case .Link:

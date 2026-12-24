@@ -105,6 +105,7 @@ app_consume_open_requests :: proc(a: ^App, paths: []string) {
 
 @(optimization_mode = "favor_size")
 main :: proc() {
+	plat.dll_search_system_only() // before anything can load a DLL
 	// TEMPORARY (see perf.odin): NEWTPAD_PERF names a file to write the
 	// startup/shutdown timeline to. First defer, so LIFO runs it last -- after
 	// every teardown proc below.
@@ -247,6 +248,7 @@ main :: proc() {
 	// session, so this also makes both launch paths behave the same.
 	app: App
 	menu_init(&app.menu) // before any frame: the zero value means "File is open"
+	app.later.on = true // the files of the other tabs are read after the first picture (tab_later.odin)
 	app.settings = settings_load()
 	// The preview's column state is a global for the reason UI_SCALE is -- md_metrics
 	// is the one place a pass samples the world -- so the saved value has to reach it
@@ -328,11 +330,12 @@ main :: proc() {
 			// One construction, shared with savechangedtest (doc_from_handover says
 			// what a clean, a dirty and a vanished tab each become).
 			d := new(Document)
-			doc_from_handover(d, &h)
+			whole := doc_from_handover(d, &h)
 			L := d.pt.length
 			d.cursor, d.anchor, d.top = clamp(h.cursor, 0, L), clamp(h.cursor, 0, L), clamp(h.top, 0, L)
 			app_apply_view_defaults(&app, d)
 			app_activate(&app, app_add(&app, d))
+			if whole {handover_took(&app, path, d)}
 			handed_over = true
 		}
 	} else if path != "" {
@@ -423,6 +426,7 @@ main :: proc() {
 	// hit-test needs valid before the first render.)
 
 	// Watch open files for external changes (see watch.odin).
+	save_run_on() // a longer save goes on beside the window (save_run.odin)
 	watcher: Watcher
 	watcher_start(&watcher)
 	defer watcher_stop(&watcher)
@@ -542,11 +546,13 @@ main :: proc() {
 			if ms, ok := menu_sub_wait_ms(&app); ok {idle = min(idle, ms)}
 			// The footer's 1 s linger after the pointer leaves.
 			if ms, ok := footer_wait_ms(&app); ok {idle = min(idle, ms)}
+			if ms, ok := save_run_wait_ms(); ok {idle = min(idle, ms)}
 			// A tooltip due after the pointer's 500 ms rest.
 			if ms, ok := tooltip_wait_ms(&app); ok {idle = min(idle, ms)}
 			// The HTML reader's job, its debounce, its downloads and its typing
 			// throttle: no message arrives when any of them ends.
 			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
+			if ms, ok := tabs_later_wait_ms(&app); ok {idle = min(idle, ms)}
 			plat.window_wait_message(window, u32(max(1, idle)))
 		} else {
 			// gfxlosttest: the wait was skipped for the recovery and nothing else.
@@ -1516,8 +1522,9 @@ main :: proc() {
 		// recorded this frame (a key, a click, or the driver's oracle) runs here,
 		// after every input path that can ask and before the draw. Its run may
 		// close or switch the active tab; `doc` is re-read on the next line.
-		if question_active(&app) {
+		if question_active(&app) || save_run_work() {
 			question_pump(&app, window)
+			if save_run_frame(&app, window) {session_dirty = true} // a long save lands (save_run.odin)
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
 		}
 		window_close_settle(&app, window, owns_store)
@@ -1697,6 +1704,7 @@ main :: proc() {
 		// source gets its original copied to a private spool -- background tabs
 		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
+		tabs_later_frame(&app)
 
 		// Autosave the session once input has settled (primary instance only) --
 		// and, while typing never settles, at least every SESSION_SNAPSHOT_MAX_S
@@ -1777,6 +1785,8 @@ main :: proc() {
 	if owns_store {
 		session_retry_pinned()
 		session_save(&app, session_can_sweep) // hot-exit: persist tabs + unsaved buffers
+	} else {
+		store_owed_no_store(&app)
 	}
 	// The store itself stays on disk -- the save above is what makes closing a
 	// torn-off window safe -- and only the lock is dropped, which is what tells the
@@ -3432,7 +3442,12 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// ONE CARET ON THE SCREEN: with the keyboard in a field of Find, the field's; in the
 	// footer or the title row, none.
 	if find_field_has_keys(doc) || focus_in_chrome(rc.app) {caret = false}
+	if cx < GUTTER.clip_x || cx >= er {caret = false} // the text is moved sideways past it
 	when NEWTPAD_TESTS {g_drive_caret = {cx, cy - px, sx(2), line_h, caret}}
+	if caret { // in the blink's off phase too; the footer covers the end of a cut last row
+		_, cbot := doc_content_box(doc, h)
+		caret_drawn(cx, cy - px, sx(2), min(line_h, cbot - (cy - px)))
+	}
 	if caret && rc.caret_on {
 		bars[nb] = {pos = {cx, cy - px}, size = {sx(2), line_h}, color = g_theme[.Caret]};nb += 1
 	}
@@ -3615,6 +3630,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	rd.flush(dl)
 	when NEWTPAD_TESTS {g_chrome_runs = dl.runs}
 	plat.gfx_end_frame(gfx, 1 if vsync else 0)
+	caret_tell_windows(rc)
 }
 
 // Draws the last frame's chrome draw list issued (drawcount reads it).

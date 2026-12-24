@@ -307,7 +307,8 @@ when NEWTPAD_TESTS {
 				lost := 0
 				for k, val in want {
 					if k == "show_menu_bar" || k == "ui_font_family" {continue} // removed / the design: read and ignored
-					if got[k] != val {
+					// The theme's old name comes back as its new one (theme_name_now).
+					if got[k] != ("Graphite Dark" if val == "Obsidian Dark" else val) {
 						lost += 1
 						fmt.printfln("  FAIL %s: %s %q comes back as %q", v.name, k, val, got[k])
 					}
@@ -326,7 +327,7 @@ when NEWTPAD_TESTS {
 				ok := true
 				if v.name == "v0.117.0" {
 					// Obsidian Dark: no segment lit, the select names it; Georgia is Serif.
-					ok = m.sel[tr][tk] == -1 && m.rows[mr].parts[mk].labels[0] == "Obsidian Dark" && m.sel[rr][rk] == 1
+					ok = m.sel[tr][tk] == -1 && m.rows[mr].parts[mk].labels[0] == "Graphite Dark" && m.sel[rr][rk] == 1
 				} else {
 					// Light lit; Palatino is an older family: a third segment names it.
 					rl := m.rows[rr].parts[rk].labels

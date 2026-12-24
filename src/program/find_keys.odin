@@ -51,10 +51,10 @@ find_open_keyed :: proc(doc: ^Document, replace_mode, had: bool) {
 // the replace field had the keyboard before the list.
 find_list_to_field :: proc(doc: ^Document) {if doc.fsel.focus {find_give_field_keys(doc, 0)}}
 
-// The replace row is on the screen. Not in the filter bar over a table or the reader:
+// The second row is on the screen: the replacement's, or a hidden text's. Not in the filter bar over a table or the reader:
 // they take no replace.
 find_replace_row :: proc(doc: ^Document) -> bool {
-	return doc.find.replace_mode && !(doc.filter && doc_read_only_view(doc))
+	return (doc.find.replace_mode || doc.find.hide.row) && !(doc.filter && doc_read_only_view(doc))
 }
 
 // A row that is gone holds no keyboard (after a command that changed the view).

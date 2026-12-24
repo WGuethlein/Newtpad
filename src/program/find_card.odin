@@ -134,6 +134,7 @@ frame_find_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc:
 			find_options_open(app, V)
 		case:
 			c := find_hit_cmd(V, h)
+			app.menu.ctx_payload = h.index // which label (Hide_Edit, Hide_Remove)
 			// A Replace button pressed while the list has the keyboard. The list refuses a
 			// replace (it is read-only), but this press is not made in the list: the replace
 			// field takes the keyboard with it.
@@ -164,6 +165,7 @@ find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) 
 // Can Previous / Next go anywhere? The draw dims the two buttons when not, and
 // the tooltip says why (tooltip.odin): one predicate for both.
 find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
+	if len(doc.find.query) == 0 {return false} // a list of all lines but the hidden ones has no match
 	return find_total(doc) > 0 || (env.scope.on && env.count != "" && !env.danger)
 }
 
@@ -206,7 +208,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 
 	mx, my := plat.window_cursor_client(window)
 	hov := ui.find_card_hit(V.L, f32(mx), f32(my))
-	if menu_is_active(app) && !find_options_menu_open(app) {hov = {}}
+	if menu_is_active(app) && !find_options_menu_open(app) && !hide_list_open_now(app) {hov = {}}
 
 	// ONE focus at a time: with the filter LIST holding the keys, the list draws
 	// the caret and the field must not.
@@ -227,11 +229,12 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 			rd.rect(dl, {pos = {box.x, box.y}, size = {box.w, box.h}, color = field_edge, radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
 		}
 		ic := V.icon if row == 0 else V.r_icon
-		icon_draw(dl, .Search if row == 0 else .Replace, ic.x, ic.y, ic.w, g_theme[.Text_Muted])
+		icon_draw(dl, .Search if row == 0 else (.Lines if V.hide_typed else .Replace), ic.x, ic.y, ic.w, g_theme[.Text_Muted])
 		cf := find_field_of(doc, text, V, row)
-		s := string(f.query[:]) if row == 0 else string(f.replace[:])
+		buf, _ := find_row_field(doc, row)
+		s := string(buf[:])
 		if s == "" {
-			ph := ("Show lines with…" if doc.filter else "Find") if row == 0 else "Replace with"
+			ph := ("Show lines with…" if doc.filter else "Find") if row == 0 else (HIDE_PLACEHOLDER if V.hide_typed else "Replace with")
 			chrome_text(dl, chrome_text_fit(text, ph, cf.w, UI_PX), cf.x, cf.ty, UI_PX, g_theme[.Text_Muted])
 		}
 		chrome_field_draw(dl, cf, s, UI_PX, g_theme[.Text_Bright], g_theme[.Selection_Doc], g_theme[.Caret], focused)
@@ -290,8 +293,26 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 		}
 	}
 
+	// The labels of the hidden texts, each with its x, and the one that opens the list.
+	for k in 0 ..= V.n_hides {
+		more := k == V.n_hides
+		ch := V.more if more else V.hides[k]
+		if ch.box.w <= 0 {continue}
+		hot := hov.kind == .Hide_More if more else hov.kind == .Hide && hov.index == k
+		fc_pill(dl, ch.box, false, sx(4), g_theme[.Accent_Text] if hot || more && hide_list_open_now(app) else g_theme[.Border_Strong])
+		cy := chrome_baseline(text, ch.box.y, ch.box.h, UI_SMALL_PX)
+		label := hide_more_label(len(f.hide.texts) - V.n_hides) if more else hide_label(f.hide.texts[k])
+		room := ch.box.x + ch.box.w - ch.tx - (sx(8) if more else ch.x.w)
+		chrome_text(dl, chrome_text_fit(text, label, room + 1, UI_SMALL_PX), ch.tx, cy, UI_SMALL_PX, g_theme[.Accent_Text])
+		if more {continue}
+		on_x := hov.kind == .Hide_X && hov.index == k
+		if on_x {fc_rrect(dl, {ch.x.x + sx(2), ch.x.y + sx(3), ch.x.w - sx(5), ch.x.h - sx(6)}, g_theme[.Bg_Hover], sx(3))}
+		xi := sx(12)
+		icon_draw(dl, .Close, ch.x.x + (ch.x.w - xi) * 0.5 - sx(1), ch.x.y + (ch.x.h - xi) * 0.5, xi, on_hover(on_x, g_theme[.Accent_Text]))
+	}
+
 	// Replace / Replace all: secondary buttons.
-	labels := [2]string{"Replace", "Replace all"}
+	labels := [2]string{HIDE_BUTTON if V.hide_typed else "Replace", "Replace all"}
 	for k in 0 ..< 2 {
 		a := V.acts[k]
 		if a.w <= 0 {continue}

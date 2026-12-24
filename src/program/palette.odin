@@ -133,35 +133,27 @@ fuzzy_score :: proc(pattern, text: string) -> (score: int, ok: bool) {
 	// "Exact prefix > word-start subsequence > anywhere." Typing "sav" should put
 	// Save first rather than whichever longer command collects more
 	// consecutive-run bonuses, which is what a pure fzf score does.
-	if len(pattern) <= len(text) {
-		pre := true
-		for i in 0 ..< len(pattern) {
-			if lower_ascii(pattern[i]) != lower_ascii(text[i]) {
-				pre = false
-				break
-			}
-		}
-		if pre {score += 1000}
-	}
-	pi := 0
-	prev := -2
-	for ti := 0; ti < len(text) && pi < len(pattern); ti += 1 {
-		if lower_ascii(pattern[pi]) == lower_ascii(text[ti]) {
+	pi, run := 0, true // `run`: the character before was a match
+	pre := true // ...and so was every one so far
+	for ti := 0; ti < len(text) && pi < len(pattern); {
+		p, c := base.char_at(transmute([]u8)pattern[pi:]), base.char_at(transmute([]u8)text[ti:])
+		if base.fold_same(p.r, c.r) {
 			s := 16
-			if ti == prev + 1 {s += 8} // consecutive
+			if run && ti > 0 {s += 8} // consecutive
 			if ti == 0 || is_sep_ascii(text[ti - 1]) {s += 12} // word boundary
 			score += s
-			prev = ti
-			pi += 1
+			run = true
+			pi += p.size
+		} else {
+			run, pre = false, false
 		}
+		ti += c.size
 	}
-	ok = pi == len(pattern)
+	ok = pi >= len(pattern)
+	if ok && pre {score += 1000}
 	if !ok {score = 0}
 	return
 }
-
-@(private = "file")
-lower_ascii :: proc(b: u8) -> u8 {return b + 32 if b >= 'A' && b <= 'Z' else b}
 
 @(private = "file")
 is_sep_ascii :: proc(b: u8) -> bool {
@@ -812,9 +804,11 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 	it := base.char_iter(label)
 	for r, bi in base.char_next(&it) {
 		hit := false
-		if r < 0x80 && qi < len(query) && ascii_lower(u8(r)) == ascii_lower(query[qi]) {
-			hit = true
-			qi += 1
+		if qi < len(query) {
+			if q := base.char_at(transmute([]u8)query[qi:]); base.fold_same(q.r, r) {
+				hit = true
+				qi += q.size
+			}
 		}
 		if k > 0 && hit != run_hit {
 			rd.text(dl, label[run_b:bi], ox + stops[run_k], y, UI_PX, g_theme[.Accent_Text] if run_hit else fg)
@@ -825,9 +819,6 @@ palette_draw_match :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label, query: st
 	}
 	rd.text(dl, label[run_b:], ox + stops[run_k], y, UI_PX, g_theme[.Accent_Text] if run_hit else fg)
 }
-
-@(private = "file")
-ascii_lower :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
 
 // The input row's placeholder, with nothing typed (spec / the design). The search
 // icon is the prompt now; the `>` glyph is gone (spec: "dropped: the

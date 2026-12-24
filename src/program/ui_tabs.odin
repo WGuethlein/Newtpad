@@ -157,10 +157,11 @@ title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B
 	k := 0
 	for d, s in app.docs {
 		if d == nil {continue}
-		slots[k], labels[k] = s, tab_label(app, d)
+		slots[k] = s
 		if s == app.active {active = k}
 		k += 1
 	}
+	tab_labels(app, slots, labels)
 	titles := make([]string, len(menus), context.temp_allocator)
 	for m, i in menus {titles[i] = m.title}
 	in_ := ui.Title_In {
@@ -391,7 +392,7 @@ tabs_pointer_detaches :: proc(mx, my, w, h: i32) -> bool {
 // reached by the same argument, not a new one.
 tab_can_detach :: proc(doc: ^Document) -> bool {
 	// About's texts are no document either: every window has its own (about_docs.odin).
-	if doc == nil || about_tab(doc) {return false}
+	if doc == nil || about_tab(doc) || save_run_of(doc) != nil {return false}
 	// An empty untitled scratch is not a document anybody means to move, and
 	// session_save skips it for the same reason.
 	if doc.path == "" && !doc.modified && doc.pt.length == 0 {return false}
@@ -410,6 +411,21 @@ new_window :: proc(app: ^App, win: ^plat.Window) {
 	if exe == "" || !plat.process_spawn(exe, args) {app_note(app, "Could not open a new window.")}
 }
 
+// Write the tab in `slot` to `path` for another window. THE WHOLE DOCUMENT TRAVELS, not just
+// its path: the tab may be dirty, or untitled and have no path at all. Before the new window
+// is started, so that a failure here leaves the tab untouched.
+//
+// A tab whose file is not read yet reads it first: a file that is gone is found out here, and
+// the tab does not go to a window that shows an empty text under the file's name.
+tab_hand_over :: proc(app: ^App, slot: int, path: string) -> bool {
+	if path == "" || !tab_load_now(app, slot, asked = true) {return false}
+	doc := app.docs[slot]
+	// The handover carries the buffer, so an open grid cell goes into it first --
+	// and before tab_can_detach, which asks doc_unsaved (table_edit_settle).
+	table_edit_settle(doc)
+	return tab_can_detach(doc) && handover_write(doc, path)
+}
+
 // Open the dragged tab in a window of its own and close it here.
 //
 // ORDER IS LOAD-BEARING: the process is spawned FIRST and the tab is closed only
@@ -421,12 +437,7 @@ new_window :: proc(app: ^App, win: ^plat.Window) {
 tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	if app == nil || win == nil {return false}
 	slot := app.tab_drag_slot
-	if slot < 0 || slot >= len(app.docs) {return false}
-	doc := app.docs[slot]
-	// The handover carries the buffer, so an open grid cell goes into it first --
-	// and before tab_can_detach, which asks doc_unsaved (table_edit_settle).
-	table_edit_settle(doc)
-	if !tab_can_detach(doc) {return false}
+	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return false}
 	// THE ONLY TAB GOES NOWHERE. Tearing it off spawns a second window holding
 	// this document and then closes the only tab here -- which, because a window
 	// never fails to a closed state, leaves a fresh empty scratch behind. Two
@@ -449,11 +460,9 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	exe := plat.exe_path()
 	if exe == "" {return false}
 
-	// THE WHOLE DOCUMENT TRAVELS, not just its path: the tab may be dirty, or
-	// untitled and have no path at all. Written before the spawn so a failure here
-	// leaves the tab untouched -- same ordering argument as the spawn itself.
 	hpath := handover_path()
-	if hpath == "" || !handover_write(doc, hpath) {return false}
+	if !tab_hand_over(app, slot, hpath) {return false}
+	doc := app.docs[slot]
 
 	args := []string {
 		"--detach",
@@ -474,6 +483,9 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	// ASK about unsaved work, and tab_can_detach has already established there is
 	// none. Going through it would put a dialog in the middle of a drag.
 	diag_tab("detach", slot, app.active == slot, app_live_count(app))
+	// The text went along, and the file that it goes in holds it now: a copy in the Recovered
+	// folder would come back beside it at the next start.
+	recovered_release(app, doc)
 	app_close(app, slot)
 	return true
 }

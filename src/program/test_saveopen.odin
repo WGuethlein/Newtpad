@@ -738,7 +738,10 @@ when NEWTPAD_TESTS {
 			so_mid = {}
 			so_mid_path = p
 			plat.in_place_fault = proc(step: string, n: int) -> u32 {
-				if step == "write" && n == 1 {so_mid = plat.file_stamp_id(so_mid_path)}
+				if step == "write" && n == 1 {
+					so_mid = plat.file_stamp_id(so_mid_path)
+					time.sleep(40 * time.Millisecond) // the file's clock has steps of up to 16 ms
+				}
 				return 0
 			}
 			seen := watch_stamp_of(d) // what the worker compared with
@@ -872,9 +875,13 @@ when NEWTPAD_TESTS {
 				// file whole, until the person saves its tab or closes it.
 				needed := s.copied && got != "new"
 				damaged := needed && got != "old"
-				want_back := (1 if needed else 0) + (1 if how != "kill" else 0)
+				// With the old file whole and the same text in the session, the copy says nothing
+				// new: no second tab, and it goes when session.txt has that text (store_order.odin).
+				twin := needed && !damaged && how != "kill"
+				stays_want := needed && !twin
+				want_back := (1 if stays_want else 0) + (1 if how != "kill" else 0)
 				told := strings.contains(said, "f.txt is damaged: its last save stopped in the middle") == damaged && strings.contains(said, "damaged") == damaged
-				ok := ran && code == 99 && got == s.file && whole == (1 if s.copied else 0) && back == want_back && tabs == want_back && strings.has_suffix(stays, ".txt") == needed && told
+				ok := ran && code == 99 && got == s.file && whole == (1 if s.copied else 0) && back == want_back && tabs == want_back && strings.has_suffix(stays, ".txt") == stays_want && told
 				so_chk(bad, ok, fmt.tprintf("%s at %s %d: the file has %s; whole copies %d; the next start shows the new text in %d tab(s) of %d (want %d); the copy after the next session save: %q (child %v, %d), said: %q", how, s.step, s.n, got, whole, back, tabs, want_back, stays, ran, code, said))
 			}
 		}

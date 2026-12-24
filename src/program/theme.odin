@@ -1026,7 +1026,7 @@ Theme_Builtin :: struct {
 	make:           proc() -> Theme,
 	// Derived roles a file on this base never re-derives. Obsidian's preview
 	// roles are Obsidian's own values, not functions of its text colors, so a
-	// file that retunes text_primary on `base obsidian-dark` keeps them (as it
+	// file that retunes text_primary on `base graphite-dark` keeps them (as it
 	// did before Hearth). The twins are NOT pinned: the preview read the chrome
 	// roles directly until batch 1, so a retuned text_primary always moved it.
 	pinned:         bit_set[Color_Role],
@@ -1035,8 +1035,24 @@ THEME_OBSIDIAN_PINNED :: bit_set[Color_Role]{.Md_Done, .Md_Strike, .Md_Table_Hea
 THEME_BUILTINS := [4]Theme_Builtin {
 	{"Dark", "dark", theme_dark, {}},
 	{"Light", "light", theme_light, {}},
-	{"Obsidian Dark", "obsidian-dark", theme_obsidian_dark, THEME_OBSIDIAN_PINNED},
-	{"Obsidian Light", "obsidian-light", theme_obsidian_light, THEME_OBSIDIAN_PINNED},
+	{"Graphite Dark", "graphite-dark", theme_obsidian_dark, THEME_OBSIDIAN_PINNED},
+	{"Graphite Light", "graphite-light", theme_obsidian_light, THEME_OBSIDIAN_PINNED},
+}
+
+// These two had the name of another program until v0.143.7. A settings file and a theme file
+// from before keep working: the old name and the old base are read as the new ones.
+theme_name_now :: proc(name: string) -> string {
+	switch name {
+	case "Obsidian Dark":
+		return "Graphite Dark"
+	case "Obsidian Light":
+		return "Graphite Light"
+	case "obsidian-dark":
+		return "graphite-dark"
+	case "obsidian-light":
+		return "graphite-light"
+	}
+	return name
 }
 
 // The UI design 1.6: a reserved theme name that pairs the two built-ins with Windows'
@@ -1313,11 +1329,12 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 		parts := strings.split_n(strings.trim_space(line), " ", 2, context.temp_allocator)
 		if len(parts) < 2 {continue}
 		if strings.trim_space(parts[0]) != "base" {continue}
-		// "dark", "light", "obsidian-dark", "obsidian-light". Anything else is
+		// "dark", "light", "graphite-dark", "graphite-light", and the two old names of
+		// those (theme_name_now). Anything else is
 		// malformed: leave t at whatever a prior valid `base` line set it to, or
 		// Dark if none has appeared yet -- never black, same fallback contract
 		// every other malformed value here has.
-		key := strings.trim_space(parts[1])
+		key := theme_name_now(strings.trim_space(parts[1]))
 		for b in THEME_BUILTINS {
 			if b.base_key == key {t, pinned = b.make(), b.pinned}
 		}

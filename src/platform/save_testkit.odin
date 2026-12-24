@@ -49,6 +49,17 @@ when NEWTPAD_TESTS {
 		return a != win.INVALID_FILE_ATTRIBUTES && a & win.FILE_ATTRIBUTE_READONLY != 0
 	}
 
+	// A pipe that nobody reads: a write into it waits for ever, in Windows itself.
+	pipe_stuck_for_test :: proc() -> (write, read: rawptr, ok: bool) {
+		r, w: win.HANDLE
+		ok = bool(win.CreatePipe(&r, &w, nil, 4096))
+		return rawptr(w), rawptr(r), ok
+	}
+	pipe_write_for_test :: proc(h: rawptr, data: []u8) -> bool {
+		n: win.DWORD
+		return bool(win.WriteFile(win.HANDLE(h), raw_data(data), win.DWORD(len(data)), &n, nil))
+	}
+
 	last_error_set_for_test :: proc(code: u32) {win.SetLastError(code)}
 
 	// Is this a thread that a test started, not the one that reads the document? The

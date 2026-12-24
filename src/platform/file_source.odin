@@ -194,7 +194,7 @@ File_Source_Stats :: struct {
 File_Source :: struct {
 	wpath:      win.wstring, // heap; the path the first open used
 	vol_root:   []u16, // heap, NUL-terminated; the volume hint for OpenFileById
-	ident:      File_Stamp, // the file at file_source_open: identity, size, mtime
+	ident:      File_Stamp, // the file at file_source_open, or as it last grew: identity, size, mtime
 	skip:       int, // leading bytes not part of the source (a BOM)
 	len:        int, // ident.size - skip
 	state:      u8, // Src_State, atomic
@@ -506,6 +506,10 @@ file_source_set_skip :: proc(fs: ^File_Source, skip: int) {
 	file_source_trim(fs)
 }
 
+// The calling thread owns the block cache from here on: a document that a worker opened,
+// handed over to the main thread, which is the only one to read it now.
+file_source_own :: proc(fs: ^File_Source) {fs.owner_tid = u32(win.GetCurrentThreadId())}
+
 file_source_as_source :: proc(fs: ^File_Source) -> base.Source {
 	return base.Source{impl = fs, read = file_source_read, len = fs.len}
 }
@@ -573,6 +577,64 @@ when NEWTPAD_TESTS {
 	file_source_seen :: proc(fs: ^File_Source, k: int) -> bool {
 		return k >= 0 && k < len(fs.seen) && intrinsics.atomic_load(&fs.seen[k]) != 0
 	}
+}
+
+// --- a file that grew ---------------------------------------------------------------
+//
+// A log that is followed gets longer, and the new bytes are read from the file when they are
+// needed, as the rest of it is: the source is made longer, and nothing is copied into memory.
+// The caller has checked that the file IS the old one with more at its end
+// (doc_absorb_append), and gives the bytes that the new stride hashes are made of.
+//
+// Owner thread, and only while nothing else reads: no job holds the source, no read is in
+// flight. A source that reads its spool (the pin) cannot grow, because the spool does not.
+
+// Can it grow now? False for good, or only until a search is over; the caller copies then.
+file_source_can_grow :: proc(fs: ^File_Source) -> bool {
+	if file_source_state(fs) >= .Changed || Pin_State(intrinsics.atomic_load(&fs.pin_state)) != .None {return false}
+	win.AcquireSRWLockExclusive(&fs.lock)
+	defer win.ReleaseSRWLockExclusive(&fs.lock)
+	return fs.holds == 0 && fs.users == 0 && !fs.closing
+}
+
+// `b`: the file's bytes from `from`, the beginning of the stride that the source ended in, to
+// the new end. False, with nothing changed: it cannot grow, there is no memory, or the bytes
+// of the old last stride are not what they were.
+file_source_grow :: proc(fs: ^File_Source, from: int, b: []u8) -> bool {
+	B :: base.SRC_BLOCK
+	old, new_len := fs.len, from + len(b)
+	if from != old / B * B || new_len <= old || !file_source_can_grow(fs) {return false}
+	first := from / B
+	if n := old - from; n > 0 {
+		want, ok := base.stride_hash_get(&fs.hashes, first)
+		if !ok || base.stride_hash(b[:n]) != want {return false}
+	} else if base.stride_hash_published(&fs.hashes) < first {return false}
+	seen := make([]u64, base.stride_count(new_len))
+	if len(seen) == 0 {return false}
+	if !base.stride_hashes_grow(&fs.hashes, old, new_len) {
+		delete(seen)
+		return false
+	}
+	copy(seen, fs.seen[:min(first, len(fs.seen))])
+	delete(fs.seen)
+	fs.seen = seen
+	for at := 0; at < len(b); at += B {
+		base.stride_hash_publish(&fs.hashes, first + at / B, base.stride_hash(b[at:min(at + B, len(b))]))
+	}
+	// The old last block is in the cache as short as it was.
+	for i in 0 ..< FILE_SOURCE_SLOTS {
+		if fs.slot_blk[i] == first {fs.slot_blk[i] = -1}
+	}
+	fs.memo = -1
+	fs.len = new_len
+	return true
+}
+
+// The version of the file that the source stands for now, after it grew: what an open and
+// file_source_look compare with.
+file_source_grown :: proc(fs: ^File_Source, size: i64, mtime: u64) {
+	fs.ident.size, fs.ident.mtime = size, mtime
+	intrinsics.atomic_compare_exchange_strong(&fs.state, u8(Src_State.Grown), u8(Src_State.Ok))
 }
 
 // Register a background job. Its handle is still SLICED: closed once it has
@@ -1263,6 +1325,9 @@ file_source_pin_reset :: proc(fs: ^File_Source) -> bool {
 	intrinsics.atomic_store(&fs.pin_state, u8(Pin_State.None))
 	return true
 }
+
+// Nobody needs the copy any more. Does not wait.
+file_source_pin_cancel :: proc(fs: ^File_Source) {intrinsics.atomic_store(&fs.pin_cancel, true)}
 
 // Cancel a running pin and wait for its worker. Idempotent.
 file_source_pin_join :: proc(fs: ^File_Source) {

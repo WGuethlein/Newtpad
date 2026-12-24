@@ -368,6 +368,20 @@ when NEWTPAD_TESTS {
 		rm_chk(bad, ok && left < full - 6 << 20, fmt.tprintf("three Replace alls, the last one undone: %d MB, then %d MB, and every step of the history is whole (%v)", full >> 20, left >> 20, ok))
 	}
 
+	// Write the file and open it. A scanner can hold a file that is a moment old: then the
+	// open fails, or takes another way than the test is about, and it is tried again.
+	@(private = "file")
+	rm_opened :: proc(path, src: string, from_file: bool) -> ^Document {
+		for n := 0; ; n += 1 {
+			_ = os.write_entire_file(path, src)
+			d := new(Document)
+			if doc_open_into(d, path) && doc_is_file_backed(d) == from_file || n == 100 {return d}
+			doc_close(d)
+			free(d)
+			time.sleep(50 * time.Millisecond)
+		}
+	}
+
 	// A file that another program holds and does not share is not a file that changed.
 	@(private = "file")
 	rm_locked :: proc(bad: ^int) {
@@ -376,13 +390,11 @@ when NEWTPAD_TESTS {
 		defer delete(src)
 		path := tf_path("held.log")
 		defer {os.remove(path);delete(path)}
-		_ = os.write_entire_file(path, src)
 		app: App
 		menu_init(&app.menu)
 		app.settings = settings_default()
 		defer app_destroy(&app)
-		d := new(Document)
-		_ = doc_open_into(d, path)
+		d := rm_opened(path, src, true)
 		doc_index_start(d)
 		for !doc_index_done(d) || doc_hashes_pending(d) {time.sleep(time.Millisecond)}
 		app_activate(&app, app_add(&app, d))
@@ -435,9 +447,7 @@ when NEWTPAD_TESTS {
 			app.settings = settings_default()
 			path := tf_path("owed.log")
 			defer {os.remove(path);delete(path)}
-			_ = os.write_entire_file(path, src)
-			d := new(Document)
-			_ = doc_open_into(d, path)
+			d := rm_opened(path, src, false)
 			doc_index_start(d)
 			for !doc_index_done(d) || doc_hashes_pending(d) {time.sleep(time.Millisecond)}
 			append(&d.find.query, "INFO")
@@ -487,7 +497,10 @@ when NEWTPAD_TESTS {
 				doc_reload(d)
 			case "a line added to the file":
 				tf_append(path, transmute([]u8)string("a line without it\n"))
-				doc_take_disk_change(d, plat.file_stamp(path), nil)
+				for n, had := 0, d.pt.length; n < 100 && d.pt.length == had; n += 1 { // the scanner again
+					if n > 0 {time.sleep(50 * time.Millisecond)}
+					doc_take_disk_change(d, plat.file_stamp(path), nil)
+				}
 			case "the card is closed":
 				find_close(d)
 			}

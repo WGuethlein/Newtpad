@@ -2945,6 +2945,12 @@ when NEWTPAD_TESTS {
 			ss_handle_gone(d1)
 			ss_twin(p1, THEIRS)
 			ss_answer(a, .Primary, &w)
+			for i := 0; i < 2000 && question_head(a) == nil; i += 1 { // it asks when all are counted
+				ss_index(d1)
+				find_merge(d2)
+				find_all_tick(a)
+				time.sleep(time.Millisecond)
+			}
 			again := question_head(a) != nil && question_head(a).kind == .Replace_Tabs
 			untouched := !d1.modified && !d2.modified && whole(d1) && ss_text(d1) == THEIRS
 			ss_chk(bad, asked && again && untouched, fmt.tprintf("21 Replace in all tabs (asked %v), one file replaced meanwhile: asked again %v, nothing changed %v", asked, again, untouched))
@@ -2954,6 +2960,7 @@ when NEWTPAD_TESTS {
 			ss_index(d1)
 			ss_handle_gone(d1)
 			ss_twin(p1, MINE)
+			find_count_stop(d1) // not counted, as when its turn comes in the middle of a count
 			all := find_all_replace_all(a)
 			tabs, complete := all.tabs, all.refused == ""
 			ss_chk(bad, !d1.modified && d2.modified && tabs == 1 && !complete && whole(d1) && whole(d2), fmt.tprintf("21 ...replaced again before its turn: %d tab done, all of it %v, that tab untouched %v", tabs, complete, !d1.modified))

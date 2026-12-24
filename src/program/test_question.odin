@@ -1251,6 +1251,11 @@ when NEWTPAD_TESTS {
 			doc_insert_text(db, transmute([]u8)string("ERROR three\n"))
 			question_answer(&a, .Primary)
 			question_pump(&a, &w)
+			for i := 0; i < 2000 && question_head(&a) == nil; i += 1 { // once it is counted again
+				find_merge(da)
+				find_all_tick(&a)
+				time.sleep(time.Millisecond)
+			}
 			q := question_head(&a)
 			reasked := q != nil && q.kind == .Replace_Tabs
 			untouched := !strings.contains(doc_debug_string(da), "FAULT") && !strings.contains(doc_debug_string(db), "FAULT")

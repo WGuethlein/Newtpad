@@ -1253,7 +1253,7 @@ when NEWTPAD_TESTS {
 			// Up from the top wraps past the separator to the last row.
 			ca.menu.item = 0
 			command_dispatch(resolve_key(.Up, false, false, .Menu), {key = .Up}, &ca, &cw, &ct, 10)
-			key_chk(&bad, editor_ctx_items[ca.menu.item].cmd if ca.menu.ctx && ca.menu.item >= 0 else .None, .Filter_Open, "Up from the top wraps")
+			key_chk(&bad, editor_ctx_items[ca.menu.item].cmd if ca.menu.ctx && ca.menu.item >= 0 else .None, .Hide_Lines, "Up from the top wraps")
 			// Enter on Select All runs it on the target and closes.
 			for it, i in editor_ctx_items {if it.cmd == .Select_All {ca.menu.item = i}}
 			command_dispatch(resolve_key(.Enter, false, false, .Menu), {key = .Enter}, &ca, &cw, &ct, 10)
@@ -2609,7 +2609,7 @@ when NEWTPAD_TESTS {
 		chk(&bad, theme_resolve(THEME_FOLLOW_WINDOWS) == theme_dark(), "Follow Windows with the system dark resolves Dark")
 		g_system_light = true
 		chk(&bad, theme_resolve(THEME_FOLLOW_WINDOWS) == theme_light(), "Follow Windows with the system light resolves Light")
-		chk(&bad, theme_resolve("Dark") == theme_dark() && theme_resolve("Obsidian Dark") == theme_obsidian_dark(), "...while Dark and Obsidian Dark ignore it")
+		chk(&bad, theme_resolve("Dark") == theme_dark() && theme_resolve("Graphite Dark") == theme_obsidian_dark(), "...while Dark and Graphite Dark ignore it")
 		_, has_file := theme_active_file_path(THEME_FOLLOW_WINDOWS)
 		chk(&bad, !has_file && theme_export_target(THEME_FOLLOW_WINDOWS) == "Light Custom", "Follow Windows has no file and exports as the theme on screen (Light Custom)")
 		names := theme_available_names()
@@ -2720,7 +2720,7 @@ when NEWTPAD_TESTS {
 		// 2. It wins over every theme name, and goes when it goes.
 		g_high_contrast, g_hc_colors = true, c
 		all := true
-		for name in ([]string{"Dark", "Light", THEME_FOLLOW_WINDOWS, "Obsidian Dark", "no such theme"}) {
+		for name in ([]string{"Dark", "Light", THEME_FOLLOW_WINDOWS, "Graphite Dark", "no such theme"}) {
 			if theme_resolve(name) != t {all = false}
 		}
 		chk(&bad, all, "on: every theme name resolves to the high-contrast theme")
@@ -2811,7 +2811,7 @@ when NEWTPAD_TESTS {
 		// 3. The Obsidian themes derive D's roles from their own neutrals, and
 		// their twins ARE their chrome roles -- so their preview is unchanged.
 		for t, i in ([]Theme{theme_obsidian_dark(), theme_obsidian_light()}) {
-			name := "Obsidian Dark" if i == 0 else "Obsidian Light"
+			name := "Graphite Dark" if i == 0 else "Graphite Light"
 			twins := t[.Md_Text] == t[.Text_Primary] && t[.Md_Bold] == t[.Text_Bright] && t[.Md_Secondary] == t[.Text_Secondary] && t[.Md_Muted] == t[.Text_Muted] && t[.Md_Accent] == t[.Accent] && t[.Md_Accent_Wash] == t[.Accent_Wash] && t[.Md_Mark] == t[.Find_Match_Bg] && t[.Md_Border] == t[.Border_Subtle]
 			chk(&fail, twins, fmt.tprintf("%s: every Md_* twin is its own chrome role", name))
 			chk(&fail, t[.Bg_Sunk] == t[.Bg_Panel] && t[.Accent_Text] == (t[.Accent_Hover] if i == 1 else t[.Accent]), fmt.tprintf("%s: D's roles derive from its own neutrals and accent", name))
@@ -2926,7 +2926,7 @@ when NEWTPAD_TESTS {
 			return (a + 0.05) / (b + 0.05)
 		}
 		names := theme_available_names(context.temp_allocator)
-		for want, wi in ([]string{"Obsidian Dark", "Obsidian Light"}) {
+		for want, wi in ([]string{"Graphite Dark", "Graphite Light"}) {
 			th := theme_obsidian_dark() if wi == 0 else theme_obsidian_light()
 			listed := false
 			for n in names {if n == want {listed = true}}
@@ -3006,8 +3006,10 @@ when NEWTPAD_TESTS {
 		p3 := write(dir, "obsth-obs", "base obsidian-dark\ntext_primary #000000\n")
 		t3 := theme_load_file(p3, theme_dark())
 		chk(&fail, t3[.Md_Done] == theme_obsidian_dark()[.Md_Done] && t3[.Bg_Base] == theme_obsidian_dark()[.Bg_Base], "base obsidian-dark overlays Obsidian Dark and re-derives none of its pinned preview roles")
-		p4 := write(dir, "obsth-obsl", "base obsidian-light\n")
-		chk(&fail, theme_load_file(p4, theme_dark()) == theme_obsidian_light(), "base obsidian-light is Obsidian Light")
+		p4 := write(dir, "obsth-obsl", "base graphite-light\n")
+		p5 := write(dir, "obsth-old", "base obsidian-light\n")
+		chk(&fail, theme_load_file(p5, theme_dark()) == theme_obsidian_light(), "...and a file from before v0.144, base obsidian-light, is the same")
+		chk(&fail, theme_load_file(p4, theme_dark()) == theme_obsidian_light(), "base graphite-light is Graphite Light")
 		for p in ([]string{p1, p2, p3, p4}) {os.remove(p)}
 		return
 	}
@@ -8790,7 +8792,7 @@ when NEWTPAD_TESTS {
 			fmt.printfln("  memory: the store %.1f KB + Filter_Ctx %d B (cache incl.)", f64(store_bytes(d.search.store)) / 1024, size_of(d.filter_ctx))
 			for top in ([]int{0, n / 2, n - 70}) {
 				d.filter_top, d.filter_top_off = top, 0
-				d.filter_ctx.lc_ri = {} // cold: no cached line start
+				d.filter_ctx.lc_no = {} // cold: no cached line start
 				cold, cr := frame(&h, &d)
 				warm, _ := frame(&h, &d)
 				fmt.printfln("  top %d: cold frame %.3f ms, warm %.3f ms (%d rows)", top, ms(cold), ms(warm), cr)
@@ -8827,7 +8829,7 @@ when NEWTPAD_TESTS {
 			d.find.show_context = true
 			n := filter_row_count(&d)
 			d.filter_top = 0
-			d.filter_ctx.lc_ri = {}
+			d.filter_ctx.lc_no = {}
 			cold, cr := frame(&h, &d)
 			warm, _ := frame(&h, &d)
 			fmt.printfln("  %.1f MB, %d matches, %d rows: cold frame %.3f ms, warm %.3f ms (%d rows)", f64(d.pt.length) / (1 << 20), find_line_count(&d), n, ms(cold), ms(warm), cr)
@@ -10781,9 +10783,15 @@ when NEWTPAD_TESTS {
 	OLD_LIMIT :: 100_000
 
 	tf_append :: proc(path: string, bytes: []u8) {
-		f, _ := os.open(path, os.O_WRONLY | os.O_APPEND)
-		os.write(f, bytes)
-		os.close(f)
+		for n in 0 ..< 100 { // a scanner can hold a file that is a moment old
+			f, err := os.open(path, os.O_WRONLY | os.O_APPEND)
+			if err == nil {
+				os.write(f, bytes)
+				os.close(f)
+				return
+			}
+			time.sleep(50 * time.Millisecond)
+		}
 	}
 
 	// What the frame loop does with one reported change to `d`, in its order.
@@ -17762,6 +17770,7 @@ when NEWTPAD_TESTS {
 			{"filter: Go to Line in Document at the press", .Filter_Jump, {-1, -1}, 2, 4, true},
 			{"filter: Toggle Bookmark marks the pressed row inside a kept selection", .Bookmark_Toggle, {0, 2}, 1, 3, true},
 			{"filter: Show Context turns context lines on", .Filter_Context_Toggle, {-1, -1}, 2, 4, true},
+			{"filter: Hide lines with the word under the press", .Hide_Lines, {-1, -1}, 1, 1, true},
 			{"filter: Open Link opens the link under the press", .Open_Link_At, {-1, -1}, 2, -1, true},
 		}
 		for c in cases {
@@ -17822,6 +17831,12 @@ when NEWTPAD_TESTS {
 			case .Open_Link_At:
 				u := cm_shell_urls()
 				li_chk(bad, strings.contains(u, "host.invalid/listed"), fmt.tprintf("%s: the shell was asked for the pressed link (%q)", c.name, u))
+			case .Hide_Lines:
+				find_wait(d)
+				lo, hi, _ := word_range_at(d, want_off)
+				src := SRC
+				word := src[lo:hi]
+				li_chk(bad, len(d.find.hide.texts) == 1 && d.find.hide.texts[0] == word && string(d.find.query[:]) != "", fmt.tprintf("%s: %q is hidden and the search text stays (%v)", c.name, word, d.find.hide.texts[:]))
 			case .Filter_Context_Toggle:
 				li_chk(bad, d.find.show_context && filter_row_count(d) == 8, fmt.tprintf("%s: context is on and every line is listed (%v, %d rows)", c.name, d.find.show_context, filter_row_count(d)))
 			}
@@ -18124,12 +18139,16 @@ when NEWTPAD_TESTS {
 			{"editor: Select All", false, 6, 10, 0, 7, .Select_All, "", "", "", {0, len(SRC)}, -1, true},
 			{"editor: Find seeds from the selection", false, 6, 10, 0, 7, .Find_Open, "", "", "", {-1, -1}, -1, true},
 			{"editor: Filter Lines seeds from the selection", false, 6, 10, 0, 7, .Filter_Open, "", "", "", {-1, -1}, -1, true},
+			{"editor: Hide lines with the selection", false, 6, 10, 0, 7, .Hide_Lines, "", "", "", {-1, -1}, -1, true},
 			// Outside it: the caret moves to the press, so Paste lands there and
 			// Cut/Copy have nothing to take.
 			{"editor: Paste at the press, outside", false, 0, 5, 1, 7, .Paste, "XY", "", "alpha beta gamma\nsecond XYline here\nthird\n", {-1, -1}, -1, true},
 			{"editor: Copy grays outside the selection", false, 0, 5, 1, 7, .Copy, "", "", "", {-1, -1}, -1, false},
 			// The case types "NEW " first, when the row is to be live.
 			{"editor: Undo takes back the last edit, wherever the press was", false, 6, 10, 1, 7, .Undo, "", "", SRC, {-1, -1}, -1, true},
+			// "~" is the time and the date.
+			{"editor: Time and date over the selection", false, 6, 10, 0, 7, .Insert_Time_Date, "", "", "alpha ~ gamma\nsecond line here\nthird\n", {-1, -1}, -1, true},
+			{"editor: Time and date at the press, outside", false, 0, 5, 1, 7, .Insert_Time_Date, "", "", "alpha beta gamma\nsecond ~line here\nthird\n", {-1, -1}, -1, true},
 			{"editor: Undo grays with nothing to take back", false, 6, 10, 0, 7, .Undo, "", "", "", {-1, -1}, -1, false},
 			// The gutter: the press selects the clicked line.
 			{"gutter: Copy takes the clicked line", true, 0, 0, 1, -1, .Copy, "", "second line here\n", "", {-1, -1}, -1, true},
@@ -18192,7 +18211,12 @@ when NEWTPAD_TESTS {
 			if c.want_clip != "" {li_chk(&bad, cm_clip() == c.want_clip, fmt.tprintf("%s: clipboard %q (want %q)", c.name, cm_clip(), c.want_clip))}
 			if c.want_text != "" {
 				body := doc_debug_string(d)
-				li_chk(&bad, body == c.want_text, fmt.tprintf("%s: text %q (want %q)", c.name, body, c.want_text))
+				fits := body == c.want_text
+				if k := strings.index(c.want_text, "~"); k >= 0 {
+					head, tail := c.want_text[:k], c.want_text[k + 1:]
+					fits = strings.has_prefix(body, head) && strings.has_suffix(body, tail) && strings.contains(body[k:max(k, len(body) - len(tail))], ":")
+				}
+				li_chk(&bad, fits, fmt.tprintf("%s: text %q (want %q)", c.name, body, c.want_text))
 				delete(body)
 			}
 			if c.want_sel[0] >= 0 {
@@ -18204,6 +18228,10 @@ when NEWTPAD_TESTS {
 			}
 			if c.cmd == .Find_Open || c.cmd == .Filter_Open {
 				li_chk(&bad, d.find.active && string(d.find.query[:]) == "beta", fmt.tprintf("%s: the bar is open on the target's text (%q)", c.name, string(d.find.query[:])))
+			}
+			if c.cmd == .Hide_Lines {
+				find_wait(d)
+				li_chk(&bad, len(d.find.hide.texts) == 1 && d.find.hide.texts[0] == "beta" && len(d.find.query) == 0 && find_line_count(d) == 3, fmt.tprintf("%s: every line but the one with it (%v, %d lines)", c.name, d.find.hide.texts[:], find_line_count(d)))
 			}
 			li_chk(&bad, !a.menu.ctx, fmt.tprintf("%s: the pick closed the menu", c.name))
 			app_destroy(&a)
@@ -18438,10 +18466,21 @@ when NEWTPAD_TESTS {
 					chk(&bad, h.cursor == 7 && h.top == 6, fmt.tprintf("...the caret and scroll (%d, %d)", h.cursor, h.top))
 					chk(&bad, h.eol == .CRLF && h.had_bom, fmt.tprintf("...and the line ending and BOM, which a re-save would otherwise change (%v, %v)", h.eol, h.had_bom))
 				}
-				// One-shot: the file is gone, whether or not it parsed. A handover
-				// left behind is a full copy of a buffer that nothing will ever read.
+				// It is the only copy on the disk until the new window has saved its session,
+				// and goes then (storeordertest ends the process at every step of that).
 				ex, _ := plat.path_exists(hp)
-				chk(&bad, !ex, "...and the file is deleted by the read, being a one-shot transfer")
+				chk(&bad, ex, "...and the file stays while the new window has not saved")
+				if hok {
+					nw: App
+					defer app_destroy(&nw)
+					nd := new(Document)
+					doc_from_handover(nd, &h)
+					app_add(&nw, nd)
+					handover_took(&nw, hp, nd)
+					chk(&bad, session_save(&nw), "...it saves its session")
+					ex, _ = plat.path_exists(hp)
+					chk(&bad, !ex, "...and then the file is gone")
+				}
 				_, again := handover_read(hp)
 				chk(&bad, !again, "...so a second read finds nothing")
 			}
@@ -18493,6 +18532,7 @@ when NEWTPAD_TESTS {
 				// nowhere else to exist.
 				session_use_window_store()
 				store, sok := session_dir()
+				store = strings.clone(store) // it is this process's own until it is forgotten below
 				chk(&bad, sok && store != root, fmt.tprintf("a torn-off window gets its own store, not the shared one (%q)", store))
 				{
 					a: App
@@ -18522,6 +18562,7 @@ when NEWTPAD_TESTS {
 				session_release_window_store()
 				chk(&bad, plat.lock_try(fmt.tprintf("%s\\lock", store)), "...and once it is gone the lock is free")
 
+				session_window_store_forget_for_test() // this process is the next primary now
 				b: App
 				defer app_destroy(&b)
 				n := session_adopt_orphans(&b)
@@ -18532,7 +18573,10 @@ when NEWTPAD_TESTS {
 				}
 				chk(&bad, found == "work nobody saved\n", fmt.tprintf("...WITH the unsaved bytes, which is the whole point (%q)", found))
 				ex, _ := plat.path_exists(store)
-				chk(&bad, !ex, "...and the store is removed, so it is adopted once and not every launch")
+				chk(&bad, ex, "...and the store stays until the session with them is saved")
+				session_save(&b)
+				ex, _ = plat.path_exists(store)
+				chk(&bad, !ex, "...and goes then, so it is adopted once and not every launch")
 			}
 		}
 
@@ -27563,7 +27607,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 			}
 			// The Options menu's All-tabs row is enabled exactly when the scope is offered.
-			row := find_option_items[len(find_option_items) - 1]
+			row: Menu_Item
+			for it in find_option_items {if it.cmd == .Find_Toggle_All_Tabs {row = it}}
 			chk(&bad, row.cmd == .Find_Toggle_All_Tabs && row.enabled(&a) == find_scope(&a).offered && row.checked(&a, row) == find_scope(&a).on, "the Options menu's All-tabs row follows the scope (enabled when offered, checked when on)")
 		}
 
@@ -27670,6 +27715,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		// argv and the file's own text only -- no clipboard -- so the switch below
 		// still precedes everything that could touch one.
 		mode_precheck_run()
+		save_run_test_env()
 		g_mode_clip_virtual = os.args[1] != "clipboardrealtest"
 		plat.clipboard_set_virtual(g_mode_clip_virtual)
 		// THE ZONE SWITCH, for the same reason: no mode asks Windows which
@@ -30036,33 +30082,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 			// --- watcher_publish: the ACTIVE document is watched whatever its slot ---
 			//
-			// WATCH_MAX bounds how many files the poller stats, and that poll is the
-			// whole of "never lock the user's file": a file outside it has no
-			// external-change detection at all, so the next save silently clobbers
-			// whatever another program wrote. A cap has to fall somewhere, but it
-			// must not fall on the buffer being looked at.
+			// That poll is the whole of "never lock the user's file": a file outside it has
+			// no external-change detection at all. So every tab's file is on the list, the
+			// active one first, because it is the one that every cycle looks at (watch_turn;
+			// manytabstest has the turns of the others).
 			//
-			// Publishing in slot order alone put the cap wherever the tabs happened
-			// to sit, so with more than WATCH_MAX files open the active one dropped
-			// out as soon as it landed in a high slot -- silently, with no indicator.
-			// The first fixture is exactly that shape and no other: WATCH_MAX + 8
-			// documents with the active one LAST, which is the one position a
-			// slot-order walk can never reach.
-			//
-			// It is run a SECOND time under the cap, and that run is not decoration.
-			// The active document is published ahead of a loop that then skips it,
-			// and over the cap the skip cannot be observed at all -- the re-add is
-			// refused by `len(w.want) >= WATCH_MAX` anyway, so deleting the skip
-			// changes nothing and the "exactly once" assertion cannot fail. Under
-			// the cap the duplicate is real: a second entry for the same slot is a
-			// wasted stat every cycle and the same change reported twice to
-			// watcher_take. Same code, two fixtures, because one of them alone is
-			// the kind of assertion that reads as coverage and is not.
+			// The active document is published ahead of a loop that then skips it. Without
+			// the skip it would be looked at twice in a cycle, and the same change reported
+			// twice to watcher_take.
 			//
 			// Its own proc so test_mode_dispatch's frame never holds an App (the design's
 			// STATUS_STACK_OVERFLOW note), and because the assertions need a name.
 			watch_publish_part :: proc(bad: ^int, dir: string, N, active: int) {
-				fmt.printfln("--- watcher_publish: %d documents, active in slot %d (cap %d) ---", N, active, WATCH_MAX)
+				fmt.printfln("--- watcher_publish: %d documents, active in slot %d ---", N, active)
 				a: App
 				defer app_destroy(&a)
 				for i in 0 ..< N {
@@ -30098,13 +30130,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				}
 				sync.mutex_unlock(&w.mu)
 
-				// Non-vacuity, and load-bearing twice over: over the cap it proves
-				// the fixture really does exceed it (otherwise "the active one is
-				// watched" is true of every arrangement); under the cap it is what
-				// catches a duplicate. Either way it proves the publish ran at all --
-				// forget watcher_start and w.want is empty, which would otherwise
-				// satisfy every "no wrong entry" phrasing of this test.
-				want_n := min(N, WATCH_MAX)
+				// Every one, and it proves that the publish ran at all: forget watcher_start
+				// and w.want is empty.
+				want_n := N
 				ok1 := n == want_n
 				fmt.printfln("  %-6s published %d of %d open documents (want %d)", "ok" if ok1 else "FAIL", n, N, want_n)
 				if !ok1 {bad^ += 1}
@@ -30119,10 +30147,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				fmt.printfln("  %-6s ...exactly once, not twice (%d entries for slot %d)", "ok" if ok3 else "FAIL", dupes, a.active)
 				if !ok3 {bad^ += 1}
 			}
-			// Over the cap with the active document in the last slot -- the case the
-			// slot-order walk got wrong -- and under it, where the duplicate skip is
-			// observable.
-			watch_publish_part(&bad, dir, WATCH_MAX + 8, WATCH_MAX + 7)
+			watch_publish_part(&bad, dir, WATCH_PER_CYCLE + 8, WATCH_PER_CYCLE + 7)
 			watch_publish_part(&bad, dir, 5, 2)
 
 			// Audit 04-01: the worker's OWN temp arena, over many polls. Each stat
@@ -31540,9 +31565,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// A .Menu command has no meaning outside its menu: it must BE in one.
 						// (The column filter's two are its GENERATED rows, menu_filter_items.
 						// Table_Copy_Lost is the button of the card that table_lose shows.)
+						// (The filter bar's labels, their row and their list: the bar's own controls.)
 						// (Settings_Pick is the Settings sheet's select panels' row, built
 					// by sheet_select_open -- sheettest presses it.)
-					if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All && c != .Settings_Pick && c != .Table_Copy_Lost {append(&missing, c)}
+					if !in_menu[c] && c != .Menu_Sub && c != .Table_Filter_Toggle && c != .Table_Filter_All && c != .Settings_Pick && c != .Table_Copy_Lost && c != .Hide_Confirm && c != .Hide_Edit && c != .Hide_Remove && c != .Hide_Delete && c != .Hide_List {append(&missing, c)}
 						continue
 					}
 					if !in_menu[c] && !command_in_palette(c) {
@@ -60158,6 +60184,16 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if len(os.args) > 7 && os.args[2] == "child" {save_open_child(os.args[3:])}
 			return mode_done("saveopentest", save_open_test())
 		}
+		// `newtpad saveruntest` -- one-argument, sweepable: a save that goes on beside the
+		// window, and everything that can happen during it. `saveruntest kills <count>
+		// <megabytes>` ends the process at any moment of one, and `saveruntest random <runs>
+		// [seed]` is the last part alone. The body is in test_saverun.odin.
+		if os.args[1] == "saveruntest" {
+			require_scratch_session("saveruntest")
+			if len(os.args) > 4 && os.args[2] == "child" {save_run_child(os.args[3:])}
+			if len(os.args) > 2 && os.args[2] == "time" {return mode_done("saveruntest", save_run_time(os.args[3:]))}
+			return mode_done("saveruntest", save_run_test(os.args[2:]))
+		}
 		// `newtpad halfsavedtest` -- one-argument, sweepable (save and open paths, review
 		// 1): what a person can do after a write into a file that stopped in the middle.
 		// `halfsavedtest kills <count> <megabytes> [autosave | outside]` ends the process at any
@@ -60224,6 +60260,18 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		}
 		// `newtpad findrandomtest` -- one-argument, sweepable: Find, the filter, Replace, Undo
 		// and typing in random order against a model of the text. test_findrandom.odin.
+		if os.args[1] == "hidelinestest" {
+			if !require_scratch_session("hidelinestest") {return true}
+			return mode_done("hidelinestest", hide_lines_test())
+		}
+		// Measurements, printed and not gated: newtpad hidelinesperf [MB]
+		if os.args[1] == "hidelinesperf" {
+			if !require_scratch_session("hidelinesperf") {return true}
+			mb := 256
+			if len(os.args) > 2 {mb, _ = strconv.parse_int(os.args[2])}
+			hide_lines_perf(max(mb, 1))
+			return mode_done("hidelinesperf", 0)
+		}
 		if os.args[1] == "findstoretest" {
 			if !require_scratch_session("findstoretest") {return true}
 			return mode_done("findstoretest", find_store_test())
@@ -60264,6 +60312,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "savedstatetest" {
 			require_scratch_session("savedstatetest")
 			return mode_done("savedstatetest", saved_state_test(.Rows))
+		}
+		// `newtpad manytabstest` -- one-argument, sweepable: hundreds of tabs come back
+		// and are watched, whatever order or damage session.txt has. The body is in
+		// test_manytabs.odin.
+		if os.args[1] == "manytabstest" {
+			require_scratch_session("manytabstest")
+			return mode_done("manytabstest", many_tabs_test())
+		}
+		// `newtpad latertabstest` -- one-argument, sweepable: tabs whose files are read
+		// after the first picture are full members until then. Body: test_latertabs.odin.
+		if os.args[1] == "latertabstest" {
+			require_scratch_session("latertabstest")
+			return mode_done("latertabstest", later_tabs_test())
 		}
 		// Its random runs, in parts of about the same length.
 		if os.args[1] == "savedtruthtest" {
@@ -60693,6 +60754,30 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "tailfollowtest" {
 			tail_follow_test_run()
 			return true
+		}
+
+		// `newtpad loggrowtest` -- one-argument, sweepable: a followed log is read from its
+		// file, however long it gets, and is right after every rotation, rewrite and edit.
+		// The body is in test_loggrow.odin.
+		if os.args[1] == "loggrowtest" {
+			require_scratch_session("loggrowtest")
+			return mode_done("loggrowtest", log_grow_test())
+		}
+
+		// `newtpad undobytestest` -- one-argument, sweepable: the undo history of large
+		// replaces has a limit in bytes, and what it drops it drops from the oldest end.
+		// The body is in test_undobytes.odin.
+		if os.args[1] == "undobytestest" {
+			require_scratch_session("undobytestest")
+			return mode_done("undobytestest", undo_bytes_test())
+		}
+
+		// `newtpad storeordertest` -- one-argument, sweepable: a store, a backup or a
+		// Recovered file goes only after what replaces it is on the disk. A process that ends
+		// after any one change of any file loses no text. Body: test_storeorder.odin.
+		if os.args[1] == "storeordertest" {
+			require_scratch_session("storeordertest")
+			return mode_done("storeordertest", store_order_test())
 		}
 
 		// `newtpad mdjointest` -- one-argument, no path, sweepable. Covers
@@ -61217,6 +61302,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "mdlinktest" {
 			require_scratch_session("mdlinktest")
 			return mode_done("mdlinktest", md_link_open_test_run())
+		}
+		// COM classes with a bare DLL name before a file dialog; the caret given back at once.
+		if os.args[1] == "dialogdlltest" {
+			require_scratch_session("dialogdlltest")
+			return mode_done("dialogdlltest", dialog_dll_test_run())
+		}
+		if os.args[1] == "caretfocustest" {
+			require_scratch_session("caretfocustest")
+			return mode_done("caretfocustest", caret_focus_test_run())
 		}
 		// The temp file of a save is always a new one; symbols come from the exe's folder.
 		if os.args[1] == "tempnametest" {

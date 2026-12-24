@@ -50,6 +50,8 @@ Find_Card_Metrics :: struct {
 }
 
 FIND_CHIP_MAX :: 4
+// Labels of hidden texts that the bar can show at once; the others are behind "+7 more".
+FIND_HIDE_MAX :: 24
 
 Find_Card_In :: struct {
 	editor:  Rect, // the editor pane the card floats over: x, y = its top-left, w, h
@@ -86,6 +88,9 @@ Find_Card :: struct {
 	acts:       [2]Rect, // Replace, Replace all (w == 0 when dropped)
 	link:       Rect, // the filter link's hit box
 	link_tx:    f32,
+	hides:      [FIND_HIDE_MAX]Find_Chip, // the bar: the hidden texts' labels, each with its x
+	n_hides:    int,
+	more:       Find_Chip, // ...and the label that opens the list of all (box.w == 0: all of them are here)
 	row_y:      [4]f32, // each row's top: find, chips, replace, link (for the draw's centering)
 	// The bar only (all zero in the card):
 	close_tx:   f32, // the end button's label origin; < 0 when it shows its x alone
@@ -259,6 +264,9 @@ Find_Hit_Kind :: enum u8 {
 	Link,
 	Switch, // the bar's "Show nearby lines"
 	Show_Text, // the bar's "Show as text"
+	Hide, // a hidden text's label (index): correct it
+	Hide_X, // its x: show those lines again
+	Hide_More,
 }
 
 Find_Hit :: struct {
@@ -277,6 +285,12 @@ find_card_hit :: proc(C: Find_Card, x, y: f32) -> Find_Hit {
 		if ch.x.w > 0 && rect_hit(ch.x, x, y) {return {.Chip_X, k}}
 		if rect_hit(ch.box, x, y) {return {.Chip, k}}
 	}
+	for k in 0 ..< C.n_hides {
+		ch := C.hides[k]
+		if rect_hit(ch.x, x, y) {return {.Hide_X, k}}
+		if rect_hit(ch.box, x, y) {return {.Hide, k}}
+	}
+	if C.more.box.w > 0 && rect_hit(C.more.box, x, y) {return {.Hide_More, 0}}
 	if C.acts[0].w > 0 && rect_hit(C.acts[0], x, y) {return {.Replace, 0}}
 	if C.acts[1].w > 0 && rect_hit(C.acts[1], x, y) {return {.Replace_All, 0}}
 	if rect_hit(C.field, x, y) {return {.Field, 0}}
@@ -296,7 +310,7 @@ find_card_hit :: proc(C: Find_Card, x, y: f32) -> Find_Hit {
 //
 // In the bar the control that ends the filter is the last one: walking through the
 // buttons never comes to it by the way.
-FIND_STOP_MAX :: 6 + FIND_CHIP_MAX + 3
+FIND_STOP_MAX :: 6 + FIND_CHIP_MAX + 3 + FIND_HIDE_MAX + 1
 
 Find_Stop :: struct {
 	hit:  Find_Hit,
@@ -326,6 +340,8 @@ find_card_stops :: proc(C: Find_Card, out: ^[FIND_STOP_MAX]Find_Stop) -> (n: int
 		// the folded chip has no x and opens the menu.
 		add(out, &n, .Chip_X if C.chips[k].x.w > 0 else .Chip, C.chips[k].box, k)
 	}
+	for k in 0 ..< C.n_hides {add(out, &n, .Hide, C.hides[k].box, k)}
+	add(out, &n, .Hide_More, C.more.box)
 	if C.bar {
 		add(out, &n, .Show_Text, C.show)
 		add(out, &n, .Switch, C.sw)

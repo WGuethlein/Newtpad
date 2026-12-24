@@ -202,9 +202,11 @@ when NEWTPAD_TESTS {
 			n := session_adopt_orphans(&a)
 			body := ""
 			for d in a.docs {if d != nil {body = ob_bytes(d)}}
+			before := ob_exists(store) // until the session with the text is saved
+			session_save(&a)
 			s_ex := ob_exists(store)
 			acc, why := ob_accounted(&a, root, texts)
-			ob_chk(&bad, n == 1 && ob_tabs(&a) == 1 && body == texts[0] && !s_ex && acc, fmt.tprintf("2  the next start: adopted %d, bytes %q, store left %v; %s", n, body, s_ex, why))
+			ob_chk(&bad, n == 1 && ob_tabs(&a) == 1 && body == texts[0] && before && !s_ex && acc, fmt.tprintf("2  the next start: adopted %d, bytes %q; the store stays (%v) until the save (left: %v); %s", n, body, before, s_ex, why))
 			app_destroy(&a)
 		}
 		return

@@ -17,6 +17,8 @@ import plat "src:platform"
 App :: struct {
 	docs:       [dynamic]^Document, // slot array; nil = empty slot (never shifts)
 	active:     int, // slot index of the active document
+	later:      Later_Tabs, // tabs of the last session whose files are still to be read (tab_later.odin)
+	owed:       [dynamic]Owed_Store, // what may go once this window's session is saved (store_order.odin)
 	mru:        [dynamic]int, // live slots, most-recently-active first
 	// (tab_scroll, the rail's horizontal scroll, went with Hearth batch 3: the row
 	// overflows into "+N" with the active tab in the last shown slot, the UI design.)
@@ -27,6 +29,7 @@ App :: struct {
 	// would dangle at that frame's free_all, which menu_open_target's own comment
 	// spells out as the trap for exactly this shape of caller.
 	filter_items: [dynamic]Menu_Item,
+	hide_items:   [dynamic]Menu_Item, // the list of the hidden texts (hide_list_items)
 	settings:      Settings,
 	// The Settings sheet (Hearth batch 8, settings_sheet.odin): a modal overlay
 	// over the editor, not a tab. Settings and Font were tabs until then.
@@ -320,8 +323,11 @@ app_add :: proc(a: ^App, d: ^Document) -> int {
 
 // Make `slot` active: reorder MRU and lazily start its line index on first view
 // (so restoring N tabs doesn't spawn N index threads at once).
+//
+// A tab whose file is not read yet is read here. When that fails the tab is gone and the one
+// in front stays there; open_fails_say says it.
 app_activate :: proc(a: ^App, slot: int) {
-	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
+	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil || !tab_load_now(a, slot, asked = true) {
 		return
 	}
 	if a.active != slot {diag_tab("activate", slot, true, app_live_count(a))}
@@ -478,6 +484,24 @@ app_close :: proc(a: ^App, slot: int) {
 		return
 	}
 	diag_tab("close", slot, a.active == slot, app_live_count(a))
+	app_drop(a, slot)
+	if a.active != slot {return}
+	for {
+		next := app_next_tab(a, slot)
+		if next < 0 {
+			app_new_scratch(a) // the strip really is empty -> fresh scratch
+			return
+		}
+		if tab_load_now(a, next) { // or it is gone too, and the next one is asked
+			app_activate(a, next)
+			return
+		}
+	}
+}
+
+// The half of a close that takes the tab out of the strip. The one in front is app_close's
+// to choose.
+app_drop :: proc(a: ^App, slot: int) {
 	// A context menu on the document going away goes with it. Its target would be
 	// refused anyway (found by gen, and this gen is about to have no document), but
 	// a menu that can only refuse should not stay on screen.
@@ -493,30 +517,20 @@ app_close :: proc(a: ^App, slot: int) {
 			break
 		}
 	}
-	if a.active == slot {
-		next := -1
-		for s in a.mru {
-			if s >= 0 && s < len(a.docs) && a.docs[s] != nil {next = s;break}
-		}
-		if next < 0 {
-			// Nothing in the MRU is live, but the strip may still hold tabs: the
-			// display neighbor, rightward first (what closing a browser tab
-			// shows), then leftward.
-			for s in slot + 1 ..< len(a.docs) {
-				if a.docs[s] != nil {next = s;break}
-			}
-			if next < 0 {
-				for s := slot - 1; s >= 0; s -= 1 {
-					if a.docs[s] != nil {next = s;break}
-				}
-			}
-		}
-		if next >= 0 {
-			app_activate(a, next)
-		} else {
-			app_new_scratch(a) // the strip really is empty -> fresh scratch
-		}
+}
+
+// Which tab comes to the front when the one in `slot` is gone; -1: there is none.
+@(private = "file")
+app_next_tab :: proc(a: ^App, slot: int) -> int {
+	for s in a.mru {
+		if s >= 0 && s < len(a.docs) && a.docs[s] != nil {return s}
 	}
+	// Nothing in the MRU is live, but the strip may still hold tabs: the
+	// display neighbor, rightward first (what closing a browser tab
+	// shows), then leftward.
+	for s in slot + 1 ..< len(a.docs) {if a.docs[s] != nil {return s}}
+	for s := slot - 1; s >= 0; s -= 1 {if a.docs[s] != nil {return s}}
+	return -1
 }
 
 // Switch to the next (dir=+1) or previous (dir=-1) tab in slot order, wrapping.
@@ -562,6 +576,8 @@ app_destroy :: proc(a: ^App) {
 	// running when this App's storage goes. Blocks for at most one WinHTTP
 	// timeout — see update_stop.
 	update_stop(&a.update)
+	tabs_later_stop(a)
+	store_owed_free(a)
 	delete(a.sheet.search)
 	a.sheet.search = nil
 	for d in a.docs {
@@ -635,8 +651,29 @@ tab_name_ambiguous :: proc(a: ^App, d: ^Document) -> bool {
 // layout keeps on every tab, so a file becoming modified never moves the point
 // at which the label truncates.
 tab_label :: proc(a: ^App, d: ^Document, allocator := context.temp_allocator) -> string {
-	name := tab_title(d, allocator)
-	if !tab_name_ambiguous(a, d) {return name}
+	return tab_label_of(d, doc_display_name(d), tab_name_ambiguous(a, d), allocator)
+}
+
+// The labels of the tabs in `slots`, each as tab_label gives it. In one pass over the names:
+// tab_label asks every other tab, and the title row, which is laid out some times in each
+// frame, took 3 ms of it with 1,000 tabs.
+tab_labels :: proc(a: ^App, slots: []int, labels: []string, allocator := context.temp_allocator) {
+	names := make([]string, len(slots), allocator)
+	count := make(map[string]int, len(slots), allocator)
+	for s, i in slots {
+		names[i] = doc_display_name(a.docs[s])
+		if a.docs[s].path != "" {count[names[i]] += 1}
+	}
+	for s, i in slots {
+		d := a.docs[s]
+		labels[i] = tab_label_of(d, names[i], d.path != "" && count[names[i]] > 1, allocator)
+	}
+}
+
+@(private = "file")
+tab_label_of :: proc(d: ^Document, name: string, twice: bool, allocator := context.temp_allocator) -> string {
+	name := strings.clone(name, allocator)
+	if !twice {return name}
 	parent := filepath.base(filepath.dir(d.path))
 	if parent == "" || parent == "." {return name}
 	return strings.concatenate({parent, "/", name}, allocator)

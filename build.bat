@@ -52,10 +52,16 @@ REM /DEPENDENTLOADFLAG:0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): the DLLs this exe
 REM needs come from System32 only. Without it Windows looks in the exe's own folder
 REM first, so a dwmapi.dll that a web page left in Downloads would run in Newtpad.
 REM Every DLL the exe needs is a system one. tools\exe_kind.ps1 -LoadFlag reads the
-REM flag back from the built file. It covers the DLLs named in this exe; a DLL that one
-REM of THOSE needs (dxgi.dll for d3d11.dll) is looked up by that DLL's own flag.
+REM flag back from the built file. It covers the DLLs named in this exe, not the ones
+REM that THOSE need (dxgi.dll for d3d11.dll), which Windows loads before main.
+REM
+REM /DELAYLOAD: those parents load at their first call instead, after main has told
+REM Windows to look in System32 only (src\platform\dllsearch.odin). A new system
+REM library that is not a KnownDLL belongs in this list; tools\drive\dllplanttest.py
+REM --scan tells.
 set "OPT=-debug"
 set "NP_LINK=/STACK:8388608 /DEPENDENTLOADFLAG:0x800"
+for %%D in (d3d11 D3DCOMPILER_47 DWrite WindowsCodecs dwmapi dbghelp urlmon WINHTTP) do set "NP_LINK=!NP_LINK! /DELAYLOAD:%%D.dll"
 set "RELSYM=-debug -define:NEWTPAD_DEBUG=false -source-code-locations:filename"
 if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
 if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed %RELSYM% -define:NEWTPAD_TESTS=true"

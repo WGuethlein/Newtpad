@@ -40,7 +40,7 @@ Find_Step_Kind :: enum u8 {
 
 // One field as it was before an edit of it (in the redo list: after).
 Find_Text_Step :: struct {
-	field:         int, // 0 the search text, 1 the replacement
+	field:         int, // 0 the search text, 1 the replacement, FIELD_HIDES or FIELD_HIDE
 	text:          string, // heap
 	caret, anchor: int,
 	at:            u64, // Document.state_id when the edit was made
@@ -71,13 +71,24 @@ find_history_free :: proc(h: ^Find_History) {
 	h^ = {}
 }
 
+// All hidden texts, a line each (hide_joined), and the one that is being typed.
+FIELD_HIDES :: 2
+FIELD_HIDE :: 3
+
 @(private = "file")
 fh_field :: proc(doc: ^Document, field: int) -> (buf: ^[dynamic]u8, st: ^Field_State) {
-	return &doc.find.query if field == 0 else &doc.find.replace, &doc.find.fstate[field]
+	switch field {
+	case 0:
+		return &doc.find.query, &doc.find.fstate[0]
+	case FIELD_HIDE:
+		return &doc.find.hide.buf, &doc.find.fstate[2]
+	}
+	return &doc.find.replace, &doc.find.fstate[1]
 }
 
 @(private = "file")
 fh_now :: proc(doc: ^Document, field: int, at: u64) -> Find_Text_Step {
+	if field == FIELD_HIDES {return {field, hide_joined(doc), 0, 0, at}}
 	buf, st := fh_field(doc, field)
 	field_sync(st, buf[:])
 	return {field, strings.clone(string(buf[:])), st.caret, st.anchor, at}
@@ -95,7 +106,7 @@ fh_push :: proc(l: ^[dynamic]Find_Text_Step, s: Find_Text_Step) {
 // BEFORE an edit of the field that has the keyboard.
 find_edit_begin :: proc(doc: ^Document, kind: Find_Step_Kind) {
 	h := &doc.find.history
-	field := 0 if doc.find.field == 0 else 1
+	field := 0 if doc.find.field == 0 else FIELD_HIDE if doc.find.hide.row else 1
 	buf, st := fh_field(doc, field)
 	field_sync(st, buf[:])
 	n := len(h.undo)
@@ -103,6 +114,26 @@ find_edit_begin :: proc(doc: ^Document, kind: Find_Step_Kind) {
 	fh_free(&h.redo)
 	if !goes_on {fh_push(&h.undo, fh_now(doc, field, doc.state_id))}
 	h.run, h.run_field = kind, field
+}
+
+// BEFORE a change of the hidden texts: a step of its own.
+hide_step :: proc(doc: ^Document) {
+	h := &doc.find.history
+	fh_free(&h.redo)
+	fh_push(&h.undo, fh_now(doc, FIELD_HIDES, doc.state_id))
+	h.run = .None
+}
+
+// The row of a hidden text is gone, and its letters with it.
+find_steps_forget :: proc(doc: ^Document, field: int) {
+	for l in ([]^[dynamic]Find_Text_Step{&doc.find.history.undo, &doc.find.history.redo}) {
+		for i := len(l) - 1; i >= 0; i -= 1 {
+			if l[i].field != field {continue}
+			delete(l[i].text)
+			ordered_remove(l, i)
+		}
+	}
+	doc.find.history.run = .None
 }
 
 // AFTER it. An edit that changed nothing (Backspace at the start) leaves no step.
@@ -151,6 +182,12 @@ fh_step :: proc(doc: ^Document, redo: bool) {
 	if redo {from, to = to, from}
 	s := pop(from)
 	fh_push(to, fh_now(doc, s.field, s.at))
+	if s.field == FIELD_HIDES {
+		hide_from_joined(doc, s.text)
+		delete(s.text)
+		h.run = .None
+		return
+	}
 	buf, st := fh_field(doc, s.field)
 	clear(buf)
 	append(buf, s.text)
@@ -158,7 +195,7 @@ fh_step :: proc(doc: ^Document, redo: bool) {
 	delete(s.text)
 	h.run = .None
 	if s.field == 1 {doc.find.replace_mode = true} // the field that changed is on the screen
-	find_give_field_keys(doc, s.field)
+	find_give_field_keys(doc, min(s.field, 1))
 	if s.field == 0 {find_query_changed(doc)}
 }
 
@@ -226,6 +263,12 @@ fh_replace_run :: proc(app: ^App, doc: ^Document, r: Find_Replaced, redo: bool) 
 	find_search_again(doc, r.m)
 }
 
+@(private = "file")
+fh_top_is_hides :: proc(doc: ^Document, redo: bool) -> bool {
+	l := doc.find.history.redo if redo else doc.find.history.undo
+	return len(l) > 0 && l[len(l) - 1].field == FIELD_HIDES
+}
+
 // Is there anything for Ctrl+Z (or Ctrl+Y) with the keyboard in Find?
 find_can_undo :: proc(doc: ^Document, redo: bool) -> bool {
 	if doc == nil || !find_field_has_keys(doc) {return false}
@@ -245,7 +288,7 @@ find_undo_run :: proc(app: ^App, doc: ^Document, redo: bool) -> bool {
 	in_list := find_list_has_keys(doc)
 	rep := fh_replace(doc, redo)
 	switch {
-	case !in_list && fh_first(doc, rep, redo):
+	case fh_first(doc, rep, redo) && (!in_list || fh_top_is_hides(doc, redo)): // the labels are in sight from the list too
 		fh_step(doc, redo)
 	case rep != nil:
 		fh_replace_run(app, doc, rep^, redo)

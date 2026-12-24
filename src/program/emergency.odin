@@ -32,6 +32,7 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import base "src:base"
 import plat "src:platform"
 
@@ -537,6 +538,8 @@ emergency_parse :: proc(b: []u8, allocator := context.temp_allocator) -> (j: Eme
 
 // --- adoption at the next start ------------------------------------------------
 
+EMERG_READ_TRIES :: 10
+
 Emerg_Outcome :: enum {
 	None, // no journal, or an empty one
 	Adopted, // converted into this store's backups and session.txt
@@ -594,7 +597,18 @@ emergency_merge :: proc(into: ^Emerg_Adopt, one: Emerg_Adopt) {
 @(private = "file")
 emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r: Emerg_Adopt) {
 	raw, ok := plat.file_read_all(path, context.temp_allocator)
-	if !ok || len(raw) == 0 {
+	for n := 0; !ok && n < EMERG_READ_TRIES; n += 1 {
+		if ex, _ := plat.path_exists(path); !ex {return} // no crash
+		time.sleep(30 * time.Millisecond) // a scanner has it, mostly for a moment
+		raw, ok = plat.file_read_all(path, context.temp_allocator)
+	}
+	if !ok {
+		// It is there and cannot be read: the newest text of that window may be in it alone. So
+		// its store waits, whole, for the next start.
+		r.outcome = .Failed
+		return
+	}
+	if len(raw) == 0 { // one that was cut
 		if kept {plat.file_delete(path)}
 		return
 	}
@@ -655,9 +669,10 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 		// start reopens as a tab; the session stays as it is.
 		for &er, i in j.records {
 			if er.rec.flags & EMERG_TEXT == 0 || drop[i] {continue}
+			if recovered_has(er.text) {continue} // from a start that ended before it cut the journal
 			name := filepath.base(er.path) if er.path != "" else text_file_name(transmute([]u8)er.text)
 			dst, fok := emerg_recovered_path(int(er.rec.backup) if er.rec.backup >= 0 else i, name)
-			if !fok || !plat.file_write_atomic(dst, er.text) {
+			if !fok || !kept_write(dst, er.text) {
 				r.outcome = .Failed
 				return
 			}
@@ -685,7 +700,7 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 	}
 	if nums, nok := session_named_numbers(dir); nok {append(&used, ..nums[:])}
 	for &er in j.records {if er.rec.backup >= 0 {append(&used, int(er.rec.backup))}}
-	tb := strings.builder_make(context.temp_allocator)
+	out := make([dynamic]Session_Out, 0, len(j.records), context.temp_allocator)
 	for &er, i in j.records {
 		if drop[i] {continue}
 		num := -1
@@ -697,7 +712,7 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 				}
 				append(&used, num)
 			}
-			if !plat.file_write_atomic(fmt.tprintf("%s\\backup-%d", bdir, num), er.text) {
+			if !kept_write(fmt.tprintf("%s\\backup-%d", bdir, num), er.text) {
 				r.outcome = .Failed
 				return
 			}
@@ -722,10 +737,10 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 			path        = er.path,
 		}
 		lb := make([]u8, session_line_cap(&ln), context.temp_allocator)
-		strings.write_bytes(&tb, lb[:session_line_encode(&ln, lb)])
+		append(&out, Session_Out{string(lb[:session_line_encode(&ln, lb)]), num >= 0})
 	}
-	body := fmt.tprintf("newtpad-session 6\nactive %d\n%sseq %d\n", max(active, 0), strings.to_string(tb), j.hdr.id)
-	if !plat.file_write_atomic(sp, transmute([]u8)body) {
+	body := session_txt_make(out[:], max(active, 0), j.hdr.id)
+	if !kept_write(sp, transmute([]u8)body) {
 		r.outcome = .Failed
 		return
 	}

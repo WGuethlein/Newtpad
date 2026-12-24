@@ -272,11 +272,23 @@ dir_create :: proc(path: string) -> bool {
 }
 
 dir_remove :: proc(path: string) -> bool {
-	return bool(win.RemoveDirectoryW(wide_path(path)))
+	ok := bool(win.RemoveDirectoryW(wide_path(path)))
+	when NEWTPAD_TESTS {if ok {disk_step(path)}}
+	return ok
+}
+
+when NEWTPAD_TESTS {
+	// Called after each change that this program makes to files: a commit, a move, a delete,
+	// a cut, a removed folder. storeordertest copies the store there, which is what a process
+	// that ends at that moment leaves.
+	disk_step_hook: proc(path: string)
+	disk_step :: proc(path: string) {if disk_step_hook != nil {disk_step_hook(path)}}
 }
 
 file_delete :: proc(path: string) -> bool {
-	return bool(win.DeleteFileW(wide_path(path)))
+	ok := bool(win.DeleteFileW(wide_path(path)))
+	when NEWTPAD_TESTS {if ok {disk_step(path)}}
+	return ok
 }
 
 // The PC's local clock now: year, month, day, hour, minute, second. The UTC
@@ -558,6 +570,7 @@ file_truncate :: proc(path: string) -> bool {
 	defer win.CloseHandle(h)
 	ok := bool(win.SetEndOfFile(h))
 	win.FlushFileBuffers(h)
+	when NEWTPAD_TESTS {if ok {disk_step(path)}}
 	return ok
 }
 
@@ -584,6 +597,9 @@ when NEWTPAD_TESTS {
 last_error :: proc() -> u32 {
 	return u32(win.GetLastError())
 }
+
+// ...put back, for a caller whose own calls come between the failure and the report.
+last_error_set :: proc(code: u32) {win.SetLastError(win.DWORD(code))}
 
 // A folder's regular files whose names match `pattern` (as FindFirstFile reads one).
 //
