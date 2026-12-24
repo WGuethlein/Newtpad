@@ -92,12 +92,12 @@ find_match_shape :: proc(q: ^plat.Quad) {
 	q.radius = {r, r, r, r}
 }
 
-// The hits' rects (find_match_rects): the fill, then a line round each.
+// The hits' rects (find_match_quads): the fill, then a line round each.
 find_match_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, rects: []plat.Quad) {
 	for &q in rects {find_match_shape(&q)}
-	plat.quads_draw(gfx, qp, rects)
+	quads_draw_all(gfx, qp, rects)
 	for &q in rects {q.color, q.stroke = g_theme[.Find_Match_Edge], hairline()}
-	plat.quads_draw(gfx, qp, rects)
+	quads_draw_all(gfx, qp, rects)
 }
 
 // The Options menu is the one open.

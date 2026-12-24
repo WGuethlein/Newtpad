@@ -29,6 +29,8 @@
 // reordering them is a real pixel change, not a bookkeeping one.
 package platform
 
+import "base:intrinsics"
+
 // The instance layouts are hashed as raw bytes, so any padding the compiler
 // inserted would be hashed too — uninitialized, and therefore different between
 // two runs that drew identical frames. Both structs are all-f32 today and pack
@@ -101,6 +103,49 @@ digest_bytes :: proc "contextless" (h: u64, b: []u8) -> u64 {
 draw_digest_enable :: proc(on: bool) {g_draw_digest_on = on}
 
 draw_stats :: proc() -> Draw_Stats {return g_draw}
+
+// A LOOK AT THE NEXT PICTURE WITHOUT DRAWING IT. The idle frame loop wakes about once a
+// second and has to know whether anything on the screen would change. Asking each thing
+// that can change it (a worker's result, a notice that fades, a file that grew) would need
+// a list, and what the list forgets stays on the screen as an old picture. So the frame is
+// built as always, and every list that goes to the GPU goes into one number instead. The
+// same number as the last look: the picture on the screen is right, and nothing is drawn.
+//
+// All of a frame goes through five procedures: gfx_begin_frame, quads_draw,
+// text_submit_instances, image_draw and gfx_end_frame. Each one asks look_takes first. The
+// textures are not in those lists, so a new one changes the number too (textures_made).
+@(private = "file")
+g_look: struct {
+	on: bool,
+	h:  u64,
+}
+@(private)
+g_textures_made: u64
+
+draw_look_begin :: proc() {g_look = {on = true, h = FNV64_OFFSET}}
+
+// The number, never 0. `ok` false: the device is gone, and the picture on the screen may be
+// too, so a real frame has to find that out.
+draw_look_end :: proc(gfx: ^Gfx) -> (picture: u64, ok: bool) {
+	made := g_textures_made
+	look_takes(&made, size_of(made))
+	g_look.on = false
+	return max(g_look.h, 1), gfx.device != nil && gfx.device->GetDeviceRemovedReason() == 0
+}
+
+@(private)
+look_takes :: proc "contextless" (p: rawptr, n: int) -> bool {
+	if !g_look.on {return false}
+	h := g_look.h
+	b := ([^]u8)(p)[:n]
+	#no_bounds_check for ; len(b) >= 8; b = b[8:] {
+		h = (h ~ intrinsics.unaligned_load((^u64)(raw_data(b)))) * FNV64_PRIME
+		h ~= h >> 32
+	}
+	for c in b {h = (h ~ u64(c)) * FNV64_PRIME}
+	g_look.h = h
+	return true
+}
 
 // A third instrument, for the seam tests (chromeseamtest): every glyph instance
 // handed to the GPU, appended to `into` in submission order, so a test can hold

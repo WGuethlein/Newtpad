@@ -27,6 +27,7 @@ when NEWTPAD_TESTS {
 
 	save_run_test_env :: proc() {
 		if os.get_env("NEWTPAD_TEST_SAVE_RUN", context.temp_allocator) != "" {g_save_wait_ms = -1}
+		table_run_slow_ms = strconv.parse_int(os.get_env("NEWTPAD_TEST_TABLE_SLOW", context.temp_allocator)) or_else 0
 		save_slow_ms_per_mb = strconv.parse_int(os.get_env("NEWTPAD_TEST_SAVE_SLOW", context.temp_allocator)) or_else 0
 	}
 

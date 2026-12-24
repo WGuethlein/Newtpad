@@ -17,6 +17,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -243,6 +244,8 @@ when NEWTPAD_TESTS {
 		shot:      bool,
 		extra:     string, // owned: command-specific reply fields, ",\"k\":v..."
 		layout_name: string, // owned: `layout`'s optional single-widget filter
+		texts_max:   int, // `texts`: no checksum for a text longer than this
+		texts_dump:  bool, // ...and each text in a file of its own
 		// `answer`: answer the question shown, by role or by button.
 		answer_role:   Question_Answer,
 		answer_button: int,
@@ -571,9 +574,10 @@ when NEWTPAD_TESTS {
 			if d.idx.th != nil && !doc_index_done(d) && !intrinsics.atomic_load(&d.idx.fault) {append(&out, fmt.tprintf("doc[%d].index", i))}
 			if d.lex_idx.th != nil && !lex_index_done(d) && !intrinsics.atomic_load(&d.lex_idx.fault) {append(&out, fmt.tprintf("doc[%d].lex", i))}
 			if d.search.th != nil && !intrinsics.atomic_load(&d.search.done) {append(&out, fmt.tprintf("doc[%d].search", i))}
-			if d.find.dirty && (d.find.active || d.filter) {append(&out, fmt.tprintf("doc[%d].find", i))}
+			// Of the tab in front: another tab searches again when it is.
+			if d.find.dirty && (d.find.active || d.filter) && i == app.active {append(&out, fmt.tprintf("doc[%d].find", i))}
 		}
-		if len(app.later.jobs) > 0 {append(&out, "tabs not read yet")}
+		if len(app.later.jobs) > 0 && !start_careful() {append(&out, "tabs not read yet")}
 		if update_running(&app.update) {append(&out, "update")}
 		if save_run_work() {append(&out, "save")}
 		if w.mouse_down {append(&out, "mouse_down")}
@@ -755,6 +759,8 @@ when NEWTPAD_TESTS {
 
 		switch name {
 		case "hello":
+			// "eager": the caller keeps the pipe open and sends one request after another.
+			d.pipe.eager, _ = jbool(obj, "eager", d.pipe.eager)
 		case "state":
 			c.sections = ~bit_set[Drive_Section]{}
 			if sv, ok := jget(obj, "sections"); ok {
@@ -1030,6 +1036,12 @@ when NEWTPAD_TESTS {
 			chars, cok := jint(obj, "chars", 3)
 			if !lok || !cok || lines < plat.WHEEL_PAGE || chars < 0 || lines > 100 || chars > 100 {drive_fail(c, "bad_args", "lines -1..100, chars 0..100");break}
 			w.wheel.lines, w.wheel.chars = int(lines), int(chars)
+		case "size":
+			// The window dragged to another size ({"w":N,"h":N}, client pixels).
+			sw, wok := jint(obj, "w", 0)
+			sh, hok := jint(obj, "h", 0)
+			if !wok || !hok || sw < 100 || sh < 100 || sw > 4000 || sh > 4000 {drive_fail(c, "bad_args", "size needs \"w\" and \"h\": 100..4000");break}
+			if !plat.drive_resize(w, i32(sw), i32(sh)) {drive_fail(c, "refused", "only a hidden instance is resized")}
 		case "system_theme":
 			// Windows' light/dark app mode changed: what
 			// WM_SETTINGCHANGE "ImmersiveColorSet" does in a real instance, with the
@@ -1067,6 +1079,13 @@ when NEWTPAD_TESTS {
 				if !ok {drive_fail(c, "bad_args", "name must be a string");break}
 				c.layout_name = strings.clone(n)
 			}
+		case "texts":
+			// Every tab's text as the program holds it, and what a save would write
+			// (drive_texts_json). Computed at frame_end like `layout`.
+			n, ok := jint(obj, "max", 1 << 20)
+			dump, dok := jbool(obj, "dump", false)
+			if !ok || !dok || n < 0 {drive_fail(c, "bad_args", "texts takes \"max\": bytes and \"dump\": bool");break}
+			c.texts_max, c.texts_dump = int(n), dump
 		case "quit":
 			mode, _ := jstring(obj, "mode")
 			switch mode {
@@ -1620,6 +1639,8 @@ when NEWTPAD_TESTS {
 				drive_state_json(&b, rc, f, c.sections)
 			case "layout":
 				drive_layout_json(&b, rc, f, c.layout_name)
+			case "texts":
+				drive_texts_json(&b, d, rc.app, c.texts_max, c.texts_dump)
 			case "key", "type", "mouse", "mods", "focus":
 				// What the frame loop dispatched while this command ran.
 				strings.write_string(&b, ",\"dispatched\":[")
@@ -1840,6 +1861,73 @@ when NEWTPAD_TESTS {
 		fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"visible\":%v,\"hidden\":%v}}", x, y, w.width, w.height, w.dpi, plat.window_is_visible(w), plat.drive_is_hidden())
 	}
 
+	// Every tab's text, for a test that must know it whole (randomuser.py): its length and
+	// CRC-32, and the same two for the bytes that a save would write now (save_pieces, the
+	// one maker of them). With `state`, the number of the text (Document.state_id), a test
+	// can say that a number always means the same text. `near` is the text around the caret
+	// and the anchor, in hex: is each of them between two whole characters? A read that is
+	// refused gives no checksum, and leaves no mark on the document.
+	@(private = "file")
+	drive_texts_json :: proc(b: ^strings.Builder, d: ^Driver, app: ^App, max_bytes: int, dump: bool) {
+		Sink :: struct {
+			text, file: u32,
+			wrote:      i64,
+			h:          ^os.File,
+		}
+		strings.write_string(b, ",\"texts\":[")
+		first := true
+		for doc, slot in app.docs {
+			if doc == nil {continue}
+			if !first {strings.write_byte(b, ',')}
+			first = false
+			fmt.sbprintf(b, "{{\"slot\":%d,\"gen\":%d,\"active\":%v,\"bytes\":%d,\"later\":%v", slot, doc.gen, slot == app.active, doc.pt.length, doc.later != nil)
+			jkv_s(b, "path", doc.path)
+			jkv_s(b, "enc", enc_name(doc.enc))
+			jkv_s(b, "eol", fmt.tprintf("%v", doc.eol))
+			fmt.sbprintf(b, ",\"bom\":%v,\"state\":%d,\"saved_state\":%d,\"undo\":%d,\"redo\":%d", doc.had_bom, doc.state_id, doc.saved_id, len(doc.undo), len(doc.redo))
+			fmt.sbprintf(b, ",\"absorbed\":%d,\"revision\":%d,\"unsaved\":%v,\"modified\":%v", len(doc.absorbed), doc.revision, doc_unsaved(doc), doc.modified)
+			fmt.sbprintf(b, ",\"disk_changed\":%v,\"disk_gone\":%v,\"cell_open\":%v,\"saving\":%v,\"recovered\":%v", doc.disk_changed, doc.disk_gone, doc.table_editing, save_run_of(doc) != nil, doc.recovered || doc.recovered_file != "")
+			fmt.sbprintf(b, ",\"about\":%v,\"cursor\":%d,\"anchor\":%d,\"top\":%d", about_tab(doc), doc.cursor, doc.anchor, doc.top)
+			had := doc.pt.fault
+			doc.pt.fault = false
+			strings.write_string(b, ",\"near\":[")
+			for at, i in ([2]int{doc.cursor, doc.anchor}) {
+				near: [32]u8
+				lo := clamp(at - 16, 0, doc.pt.length)
+				n := base.pt_read(&doc.pt, lo, near[:clamp(doc.pt.length - lo, 0, 32)])
+				if i > 0 {strings.write_byte(b, ',')}
+				fmt.sbprintf(b, "[%d,\"", at - lo)
+				for c in near[:n] {fmt.sbprintf(b, "%02x", c)}
+				strings.write_string(b, "\"]")
+			}
+			strings.write_byte(b, ']')
+			if doc.pt.length <= max_bytes && doc.later == nil {
+				sink: Sink
+				path := fmt.tprintf("%s\\drive\\text-%d.txt", d.session_dir, doc.gen)
+				if dump {sink.h, _ = os.open(path, os.File_Flags{.Write, .Create, .Trunc})}
+				bufs := save_bufs_make(doc.enc)
+				_, out := save_pieces(&bufs, save_form(doc), doc.pt.length, doc, proc(src: rawptr, at: int, dst: []u8) -> int {
+						return base.pt_read_ex(&(^Document)(src).pt, at, dst, true)
+					}, &sink, proc(to: rawptr, text, bytes: []u8) -> bool {
+						s := (^Sink)(to)
+						s.text, s.file = hash.crc32(text, s.text), hash.crc32(bytes, s.file)
+						s.wrote += i64(len(bytes))
+						if s.h != nil {os.write(s.h, text)}
+						return true
+					})
+				save_bufs_free(&bufs)
+				if sink.h != nil {
+					os.close(sink.h)
+					jkv_s(b, "dump", path)
+				}
+				if out.err == .None && !doc.pt.fault {fmt.sbprintf(b, ",\"crc\":%d,\"file_crc\":%d,\"file_bytes\":%d", sink.text, sink.file, sink.wrote)}
+			}
+			doc.pt.fault = had
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
+	}
+
 	// The state dump: read from the producers the frame itself uses.
 	// The table's current cell, by the byte its row begins at, and the block around it.
 	@(private = "file")
@@ -1850,9 +1938,17 @@ when NEWTPAD_TESTS {
 			return
 		}
 		slot := table_slot(doc, c, rows)
-		fmt.sbprintf(b, ",\"cell\":{{\"row_offset\":%d,\"slot\":%d,\"col\":%d,\"head\":%v,\"below\":%v,\"text\":", c.p, slot, c.col, c.head, c.below)
+		fmt.sbprintf(b, ",\"cell\":{{\"row_offset\":%d,\"slot\":%d,\"col\":%d,\"head\":%v,\"below\":%v,\"goes_on\":%v,\"text\":", c.p, slot, c.col, c.head, c.below, doc.table_cur.resume)
 		jstr(b, table_shown_cell(doc, c.p, c.col))
-		fmt.sbprint(b, "}")
+		// The numbers that are drawn beside the rows, from the top, and how they come there.
+		fmt.sbprintf(b, ",\"headerless\":%v,\"hidden\":%d,\"rows\":[", doc.table_headerless, table_hidden_rows(doc))
+		for n, i in table_abs_rows(doc, rows) {
+			if n == TABLE_ABS_NONE {break}
+			fmt.sbprintf(b, "%s%d", "," if i > 0 else "", n + 1)
+		}
+		fmt.sbprint(b, "],\"sort\":[")
+		for k, i in doc.table_sort.keys[:doc.table_sort.nkeys] {fmt.sbprintf(b, "%s[%d,%v,%v]", "," if i > 0 else "", k.col, k.desc, k.numeric)}
+		fmt.sbprint(b, "]}")
 		if doc.table_editing {jkv_s(b, "cell_edit", string(doc.table_edit_buf[:]))}
 		if bl, bok := table_block(doc); bok && bl.many {fmt.sbprintf(b, ",\"cells\":[%d,%d,%d,%d]", bl.p0, bl.p1, bl.c0, bl.c1)}
 	}
@@ -1867,7 +1963,7 @@ when NEWTPAD_TESTS {
 			px, py := plat.window_cursor_client(w)
 			mc, ms, ma := plat.drive_mods_held()
 			fmt.sbprintf(b, ",\"window\":{{\"x\":%d,\"y\":%d,\"w\":%d,\"h\":%d,\"dpi\":%d,\"scale\":%v", x, y, w.width, w.height, w.dpi, plat.window_scale(w))
-			fmt.sbprintf(b, ",\"visible\":%v,\"maximized\":%v,\"active\":%v,\"kbd_nav\":%v", plat.window_is_visible(w), w.maximized, w.active, w.kbd_nav)
+			fmt.sbprintf(b, ",\"frames\":%d,\"visible\":%v,\"maximized\":%v,\"active\":%v,\"kbd_nav\":%v", plat.g_frames_shown, plat.window_is_visible(w), w.maximized, w.active, w.kbd_nav)
 			mx, my, mw, mh := plat.window_monitor_rect(w)
 			fmt.sbprintf(b, ",\"full_screen\":%v,\"monitor\":[%d,%d,%d,%d]", w.full.on, mx, my, mw, mh)
 			jkv_s(b, "cursor", fmt.tprintf("%v", w.cursor))
@@ -1919,7 +2015,7 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"doc\":{{\"slot\":%d", app.active)
 			jkv_s(b, "kind", lower_v(doc.kind))
 			jkv_s(b, "enc", enc_name(doc.enc))
-			jkv_s(b, "eol", fmt.tprintf("%v", doc.eol))
+			jkv_s(b, "eol", fmt.tprintf("%v", doc_eol_shown(doc)))
 			fmt.sbprintf(b, ",\"bytes\":%d,\"lines\":%d,\"lines_exact\":%v", doc.pt.length, doc_line_count(doc), doc_index_done(doc))
 			// The status bar's own producer (doc_line_at): `line` is the number the
 			// cell shows, `line_exact` false when the cell shows it as `~N` (the
@@ -1987,7 +2083,7 @@ when NEWTPAD_TESTS {
 			}
 			strings.write_byte(b, '}')
 			fmt.sbprintf(b, ",\"md_column\":%d,\"split_frac\":%v", int(rc.app.settings.md_column), rc.app.settings.split_frac)
-			fmt.sbprintf(b, ",\"table_sorted\":%v", table_sorted(doc))
+			fmt.sbprintf(b, ",\"table_sorted\":%v,\"table_making\":%v,\"table_landed\":%d", table_sorted(doc), table_run_on(doc), table_run_landed)
 			// The live sort's key columns, primary first -- so a header click is
 			// checked for WHICH column it sorted, not just that something sorted.
 			strings.write_string(b, ",\"table_sort_cols\":[")

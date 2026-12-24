@@ -10,6 +10,7 @@
 // a quoted field that spans a newline is not (each visible line is one row).
 package main
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
@@ -18,6 +19,8 @@ import "core:strings"
 import "core:time"
 import base "src:base"
 import plat "src:platform"
+import rd "src:renderer"
+import "src:ui"
 
 // --- the design's column-width rule, reconciled with what this file already did ----
 //
@@ -130,14 +133,24 @@ TABLE_GUTTER_W := TABLE_GUTTER_W_96
 // hit-test did not would write a cell edit into the wrong column, which is the
 // exact divergence table_cols_layout's block comment was written about.
 //
-// FIXED, not sized to the widest visible number. A content-sized gutter would
-// move every column sideways the moment the view scrolled from row 9,999 to row
-// 10,000, and "columns don't shift as you scroll" is the property
-// table_compute_widths' one-time sample exists to hold. The cost is that a row
-// number past ~5 digits does not fit inside 56px minus its padding; see the
-// gutter pass in table_draw for what happens then, which is emphatically not
-// truncation.
-table_gutter_w :: #force_inline proc() -> f32 {return TABLE_GUTTER_W}
+// As wide as the largest row number of the FILE needs, with the same space on both sides, and
+// never less than TABLE_GUTTER_W. Not as the widest one on the screen: the columns must not
+// move while the view scrolls.
+table_gutter_w :: #force_inline proc(doc: ^Document) -> f32 {return max(TABLE_GUTTER_W, doc.table_num_w)}
+
+// Once per frame, before anything asks for the layout (table_frame). While the lines are
+// counted, their number is guessed from those so far, and the column only gets wider.
+table_num_settle :: proc(doc: ^Document, char_w: f32) {
+	n, exact := table_row_count(doc)
+	if !exact {
+		at := intrinsics.atomic_load(&doc.idx.indexed)
+		if at > 0 && doc.idx.total > at {n = int(f64(n) * f64(doc.idx.total) / f64(at))}
+	}
+	digits := 1
+	for v := n; v >= 10; v /= 10 {digits += 1}
+	doc.table_num_digits = digits if exact else max(digits, doc.table_num_digits)
+	doc.table_num_w = 2 * TABLE_CELL_PAD_X + f32(doc.table_num_digits) * char_w
+}
 
 // --- the grid's vertical geometry: ONE producer ---------------------------
 //
@@ -285,20 +298,21 @@ table_visible_rows :: proc(doc: ^Document, height, px: f32) -> int {
 //     gutter and the sort step by, so this count is the number of rows drawn.
 table_row_count :: proc(doc: ^Document) -> (n: int, exact: bool) {
 	if doc == nil || doc.pt.length == 0 {return 0, true}
+	// Before the count: the worker can end between the two, and a part would be called exact.
+	exact = doc_index_done(doc) && !doc_index_faulted(doc)
 	// The -1 is the HEADER, so a headerless document does not pay it: its line 0 is
 	// a data row and the summary row must say so, or the count under the grid
 	// disagrees with the row numbers beside it by one.
 	n = doc_line_count(doc) if doc.table_headerless else doc_line_count(doc) - 1
 	last: [1]u8
 	if got := base.pt_read(&doc.pt, doc.pt.length - 1, last[:]); got == 1 && last[0] == '\n' {n -= 1}
-	exact = doc_index_done(doc) && !doc_index_faulted(doc) && !base.pt_faulted(&doc.pt)
+	exact = exact && !base.pt_faulted(&doc.pt)
 	return max(0, n), exact
 }
 
 // Thousands-grouped decimal, for the settled count. `12438201` -> `12,438,201`.
 // Hand-rolled because fmt has no grouping verb and a CSV's row count is the one
 // number in this app a reader compares against another tool's.
-@(private = "file")
 group_int :: proc(v: int, allocator := context.temp_allocator) -> string {
 	if v < 1000 {return fmt.tprintf("%d", v)}
 	digits := fmt.tprintf("%d", v)
@@ -402,8 +416,6 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 	c := doc.table_cols
 	fmt.sbprintf(&sb, "  ·  %d column%s", c, "" if c == 1 else "s")
 	switch {
-	case doc.table_sort.refused:
-		fmt.sbprintf(&sb, "  ·  too large to sort (over %s rows)", group_int(TABLE_SORT_MAX, allocator))
 	case table_sorted(doc):
 		// The separator stays OUTSIDE the clickable run: it is punctuation between
 		// two facts, not part of the sentence that offers the action, and a target
@@ -415,13 +427,11 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 		fmt.sbprint(&sb, "sorted by ")
 		// EVERY key, in precedence order, because precedence is the one thing a
 		// two-key sort has that a one-key sort does not and the header's own marks
-		// can only say it in a digit. Comma-separated prose rather than a list of
-		// glyphs: the row is a sentence (the block comment above), and "sorted by
-		// Department asc, Last Name desc" is the sentence a reader can act on
-		// without having learned what a superscript 2 beside an arrow means.
+		// can only say it in a digit. A sentence in ordinary words: "sorted by
+		// Department, A to Z, then Salary, largest first".
 		for i in 0 ..< s.nkeys {
-			if i > 0 {fmt.sbprint(&sb, ", ")}
-			fmt.sbprintf(&sb, "%s %s", table_col_label(doc, s.keys[i].col, allocator), "desc" if s.keys[i].desc else "asc")
+			if i > 0 {fmt.sbprint(&sb, ", then ")}
+			fmt.sbprintf(&sb, "%s, %s", table_col_label(doc, s.keys[i].col, allocator), table_order_words(s.keys[i].numeric, s.keys[i].desc))
 		}
 		fmt.sbprint(&sb, "  ·  click to clear")
 		clear_e = strings.builder_len(sb)
@@ -430,8 +440,7 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 		// sort, not part of the action being offered. Extending the target over it
 		// would make a click on the words "keys max" clear the sort.
 		//
-		// It is here for the same reason the ceiling refusal above is: at
-		// TABLE_SORT_KEYS_MAX a Ctrl+click on a third column does nothing at all, and
+		// At TABLE_SORT_KEYS_MAX a Ctrl+click on a third column does nothing at all, and
 		// this file argues twice that a header that does nothing when clicked is
 		// indistinguishable from a broken build. The menu's grayed "Then by" rows
 		// already answer it for anyone who opens the menu; this answers it for the
@@ -461,10 +470,8 @@ table_summary_parts :: proc(doc: ^Document, allocator := context.temp_allocator)
 	// Outside [clear_s, clear_e) because that run already means "clear the sort",
 	// and one target cannot mean two things. Clearing the filter is the header
 	// menu's `Clear Filter` row, which is where the filter was turned on.
-	if doc.table_filter.refused {
-		fmt.sbprintf(&sb, "  ·  too large to filter (over %s rows)", group_int(TABLE_SORT_MAX, allocator))
-	} else if table_filtered(doc) {
-		hidden := len(doc.table_sort.offs) - len(doc.table_filter.view)
+	if table_filtered(doc) {
+		hidden := table_hidden_rows(doc)
 		// Every column a condition is on, the dropdown's first, then the pins Filter
 		// to This Value added -- a grid narrowed by two columns that named one would
 		// misreport which columns hide rows.
@@ -506,6 +513,8 @@ Table_Summary :: struct {
 	text:             string, // the whole line
 	head:             string, // everything before the clickable run (== text when there is none)
 	clear_text:       string, // the run itself, empty when nothing is sorted
+	tail:             string, // what comes after it: the filter
+	tail_x:           f32,
 	x, y, h:          f32, // the band: y/h, and the text's left origin
 	clear_x, clear_w: f32, // the clickable run's rect, empty when nothing is sorted
 	clearable:        bool,
@@ -524,6 +533,7 @@ table_summary_layout :: proc(doc: ^Document, t: ^plat.Text, height, px, char_w: 
 	run := plat.text_cells(t, transmute([]u8)sm.clear_text, hcells, .Doc)
 	sm.clear_x = sm.x + f32(hcells) * char_w
 	sm.clear_w = f32(run) * char_w
+	sm.tail, sm.tail_x = text[ce:], sm.clear_x + sm.clear_w
 	sm.clearable = true
 	return
 }
@@ -811,7 +821,7 @@ table_row_start :: proc(doc: ^Document, r: int) -> (p: int, ok: bool) {
 // rows for that reason. One byte read tells them apart exactly, the same
 // disambiguation next_row_start_capped (doc.odin) and block_step_lines
 // (block.odin) already make. Always true under a sort: every offset the
-// permutation hands back comes out of `offs`, which holds real line starts only.
+// permutation hands back is the start of a real line.
 table_row_next :: proc(doc: ^Document, p, r: int) -> (np: int, ok: bool, line_end: bool) {
 	if table_indexed(doc) {
 		np, ok = table_row_start(doc, r)
@@ -868,7 +878,7 @@ table_byte_at :: proc(doc: ^Document, i: int) -> u8 {
 // information; see table_draw.
 //
 // The header is line 0 and is not a data row, so data row 0 is line 1 and the
-// answer is doc_line_no_at(<the first data row's byte>) - 1, WALKED forward one
+// answer is doc_line_no_at(<the first data row's byte>) - 1 (the line itself without a header), WALKED forward one
 // real newline at a time from there. It used to be a run -- `- 1 + r`, on the
 // claim that "visible rows are consecutive lines by construction" -- and that
 // claim was false: table_row_next steps with pt_line_end_cap, so a data row
@@ -931,7 +941,7 @@ table_abs_rows :: proc(doc: ^Document, rows: int, allocator := context.temp_allo
 	// 1, 2, 3 down a screen showing lines 4,113, 12 and 900 -- a confident number
 	// naming the wrong line, which is what TABLE_ABS_NONE is for.
 	//
-	// The sort already knows the answer exactly, and for nothing: perm[pos] IS the
+	// The sort already knows the answer exactly, and for nothing: the row at a place IS the
 	// file-order data-row index of the row at sorted position pos. No line counting,
 	// no checkpoint, no refusal -- and no doc_line_no_at call at all, so the sorted
 	// path is cheaper than the unsorted one rather than costing the 153 us/row this
@@ -945,10 +955,9 @@ table_abs_rows :: proc(doc: ^Document, rows: int, allocator := context.temp_allo
 		return out
 	}
 	ln, exact := doc_line_no_at(doc, s)
-	// ln == 0 would mean the first data row IS line 0, which table_data_start
-	// exists to make impossible; refuse rather than hand back -1 and have it read
-	// as the refusal sentinel by accident.
-	if !exact || ln < 1 {return out}
+	// The names are line 0 and no row, so row 0 is line 1; without names it is line 0.
+	above := 0 if doc.table_headerless else 1
+	if !exact || ln < above {return out}
 	// `head` is "this visible row begins a logical line", which is the whole of
 	// what makes an entry a number rather than a refusal. It starts as a real test
 	// of the byte before s rather than as `true`: doc.top lands mid-line whenever
@@ -957,7 +966,7 @@ table_abs_rows :: proc(doc: ^Document, rows: int, allocator := context.temp_allo
 	head := s == 0 || table_byte_at(doc, s - 1) == '\n'
 	p := s
 	for i in 0 ..< len(out) {
-		if head {out[i] = line - 1}
+		if head {out[i] = line - above}
 		np, more, line_end := table_row_next(doc, p, i + 1)
 		if !more {break} // ran out of document: the rest stay refused
 		p, head = np, line_end
@@ -984,1664 +993,7 @@ table_row_band :: #force_inline proc(absn: []int, r: int) -> int {
 	return absn[r] % 2 if absn[r] != TABLE_ABS_NONE else r % 2
 }
 
-// --- the design's view-only sort: ONE producer for the row order -----------------
-//
-// "Header is a real header: ... click to sort with an accent arrow. Sorting is
-// view-only and never rewrites the file."
-//
-// A PERMUTATION OVER ROW OFFSETS. The bytes never move, no line is rewritten, the
-// document is not marked modified, and cell editing keeps working through it --
-// the owner's decision, taken before this was planned. What the sort produces is a new
-// answer to "which line is visible row r", and table_row_start is the single place
-// that answers it, so the sort lands there and nowhere else.
-//
-// THE RISK IS DATA LOSS, NOT LAYOUT. table_cell_at maps a pixel through
-// table_row_start to a field's byte range and table_edit_commit splices that range.
-// A permutation that the hit-test honored and the draw did not (or the reverse)
-// would put the user's typed value on a line they never clicked, silently, with the
-// right value in the wrong row -- which is worse than a crash because nothing says
-// so. table_edit_line_intact is the backstop for the case where a reorder happens
-// UNDER an open edit; the structure here is what stops the ordinary case needing
-// one.
-//
-// THREE ARRAYS, and each answers a direction the grid actually asks for:
-//
-//   offs[j]   file order, ascending: the byte offset of data row j's line. The
-//             search space for "which row is this offset", which is how doc.top --
-//             a byte offset the wheel, the page keys, the scrollbar, Ctrl+Home and
-//             a find jump all write in FILE terms -- is turned into a position in
-//             the sorted order.
-//   perm[pos] sorted position -> file-order row index. The draw and the hit-test
-//             read this: offs[perm[pos]] is visible row pos's line.
-//   rank[j]   file-order row index -> sorted position. perm's inverse, needed
-//             because the offset->position direction has no other route.
-//
-// perm and rank are i32 because TABLE_SORT_MAX bounds the row count well below
-// 2^31 (#assert-ed below), and at the ceiling the difference is 8 MB of resident
-// memory rather than 16. offs stays `int`: a byte offset in a multi-GB file does
-// not fit in 32 bits and the whole point of the ceiling is that the FILE may be
-// huge even when the row count is not.
-//
-// DOC.TOP STAYS A REAL BYTE OFFSET at all times, and that is deliberate rather than
-// incidental. It is what lets the edit anchor (table_edit_line), leaving the view,
-// a session write and a find jump keep working with no knowledge that a sort
-// exists: every one of them sees a genuine line start, because every value the
-// sorted scroll writes into doc.top comes out of offs. The three procedures that
-// MOVE doc.top by rows -- doc_scroll, doc_max_top, doc_scroll_to_fraction, which
-// doc_scroll_rows' comment already names as the three that must hold the same
-// number -- delegate to the four helpers at the bottom of this block, and the
-// scrollbar's thumb reads the fourth.
-//
-// LIFETIME, which is the part that can lose data if it is wrong. Every offset in
-// `offs` describes bytes that an edit can move. Two hooks outside this file keep
-// that honest, and they are placed where every path has to pass rather than on the
-// paths themselves:
-//
-//   pt_edit_replace  -> table_sort_shift. The one procedure every buffer write
-//                       goes through (it already hosts ckpt_repair and
-//                       bookmarks_shift_replace for exactly this reason). An edit
-//                       that adds or removes a newline changes the ROW SET, which
-//                       a shift cannot express, so that case drops the sort
-//                       outright -- fail-closed, and unreachable from table view
-//                       anyway since a cell edit cannot contain a newline.
-//   doc_index_start,
-//   apply_snapshot   -> table_sort_clear. Both replace the buffer wholesale (a
-//                       reload, an encoding or line-ending change, fault recovery,
-//                       undo/redo), after which no offset here describes anything.
-//
-// NOT a generation counter. The project notes rejected one for the edit anchor because
-// it depends on the author of the sort remembering to bump it; the same argument
-// applies to the sort's own validity, and the answer is the same -- hook the one
-// procedure nothing can avoid.
-TABLE_SORT_NONE :: -1
-
-// The most data rows this will sort. Past it the click is REFUSED and the summary
-// row says so (table_summary_text).
-//
-// Refusing is the point, and the alternative it rules out is the one this codebase
-// keeps producing: sorting whatever happens to be sampled or visible and presenting
-// it as "sorted" is the project notes Shape A -- a bounded scan reporting a
-// confident wrong answer -- and there are seven instances of that shape on record.
-// A partial sort is worse than no sort here because the reader cannot see that it
-// is partial: the rows are in order, so it looks right.
-//
-// The right long-term answer is a background sort index, which is queued rather
-// than built (the batch-18 plan's "out of scope").
-//
-// THE NUMBER IS SET FROM A MEASUREMENT, not from a round figure. The build is a
-// single synchronous pass on the main thread, so the ceiling is a freeze budget:
-// at 1,000,000 rows it measured **2,046 ms at -o:speed** (3,075 ms debug), and a
-// two-second stall on a header click is not a slow feature, it is a hung window.
-// Product principle 1 is "speed everywhere -- clicking, tabs, find, open:
-// instant", and nothing about a click on a column header exempts it. 100,000 rows
-// is the most that can be sorted without breaking the promise the product is sold
-// on: still the slowest thing in the app by a wide margin, but recoverable rather
-// than alarming. This was 1,000,000 for exactly as long as it took to measure it.
-//
-// THIS PARAGRAPH USED TO END "the cost is near-linear in rows, so 100,000 lands
-// near 205 ms". That 205 was never measured -- it was the 2,046 ms release figure
-// above divided by ten. Batch 19 measured the same quantity DIRECTLY at 100,000
-// rows (tablesorttest's C6): 370-395 ms debug over seven runs, ~258 ms release
-// converted at the x0.665 ratio the two figures above establish (~246-263 ms across
-// the spread). So the single-key sort at the ceiling costs about a quarter more than
-// this comment claimed. Trust the 258: it is a direct measurement of this build,
-// where the 205 was an extrapolation across a factor of ten from a different
-// fixture. The ceiling does not move on it -- 258 ms is the same side of
-// "recoverable rather than alarming" as 205 was -- and neither does the argument.
-// What moved is the evidence. TABLE_SORT_KEYS_MAX's last paragraph below calls this
-// the comment-outran-the-evidence shape, and this is what it looks like.
-//
-// AT THE KEY CAP the same 100,000 rows cost more again -- TABLE_SORT_KEYS_MAX's
-// comment carries the numbers, what took the cap from three to two, and what the
-// measurement does and does not settle. The ceiling is unchanged by it: the bound
-// is a row count for the reason the paragraph below gives, and the key count
-// multiplies the constant rather than the shape.
-//
-// It is a row count, not a file size: the bound that matters is the memory the
-// permutation costs and the time the single pass takes, neither of which cares
-// how wide the rows are.
-//
-// Raising it is a decision about how long a freeze is acceptable, so raise it
-// only with a fresh measurement -- and prefer building the background index,
-// which removes the trade rather than repricing it.
-TABLE_SORT_MAX :: 100_000
-#assert(TABLE_SORT_MAX < int(max(i32)))
-
-// The most keys a sort can carry. Batch 19's "first column selected wins":
-// PRECEDENCE IS ARRAY ORDER, and array order is append order, so first-wins is a
-// property of the data structure and not a rule anything has to enforce -- there is
-// no separate priority field to keep in step with it.
-//
-// TWO, AND IT WAS THREE UNTIL IT WAS MEASURED. The original cap was a spec-given
-// three: Excel's classic sort dialog offers three, and the summary row
-// (table_summary_parts) has to stay a sentence a reader takes in rather than a list
-// they scan. Neither of those is a timing argument, and the timing is now measured:
-//
-//   100,000 rows, same file, same run (tablesorttest's C6), DEBUG build:
-//   1 key 382-395 ms; 3 keys 690-702 ms, about 1.8x. Three recorded runs gave
-//   1.78-1.80x and an independent run during review gave 1.86x. Read it as "about
-//   1.8": four runs on one machine cannot carry a range to two decimal places, and
-//   the reason this says so is that the same comment first claimed "five runs" with
-//   three written down -- which is the shape this file has now corrected three times
-//   in one batch.
-//
-// Debug because build.bat release is -subsystem:windows and a headless mode cannot
-// print from it at all. CONVERTED, NOT MEASURED, with the ratio TABLE_SORT_MAX's own
-// comment establishes (3,075 ms debug to 2,046 ms release at 1,000,000 rows, x0.665):
-// three keys land near 460 ms of release-build freeze against roughly 258 ms for one
-// key on the same fixture. A measured ratio on one machine and a converted absolute
-// -- do not quote the 460 as though it were a release measurement.
-//
-// the owner's decision, 2026-07-31: two. And the honest shape of that decision, because
-// the number does not make it obvious --
-//
-//   THE COST IS A CONSTANT FACTOR, NOT A NEW SHAPE. The line is read once and every
-//   key is cut from that one read, so k multiplies the field extraction and the
-//   comparator's depth, not the number of passes: 3x the keys buys 1.8x the time.
-//   That also makes the cap a WEAK LEVER, and the cap it landed on was measured too
-//   -- at two keys C6 reads 550-564 ms debug against 370-377 ms for one key over
-//   four runs, 1.47-1.52x, so about 370 ms of release freeze converted against about
-//   250 ms. Two keys is most of the way to three. Dropping the cap did not buy a
-//   fast sort; it declined to pay for a key nobody asked for. "Sort by department,
-//   then by name" is the query people actually have.
-//
-// What the measurement does NOT settle is whether even ~370 ms is an acceptable
-// freeze. Product principle 1 is "speed everywhere -- clicking, tabs, find, open:
-// instant". If that answer is ever no, THIS constant is the variable --
-// TABLE_SORT_MAX does not rise and a longer freeze is not accepted -- and past that,
-// the real answer is the background sort index TABLE_SORT_MAX's comment names, which
-// removes the trade rather than repricing it.
-//
-// CHANGING IT -- in either direction -- takes two things, not one: a fresh
-// measurement at the new count, AND a decision about how the summary row reads with
-// that many keys in it. Whoever changes it should record both. A cap moved on only
-// one of them is exactly the comment-outran-the-evidence shape this one used to be.
-TABLE_SORT_KEYS_MAX :: 2
-
-// One column's part of the sort. TABLE_SORT_NONE is what an unset key's `col` is --
-// Odin zero-inits `col` to 0, a valid column index, so a slot that has never been
-// written must be told to say TABLE_SORT_NONE rather than be trusted to.
-Sort_Key :: struct {
-	col:     int,
-	desc:    bool,
-	// Decided over every row the sort orders, same argument as table_sort_build's
-	// numeric detection below -- now per key because one key can be numeric while
-	// another in the same sort is text.
-	numeric: bool,
-}
-
-Table_Sort :: struct {
-	// keys[0] is the primary; every key after it is a tie-breaker, in the order it
-	// was added. nkeys is the count that's live -- entries at or past it are
-	// leftover from a previous sort and must not be read (table_sort_key stops at
-	// nkeys for exactly this reason).
-	keys:    [TABLE_SORT_KEYS_MAX]Sort_Key,
-	nkeys:   int, // 0 == unsorted
-	offs:    [dynamic]int,
-	perm:    [dynamic]i32,
-	rank:    [dynamic]i32,
-	// A click that was refused because the file has more than TABLE_SORT_MAX data
-	// rows. Kept so the summary row can SAY so rather than leaving the click
-	// looking broken -- a header that does nothing when pressed is exactly the
-	// "palette dispatch that silently does nothing" shape this batch already fixed
-	// once. Cleared by the next click and by table_sort_clear.
-	refused: bool,
-}
-
-// Is `col` part of the live sort, and at what precedence? Linear over at most
-// TABLE_SORT_KEYS_MAX -- a binary search over that many entries would be slower AND
-// would imply the array is ordered by column, which it is not: it is ordered by
-// PRECEDENCE, which is the whole point (see TABLE_SORT_KEYS_MAX above).
-table_sort_key :: proc(doc: ^Document, col: int) -> (k: int, ok: bool) {
-	if doc == nil {return 0, false}
-	s := &doc.table_sort
-	for i in 0 ..< s.nkeys {
-		if s.keys[i].col == col {return i, true}
-	}
-	return 0, false
-}
-
-// Is a sort live on this document? The predicate every consumer branches on.
-//
-// `doc.table` is part of it deliberately. doc_scroll and doc_max_top ask this on
-// EVERY document, including ones that have never been a table, and a permutation
-// left behind by a view that has since been switched off must not steer the text
-// view's scroll. It used to be called a belt on the grounds that table_sort_clear
-// runs whenever the view is left -- which was not true of .Toggle_Table's own
-// off-branch, the primary way to leave, so for a Ctrl+T'd document this term was
-// the only thing holding. All three leave paths clear now (leave_table_view,
-// .Toggle_Table, doc_view_apply) and it is a belt again, but it stays: the cost is
-// one field compare and what it guards is the text view's scroll model.
-//
-// `s.nkeys > 0` is REDUNDANT against `len(s.perm) > 0` in the code as it stands
-// today -- the two are in exact lockstep, because there are only two places `nkeys`
-// is ever written. table_sort_clear sets it to 0 in the same breath it clears
-// `perm`. table_sort_build sets it to the key count it just built -- 1 to
-// TABLE_SORT_KEYS_MAX -- exactly once, at its last line, only after
-// `perm` has already been resized to a non-empty length on the success path above
-// it (every earlier return leaves `nkeys` untouched at whatever table_sort_clear
-// left it). Nothing else assigns `nkeys`, so there is no state the current code can
-// construct where the two disagree. The term is kept anyway, not because it guards
-// a reachable state that `len(perm) > 0` misses, but because it names the actual
-// invariant this predicate is about -- "is a sort live" -- rather than a proxy for
-// it; `len(perm)` is a size that happens to correlate with liveness today, and
-// reading through it would be one more thing a future change to `perm`'s lifecycle
-// could quietly break without anything here saying so. Same spirit as the
-// `doc.table` belt above: cheap, and it names its own reason rather than someone
-// else's.
-table_sorted :: #force_inline proc(doc: ^Document) -> bool {
-	return doc != nil && doc.table && doc.table_sort.nkeys > 0 && len(doc.table_sort.perm) > 0
-}
-
-// Data rows the live VIEW covers -- the filter's row set when one is on, the
-// sort's otherwise.
-//
-// The filter is asked first because it is the narrower answer: with both live,
-// `view` is `perm` with the hidden rows removed, so it is the sort's order and the
-// filter's membership at once.
-table_sort_rows :: #force_inline proc(doc: ^Document) -> int {
-	if table_filtered(doc) {return len(doc.table_filter.view)}
-	return len(doc.table_sort.perm) if table_sorted(doc) else 0
-}
-
-// The FILE-ORDER data-row index at sorted position `pos` -- what the row-number
-// gutter and the zebra's parity ride on (table_abs_rows). It is the permutation's
-// own entry, so under a sort the absolute row index costs nothing at all and needs
-// neither Line_Index nor a refusal path.
-table_sort_perm_row :: proc(doc: ^Document, pos: int) -> (j: int, ok: bool) {
-	if table_filtered(doc) {
-		v := &doc.table_filter.view
-		if pos < 0 || pos >= len(v) {return 0, false}
-		return int(v[pos]), true
-	}
-	s := &doc.table_sort
-	if pos < 0 || pos >= len(s.perm) {return 0, false}
-	return int(s.perm[pos]), true
-}
-
-// The line offset at sorted position `pos`. The lookup the draw and the hit-test
-// both resolve through table_row_start to reach.
-table_sort_row_at :: proc(doc: ^Document, pos: int) -> (off: int, ok: bool) {
-	s := &doc.table_sort
-	// One indirection more when a filter is on, and nothing else changes: `view`
-	// holds the same data-row indices `perm` does, minus the hidden ones.
-	j, jok := table_sort_perm_row(doc, pos)
-	if !jok {return 0, false}
-	if j < 0 || j >= len(s.offs) {return 0, false}
-	return s.offs[j], true
-}
-
-// The sorted position of the row whose line starts at `off` -- the direction the
-// scroll model needs, since doc.top is written in file terms by six different
-// routes and read here in sorted terms.
-//
-// Lower bound over `offs`, the same shape doc.odin's ckpt_at_or_below uses rather
-// than a second idiom for the same job. An offset BETWEEN two row starts resolves
-// to the row containing it, which is the forgiving answer and the right one: a
-// find jump lands on a match's line start, but a session restore or a clamp can
-// leave doc.top mid-line, and refusing there would blank the whole grid.
-table_sort_pos :: proc(doc: ^Document, off: int) -> (pos: int, ok: bool) {
-	s := &doc.table_sort
-	filtered := table_filtered(doc)
-	if len(s.offs) == 0 {return 0, false}
-	if !filtered && len(s.rank) != len(s.offs) {return 0, false}
-	lo, hi := 0, len(s.offs)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if s.offs[mid] <= off {lo = mid + 1} else {hi = mid}
-	}
-	j := lo - 1
-	if j < 0 {return 0, false}
-	if !filtered {return int(s.rank[j]), true}
-	// FILTERED: the row containing `off` may be HIDDEN, which the sort never had to
-	// answer for. Walk forward to the next visible row rather than refusing -- the
-	// same forgiveness this proc already extends to an offset landing mid-line, and
-	// for the same reason: doc.top is written by six routes (a find jump, a session
-	// restore, a clamp) and refusing here would blank the whole grid.
-	f := &doc.table_filter
-	if j < len(f.vrank) && f.vrank[j] >= 0 {return int(f.vrank[j]), true}
-	for k := j + 1; k < len(f.vrank); k += 1 {
-		if f.vrank[k] >= 0 {return int(f.vrank[k]), true}
-	}
-	// Everything from here down is hidden: park on the last visible row.
-	if len(f.view) > 0 {return len(f.view) - 1, true}
-	return 0, false
-}
-
-// Drop the sort. Idempotent, and safe on a zero-value Table_Sort (Odin's dynamic
-// arrays delete cleanly when nil), which matters because doc_index_start calls it
-// on documents that have never been a table.
-//
-// `offs` IS SHARED WITH THE FILTER, and this used to clear it regardless. A filter
-// on an unsorted document resolves its rows through the same array
-// (table_filter_open builds it for exactly that case), so clearing the sort under
-// a live filter -- the third header click, Clear Sort, the summary row's clear,
-// First Row Is Data -- left `view` indexing an empty array and the grid blank, with
-// nothing editable, until the filter was reopened. Now the offsets stay while the
-// filter does, and the filter is re-applied in FILE order (its `view` was the old
-// permutation narrowed). Found tracing who rebuilds `offs` for T-03.
-table_sort_clear :: proc(doc: ^Document) {
-	if doc == nil {return}
-	sort_drop_keys(doc)
-	if doc.table_filter.active {table_filter_apply(doc)}
-}
-
-// Drop the sort AND the filter, with no filter pass. For the paths that leave the
-// view or replace the buffer -- leaving the grid, applying a view, an undo, a
-// wholesale reload, a moved newline -- which all used to call table_sort_clear and
-// then table_filter_clear. Since table_sort_clear re-applies a live filter, that
-// pair paid one pass over up to TABLE_SORT_MAX rows for a view the very next line
-// discarded; on an undo in a filtered grid, every time. The filter goes FIRST, so
-// the sort clear finds nothing to re-apply and takes the row index with it.
-// csvedittest counts table_filter_passes across every such path and wants zero.
-table_view_reset :: proc(doc: ^Document) {
-	if doc == nil {return}
-	table_filter_clear(doc)
-	table_sort_clear(doc)
-}
-
-// Filter passes run, for the tests: table_filter_apply bumps it once per pass that
-// walks rows. Process-wide and never read by the product.
-table_filter_passes: int
-
-// The sort's own state, gone; `offs` kept exactly when the filter still owns it.
-// table_sort_clear without the filter re-apply, for table_sort_build, which is
-// about to rebuild both and must not pay a pass over every row to get there.
-@(private = "file")
-sort_drop_keys :: proc(doc: ^Document) {
-	s := &doc.table_sort
-	s.nkeys, s.refused = 0, false
-	// A zeroed Sort_Key.col is 0, a valid column -- Odin's zero-is-init gives an
-	// UNSET key the same shape as "sorted by column 0". nkeys already stops every
-	// reader at the live prefix (table_sort_key, the build below), so this can't be
-	// read as live, but leaving `col` at 0 would still be a slot lying about what it
-	// is the moment anyone reads the array directly instead of through nkeys.
-	for &k in s.keys {k.col = TABLE_SORT_NONE}
-	if !doc.table_filter.active {clear(&s.offs)}
-	clear(&s.perm)
-	clear(&s.rank)
-}
-
-// ...and give the backing store back. doc_close only.
-table_sort_free :: proc(doc: ^Document) {
-	delete(doc.table_sort.offs)
-	delete(doc.table_sort.perm)
-	delete(doc.table_sort.rank)
-}
-
-// One row's value for ONE key, during the build only.
-//
-// `ks`/`kl` index the key arena rather than `key` being filled as the arena grows:
-// a [dynamic]u8 REALLOCATES, and a string captured before a growth points into
-// freed memory. Every key is spanned first and materialized in one pass once the
-// arena has stopped moving. That bug is silent -- the comparator reads plausible
-// garbage and produces a plausible ORDER -- and with TABLE_SORT_KEYS_MAX keys per
-// row there are that many times as many chances to make it, so the shape is worth
-// stating. It is also the one risk in this procedure that no small fixture can see
-// from the outside: the arena is created with 64 KB of capacity and a five-row table
-// never makes it move, so the sabotage that pins this rule has to run against the
-// 100,000-row one (tablesorttest's C6).
-@(private = "file")
-Sort_Field :: struct {
-	key:    string,
-	num:    f64,
-	ks, kl: i32,
-	// Empty cells sort FIRST ascending and LAST descending -- they follow the
-	// arrow, like a value -- which is why this is a field rather than falling out
-	// of an empty key or a zero value.
-	//
-	// AMENDED 2026-08-01, the owner's decision from the v0.36.0 live pass: "it should be
-	// at the top if sorting ascending". This comment used to argue for last in BOTH
-	// directions, on the grounds that "no value" is not the smallest value and a
-	// blank should never claim a position among real data. That argument answers a
-	// question nobody asks of a spreadsheet: a reader who sorts ascending and finds
-	// the blanks at the bottom reads it as the sort being wrong, not as the blanks
-	// being principled. Following the direction is what every tool they have used
-	// does, and it costs nothing this file needs.
-	//
-	// WHAT THE FLAG IS STILL FOR, and it is the half of the old argument that was
-	// always the real one: an empty cell must not be COMPARED as a value. A text
-	// key would sort "" before every letter by byte order, which happens to agree
-	// with the new rule ascending and disagrees with nothing anyone would notice --
-	// but a NUMERIC key would parse an empty cell as 0.0 and drop it into the middle
-	// of the real data, presenting a blank as a zero, which is a wrong number rather
-	// than a missing one. The flag keeps blanks out of both comparisons and puts
-	// them at one end by fiat; only which end has changed.
-	empty:  bool,
-}
-
-// One row's sort keys, during the build only. `f[i]` belongs to key i, so the
-// comparator's precedence walk is an index walk and there is no second ordering to
-// keep in step with the key vector's.
-@(private = "file")
-Sort_Item :: struct {
-	f:   [TABLE_SORT_KEYS_MAX]Sort_Field,
-	row: i32,
-}
-
-// The key metadata the comparator needs, passed through slice.sort_by_with_data's
-// user_data rather than sitting at file scope. A global read by a comparator is
-// invisible state that outlives the call that set it, and this file already carries
-// one hard-won lesson (Sort_Field's arena, just above) about state that is valid
-// only inside one procedure.
-@(private = "file")
-Sort_Ctx :: struct {
-	keys:  [TABLE_SORT_KEYS_MAX]Sort_Key,
-	nkeys: int,
-}
-
-// Keys in PRECEDENCE order; the first that separates two rows decides.
-//
-// EMPTY IS PER KEY AND FOLLOWS THAT KEY'S OWN DIRECTION -- first ascending, last
-// descending -- for the reason Sort_Field.empty gives. Per key means per key: with
-// a descending primary and an ascending tie-breaker, the primary's blanks go last
-// and the tie-breaker's blanks go first, because each key is answering about its
-// own column and its own arrow.
-//
-// Two rows both blank on a key are still not ordered by it at all -- they fall
-// through to the next key rather than returning, because "both have no value here"
-// says nothing about which comes first, and stopping there would leave the
-// remaining keys unread for exactly the rows a tie-breaker exists to separate.
-//
-// The final tie-break is the row's FILE position, ascending, in every direction, so
-// the order is total and does not depend on slice.sort_by_with_data's stability --
-// which this file cannot see.
-@(private = "file")
-sort_less_keys :: proc(a, b: Sort_Item, user_data: rawptr) -> bool {
-	ctx := (^Sort_Ctx)(user_data)
-	for i in 0 ..< ctx.nkeys {
-		k := ctx.keys[i]
-		af, bf := a.f[i], b.f[i]
-		// The blank goes to whichever end this key's arrow points away from: `a`
-		// wins when it is the blank one and the key ascends, loses when it is the
-		// blank one and the key descends. Reads off k.desc rather than off the
-		// value comparison below, because there is no value to compare.
-		if af.empty != bf.empty {return af.empty != k.desc}
-		if af.empty {continue} // both empty on this key: fall through to the next
-		if k.numeric {
-			if af.num != bf.num {return af.num > bf.num if k.desc else af.num < bf.num}
-		} else {
-			if af.key != bf.key {return af.key > bf.key if k.desc else af.key < bf.key}
-		}
-	}
-	return a.row < b.row
-}
-
-// --- the column filter -----------------------------------------------------
-//
-// *"would also be nice to filter columns, and have a dropdown list of all items
-// in the column to filter like powerbi/excel has."*. The
-// multi-column sort half of that request shipped as v0.36.0; this is the rest.
-//
-// `view` IS THE WHOLE TRICK. It is the sort's `perm` with the hidden rows removed
-// -- data-row indices in DISPLAY order -- so every consumer that already resolves
-// a visible row through table_sort_row_at keeps working by reading one more
-// indirection, and the filter composes with the sort for free rather than being a
-// second row model beside it. With no sort it is the same array built from file
-// order, which is what lets a filter exist without one.
-//
-// THE RISK THIS CARRIES is the one the sort carried: table_row_start is what the
-// cell editor resolves a byte range through, and a filter changes which data row a
-// visible row index means. table_edit_line_intact -- which compares the edited
-// line's own BYTES, captured at edit start -- is the backstop, and the test that
-// drives an edit across a filter change is the one that matters in this file.
-Table_Filter :: struct {
-	// IS A FILTER LIVE. An explicit flag rather than a sentinel in `col`, because
-	// Odin's zero value for an int is 0 and 0 IS A VALID COLUMN -- so a fresh
-	// document read as "filtered by column 0", built a view over every row, and
-	// every consumer of the row set then went through the filter's path instead of
-	// the sort's. Sort_Key.col records this exact trap for the exact same reason
-	// and pays for it with an explicit TABLE_SORT_NONE reset; a bool costs nothing
-	// and cannot be got wrong.
-	active:  bool,
-	col:     int,
-	// Distinct values in ASCENDING order -- see filter_sort_values, which is the
-	// only thing that ever orders them. Owned.
-	//
-	// This used to be FIRST-SEEN order, on the argument that "the list is a picture
-	// of the column, and sorting it hides whether the data is grouped". The owner
-	// overruled it from live use (2026-08-02): a picture of the column is not what
-	// anyone is doing with a 536-row checkbox list, they are looking for one name in
-	// it. The argument was not wrong about what first-seen order shows; it was wrong
-	// about what the list is for.
-	values:  [dynamic]string,
-	on:      [dynamic]bool, // parallel to `values`
-	// value -> its slot in `values`/`on`. The keys BORROW the clones `values` owns,
-	// so this holds no memory of its own and must be cleared before they are freed.
-	//
-	// It is what paid for removing the value cap. BOTH scans over `values` were
-	// linear: the distinct collection in table_filter_open, which is O(rows x
-	// values), and -- worse, because it runs on every checkbox click rather than
-	// once per open -- keep() in table_filter_apply. At the old 512-value ceiling
-	// both were 512-deep and invisible; without a ceiling they are quadratic against
-	// TABLE_SORT_MAX and are exactly what would have made the removal untenable. The
-	// cap was never buying headroom, it was buying an escape from these two loops.
-	index:   map[string]int,
-	view:    [dynamic]i32, // data-row indices, display order
-	vrank:   [dynamic]i32, // data row -> display position, -1 when hidden
-	// The column had more rows than TABLE_SORT_MAX, so the distinct list was
-	// refused. Kept so the summary row can say so -- the same reason
-	// Table_Sort.refused exists, and the same limit, because a partial list of
-	// distinct values reads as complete once you are scrolling it.
-	refused: bool,
-	// EXACT-VALUE CONDITIONS ON OTHER COLUMNS, ANDed with the checkbox set above.
-	// Filter to This Value (the grid cell's menu) on a column OTHER than `col`
-	// adds one here rather than replacing the filter -- the owner's rule for that
-	// row: "a second use on another column adds that filter". `col`, `values` and
-	// `on` stay the one column the dropdown edits; a pin is not editable there, so
-	// it has no checkbox list of its own to fall out of step with. Cleared by
-	// table_filter_clear with everything else (Clear Filter removes it), and
-	// re-applied by table_undo after its re-derive. `val` is owned.
-	pins:    [dynamic]Table_Pin,
-}
-
-Table_Pin :: struct {
-	col: int,
-	val: string,
-}
-
-// One field of one line as the filter reads it: the unquoted value, trimmed.
-// THE one key expression, shared by the distinct-value scan, the per-row keep and
-// Filter to This Value -- so the value a cell's menu names is, by construction, a
-// value the checkbox list holds.
-@(private = "file")
-table_filter_key :: proc(line: string, delim: u8, col: int, key: []u8) -> string {
-	return strings.trim_space(csv_field_into(line, delim, col, key))
-}
-
-// Is a filter live on this document? Same shape as table_sorted, including the
-// doc.table term and for the same reason: a filter left behind by a view that has
-// been switched off must not steer the text view's row model.
-table_filtered :: #force_inline proc(doc: ^Document) -> bool {
-	return doc != nil && doc.table && doc.table_filter.active
-}
-
-// Does this document resolve visible rows through an INDEX (offs + view/perm)
-// rather than by walking lines? True for a sort, a filter, or both.
-//
-// One predicate, because table_row_start branches on it and so does every producer
-// below -- and a filter that narrowed the row set while table_row_start still
-// walked lines would resolve a visible row to a hidden one, which is the cell
-// editor writing to a row the user cannot see.
-table_indexed :: #force_inline proc(doc: ^Document) -> bool {
-	return table_sorted(doc) || table_filtered(doc)
-}
-
-// Drop the filter. Idempotent, and safe on a zero value.
-table_filter_clear :: proc(doc: ^Document) {
-	if doc == nil {return}
-	f := &doc.table_filter
-	f.active, f.col, f.refused = false, TABLE_SORT_NONE, false
-	for p in f.pins {delete(p.val)}
-	clear(&f.pins)
-	// The map FIRST: its keys point into the clones the next line frees, so any
-	// order that leaves entries alive past the delete leaves the map holding
-	// dangling keys. Nothing reads it in between today; the ordering is written
-	// down so that stays true by construction rather than by luck.
-	clear(&f.index)
-	for v in f.values {delete(v)}
-	clear(&f.values)
-	clear(&f.on)
-	clear(&f.view)
-	clear(&f.vrank)
-	// ...and the row index, when the filter was its only owner. Left behind it was
-	// harmless only by luck: table_sort_shift stops maintaining `offs` once neither
-	// owner is live, so it went stale on the next edit while still non-empty.
-	if doc.table_sort.nkeys == 0 {clear(&doc.table_sort.offs)}
-}
-
-// Release everything the filter OWNS, for doc_close.
-//
-// The counterpart table_sort_free sat beside without one. `offs`, `perm` and
-// `rank` were freed when a document closed and the filter's clones, ticks, view,
-// rank and map were not -- a leak bounded at 512 small strings per closed table
-// document while the value cap existed, and bounded only by TABLE_SORT_MAX once it
-// did not. Found while removing the cap, which is why it is fixed here rather than
-// filed: this batch is what made it matter.
-//
-// delete(), not clear(): doc_close is the end of the document's life, so the
-// backing storage goes too. table_filter_clear is the one that has to leave the
-// arrays reusable.
-table_filter_free :: proc(doc: ^Document) {
-	f := &doc.table_filter
-	for v in f.values {delete(v)}
-	delete(f.values)
-	delete(f.on)
-	delete(f.view)
-	delete(f.vrank)
-	delete(f.index)
-	for p in f.pins {delete(p.val)}
-	delete(f.pins)
-}
-
-// Collect the DISTINCT values of `col`, in first-seen order, and start with all of
-// them selected.
-//
-// BOUNDED AND REFUSING, exactly as table_sort_build is and at the same limit. A
-// distinct list is a whole-file scan by definition -- there is no viewport-bounded
-// version of "what values does this column contain" -- so it hits the same wall
-// the sort hit, and gives the same answer: past TABLE_SORT_MAX rows it refuses and
-// says so. A truncated list is worse than none, because it reads as complete the
-// moment you start scrolling it.
-//
-// It also rebuilds `offs`, because a filter needs the row index whether or not a
-// sort exists -- table_sort_build is the only other thing that fills it, and a
-// filter on an unsorted document would otherwise have no row index at all.
-//
-// `hidden` re-applies a selection by VALUE -- table_undo's re-derivation over the
-// restored bytes. Unticked after filter_sort_values has fixed the order, so no
-// tick ever exists across that reorder, and before the one apply pass.
-//
-// A COLUMN NO ROW HAS is refused, with `gone` set. Every row then reads "" there,
-// so the filter would offer one checkbox standing for nothing -- and if that value
-// was unticked when table_undo re-derives a filter over a restored file that lost
-// the column, every row is hidden and the grid comes up empty with no reason
-// given. A header click cannot ask for such a column; an undo can.
-table_filter_open :: proc(doc: ^Document, col: int, hidden: []string = nil, gone: ^bool = nil) -> bool {
-	if gone != nil {gone^ = false}
-	if doc == nil || col < 0 {return false}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	table_filter_clear(doc)
-	f := &doc.table_filter
-
-	if n, exact := table_row_count(doc); exact && n > TABLE_SORT_MAX {
-		f.col, f.refused = col, true
-		return false
-	}
-	first, fok := table_first_data_row(doc)
-	if !fok {return false}
-	delim := doc.table_delim if doc.table_delim != 0 else ','
-
-	// offs is rebuilt here rather than reused: a sort may not exist, and one that
-	// does was built against the same bytes, so re-walking costs one pass and
-	// removes a "was it built?" question from every caller.
-	clear(&doc.table_sort.offs)
-	buf: [RENDER_LINE_CAP]u8
-	key: [RENDER_LINE_CAP]u8
-	has_col := false
-	p := first
-	for {
-		if p >= doc.pt.length {break}
-		if len(doc.table_sort.offs) >= TABLE_SORT_MAX {
-			table_filter_clear(doc)
-			f.col, f.refused = col, true
-			return false
-		}
-		end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
-		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
-		if n > 0 && buf[n - 1] == '\r' {n -= 1}
-		append(&doc.table_sort.offs, p)
-		// table_filter_key's expression, with the has-the-field answer kept: the
-		// same csv_field_into_ok walk, trimmed the same way, in one pass.
-		raw, has := csv_field_into_ok(string(buf[:n]), delim, col, key[:])
-		if has {has_col = true}
-		t := strings.trim_space(raw)
-		// One map probe, where this used to be a linear walk of the distinct set
-		// under a 512-value cap that existed to bound the resulting quadratic. Every
-		// distinct value in a filterable file now gets a checkbox -- see the batch
-		// note below for why there is no ceiling of its own left.
-		if _, seen := f.index[t]; !seen {
-			// THE CLONE IS THE KEY, never `t`. `t` spans `key`, the stack buffer this
-			// loop overwrites on the very next row, so a map keyed on it would be
-			// keyed on bytes that mean something else one iteration later -- and the
-			// symptom is not a crash but a distinct list with phantom duplicates and
-			// misses, which reads as the filter simply not working.
-			v := strings.clone(t)
-			f.index[v] = len(f.values)
-			append(&f.values, v)
-			append(&f.on, true) // everything ticked: you untick what you don't want
-		}
-		if end >= doc.pt.length {break}
-		p = end + 1
-	}
-	if base.pt_faulted(&doc.pt) || len(doc.table_sort.offs) == 0 {
-		table_filter_clear(doc)
-		return false
-	}
-	if !has_col {
-		table_filter_clear(doc)
-		if gone != nil {gone^ = true}
-		return false
-	}
-	// BEFORE `active`, and that ordering is load-bearing -- see filter_sort_values.
-	filter_sort_values(f)
-	for h in hidden {if i, ok := f.index[h]; ok {f.on[i] = false}}
-	f.col, f.active = col, true
-	table_filter_apply(doc)
-	return true
-}
-
-// THERE IS NO CAP ON THE DISTINCT SET, and `TABLE_FILTER_VALUES_MAX` (512) is gone
-// rather than raised. The owner, live use on a 1,000-row CSV, 2026-08-02: *"when you
-// filter, and deselect all it shows rows still"*. Its First Name column holds 536
-// distinct values; collection stopped at 512, and keep() below deliberately KEPT
-// every value the list never saw -- so the 27 rows carrying the 513th value onward
-// could not be hidden by any combination of checkboxes, including none of them.
-// Because values are collected in first-seen order the survivors were always the
-// file's tail (rows 925-1000 in his file), which is why it read as the grid
-// failing to filter below a certain row rather than as a membership bug.
-//
-// The ceiling that remains is the one that was always doing the real work:
-// TABLE_SORT_MAX refuses to filter a file over 100,000 rows at all, and a file of
-// 100,000 rows has at most 100,000 distinct values. There is no unbounded case to
-// defend against, and the search box is what makes a long list usable -- a
-// deliberate choice against PowerBI's "load more" paging, which would have
-// reintroduced this exact defect (a value with no checkbox) as a design feature
-// and made (Select All) ambiguous about which values it meant. See
-// the design notes the design.
-//
-// Both linear scans this removal exposed are now map probes; `Table_Filter.index`
-// carries that argument in full.
-
-// Rebuild `view` and `vrank` from the current selection.
-//
-// DISPLAY ORDER COMES FROM THE SORT when there is one: the filter walks `perm` and
-// keeps what passes, so composition is "narrow the sorted list" rather than a
-// second ordering. Without a sort it walks file order. That is the whole of
-// "filter then sort", and it is why there is no third row model.
-table_filter_apply :: proc(doc: ^Document) {
-	if doc == nil {return}
-	f := &doc.table_filter
-	s := &doc.table_sort
-	clear(&f.view)
-	resize(&f.vrank, len(s.offs))
-	for i in 0 ..< len(f.vrank) {f.vrank[i] = -1}
-	if !f.active {return}
-	table_filter_passes += 1
-
-	delim := doc.table_delim if doc.table_delim != 0 else ','
-	buf: [RENDER_LINE_CAP]u8
-	key: [RENDER_LINE_CAP]u8
-	keep :: proc(f: ^Table_Filter, val: string) -> bool {
-		if i, ok := f.index[val]; ok {return f.on[i]}
-		// A VALUE THE LIST NEVER SAW is kept. This branch used to be the value
-		// cap's escape hatch and reached on ordinary files, which is what made
-		// rows past the 512th distinct value unhideable; with the cap gone the
-		// distinct set covers every row the scan saw, so getting here now means
-		// the document's BYTES CHANGED between the open and this apply.
-		//
-		// It still fails OPEN, and for a sharper reason than before: showing a row
-		// nobody ticked is a visible surprise the user can clear, and hiding one
-		// nobody was offered a checkbox for is data disappearing with no control
-		// that brings it back. This procedure feeds `view`, which table_row_start
-		// resolves visible rows through and the cell editor writes through -- the
-		// direction that errs toward showing too much is the only safe one here.
-		return true
-	}
-	add :: proc(doc: ^Document, f: ^Table_Filter, row: int, delim: u8, buf, key: []u8) {
-		off := f_off(doc, row)
-		if off < 0 {return}
-		end := base.pt_line_end_cap(&doc.pt, off, RENDER_LINE_CAP)
-		n := base.pt_read(&doc.pt, off, buf[:min(end - off, len(buf))])
-		if n > 0 && buf[n - 1] == '\r' {n -= 1}
-		t := table_filter_key(string(buf[:n]), delim, f.col, key)
-		if !keep(f, t) {return}
-		// Each pin is one more exact-value condition, ANDed. `key` is reused: `t`
-		// is not read past the keep above.
-		for p in f.pins {
-			if table_filter_key(string(buf[:n]), delim, p.col, key) != p.val {return}
-		}
-		f.vrank[row] = i32(len(f.view))
-		append(&f.view, i32(row))
-	}
-	if table_sorted(doc) {
-		for r in s.perm {add(doc, f, int(r), delim, buf[:], key[:])}
-	} else {
-		for r in 0 ..< len(s.offs) {add(doc, f, r, delim, buf[:], key[:])}
-	}
-}
-
-// Filter column `col` to exactly the value the row starting at `line` has there
-// -- the grid cell menu's Filter to This Value. Through the column filter's own
-// machinery and its one key expression (table_filter_key), so the value is one
-// the checkbox list holds and the dropdown shows the result as ticks:
-//
-//   - no filter live: open one on `col` (table_filter_open, the header's path)
-//     and tick only this value;
-//   - the live filter IS on `col`: re-tick to only this value;
-//   - the live filter is on ANOTHER column: ADD this value as a pin (an exact
-//     condition ANDed in), replacing an earlier pin on the same column.
-//
-// false when nothing was applied: the file is past TABLE_SORT_MAX (refused, as
-// the header's Filter… is), the column is in no row, or the row's value is not
-// one the scan saw (the bytes changed since the menu opened -- the caller's
-// target check makes that unreachable from the menu).
-table_filter_to_value :: proc(doc: ^Document, col, line: int) -> bool {
-	if doc == nil || !doc.table || col < 0 || line < 0 || line >= doc.pt.length {return false}
-	delim := doc.table_delim if doc.table_delim != 0 else ','
-	buf: [RENDER_LINE_CAP]u8
-	key: [RENDER_LINE_CAP]u8
-	end := base.pt_line_end_cap(&doc.pt, line, RENDER_LINE_CAP)
-	n := base.pt_read(&doc.pt, line, buf[:min(end - line, len(buf))])
-	if n > 0 && buf[n - 1] == '\r' {n -= 1}
-	val := strings.clone(table_filter_key(string(buf[:n]), delim, col, key[:]), context.temp_allocator)
-	f := &doc.table_filter
-	if table_filtered(doc) && f.col != col {
-		for &p in f.pins {
-			if p.col != col {continue}
-			delete(p.val)
-			p.val = strings.clone(val)
-			table_filter_apply(doc)
-			return true
-		}
-		append(&f.pins, Table_Pin{col = col, val = strings.clone(val)})
-		table_filter_apply(doc)
-		return true
-	}
-	if !table_filtered(doc) && !table_filter_open(doc, col) {return false}
-	i, ok := f.index[val]
-	if !ok {return false}
-	for k in 0 ..< len(f.on) {f.on[k] = k == i}
-	table_filter_apply(doc)
-	return true
-}
-
-// Put the distinct values in ASCENDING order, and rebuild `index` and `on` over
-// the new positions. *"i think the names/numbers in the modal should be
-// alphabetical/numerical ascending"* (the owner, live use, 2026-08-02).
-//
-// TYPE-AWARE, FROM THE SORT'S OWN EVIDENCE. A column is numeric iff every
-// non-empty distinct value satisfies table_is_number -- the same predicate
-// table_sort_build settles each of its keys with, deliberately, so the filter and
-// the sort cannot come to disagree about which column is a number column. Byte
-// order would put `10` before `2`, which in a column of numbers is not a different
-// opinion about ordering, it is wrong.
-//
-// BLANKS LAST, unconditionally. An empty cell is the ABSENCE of a value rather
-// than a small one, so it belongs at neither end of the data's own range; Excel
-// puts it last and so does this. Note this is deliberately NOT the sort's
-// empty-follows-the-arrow rule (see Sort_Field) -- that rule exists because a sort
-// has a direction to follow, and this list has none to follow.
-//
-// CALLED EXACTLY ONCE, from table_filter_open, BEFORE `f.active` is set and
-// therefore before any tick can exist. That ordering is the whole of why
-// reordering these arrays is safe: Menu_Item.payload is an index into
-// `values`/`on`, so a reorder performed after a tick existed would silently
-// re-point every checkbox in the dropdown at a different value -- ticking `Alvin`
-// and hiding `Andrew`. The other half of the same guarantee lives in commands.odin:
-// reopening a column that is already filtered deliberately does NOT rescan, so a
-// live selection never reaches this procedure. Either of those two facts changing
-// alone breaks the other, which is why both are written down in both places.
-@(private = "file")
-filter_sort_values :: proc(f: ^Table_Filter) {
-	// Numeric only if EVERY non-empty value is a number: one "N/A" among the
-	// distinct values makes the column text, exactly as one non-numeric cell
-	// settles a sort key as text. The empty string is excluded from the evidence
-	// because it is pinned last either way and would otherwise veto every numeric
-	// column that has a blank cell in it.
-	numeric, nonempty := true, 0
-	for v in f.values {
-		if v == "" {continue}
-		nonempty += 1
-		if !table_is_number(v) {numeric = false;break}
-	}
-	numeric = numeric && nonempty > 0
-
-	// rawptr, not ^bool: slice.sort_by_with_data's comparator takes the payload
-	// untyped, the same shape sort_less_keys above already uses for its Sort_Ctx.
-	less :: proc(a, b: string, user_data: rawptr) -> bool {
-		numeric := (^bool)(user_data)
-		// Blanks last, settled before anything else looks at the bytes. Both blank
-		// yields false in each direction, which is what keeps the order TOTAL.
-		if a == "" || b == "" {return b == "" && a != ""}
-		if numeric^ {
-			sa, sb: [64]u8
-			na, nb := sort_number(a, &sa), sort_number(b, &sb)
-			if na != nb {return na < nb}
-			// Equal as numbers, distinct as text -- `1.0` against `1.00`, or `1,000`
-			// against `1000`. They are separate checkbox rows and must still have an
-			// order, so this falls through to the byte compare rather than declaring
-			// them equal and leaving their positions to the partitioning.
-		}
-		// Case-insensitive, with a case-SENSITIVE tiebreak. Without the tiebreak
-		// "ABC" and "abc" are mutually not-less, their relative order is whatever
-		// slice.sort_by_with_data's partitioning happens to produce, and the list
-		// reshuffles between two opens of the same column for no reason the reader
-		// can see.
-		lower :: proc(c: u8) -> u8 {return c + 32 if c >= 'A' && c <= 'Z' else c}
-		n := min(len(a), len(b))
-		for i in 0 ..< n {
-			ca, cb := lower(a[i]), lower(b[i])
-			if ca != cb {return ca < cb}
-		}
-		if len(a) != len(b) {return len(a) < len(b)}
-		return a < b
-	}
-	slice.sort_by_with_data(f.values[:], less, &numeric)
-
-	// `index` and `on` are REBUILT over the new positions rather than permuted
-	// alongside the sort. Every value is ticked at this point -- table_filter_open
-	// appends `true` with each one and nothing has had a chance to change that yet
-	// -- so re-establishing that invariant here is both correct and cheaper than
-	// carrying a permutation, and it means this procedure states the postcondition
-	// instead of depending on a caller to have maintained it.
-	clear(&f.index)
-	resize(&f.on, len(f.values))
-	for v, i in f.values {
-		f.index[v] = i
-		f.on[i] = true
-	}
-}
-
-@(private = "file")
-f_off :: proc(doc: ^Document, row: int) -> int {
-	if row < 0 || row >= len(doc.table_sort.offs) {return -1}
-	return doc.table_sort.offs[row]
-}
-
-// Parse a cell that table_is_number has already accepted. Group separators are
-// stripped first because strconv does not know about them and table_is_number
-// does -- the two have to agree about what a number is, and this is the seam
-// between them.
-@(private = "file")
-sort_number :: proc(s: string, scratch: ^[64]u8) -> f64 {
-	n := 0
-	for i in 0 ..< len(s) {
-		if s[i] == ',' {continue}
-		if n >= len(scratch) {break}
-		scratch[n] = s[i]
-		n += 1
-	}
-	v, _ := strconv.parse_f64(string(scratch[:n]))
-	return v
-}
-
-// Build the permutation for `keys` -- 1..TABLE_SORT_KEYS_MAX columns in PRECEDENCE
-// order, keys[0] first. Returns false and leaves the document unsorted when it
-// refuses; `refused` distinguishes "too large" from "there is nothing to sort".
-//
-// Each key's `numeric` is IGNORED on the way in and SETTLED here, over the rows this
-// sort orders. A caller cannot know a column's type -- the only place that evidence
-// exists is the pass below -- so accepting the caller's guess would be an input this
-// procedure has to distrust anyway. The settled vector is what lands in s.keys.
-//
-// ONE BOUNDED PASS over the data rows, on the main thread, because a sort the user
-// asked for by clicking has to be there when they look up. Still one pass at the key
-// cap: the line is read once and every key's field is cut from that one read, so
-// the row count -- not the key count -- is what the ceiling has to bound. The bound
-// is TABLE_SORT_MAX rows, checked as the rows are counted rather than afterwards, so
-// a 12M-row file pays for 100,000 rows of scanning and then stops -- not for twelve
-// million followed by a refusal.
-//
-// EACH COLUMN'S TYPE IS DECIDED HERE, over the rows being sorted, and NOT read from
-// doc.table_align. That is the difference between a bounded scan that knows its own
-// bound and one that does not. table_compute_widths decides alignment from the
-// first TABLE_SAMPLE (500) rows, which is the right scope for a cosmetic
-// right-align: being wrong costs a column drawn against the wrong edge. Sorting a
-// column numerically because its first 500 cells were numbers, when row 900 holds
-// "N/A", would put that row wherever 0.0 happens to fall and present it as sorted.
-// The evidence for a NUMERIC sort has to cover every row the sort orders, so it is
-// gathered from every row the sort orders -- and per key, because one key can be
-// numeric while another in the same sort is text.
-//
-// Dates deliberately sort as BYTES, not as a third key type. An ISO date sorts
-// correctly as text, which is most of what the design's date detection matches; the
-// d/m/Y masks do not sort correctly under any byte order, and parsing them would
-// need a calendar this file explicitly refuses to grow (see table_is_date). Text
-// is the honest answer for a shape whose ordering is not knowable from the shape.
-table_sort_build :: proc(doc: ^Document, keys: []Sort_Key) -> bool {
-	if doc == nil {return false}
-	// The caller's vector is copied out BEFORE table_sort_clear runs, and the order
-	// is load-bearing: `keys` is allowed to alias s.keys -- a caller cycling the live
-	// sort holds the current vector and hands back a modified one -- and the clear
-	// rewrites every `col` in that array to TABLE_SORT_NONE. Reading `keys` afterwards
-	// would read the reset, not the request.
-	//
-	// Trailing slots get TABLE_SORT_NONE rather than Odin's zero: 0 is a valid column
-	// index, and kv is written into s.keys wholesale on success, so a zeroed tail
-	// would undo exactly the reset table_sort_clear performs (see its comment).
-	kv: [TABLE_SORT_KEYS_MAX]Sort_Key
-	for &k in kv {k.col = TABLE_SORT_NONE}
-	nk := len(keys)
-	usable := nk > 0 && nk <= TABLE_SORT_KEYS_MAX
-	if usable {
-		for i in 0 ..< nk {
-			// `numeric` is dropped on the floor here, not copied: it is settled below.
-			if keys[i].col < 0 {usable = false;break}
-			kv[i] = {keys[i].col, keys[i].desc, false}
-		}
-	}
-	s := &doc.table_sort
-	// Cleared before the first refusal rather than after the last, so that every
-	// `return false` below -- including the two the caller can provoke with a bad
-	// vector -- leaves the document genuinely unsorted rather than half-sorted.
-	//
-	// sort_drop_keys rather than table_sort_clear: under a live filter the latter
-	// re-applies it, a pass over every row this build is about to repeat. Each
-	// refusal below goes through table_sort_clear instead, so a refused sort still
-	// leaves a live filter showing its rows in file order.
-	sort_drop_keys(doc)
-	if !usable {table_sort_clear(doc);return false}
-	first, fok := table_first_data_row(doc)
-	if !fok {table_sort_clear(doc);return false}
-	// Refuse before scanning when the row count is already SETTLED and over the
-	// ceiling. Without this every click on a 12M-row file pays for a full
-	// TABLE_SORT_MAX-row pass -- 285 ms in a debug build, which tablegridtest's
-	// sort_ceiling subcase prints ("sort cost: ... ms for ... rows") -- to arrive
-	// at the same refusal, so the header would cost a visible hitch on every press
-	// and never do anything. Only on an EXACT count: a partial one is smaller than
-	// the truth
-	// by construction, so refusing off it would refuse files that fit.
-	if n, exact := table_row_count(doc); exact && n > TABLE_SORT_MAX {
-		table_sort_clear(doc)
-		s.refused = true
-		return false
-	}
-	delim := doc.table_delim if doc.table_delim != 0 else ','
-
-	// The row offsets are built into their own array and swapped in only on
-	// success. `s.offs` may belong to a live filter (see table_sort_clear), and a
-	// refusal part-way through the scan must hand it back whole rather than half
-	// rebuilt.
-	noffs := make([dynamic]int, 0, 1024)
-
-	// The key bytes, and one item per row. Heap, with explicit frees, rather than
-	// the frame's temp allocator: at the ceiling this is tens of megabytes and the
-	// temp arena would keep the high-water mark for the process's life, while a
-	// sort's scratch is wanted for exactly the length of this procedure.
-	arena := make([dynamic]u8, 0, 64 * 1024)
-	defer delete(arena)
-	items := make([dynamic]Sort_Item, 0, 1024)
-	defer delete(items)
-
-	// Two line-sized buffers rather than one, and the second is not a convenience:
-	// the key has to be extracted somewhere, and every alternative was worse. A
-	// SMALLER key buffer would truncate a long field and hand back a confident wrong
-	// ORDER -- the project notes Shape A with the key rather than the scan
-	// truncated -- and a field cannot exceed the line, which RENDER_LINE_CAP already
-	// bounds. 16 KB on the stack of a procedure the input phase calls once per click.
-	//
-	// ONE key buffer, reused by every key, NOT one per key. A
-	// [TABLE_SORT_KEYS_MAX][RENDER_LINE_CAP]u8 is 16 KB of its own at today's cap of 2,
-	// and it would REPLACE the 8 KB `key` below rather than sit beside it, so the extra
-	// cost is 8 KB and it grows by another RENDER_LINE_CAP (8 KB) per key the cap ever
-	// gains. This line used to say "24 KB more", which was the whole array at a cap of
-	// three rather than the difference it costs. On a stack frame
-	// that test_mode_dispatch already enters deep, and `blocktest` has hit a real
-	// STATUS_STACK_OVERFLOW twice in this tree from exactly that kind of growth. Reuse
-	// is safe because each field is appended to the arena immediately, before the next
-	// extraction overwrites the buffer.
-	buf: [RENDER_LINE_CAP]u8
-	key: [RENDER_LINE_CAP]u8
-	p := first
-	// Per key, because the numeric decision is per key. num_all[i] starts true and
-	// only ever falls: one non-numeric cell anywhere in the sorted rows settles that
-	// key as text.
-	num_all: [TABLE_SORT_KEYS_MAX]bool
-	nonempty: [TABLE_SORT_KEYS_MAX]int
-	for i in 0 ..< nk {num_all[i] = true}
-	for {
-		// The file's TERMINATOR is not a row. A file ending in '\n' leaves a
-		// zero-length line after the last real one (table_is_row_start). Sorting it in
-		// would move a blank into the middle of the data, where it reads as a hole in
-		// the file rather than as the end of it -- so the sorted row set is the file's
-		// data rows and nothing else, the same set the unsorted walk now steps.
-		if !table_is_row_start(doc, p) {break}
-		if len(items) >= TABLE_SORT_MAX {
-			delete(noffs)
-			table_sort_clear(doc)
-			s.refused = true
-			return false
-		}
-		end := base.pt_line_end_cap(&doc.pt, p, RENDER_LINE_CAP)
-		n := base.pt_read(&doc.pt, p, buf[:min(end - p, len(buf))])
-		if n > 0 && buf[n - 1] == '\r' {n -= 1}
-		// ONE line read, k fields cut from it -- the reason the key count does not
-		// multiply the pass. Each field is spanned into the arena and appended before
-		// the next extraction, because `key` is the same buffer every time round.
-		line := string(buf[:n])
-		it := Sort_Item {
-			row = i32(len(items)),
-		}
-		for i in 0 ..< nk {
-			t := strings.trim_space(csv_field_into(line, delim, kv[i].col, key[:]))
-			it.f[i] = {ks = i32(len(arena)), kl = i32(len(t)), empty = len(t) == 0}
-			append(&arena, ..transmute([]u8)t)
-			if !it.f[i].empty {
-				nonempty[i] += 1
-				if !table_is_number(t) {num_all[i] = false}
-			}
-		}
-		append(&items, it)
-		append(&noffs, p)
-		if end >= doc.pt.length {break}
-		p = end + 1
-	}
-	// A short read (a file source whose file changed underneath it)
-	// zero-fills what it could not read and says so on the piece tree, so the keys
-	// above may describe bytes the file no longer has. Refusing is the same
-	// fail-closed answer doc_line_no_at gives for the same event -- an order derived
-	// from zeroes is not a partial answer, it is a wrong one.
-	if base.pt_faulted(&doc.pt) || len(items) == 0 {
-		delete(noffs)
-		table_sort_clear(doc)
-		return false
-	}
-	// Past the last refusal: the new offsets replace the old. The filter, if one is
-	// live, is re-applied against them at the end of this procedure.
-	delete(s.offs)
-	s.offs = noffs
-	// The arena has stopped growing: materialize every key now, never before.
-	//
-	// SABOTAGED AND WATCHED TO FAIL, because this rule's violation is invisible at any
-	// fixture small enough to read: moving these two lines up into the row loop took
-	// tablesorttest's 100,000-row case from a pinned order to an ACCESS VIOLATION
-	// (0xC0000005) mid-sort, and every case before it still passed unchanged. By then
-	// the arena has grown past its 64 KB capacity many times over, so most keys point
-	// into blocks that have been freed. At that size the heap gives the read back a
-	// fault; at a size where it does not, the same bug is a plausible wrong order that
-	// nothing in the output would flag.
-	for &it in items {
-		for i in 0 ..< nk {it.f[i].key = string(arena[it.f[i].ks:it.f[i].ks + it.f[i].kl])}
-	}
-	// Each key's type settles against ITS OWN accumulators. A key that is numeric in
-	// this sort tells the next key nothing, which is why these are not one flag.
-	for i in 0 ..< nk {kv[i].numeric = nonempty[i] > 0 && num_all[i]}
-	scratch: [64]u8
-	for &it in items {
-		for i in 0 ..< nk {
-			if kv[i].numeric && !it.f[i].empty {it.f[i].num = sort_number(it.f[i].key, &scratch)}
-		}
-	}
-	// One comparator for every direction and every key count: the four it replaced
-	// were four copies of the same empty-last and file-order rules, and a fifth would
-	// have been a fifth chance for them to drift apart.
-	ctx := Sort_Ctx {
-		keys  = kv,
-		nkeys = nk,
-	}
-	slice.sort_by_with_data(items[:], sort_less_keys, &ctx)
-	resize(&s.perm, len(items))
-	resize(&s.rank, len(items))
-	for it, pos in items {
-		s.perm[pos] = it.row
-		s.rank[it.row] = i32(pos)
-	}
-	// The SETTLED vector lands, and only now -- after the last refusal, in the same
-	// place `s.keys[0]` used to be written -- so that `nkeys > 0` and a non-empty
-	// `perm` become true together and table_sorted cannot see a half-built sort.
-	s.keys = kv
-	s.nkeys = nk
-	// A LIVE FILTER IS RE-APPLIED against the order just built. `view` is `perm`
-	// with the hidden rows removed, so a re-sort that left it alone would leave the
-	// grid showing the right rows in the OLD order -- and `offs` was rebuilt above,
-	// so `vrank` would be indexing a different array than the one it was made for.
-	//
-	// Here rather than in each of table_sort_set/add/drop/cycle: this is the one
-	// place `perm` is produced, and four call sites is four chances to miss the
-	// fifth -- the argument this file has already made twice.
-	if doc.table_filter.active {table_filter_apply(doc)}
-	return true
-}
-
-// Is there room for `col` in the live sort? Already-a-key columns are always
-// "yes" -- changing a key's direction costs no slot, only appending a NEW one
-// does -- so this is not simply `nkeys < TABLE_SORT_KEYS_MAX`. The one predicate
-// table_sort_add, table_sort_toggle and the header menu's enabled state (Task 5)
-// all branch on, so the cap has exactly one definition rather than three that
-// could drift apart.
-//
-// table_sort_toggle and the menu (menu.odin's can_then_by and its "Then by" row)
-// both pre-check membership with table_sort_key before ever calling this, so the
-// already-a-key branch below never fires from them. table_sort_add is the one
-// caller that calls this unconditionally, key or not -- its own direction-flip
-// path (col already live, only `desc` changing) is what keeps that branch
-// reachable and exercised by tablesorttest rather than untested dead code.
-table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
-	if doc == nil {return false}
-	if _, ok := table_sort_key(doc, col); ok {return true}
-	return doc.table_sort.nkeys < TABLE_SORT_KEYS_MAX
-}
-
-// Replace the live sort with exactly this one key, discarding whatever else was
-// live. Where table_sort_add composes onto the existing vector, this is for a
-// caller that means "this column and only this column" regardless of what came
-// before -- table_sort_cycle below, and Task 5's header-menu "Sort Ascending" /
-// "Sort Descending" rows, which name a single column and a single direction and
-// have no reason to inherit a tie-breaker the menu never mentioned.
-//
-// THE OPEN CELL EDIT IS COMMITTED FIRST, and this is the project notes' "keystrokes are
-// dropped on a reorder" turned from an inherited constraint into a decision.
-// Committing here happens while the anchor is still intact -- nothing has moved
-// yet, so table_edit_line_intact passes and the value lands on the row the user
-// typed it into. The drop path in table_edit_commit survives as the fail-closed
-// guard for a reorder this code did not initiate; it is no longer what happens when
-// a user types into a cell and then clicks a header, which was the case that made
-// the constraint worth deciding. table_sort_add, table_sort_drop and
-// table_sort_toggle below commit the same way, for the same reason: a Ctrl+click
-// that reorders while a cell edit is open would drop the keystrokes exactly as a
-// plain click would. table_sort_cycle below reaches this commit by delegating to
-// this procedure for its ascending/descending transitions; the commit call at the
-// top of table_sort_cycle itself is only needed for the branch that does NOT
-// delegate here (its own descending -> clear).
-//
-// The scroll goes to the TOP of the new order rather than trying to keep the row
-// that was under the pointer. Following a row through a re-sort sounds friendlier
-// and is not: the row the reader is looking for after sorting by Name is at the
-// name they are looking for, which is at the top or found by scrolling, while
-// "keep row 4,113 on screen" leaves them somewhere arbitrary in an order they have
-// not seen yet. It also guarantees doc.top is an offset the permutation contains,
-// which table_sort_pos then never has to be forgiving about. table_sort_add and
-// table_sort_drop below apply the same rule to every reorder they make, including
-// a drop that merely shortens the vector.
-//
-// AND SO DOES CLEARING, as of 2026-08-01 (live pass the design, table_sort_first_row
-// below). This comment used to argue the opposite -- that the two paths which
-// clear the sort entirely, table_sort_cycle's descending -> clear branch and
-// table_sort_drop's last key, should leave doc.top alone because it "is already a
-// real byte offset in the file's own order". It is a real offset. It is the offset
-// of whichever row happened to be sitting at the TOP OF THE SORTED ORDER at the
-// moment of the clear, and in the file's own order that row is nowhere in
-// particular: "on cycling through sorts, it will take you to the bottom of the
-// table on reset sometimes, others it'll be the middle" (the owner, live use,
-// v0.36.0). Being a valid offset was never the property that mattered; being a
-// PREDICTABLE one is. Every transition in this section now lands on the first data
-// row of the order it just produced, and for a clear that order is the file's.
-// Put the view on the first data row of whatever order is live RIGHT NOW -- the
-// permutation's row 0 under a sort, the file's own first data row without one.
-//
-// ONE producer for "scroll to the top", asked after the sort state has already
-// been written, so no caller has to know which of the two it just produced. That
-// is what the clear paths got wrong: they were the only transitions with no call
-// like this, on the reasoning that an unsorted document has no permutation to be
-// an offset into -- true, and not the question. The question is which row the
-// reader ends up looking at, and every other transition answers it the same way.
-table_sort_scroll_top :: proc(doc: ^Document) {
-	if doc == nil {return}
-	off, ok := table_sort_row_at(doc, 0)
-	if !ok {off, ok = table_first_data_row(doc)}
-	if !ok {return}
-	doc.top = off
-	// The current cell stays in its column and goes along to the top: left behind, the
-	// next key would throw the view to wherever its row is in the new order.
-	doc.table_cur.owed = false
-	if c, cok := table_cur(doc); cok && !c.head && (doc.cursor > 0 || doc.table_headerless) {table_cur_put(doc, {p = off, col = c.col})}
-	// A header-only file has no data row to land on; doc.top stays where it is,
-	// which for such a file is already the only place it can be.
-}
-
-table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
-	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	doc.table_cur.resume = false
-	kv := [1]Sort_Key{{col = col, desc = desc}}
-	if !table_sort_build(doc, kv[:]) {return}
-	table_sort_scroll_top(doc)
-}
-
-// A click on the sorted column's header. The design's cycle: ascending, then descending,
-// then back to the file's own order -- so the gesture that turned the sort on is
-// the gesture that turns it off, and there is no second control to find. Always a
-// SINGLE key, replacing whatever was live -- table_sort_toggle below is the
-// gesture that composes a tie-breaker onto an existing sort instead of replacing
-// it.
-//
-// The ascending and descending transitions delegate to table_sort_set above,
-// whose own comment carries the argument for why the open cell edit is committed
-// first and why the scroll lands on the top of the new order rather than
-// following a row. The commit call directly below runs unconditionally -- ahead
-// of the branch below it -- because it is the only commit on the path that clears
-// the sort instead of delegating to table_sort_set; on the other path it is a
-// harmless repeat of the commit table_sort_set performs itself.
-table_sort_cycle :: proc(doc: ^Document, col: int) {
-	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	// table_sort_key already stops at nkeys, so a zero-value Document (keys[0].col
-	// == 0, Odin's zero-is-initialization, which the project rules says not to fight)
-	// cannot read as "column 0 already sorted" the way a raw `s.keys[0].col == col`
-	// compare could. table_sorted is still composed in rather than dropped: its
-	// other two terms, doc.table and len(perm) > 0, are not things table_sort_key
-	// checks, and this is the gesture that has to tell "sorted, click again" from
-	// "not sorted, first click" apart correctly for every one of them.
-	//
-	// Reads `s.keys[k].desc`, not `s.keys[0]`. A plain click can now land on a
-	// column that is a Ctrl+click tie-breaker rather than the primary -- Task 3 is
-	// what made a multi-key sort reachable at all -- and keys[0] would then read a
-	// DIFFERENT column's direction to decide this one's next state.
-	s := &doc.table_sort
-	k, is_key := table_sort_key(doc, col)
-	live := table_sorted(doc) && is_key
-	if live && s.keys[k].desc {
-		table_sort_clear(doc) // descending -> the file's own order
-		table_sort_scroll_top(doc) // ...and its first row, like every other transition
-		return
-	}
-	table_sort_set(doc, col, live) // ascending -> descending; anything else -> ascending
-}
-
-// Append `col` to the live sort, or -- if it is already a key -- change ITS
-// direction and leave every key's precedence exactly where it was.
-//
-// REMOVE-AND-RE-APPEND WAS THE TRAP this task's brief carried in from Task 2's
-// review: precedence is array order, first-wins by construction
-// (TABLE_SORT_KEYS_MAX's comment), so popping an existing key out and pushing it
-// back on at the end would silently demote a primary key to a tie-breaker on
-// every direction flip, with nothing on screen saying it happened. Composing the
-// next vector with the key rewritten AT ITS OWN INDEX is what keeps precedence
-// where the user put it.
-//
-// THE CAP IS CHECKED HERE, before table_sort_build ever sees the vector -- by
-// CALLING table_sort_can_add, not by re-deriving its answer inline. This
-// procedure used to compare `nk` to TABLE_SORT_KEYS_MAX itself, which gave the
-// cap two definitions rather than table_sort_can_add's one -- exactly the drift
-// its comment claimed could not happen. table_sort_build clears the live sort
-// before it validates (documented on table_sort_build's own comment, and pinned
-// there by Task 2's tests), so refusing here, before table_sort_build is ever
-// called, is what keeps an oversized request from erasing every key already live
-// just to learn it should have been refused.
-table_sort_add :: proc(doc: ^Document, col: int, desc: bool) {
-	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	if !table_sort_can_add(doc, col) {return} // full and not already a key: refused, live sort untouched
-	s := &doc.table_sort
-	kv: [TABLE_SORT_KEYS_MAX]Sort_Key
-	nk := s.nkeys
-	for i in 0 ..< nk {kv[i] = s.keys[i]}
-	if k, ok := table_sort_key(doc, col); ok {
-		kv[k].desc = desc // in place -- k, its precedence, does not move
-	} else {
-		kv[nk] = {col = col, desc = desc} // room guaranteed by table_sort_can_add above
-		nk += 1
-	}
-	if !table_sort_build(doc, kv[:nk]) {return}
-	table_sort_scroll_top(doc)
-}
-
-// Remove `col`'s key and rebuild with what is left, preserving the relative
-// precedence of every other live key -- the loop below copies them in their
-// existing order, skipping only the dropped one.
-//
-// Removing the LAST key rebuilds from an empty slice, which is table_sort_build's
-// own "nothing to sort" refusal (`usable := nk > 0 ...` on its first lines) -- the
-// same clear-and-stay-unsorted outcome table_sort_clear performs, reached without
-// a separate branch for it here. That build call returns false, so the
-// scroll-to-top below does not run for it either, matching table_sort_cycle's own
-// descending-to-clear branch: doc.top is left alone because there is no
-// permutation left for it to be an offset into.
-table_sort_drop :: proc(doc: ^Document, col: int) {
-	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	s := &doc.table_sort
-	k, ok := table_sort_key(doc, col)
-	if !ok {return} // not a key -- nothing to drop
-	kv: [TABLE_SORT_KEYS_MAX]Sort_Key
-	nk := 0
-	for i in 0 ..< s.nkeys {
-		if i == k {continue}
-		kv[nk] = s.keys[i]
-		nk += 1
-	}
-	// The build's result is deliberately not branched on. nk == 0 -- the last key
-	// was just dropped -- is table_sort_build's own "nothing to sort" refusal, and
-	// the row-cap refusal reaches here too; both leave the document UNSORTED rather
-	// than unchanged, because the build clears before it validates. So all three
-	// outcomes have the same answer for the scroll, and table_sort_scroll_top reads
-	// the state that was actually produced rather than being told which one it was.
-	table_sort_build(doc, kv[:nk])
-	table_sort_scroll_top(doc)
-}
-
-// Ctrl+click: the three-state cycle PER KEY that composes onto a live sort
-// instead of replacing it -- table_sort_cycle's job -- because "sort by
-// department, then by name" (TABLE_SORT_KEYS_MAX's comment) needs a gesture that
-// adds a tie-breaker without disturbing the key already there.
-//
-// NOT A KEY -> append ascending, through table_sort_add -- but only when
-// table_sort_can_add says there is room. At the cap this does nothing at all,
-// silently, and the two live keys and their order are exactly what they were:
-// the trap this task's brief named by name, delegating the cap check to
-// table_sort_build here would clear the live sort just to learn it should have
-// stayed clear. ASCENDING -> DESCENDING flips in place through table_sort_add,
-// which is what keeps a Ctrl+click on the primary key from demoting it
-// (table_sort_add's own comment carries that argument). DESCENDING -> REMOVED
-// drops just this key through table_sort_drop; removing the last live key leaves
-// the document unsorted.
-table_sort_toggle :: proc(doc: ^Document, col: int) {
-	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
-	k, is_key := table_sort_key(doc, col)
-	switch {
-	case !is_key:
-		if table_sort_can_add(doc, col) {table_sort_add(doc, col, false)}
-	case !doc.table_sort.keys[k].desc:
-		table_sort_add(doc, col, true)
-	case:
-		table_sort_drop(doc, col)
-	}
-}
-
-// --- keeping the ORDER true across a cell edit -----------------------------
-//
-// table_sort_shift, below, keeps the permutation's OFFSETS describing the bytes
-// they were built from. It cannot keep the ORDER true, and nothing did until
-// 2026-08-01: a commit changes a cell's value, and a row's position in the sort is
-// a function of that value, so editing a sorted column left the row sitting where
-// its OLD value had put it -- "I'm sorting alphabetically, I swap G to F, it
-// doesn't update the sort so that the row is moved up" (the owner, live pass v0.36.0
-// the design).
-//
-// ONE ROW MOVES; THE FILE IS NOT RE-SCANNED. table_sort_build costs a full pass
-// over every sorted row -- ~250 ms at the 100,000-row ceiling, ~360 ms with two
-// keys (live pass the design) -- and paying that on every Enter would make editing a large
-// sorted CSV unusable. Repositioning one row is a binary search over the
-// permutation, about seventeen line reads at that ceiling, plus two array moves.
-//
-// THE COMPARATOR IS NOT RESTATED HERE. The search calls sort_less_keys -- the same
-// procedure slice.sort_by_with_data calls -- with a Sort_Ctx built from the live
-// key vector, so "where does this row go now" is answered by the thing that
-// decided where every other row went. A comparison written out again in this
-// section would be the fifth copy of the empty-and-direction rules that
-// sort_less_keys' own comment exists to prevent.
-
-// One row's sort fields, read from the LIVE buffer at `off`.
-//
-// KEY STRINGS COME FROM THE FRAME'S TEMP ALLOCATOR rather than from a growing
-// arena, and that is not a convenience. table_sort_build materializes every key
-// only after its arena has stopped growing, because a [dynamic]u8 that reallocs
-// leaves every earlier key pointing into a freed block -- moving those two lines
-// up into its row loop turned the 100,000-row case into an ACCESS VIOLATION while
-// every smaller fixture still passed. A binary search reads one row at a time and
-// compares it immediately, so a shared arena would meet that hazard on every
-// probe. Temp allocations do not move, and a whole search is a few dozen short
-// strings inside one frame.
-//
-// `numeric` is READ from the live key vector, never re-decided. Whether a column
-// sorts as numbers was settled over every sorted row when the sort was built
-// (table_sort_build's own comment on why that scope is the only honest one), and
-// one row cannot re-settle it. table_sort_reposition refuses the edit that would
-// invalidate that decision rather than quietly sorting against a stale one.
-@(private = "file")
-sort_item_read :: proc(doc: ^Document, off: int, row: i32, keys: []Sort_Key, delim: u8, buf, key: []u8) -> (it: Sort_Item, ok: bool) {
-	if off < 0 || off >= doc.pt.length {return {}, false}
-	end := base.pt_line_end_cap(&doc.pt, off, RENDER_LINE_CAP)
-	n := base.pt_read(&doc.pt, off, buf[:min(end - off, len(buf))])
-	if n < 0 {return {}, false}
-	if n > 0 && buf[n - 1] == '\r' {n -= 1}
-	line := string(buf[:n])
-	it.row = row
-	scratch: [64]u8
-	for k, i in keys {
-		t := strings.trim_space(csv_field_into(line, delim, k.col, key))
-		it.f[i].empty = len(t) == 0
-		// Cloned out before the next field's extraction overwrites `key`, which is
-		// one buffer reused by every key exactly as the build reuses its own.
-		it.f[i].key = strings.clone(t, context.temp_allocator)
-		if k.numeric && !it.f[i].empty {it.f[i].num = sort_number(it.f[i].key, &scratch)}
-	}
-	return it, true
-}
-
-// Move the row whose line starts at `off` to the position its CURRENT value gives
-// it. Returns false when it will not do that safely, and the caller is expected to
-// fall back to a full rebuild rather than to leave the order stale.
-//
-// It refuses in three cases, and only the third is interesting:
-//
-//   - no live sort, or the three parallel arrays disagree about their length.
-//   - `off` is not a row start, or a line read fails. Both mean this procedure was
-//     handed something that is not the row the caller thinks it edited.
-//   - THE EDIT INVALIDATED THE KEY'S TYPE. A numeric key whose new value is
-//     neither empty nor a number cannot be placed: sort_number would give it 0.0
-//     and drop it into the middle of the real data, presenting a typo as a number,
-//     which is exactly the failure Sort_Field.empty exists to prevent for blanks.
-//     The column is no longer numeric and only a rebuild can decide that, because
-//     the decision is over every sorted row and this procedure reads one.
-//
-// The reverse -- a text column whose last non-number was just edited away, which
-// would make it numeric -- is NOT detected, and cannot be by reading one row. The
-// order stays valid under the type it was built with; the next explicit sort
-// re-decides it. Said plainly here because the asymmetry is deliberate: getting it
-// wrong in that direction costs a text sort of numbers, and getting it wrong in
-// the other direction costs a wrong number.
-table_sort_reposition :: proc(doc: ^Document, off: int) -> bool {
-	if !table_sorted(doc) {return false}
-	s := &doc.table_sort
-	if len(s.perm) != len(s.offs) || len(s.rank) != len(s.offs) {return false}
-
-	// The edited row's own data-row index, from its line start. `offs` is ascending
-	// and a commit cannot move the line it wrote into (table_sort_shift leaves an
-	// offset EQUAL to the edit's start alone, and a field's start is never before
-	// its line's), so this is an EXACT lookup rather than table_sort_pos' forgiving
-	// one: an offset that is not a row start is a caller error, not a scroll.
-	j := -1
-	{
-		lo, hi := 0, len(s.offs)
-		for lo < hi {
-			mid := (lo + hi) / 2
-			if s.offs[mid] < off {lo = mid + 1} else {hi = mid}
-		}
-		if lo < len(s.offs) && s.offs[lo] == off {j = lo}
-	}
-	if j < 0 {return false}
-
-	delim := doc.table_delim if doc.table_delim != 0 else ','
-	keys := s.keys[:s.nkeys]
-	// One pair of line-sized scratch buffers for the whole search, from temp rather
-	// than the stack: two RENDER_LINE_CAP arrays is 16 KB, and this runs from the
-	// input phase on a frame whose callers are already deep. Reused by every probe,
-	// which is safe precisely because sort_item_read clones its keys out.
-	buf := make([]u8, RENDER_LINE_CAP, context.temp_allocator)
-	key := make([]u8, RENDER_LINE_CAP, context.temp_allocator)
-
-	edited, eok := sort_item_read(doc, off, i32(j), keys, delim, buf, key)
-	if !eok {return false}
-	for k, i in keys {
-		if k.numeric && !edited.f[i].empty && !table_is_number(edited.f[i].key) {return false}
-	}
-
-	old := int(s.rank[j])
-	if old < 0 || old >= len(s.perm) || int(s.perm[old]) != j {return false}
-	ordered_remove(&s.perm, old)
-
-	// LOWER BOUND over what is left: the first position whose row does not sort
-	// BEFORE the edited one. sort_less_keys ends on a file-order tie-break over
-	// distinct row indices, so the order it defines is total and this bound is a
-	// single exact position rather than a range.
-	ctx := Sort_Ctx {
-		keys  = s.keys,
-		nkeys = s.nkeys,
-	}
-	lo, hi := 0, len(s.perm)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		r := int(s.perm[mid])
-		probe, pok := sort_item_read(doc, s.offs[r], i32(r), keys, delim, buf, key)
-		if !pok {
-			inject_at(&s.perm, old, i32(j)) // put it back exactly where it was
-			return false
-		}
-		if sort_less_keys(probe, edited, &ctx) {lo = mid + 1} else {hi = mid}
-	}
-	inject_at(&s.perm, lo, i32(j))
-
-	// `rank` is rebuilt whole rather than over the moved span. Every position
-	// between the two ends shifted by one, so the span is O(n) in the worst case
-	// anyway, and a full pass cannot leave one stale entry the way an off-by-one on
-	// the bounds could -- and a stale rank is what table_sort_pos reads to decide
-	// which row the scroll is on.
-	for r, pos in s.perm {s.rank[int(r)] = i32(pos)}
-	return true
-}
-
-// Keep the offsets describing the bytes they were built from, across an edit of
-// [at, at+n) with `text`. Called from pt_edit_replace, BEFORE the mutation, beside
-// ckpt_repair and bookmarks_shift_replace for the same reason all three are there:
-// it is the one procedure every buffer write passes through.
-//
-// A NEWLINE ON EITHER SIDE DROPS THE SORT. A row start is the byte after a '\n', so
-// removing a newline destroys a row and inserting one creates a row -- either
-// changes the row SET, which a shift over a fixed-length array cannot express, and
-// a permutation with a stale row count resolves visible rows to lines that are no
-// longer there. Dropping is the fail-closed answer and it costs nothing in
-// practice: the only buffer write table view has is table_edit_commit's
-// single-field splice, and a cell's value can never contain a newline (table_edit_rune
-// refuses every rune below 32 and csv_serialize only ever wraps what is there).
-//
-// Otherwise every offset strictly after `at` moves by len(text) - n. An offset
-// EQUAL to `at` does not: an insert at a line's first byte pushes that line's old
-// bytes right, and the line still begins where it began. Same rule, same reason, as
-// ckpt_repair's `offset <= at` case.
-// Do the bytes about to be removed contain a newline? Read from the LIVE buffer,
-// which is why table_sort_shift has to run before the mutation. doc.odin's own
-// count_newlines is file-private there and this needs a predicate rather than a
-// count, so it is stated here; 512-byte chunks for the same reason
-// table_edit_line_intact uses them (nothing on the frame loop's stack that a
-// RENDER_LINE_CAP buffer would put there). A SHORT read is treated as "yes":
-// having failed to see the bytes, the only safe conclusion is the one that drops
-// the sort.
-@(private = "file")
-sort_range_has_newline :: proc(doc: ^Document, at, n: int) -> bool {
-	buf: [512]u8
-	off := 0
-	for off < n {
-		c := min(len(buf), n - off)
-		got := base.pt_read(&doc.pt, at + off, buf[:c])
-		for b in buf[:got] {if b == '\n' {return true}}
-		if got != c {return true}
-		off += c
-	}
-	return false
-}
-
-// NOT gated on doc.table, and that is a decision rather than an omission. The
-// whole-branch review found this pass running per keystroke in the plain text
-// editor for any document that had once been in the grid, and the tempting fix
-// was a `!doc.table` early return. It would be the wrong one: this procedure's
-// job is to keep `offs` describing the bytes it was built from, and skipping it
-// while the grid is off would leave a permutation that resolves visible rows to
-// lines that have moved -- and the next Ctrl+T would commit a cell edit onto one
-// of them. That is the data-loss failure this whole block exists to prevent,
-// traded for a saved pass. table_sorted gates the VIEW on doc.table; this gates
-// the DATA, and the data has to stay honest for exactly as long as it exists. The
-// real fix was to stop it existing: every leave path clears the sort now, so
-// there is nothing here to shift.
-table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
-	s := &doc.table_sort
-	// `offs` has TWO owners, the sort and the filter (table_filter_open builds it
-	// for an unsorted document, because a filter needs a row index either way), so
-	// the guard asks whether either is live -- not `nkeys == 0` alone. It used to,
-	// and a filter with no sort then kept its offsets through every cell edit: one
-	// length-changing commit left each row below it starting mid-line, the grid
-	// drew a fragment row and lost its last one, and the next edit landed in the
-	// middle of a real line.
-	if (s.nkeys == 0 && !doc.table_filter.active) || len(s.offs) == 0 {return}
-	// A moved newline drops both through table_view_reset, which does not re-apply
-	// the filter first: this runs BEFORE the mutation, so a re-apply here would be a
-	// pass over every row of the old bytes, thrown away one line later.
-	for b in text {
-		if b == '\n' {table_view_reset(doc);return}
-	}
-	if n > 0 && sort_range_has_newline(doc, at, n) {table_view_reset(doc);return}
-	d := len(text) - n
-	if d == 0 {return}
-	// The everyday case first, for the same reason ckpt_repair takes it first: an
-	// edit past the last row moves nothing, and a tailing log would otherwise pay a
-	// full pass per append.
-	if s.offs[len(s.offs) - 1] <= at {return}
-	for &o in s.offs {
-		if o > at {o += d}
-	}
-}
+// (Which row stands where under a sort or a filter: table_order.odin.)
 
 // --- the sorted grid's scroll model ---------------------------------------
 //
@@ -2815,8 +1167,8 @@ table_right :: #force_inline proc(width: f32) -> f32 {return width - SCROLLBAR_W
 // identity rather than its content (table_gutter_w), so it stays put while the
 // cells slide under it, and a pannable width that included it would let the last
 // column stop 56px short of the right edge at full scroll.
-table_view_w :: #force_inline proc(width: f32) -> f32 {
-	return max(0, table_right(width) - table_gutter_w())
+table_view_w :: #force_inline proc(doc: ^Document, width: f32) -> f32 {
+	return max(0, table_right(width) - table_gutter_w(doc))
 }
 
 // One column's laid-out width in pixels: its cells plus the design's padding on both
@@ -2851,7 +1203,7 @@ table_content_w :: proc(doc: ^Document, char_w: f32) -> f32 {
 // fractional, so a truncated bound leaves a sliver of the last column
 // permanently unreachable.
 table_max_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> int {
-	over := table_content_w(doc, char_w) - table_view_w(width)
+	over := table_content_w(doc, char_w) - table_view_w(doc, width)
 	if over <= 0 {return 0}
 	return int(over + 0.5)
 }
@@ -2882,7 +1234,7 @@ table_scroll_x :: proc(doc: ^Document, char_w, width: f32) -> f32 {
 // out another. There is no caller that wants a scroll position other than the
 // document's own.
 //
-// Cells tile from table_gutter_w() MINUS the scroll, not from x = 0 and not
+// Cells tile from table_gutter_w(doc) MINUS the scroll, not from x = 0 and not
 // from TEXT_MARGIN_X.
 // The design's "cell padding 0 10" is the grid's own left inset, and the design's row-number
 // gutter takes its 56px from the origin ahead of the first cell. The gutter is
@@ -2948,7 +1300,7 @@ table_cols_layout :: proc(doc: ^Document, char_w, width: f32, allocator := conte
 	colw := doc.table_widths
 	if len(colw) == 0 {return out[:]}
 	right := table_right(width)
-	gw := table_gutter_w()
+	gw := table_gutter_w(doc)
 	x := gw - table_scroll_x(doc, char_w, width)
 	for c in 0 ..< len(colw) {
 		if x >= right {break}
@@ -2981,7 +1333,7 @@ table_cols_layout :: proc(doc: ^Document, char_w, width: f32, allocator := conte
 // it ends. A band the full width of the window at that moment would be a
 // promise of content that is not there.
 table_content_right :: proc(cols: []Table_Col, width: f32) -> f32 {
-	if len(cols) == 0 {return min(table_gutter_w(), table_right(width))}
+	if len(cols) == 0 {return min(TABLE_GUTTER_W, table_right(width))}
 	last := cols[len(cols) - 1]
 	return min(last.x + last.w, table_right(width))
 }
@@ -3035,7 +1387,7 @@ table_edge_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (c: int
 	if my < top || my >= top + table_header_h(px) {return 0, false}
 	tol := sx(TABLE_RESIZE_HIT_96)
 	right := table_right(width)
-	gw := table_gutter_w()
+	gw := table_gutter_w(doc)
 	if mx < gw {return 0, false} // the sticky gutter is not the table's x axis
 	for col in table_cols_layout(doc, char_w, width) {
 		e := col.x + col.w
@@ -3070,7 +1422,7 @@ table_header_col_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (
 	if doc == nil || len(doc.table_widths) == 0 {return 0, false}
 	top := table_grid_top()
 	if my < top || my >= top + table_header_h(px) {return 0, false}
-	if mx < table_gutter_w() {return 0, false}
+	if mx < table_gutter_w(doc) {return 0, false}
 	for col in table_cols_layout(doc, char_w, width) {
 		if mx >= col.x && mx < col.x + col.w {return col.c, true}
 	}
@@ -3466,7 +1818,10 @@ table_sort_mark :: proc(doc: ^Document, col: Table_Col, char_w, px, right: f32, 
 		return {}, false
 	}
 	m.arrow = table_sort_arrow_rect(col, px, right)
-	if m.rank > 0 && !table_header_marks_fit(col, char_w, px, dg) {
+	// Cut by the edge of the window to less than its marks: there they would stand in the
+	// header of the column before it, which would look sorted.
+	if m.arrow.x < col.x {return {}, false}
+	if m.rank > 0 && (!table_header_marks_fit(col, char_w, px, dg) || m.arrow.x - table_mark_gap() - char_w < col.x) {
 		m.rank = 0
 	}
 	if m.rank > 0 {
@@ -3552,17 +1907,20 @@ Table_Rect :: struct {
 // OVERLAP and the precedence is stated once, here, rather than left to each
 // consumer: the chevron wins, and table_header_at tests it first.
 //
-// `chevron` is the drawn mark's own rectangle, not a padded target around it. A
-// click region larger than the mark would be "clickable where nothing is drawn" --
-// the mirror of the failure table_edge_at's comment was written about -- and the
-// large target for this command already exists: a right-click anywhere in the
-// cell, which is also the route that survives has_chev = false.
+// `chevron` is the room the header keeps for the mark, `button` what a click on it needs,
+// with the mark in its middle: 24 x 24 at 96 DPI. The mark alone is 8 x 4, and a miss sorts the whole table. The button is drawn
+// too, while the pointer is on it, so what opens the menu is still what can be seen. Its
+// right end stops where the column's edge zone begins, and its left end leaves the name's
+// first letter to the sort.
 Table_Header_Cell :: struct {
 	c:        int,
 	body:     Table_Rect, // the cell, clipped to what the gutter and the grid's right edge leave visible
 	chevron:  Table_Rect, // zero-size when suppressed
+	button:   Table_Rect, // zero-size when suppressed
 	has_chev: bool,
 }
+
+TABLE_HEAD_BUTTON_96 :: f32(24)
 
 Table_Header_Hit :: enum {
 	None,
@@ -3605,7 +1963,7 @@ table_header_layout :: proc(
 	top := table_grid_top()
 	hh := table_header_h(px)
 	right := table_right(width)
-	gw := table_gutter_w()
+	gw := table_gutter_w(doc)
 	cw := table_chev_w()
 	ch := table_chev_h()
 	// The marks' run is a cell wider on a column that carries a precedence digit, so
@@ -3624,9 +1982,13 @@ table_header_layout :: proc(
 		}
 		chx := table_header_marks_right(col, right) - cw
 		fits := table_header_marks_fit(col, char_w, px, dg)
-		if col.c == hover_col && fits && chx >= gw {
+		if col.c == hover_col && fits && chx >= x0 { // x0: not in the column before this one
 			hc.has_chev = true
 			hc.chevron = {x = chx, y = top + f32(int((hh - ch) * 0.5)), w = cw, h = ch}
+			bs := min(sx(TABLE_HEAD_BUTTON_96), hh)
+			bx1 := min(col.x + col.w, right) - sx(TABLE_RESIZE_HIT_96)
+			bx0 := max(bx1 - bs, col.x + TABLE_CELL_PAD_X + char_w, gw)
+			hc.button = {x = bx0, y = top + f32(int((hh - bs) * 0.5)), w = bx1 - bx0, h = bs}
 		}
 		append(&out, hc)
 	}
@@ -3673,7 +2035,7 @@ table_header_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (c: i
 	if !ok {return 0, .None}
 	for hc in table_header_layout(doc, char_w, width, px, col) {
 		if hc.c != col {continue}
-		if hc.has_chev && table_rect_hit(hc.chevron, mx, my) {return col, .Chevron}
+		if hc.has_chev && table_rect_hit(hc.button, mx, my) {return col, .Chevron}
 		if table_rect_hit(hc.body, mx, my) {return col, .Body}
 		break
 	}
@@ -3697,6 +2059,7 @@ table_header_at :: proc(doc: ^Document, char_w, width, mx, my, px: f32) -> (c: i
 table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, px: f32 = 0) {
 	clear(&doc.table_widths)
 	clear(&doc.table_align)
+	clear(&doc.table_numbers)
 	doc.table_widths_at = {char_w, px}
 	marks := table_header_marks_cells(char_w, px, false) if char_w > 0 && px > 0 else 0
 	delim := doc.table_delim if doc.table_delim != 0 else ','
@@ -3769,6 +2132,7 @@ table_compute_widths :: proc(doc: ^Document, text: ^plat.Text, char_w: f32 = 0, 
 	for c in 0 ..< len(doc.table_widths) {
 		right := c < len(nonempty) && nonempty[c] > 0 && (num_all[c] || date_all[c])
 		append(&doc.table_align, Table_Align.Right if right else Table_Align.Left)
+		append(&doc.table_numbers, right && num_all[c])
 	}
 }
 
@@ -3945,31 +2309,25 @@ csv_fields :: proc(line: string, delim: u8, allocator := context.temp_allocator)
 // The n-th field of `line`, unquoted, copied into `out`. ALLOCATION-FREE, and that
 // is the whole reason it exists beside csv_fields rather than through it.
 //
-// The sort's pass runs over up to TABLE_SORT_MAX rows and wants exactly one field
-// from each. csv_fields makes a [dynamic]string per line in the frame's temp
-// arena, which nothing frees until the frame ends -- so at the ceiling one header
-// click would leave well over a hundred megabytes of arena behind, permanently,
-// since the temp allocator keeps its high-water mark. This walks the same grammar
+// A row that moves in a sort is compared with twenty others, and wants one field of each.
+// csv_fields makes a [dynamic]string per line in the frame's temp
+// arena, which nothing frees until the frame ends. This walks the same grammar
 // (quotes, "" escapes, a trailing delimiter meaning a final empty field) and writes
 // one field -- through the same iterator, so it cannot come to read a different
 // field than the draw shows.
 //
 // An absent field -- fewer fields on the line than `n` -- is EMPTY, matching what
-// csv_fields' consumers see when they index past the end. For a sort key that is
-// the right reading: a short row has no value in that column, and Sort_Item's
-// `empty` then puts it at the end in both directions rather than sorting it as "".
+// csv_fields' consumers see when they index past the end: a short row has no value in
+// that column.
 //
-// `out` must be able to hold a whole line; see table_sort_build's buffers for why
-// a smaller one is not an option.
-@(private = "file")
+// `out` must be able to hold a whole line: a value that is cut gives a wrong order.
 csv_field_into :: proc(line: string, delim: u8, n: int, out: []u8) -> string {
 	s, _ := csv_field_into_ok(line, delim, n, out)
 	return s
 }
 
-// csv_field_into, saying whether the line HAS field `n` at all -- an empty field
-// and a missing one both read as "", and only table_filter_open needs to tell them
-// apart (a filter on a column no row has).
+// csv_field_into, saying whether the line HAS field `n` at all: an empty field
+// and a missing one both read as "".
 csv_field_into_ok :: proc(line: string, delim: u8, n: int, out: []u8) -> (string, bool) {
 	pos := 0
 	for k := 0; ; k += 1 {
@@ -4021,7 +2379,7 @@ table_links :: proc(doc: ^Document, text: ^plat.Text, px, char_w: f32, rows: int
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	cols := table_cols_layout(doc, char_w, width, allocator)
 	right := table_right(width)
-	gw := table_gutter_w()
+	gw := table_gutter_w(doc)
 	buf: [RENDER_LINE_CAP]u8
 	for r in 0 ..< rows {
 		if !table_is_row_start(doc, p) {break}
@@ -4103,7 +2461,7 @@ table_link_hit :: proc(links: []Table_Link, mx, my, px, row_h: f32) -> (Table_Li
 // table_header_hover_col anyway for the cursor shape, so asking twice would be two
 // chances for the drawn affordance and the pointer to disagree about the same
 // pixel.
-table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, px, char_w: f32, rows: int, width, height: f32, hover_col := TABLE_SORT_NONE) -> (bottom: int) {
+table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, px, char_w: f32, rows: int, width, height: f32, hover_col := TABLE_SORT_NONE, hover_menu := false) -> (bottom: int) {
 	delim := doc.table_delim if doc.table_delim != 0 else ','
 	row_h := table_row_h(px)
 	right := table_right(width)
@@ -4379,7 +2737,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		zeb := g_theme[.Table_Zebra]
 		bg := doc_canvas_clear()
 		ww := sx(TABLE_WARN_W_96)
-		gw := min(table_gutter_w(), cright)
+		gw := min(table_gutter_w(doc), cright)
 		for row, r in vis {
 			ry := table_row_rect_y(px, r)
 			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, ry}, size = {gw, row_h}, color = zeb if table_row_band(absn, r) != 0 else bg}})
@@ -4393,15 +2751,9 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// name the same row.
 			label := fmt.tprintf("%d", absn[r] + 1)
 			w := f32(plat.text_cells(text, transmute([]u8)label, 0, .Doc)) * char_w
-			// Right-aligned to the gutter's inner edge, and CLAMPED AT 0 rather
-			// than truncated. Cutting digits off a row number silently changes
-			// which row it names -- 10432 truncated to 1043 is not a shortened
-			// label, it is a different row -- so a number too wide for 56px runs
-			// left to the window edge and then keeps its full value, encroaching
-			// on the first cell's left padding instead. That is a cosmetic
-			// collision at six digits and up; a truncated number would be a lie at
-			// every zoom level.
-			gx := max(f32(0), table_gutter_w() - TABLE_CELL_PAD_X - w)
+			// Right-aligned to the gutter's inner edge. Never cut: 1043 is not a
+			// shortened 10432, it is another row.
+			gx := max(f32(0), table_gutter_w(doc) - TABLE_CELL_PAD_X - w)
 			color := num_fg
 			if r == cur_row {color = cur_fg}
 			plat.text_draw(gfx, text, label, gx, table_row_baseline_y(px, r), px, color, .Doc)
@@ -4440,6 +2792,10 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			for hc in hcells {
 				if hc.c != hover_col {continue}
 				plat.quads_draw(gfx, qp, []plat.Quad{{pos = {hc.body.x, hc.body.y}, size = {hc.body.w, hc.body.h}, color = g_theme[.Bg_Hover]}})
+				if hover_menu && hc.has_chev {
+					R := sx(4)
+					plat.quads_draw(gfx, qp, []plat.Quad{{pos = {hc.button.x, hc.button.y}, size = {hc.button.w, hc.button.h}, color = g_theme[.Bg_Press], radius = {R, R, R, R}}})
+				}
 				break
 			}
 		}
@@ -4500,19 +2856,16 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 				if !has {continue}
 				color := on_hover(col.c == hover_col, g_theme[.Accent])
 				if m.ghost {
+					if hover_menu {continue} // a click here opens the menu and sorts nothing
 					// Straight alpha over whatever is behind it (quads.odin binds a
 					// SRC_ALPHA blend), so the ghost is the accent at reduced weight
 					// rather than a second color role that would have to be added to
 					// every theme and kept in step with Accent by hand.
 					color[3] *= TABLE_ARROW_GHOST_A
 				}
-				// Quads, not a glyph. The document face is the user's monospace font
-				// and nothing guarantees it has U+25B2/U+25BC -- a missing glyph is a
-				// tofu box or nothing at all, and "nothing at all" would leave the
-				// sorted column indistinguishable from the others, which is the one
-				// thing this mark exists to prevent. Four stacked bars are a triangle
-				// at any font, any DPI and any theme.
-				table_sort_arrow(gfx, qp, m.arrow, m.up, color)
+				// One of Newtpad's own icons, not a glyph: the document face is the user's
+				// monospace font and nothing guarantees it has an arrow.
+				table_sort_arrow(gfx, text, m.arrow, px, m.up, color)
 				if m.rank == 0 {continue}
 				// The DIGIT is a glyph where the arrow is quads, and the difference is
 				// the guarantee rather than a preference: '1' and '2' are ASCII, which
@@ -4545,7 +2898,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// color that carries meaning.
 		for hc in hcells {
 			if !hc.has_chev {continue}
-			table_chevron(gfx, qp, hc.chevron, on_hover(true, g_theme[.Text_Muted]))
+			table_chevron(gfx, text, hc.button, on_hover(true, g_theme[.Text_Primary if hover_menu else .Text_Muted]))
 		}
 		// The gutter's cover strip, in the header band -- the same clip the row pass
 		// applies, for the same reason. A column scrolled part-way under the gutter
@@ -4553,7 +2906,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 		// offset its cells have in the rows, and leaving the header uncovered would
 		// make the sticky 56px look sticky on the data and porous on the heading.
 		// Bg_Raised because that is what the band under it is.
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top()}, size = {min(table_gutter_w(), cright), table_header_h(px)}, color = g_theme[.Bg_Raised]}})
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, table_grid_top()}, size = {min(table_gutter_w(doc), cright), table_header_h(px)}, color = g_theme[.Bg_Raised]}})
 		// A 1px Border_Strong rule beneath it, LAST so it survives both cover
 		// strips and any descender from a tall header name. Border_Strong and not
 		// Border_Subtle: this is the one boundary in the grid now that the column
@@ -4615,34 +2968,19 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 			// brightening the row-number gutter gives the current row, and a role
 			// that clears AA in both themes.
 			//
-			// TWO DRAWS AT THE TWO x's THE LAYOUT PRODUCED, not one draw with the
+			// SEPARATE DRAWS AT THE x's THE LAYOUT PRODUCED, not one draw with the
 			// bright run painted over it: glyph coverage alpha-blends, so overdrawing
 			// would leave every antialiased edge carrying the muted color underneath
-			// and the run would read as slightly bolder than it is. Both origins come
+			// and the run would read as slightly bolder than it is. The origins come
 			// out of sm, so the split cannot land anywhere the hit-test does not
 			// expect -- sm.clear_x IS where the bright text starts, by construction.
 			plat.text_draw(gfx, text, sm.head, sm.x, base_y, px, g_theme[.Text_Muted], .Doc)
 			plat.text_draw(gfx, text, sm.clear_text, sm.clear_x, base_y, px, g_theme[.Text_Secondary], .Doc)
+			plat.text_draw(gfx, text, sm.tail, sm.tail_x, base_y, px, g_theme[.Text_Muted], .Doc)
 		}
 	}
 	return
 }
-
-// The sort direction mark: a solid triangle built from stacked bars, pointing up
-// for ascending, drawn into the rectangle table_sort_arrow_rect produced.
-//
-// ARROW_STEPS bars rather than a real triangle because the renderer draws quads and
-// only quads (the project rules layer boundary: "renderer -- quads only"). Four is enough
-// that the staircase is invisible at 10-16px and few enough that a sorted header
-// costs four quads, not a mesh.
-//
-// It takes the RECT rather than an x/y/w triple so that the one producer's answer
-// is passed around whole -- a caller cannot hand it three of the four numbers from
-// the layout and the fourth from somewhere else -- and it takes the COLOR because
-// the hover ghost is the same triangle at a lower alpha, and a `dim: bool` here
-// would put a second policy decision inside a drawing primitive.
-@(private = "file")
-TABLE_ARROW_STEPS :: 4
 
 // The hover ghost's alpha, as a fraction of the solid arrow's. Low enough that it
 // cannot be mistaken for a live sort at a glance -- the reader must be able to see
@@ -4650,38 +2988,26 @@ TABLE_ARROW_STEPS :: 4
 // against Bg_Hover in both themes.
 TABLE_ARROW_GHOST_A :: f32(0.45)
 
+// The sort mark and the menu's chevron, from the icon set, so they are as smooth as the
+// arrows of the menus and of the "+4" button. The sort mark is an arrow with a stem: two
+// chevrons side by side would be two marks that say the same. It grows with the text it is
+// beside, the chevron with the window.
 @(private = "file")
-table_sort_arrow :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, a: Table_Arrow, up: bool, col: [4]f32) {
-	h := max(hairline(), f32(int(a.h / TABLE_ARROW_STEPS)))
-	for i in 0 ..< TABLE_ARROW_STEPS {
-		// Widest at the base, narrowest at the tip; `up` only decides which end the
-		// tip is at, so one expression covers both directions.
-		k := f32(i if up else TABLE_ARROW_STEPS - 1 - i)
-		bw := a.w * (k + 1) / TABLE_ARROW_STEPS
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {a.x + (a.w - bw) * 0.5, a.y + f32(i) * h}, size = {bw, h}, color = col}})
-	}
+table_sort_arrow :: proc(gfx: ^plat.Gfx, text: ^plat.Text, a: Table_Arrow, px: f32, up: bool, col: [4]f32) {
+	table_icon(gfx, text, .Sort_Up if up else .Sort_Down, {a.x, a.y, a.w, a.h}, px, col)
 }
 
-// The menu chevron: two stacks of square bars stepping inward from each end of
-// the rect and meeting at the bottom middle -- a hollow "v".
-//
-// HOLLOW, where the sort arrow is solid, and that is the one thing this mark has
-// to get right: it is drawn a few pixels from a solid triangle that means
-// "descending", and a filled chevron would be a second solid triangle saying
-// something else entirely. Quads only, for the reason table_sort_arrow records.
-//
-// Takes the RECT whole, like table_sort_arrow, and derives the bar size from it
-// rather than calling table_chev_th() again -- so a rect that came from anywhere
-// but table_header_layout would draw a visibly wrong mark instead of a correct one
-// in the wrong place.
 @(private = "file")
-table_chevron :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, r: Table_Rect, col: [4]f32) {
-	th := max(hairline(), f32(int(r.w / f32(2 * TABLE_CHEV_STEPS - 1))))
-	for i in 0 ..< TABLE_CHEV_STEPS {
-		y := r.y + f32(i) * th
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {r.x + f32(i) * th, y}, size = {th, th}, color = col}})
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {r.x + r.w - th - f32(i) * th, y}, size = {th, th}, color = col}})
-	}
+table_chevron :: proc(gfx: ^plat.Gfx, text: ^plat.Text, r: Table_Rect, col: [4]f32) {
+	table_icon(gfx, text, .Chevron, r, sx(16), col)
+}
+
+@(private = "file")
+table_icon :: proc(gfx: ^plat.Gfx, text: ^plat.Text, id: ui.Icon_Id, r: Table_Rect, px: f32, col: [4]f32) {
+	dl: rd.Draw_List
+	rd.begin(&dl, gfx, nil, text)
+	icon_draw(&dl, id, r.x + (r.w - px) * 0.5, r.y + (r.h - px) * 0.5, px, col)
+	rd.flush(&dl)
 }
 
 // --- in-cell editing -------------------------------------------------------
@@ -4975,6 +3301,7 @@ table_row_whole :: proc(doc: ^Document, p: int, wait: time.Duration = 0) -> Tabl
 	// A row that begins inside a multi-line record is not a row of fields, and no
 	// parse of the row alone can tell (see Table_Quote_Scan). Asked of the carried
 	// state, and refused unless the answer is KNOWN and "no".
+	if inside, known := table_row_inside(doc, p); known {return .Continuation if inside else .None}
 	t0 := time.tick_now()
 	inq, qv := table_quote_at(doc, p)
 	for qv == .Pending && time.tick_since(t0) < wait {inq, qv = table_quote_at(doc, p)}
@@ -5072,7 +3399,7 @@ table_cell_under :: proc(doc: ^Document, mx, my, px, char_w: f32, rows: int, wid
 	// on a value the gutter is painted over, which is a write to a cell the user
 	// cannot see. Explicit rather than implied by where the layout starts, for the
 	// reason table_header_col_at's comment gives.
-	if mx < table_gutter_w() {return}
+	if mx < table_gutter_w(doc) {return}
 	for c in table_cols_layout(doc, char_w, width) {
 		if mx >= c.x && mx < c.x + c.w {return rr, c.c, true}
 	}
@@ -5455,26 +3782,6 @@ table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
 	return .Written
 }
 
-// The row that begins at `off` goes to where its values belong in the live sort.
-table_resort :: proc(doc: ^Document, off: int) {
-	if !table_sorted(doc) {return}
-	if !table_sort_reposition(doc, off) {
-		// Refused -- the commonest reason being an edit that just made a
-		// numeric key non-numeric, which only a full pass can re-decide. Costly
-		// and rare, and leaving the order stale instead would be the bug this
-		// whole path exists to fix. table_sort_build is called directly rather
-		// than through table_sort_set so the scroll is left alone: this is not
-		// a sort gesture, it is an edit.
-		kv, nk := doc.table_sort.keys, doc.table_sort.nkeys
-		table_sort_build(doc, kv[:nk])
-	} else if doc.table_filter.active {
-		// A live filter's `view` is `perm` narrowed, so it has to follow the row
-		// that just moved -- table_sort_build re-applies it, the reposition did
-		// not, and the filtered grid kept the edited row where it used to sort.
-		table_filter_apply(doc)
-	}
-}
-
 // Esc: the old value. What an event wrote meanwhile (table_edit_flush) is taken back; not
 // after a save, which the user asked for.
 table_edit_cancel :: proc(doc: ^Document) {
@@ -5504,7 +3811,7 @@ table_edit_flush :: proc(doc: ^Document) -> (r: Table_Commit) {
 	}
 	c, ok := table_cur(doc)
 	if !ok || c.below || !doc.table {return}
-	doc.table_cur.owed = table_sorted(doc)
+	table_owe(doc, c.p)
 	if c.head {return} // the first line of an empty file: names now
 	f := table_field_on(doc, c.p, c.col)
 	if f.why != .None || f.pad > 0 {return} // the next letter goes on with it (resume)
@@ -5616,11 +3923,9 @@ table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
 // click is: the keys are column positions and the filter's selection is a set of
 // VALUES, and both mean the same thing over the restored bytes. A value the
 // restored column no longer has just has no checkbox; one it newly has starts
-// ticked, which is the filter's fail-open rule (table_filter_apply's keep()). It
-// costs what the user already paid to build them -- one bounded pass each, refused
-// past TABLE_SORT_MAX exactly as the original click would be -- and reports which
-// one refused and why, so the caller can say so rather than show an unsorted grid
-// as though nothing had happened.
+// ticked. In a large table only the rows that changed move (table_view_undone); else the
+// order is made again, beside the window when that takes long (table_run.odin). What did
+// not come back is said, with the reason.
 //
 // Also drops the fitted widths and moves doc.top back onto a line start, since
 // the restored buffer may be shorter, or differ before the top row, and the
@@ -5634,10 +3939,14 @@ table_undo_allowed :: proc(doc: ^Document, cmd: Command_Id) -> bool {
 // blamed the file's size for every refusal -- including a filter whose column the
 // undo had just removed.
 Table_Undo_Drop :: enum u8 {
-	Kept, // re-applied, or there was nothing to re-apply
-	Too_Large, // past TABLE_SORT_MAX rows
+	Kept, // re-applied, or there was nothing to re-apply; or it is being made
+	No_Memory,
 	Column_Gone, // the filter's column is in no row of the restored file
-	No_Rows, // no data rows to apply it to, or a read of them faulted
+	No_Rows, // no data rows to apply it to
+	Unreadable, // a read was refused
+	File_Changed, // another program wrote to the file while it was read
+	Text_Changed,
+	Stopped, // the user canceled it
 }
 
 Table_Undo_Result :: struct {
@@ -5649,41 +3958,43 @@ table_undo_kept :: proc(r: Table_Undo_Result) -> bool {return r.sort == .Kept &&
 // The notice for a table_undo that dropped something; "" when nothing was.
 table_undo_note :: proc(r: Table_Undo_Result, done := "Undone.") -> string {
 	why :: proc(d: Table_Undo_Drop) -> string {
-		switch d {
-		case .Kept:
-		case .Too_Large:
-			return fmt.tprintf("the file is over %d rows", TABLE_SORT_MAX)
-		case .Column_Gone:
-			return "its column is gone"
-		case .No_Rows:
-			return "there are no rows to apply it to"
-		}
-		return ""
+		s := table_drop_why(d)
+		if d == .Column_Gone {s = "its column is gone"}
+		if d == .No_Rows {s = "there are no rows to apply it to"}
+		return "" if s == "" else fmt.tprintf(": %s", s)
 	}
+	s := ""
 	switch {
 	case r.sort != .Kept && r.filter != .Kept:
-		if r.sort == r.filter {return fmt.tprintf("%s The sort and the filter were removed: %s.", done, why(r.sort))}
-		return fmt.tprintf("%s The sort was removed: %s. The filter was removed: %s.", done, why(r.sort), why(r.filter))
+		s = fmt.tprintf("The sort was removed%s. The filter was removed%s.", why(r.sort), why(r.filter))
+		if r.sort == r.filter {s = fmt.tprintf("The sort and the filter were removed%s.", why(r.sort))}
 	case r.sort != .Kept:
-		return fmt.tprintf("%s The sort was removed: %s.", done, why(r.sort))
+		s = fmt.tprintf("The sort was removed%s.", why(r.sort))
 	case r.filter != .Kept:
-		return fmt.tprintf("%s The filter was removed: %s.", done, why(r.filter))
+		s = fmt.tprintf("The filter was removed%s.", why(r.filter))
+	case:
+		return ""
 	}
-	return ""
+	return s if done == "" else fmt.tprintf("%s %s", done, s)
 }
 
 table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 	if doc == nil {return}
-	v := table_view_take(doc)
+	if len(doc.redo if redo else doc.undo) == 0 {return} // and what is being made goes on
+	v := table_view_hold(doc)
 	rev := doc.revision
 	cell := doc.state_cell // an undo leaves the state that this edit made
 	if redo {doc_redo(doc)} else {doc_undo(doc)}
-	if doc.revision == rev {return} // nothing to undo: nothing was dropped either
+	if doc.revision == rev { // nothing to undo: nothing was dropped either
+		table_view_back(doc, &v)
+		return
+	}
 	if redo {cell = doc.state_cell} // ...and a redo comes to it
 	clear(&doc.table_widths)
 	top := clamp(doc.top, 0, doc.pt.length)
 	doc.top, _ = base.pt_line_start_cap(&doc.pt, top, RENDER_LINE_CAP)
-	res = table_view_put(doc, &v)
+	left := doc.undo[:] if redo else doc.redo[:]
+	if len(left) == 0 || !table_view_undone(doc, &v, left[len(left) - 1].root) {res = table_view_put(doc, &v)}
 	// The cell that changed is the current one, and on screen. For an edit made in the
 	// text that is where the undo put the caret.
 	if cell[0] > 0 && cell[0] - 1 <= doc.pt.length {
@@ -5701,50 +4012,6 @@ table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 		table_cur_put(doc, c)
 	}
 	doc.table_cur.reveal = true
-	return
-}
-
-// The sort and the filter as the user set them -- columns, directions and values, and no
-// offset -- so that they can be put back over a text that changed. Temp memory.
-Table_View :: struct {
-	keys:   [TABLE_SORT_KEYS_MAX]Sort_Key,
-	nk:     int,
-	col:    int,
-	filter: bool,
-	hidden: [dynamic]string,
-	pins:   [dynamic]Table_Pin, // Filter to This Value on other columns
-}
-
-table_view_take :: proc(doc: ^Document) -> (v: Table_View) {
-	v.keys, v.nk = doc.table_sort.keys, doc.table_sort.nkeys
-	f := &doc.table_filter
-	v.col, v.filter = f.col, f.active
-	v.hidden.allocator, v.pins.allocator = context.temp_allocator, context.temp_allocator
-	if !v.filter {return}
-	for val, i in f.values {if !f.on[i] {append(&v.hidden, strings.clone(val, context.temp_allocator))}}
-	for p in f.pins {append(&v.pins, Table_Pin{col = p.col, val = strings.clone(p.val, context.temp_allocator)})}
-	return
-}
-
-table_view_put :: proc(doc: ^Document, v: ^Table_View) -> (res: Table_Undo_Result) {
-	if v.nk > 0 && !table_sort_build(doc, v.keys[:v.nk]) {
-		res.sort = .Too_Large if doc.table_sort.refused else .No_Rows
-	}
-	gone: bool
-	if v.filter && !table_filter_open(doc, v.col, v.hidden[:], &gone) {
-		switch {
-		case gone:
-			res.filter = .Column_Gone
-		case doc.table_filter.refused:
-			res.filter = .Too_Large
-		case:
-			res.filter = .No_Rows
-		}
-	} else if v.filter && len(v.pins) > 0 {
-		f := &doc.table_filter
-		for p in v.pins {append(&f.pins, Table_Pin{col = p.col, val = strings.clone(p.val)})}
-		table_filter_apply(doc)
-	}
 	return
 }
 

@@ -280,6 +280,7 @@ quads_draw :: proc(gfx: ^Gfx, qp: ^Quad_Pipeline, quads: []Quad) {
 	if len(quads) == 0 {
 		return
 	}
+	if look_takes(raw_data(quads), min(len(quads), MAX_QUADS) * size_of(Quad)) {return}
 	g_draw.quad_calls += 1
 	n := min(len(quads), MAX_QUADS)
 	g_draw.quad_clamped += len(quads) - n

@@ -119,6 +119,9 @@ palette_resolve_top :: proc(top, item: int, rows: []Palette_Row_Kind, h: f32, m:
 // over the hint row. The program's keyboard scroll resolves against this.
 palette_view_h :: proc(rows: []Palette_Row_Kind, work_h: f32, has_hint: bool, m: Palette_Metrics) -> f32 {
 	if len(rows) == 0 {return 0}
+	m := m
+	has_hint := has_hint
+	m.top, has_hint = palette_short(work_h, has_hint, m)
 	full := f32(0)
 	for k in rows {full += palette_row_h(k, m)}
 	room := work_h - m.edge - m.top - 2 * m.border - m.input_h - (m.hint_h if has_hint else 0) - 2 * m.pad
@@ -126,6 +129,20 @@ palette_view_h :: proc(rows: []Palette_Row_Kind, work_h: f32, has_hint: bool, m:
 		room = m.anchor.y - m.gap - m.edge - 2 * m.border - m.input_h - (m.hint_h if has_hint else 0) - 2 * m.pad
 	}
 	return max(0, min(full, m.list_max - 2 * m.pad, room))
+}
+
+// In a short window the panel makes room for three rows: first it moves up to the window's
+// edge, then it does without the hint. Not a question of what is in the list, so that
+// typing never moves the panel.
+palette_short :: proc(work_h: f32, has_hint: bool, m: Palette_Metrics) -> (top: f32, hint: bool) {
+	top, hint = m.top, has_hint
+	if palette_anchored(m) {return}
+	hint_h := m.hint_h if has_hint else 0
+	missing := 3 * m.row_h - (work_h - m.edge - m.top - 2 * m.border - m.input_h - hint_h - 2 * m.pad)
+	if missing <= 0 {return}
+	top = max(min(m.edge, m.top), m.top - missing)
+	hint = has_hint && missing <= m.top - top + 0.01
+	return
 }
 
 @(private = "file")
@@ -136,9 +153,11 @@ palette_panel_layout :: proc(rows: []Palette_Row_Kind, top: int, work_w, work_h:
 	w := pal_whole(min(m.w, max(0, work_w - 2 * m.edge)))
 	x := pal_whole((work_w - w) * 0.5)
 	y := m.top
+	has_hint := has_hint
+	y, has_hint = palette_short(work_h, has_hint, m)
+	y = pal_whole(y)
 	// A flyout in a window too short for its note row gives the note up first:
 	// the list and the query are the control, the note is commentary.
-	has_hint := has_hint
 	if palette_anchored(m) && has_hint && 2 * m.border + m.input_h + m.hint_h > m.anchor.y - m.gap - m.edge {
 		has_hint = false
 	}

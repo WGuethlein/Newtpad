@@ -48,11 +48,19 @@ restart_armed: bool // atomic: the main thread and the teardown watchdog can bot
 
 // Arm the restart with the exe to start. False (nothing armed) on a path that
 // does not fit, or in a driven process (the driver must never start a product
-// process). Main thread.
+// process) -- but for a test that asks for it, which gets the driven process again,
+// with its own command line. Main thread.
 exit_restart_arm :: proc(exe: string) -> bool {
-	when NEWTPAD_TESTS {if g_drive.on {return false}}
+	cmd := ""
+	when NEWTPAD_TESTS {
+		if g_drive.on {
+			if !exit_test_env_is("NEWTPAD_TEST_RESTART", "1") {return false}
+			args := command_line_args(context.temp_allocator)
+			cmd = cmdline_quote(exe, args[1:])
+		}
+	}
 	if !base.program_path_ok(exe) {return false} // process_spawn's rule
-	cmd := cmdline_quote(exe, nil)
+	if cmd == "" {cmd = cmdline_quote(exe, nil)}
 	w := win.utf8_to_utf16(cmd, context.temp_allocator)
 	if len(w) + 1 > len(restart_cmd) {return false}
 	copy(restart_cmd[:], w)

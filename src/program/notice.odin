@@ -62,6 +62,9 @@ Notice_Id :: enum u8 {
 	Save_Read_Only, // report_save: its Save takes the read-only mark off the file first
 	Open_Failed, // open.odin: files that did not open, or that stopped being readable
 	File_Damaged, // half_saved.odin: a save left a file as a mix; where its whole text is
+	Session_Damaged, // session_damage.odin: the list of open tabs could not be read
+	Start_Careful, // start_watch.odin: the last starts crashed; the tabs are plain text
+	Start_Bare, // ...and so did the careful one; the tabs are not opened
 	Open_Damaged, // app_open_path: bytes in this file are no text; it waits for its tab as an Error does
 }
 
@@ -75,6 +78,10 @@ notice_about_save :: proc(id: Notice_Id) -> bool {
 	}
 	return false
 }
+
+// It stays until it is closed, as an Error does, and it waits when another one comes: what it
+// says is true for the whole run.
+notice_stays :: proc(id: Notice_Id) -> bool {return id == .Session_Damaged || id == .Start_Careful || id == .Start_Bare}
 
 // It waits for its tab instead of ending when another one comes to the front.
 @(private = "file")
@@ -175,7 +182,7 @@ notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.Non
 		}
 	}
 	// A note that belongs to its tab does not end because another one comes.
-	if app_notice_active(a) && a.notice_id == .Open_Damaged && a.notice != msg {notice_park(a)}
+	if app_notice_active(a) && (a.notice_id == .Open_Damaged || notice_stays(a.notice_id)) && a.notice != msg {notice_park(a)}
 	once_showing := app_notice_active(a) && notice_is_once(a.notice_id)
 	if once_showing && kind == .Error {
 		// The Error shows now; the note goes back to the front of the queue.
@@ -193,7 +200,7 @@ notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.Non
 			// becomes "And N more errors."
 			evict := -1
 			for w, i in a.notice_wait {
-				if w.kind != .Error && !notice_is_once(w.id) {evict = i;break}
+				if w.kind != .Error && !notice_is_once(w.id) && !notice_stays(w.id) {evict = i;break}
 			}
 			if evict >= 0 {
 				delete(a.notice_wait[evict].text)
@@ -387,7 +394,7 @@ notice_tick :: proc(a: ^App, hovered: bool) {
 			}
 		}
 	}
-	if a.notice != "" && a.notice_kind != .Error && notice_age(a) >= NOTICE_SECONDS {notice_next(a)}
+	if a.notice != "" && a.notice_kind != .Error && !notice_stays(a.notice_id) && notice_age(a) >= NOTICE_SECONDS {notice_next(a)}
 }
 
 // The card, laid out: the one producer the draw, the press, the hover and the
@@ -491,6 +498,10 @@ notice_run :: proc(a: ^App, k: int) -> (cmd: Command_Id) {
 	}
 	if id == .File_Damaged {
 		half_saved_press(a, gen, act.label) // `gen` is the record's number here
+		return .None
+	}
+	if id == .Start_Careful || id == .Start_Bare {
+		start_press(a, id, act.label)
 		return .None
 	}
 	cmd = act.cmd

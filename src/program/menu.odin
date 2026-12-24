@@ -264,9 +264,9 @@ is_enc_utf16le :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);re
 @(private = "file")
 is_enc_cp1252 :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.enc == .CP1252}
 @(private = "file")
-is_eol_lf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.eol == .LF}
+is_eol_lf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && doc_eol_shown(d) == .LF}
 @(private = "file")
-is_eol_crlf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && d.eol == .CRLF}
+is_eol_crlf :: proc(app: ^App, _: Menu_Item) -> bool {d := app_active(app);return d != nil && doc_eol_shown(d) == .CRLF}
 
 // The header context menu's predicates. All of them read the target column off
 // menu_target_col rather than taking a parameter -- Menu_Item.enabled takes
@@ -340,43 +340,115 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	// to scroll to find the one you need"*. It is the first row
 	// because a search box below the thing it searches reads as a footer.
 	//
-	// (Select All) is NOT filtered out by the query and stays above the values, so
-	// "type three letters, Select All" means all of THE MATCHES -- which is the
-	// operation the search exists to make possible. table_filter_apply reads the
-	// ticks, not the rows, so this is a property of the row set alone.
-	// A PLACEHOLDER, filled in at the bottom of this procedure. The label reports
-	// how many values the loop below kept, and computing that up front would mean a
-	// second pass over every distinct value on every keystroke --
-	// affordable at the old 512-value cap and not at a list that is now allowed to
-	// run to TABLE_SORT_MAX. Index 0 is fixed by these three appends, so the write
-	// at the end cannot land on the wrong row.
+	// (Select All) stays above the values under a search too, and then it means those that
+	// were found (App.filter_found): "type three letters, Select All" is what the search is
+	// for. The words of both rows are menu_filter_more's, which knows how many values there are.
 	append(&app.filter_items, Menu_Item{})
-	append(&app.filter_items, Menu_Item{cmd = .Table_Filter_All, checked = filter_all_on})
+	append(&app.filter_items, Menu_Item{cmd = .Table_Filter_All, checked = filter_all_on, enabled = can_select_all})
 	append(&app.filter_items, sep)
-	shown := 0
-	qt, _ := base.fold_text_make(transmute([]u8)q, true, context.temp_allocator)
-	for v, i in f.values {
-		// THE PAYLOAD IS THE TRUE VALUE INDEX, not the row's position, so a search
-		// that hides rows cannot make a click tick the wrong value. That separation
-		// is the whole reason the filter survives being typed into.
-		if q != "" && !base.fold_has(&qt, v) {continue}
-		append(&app.filter_items, Menu_Item{cmd = .Table_Filter_Toggle, checked = filter_value_on, payload = i})
-		shown += 1
+	app.menu.find_at, app.menu.found_n = 0, 0
+	clear(&app.filter_found)
+	resize(&app.filter_found, (table_filter_count(f) + 63) / 64)
+	if len(app.filter_found) * 64 < table_filter_count(f) {
+		d.no_memory = true
+		return app.filter_items[:]
 	}
-	// HOW MANY VALUES THERE ARE, in the row that already exists. The distinct list
-	// lost its cap in this batch (see table_filter_open), so a column can now put
-	// tens of thousands of checkboxes behind a scrollbar whose thumb is one pixel
-	// tall -- and a list that large should say so rather than let the reader infer
-	// it from the thumb. Folded into the search box rather than given a row of its
-	// own: a new row is a new index, and Menu_Item.payload, menu_item_at and the
-	// keyboard highlight all read indices into this slice, so a row costs four
-	// seams to buy a number.
-	if q == "" {
-		app.filter_items[0].text = fmt.bprintf(app.menu.query_label[:], "Type to search… (%d values)", len(f.values))
-	} else {
-		app.filter_items[0].text = fmt.bprintf(app.menu.query_label[:], "Search: %s_ (%d of %d)", q, shown, len(f.values))
-	}
+	// The rows are appended while the menu is open, and it holds a slice of them: so the
+	// array must not move.
+	reserve(&app.filter_items, len(app.filter_items) + min(table_filter_count(f), MENU_VALUES_MAX) + 1)
+	menu_filter_more(app)
 	return app.filter_items[:]
+}
+
+// More rows than this are no list any more: what is looked for is typed.
+MENU_VALUES_MAX :: 10_000
+MENU_FIND_MS :: 8 // one frame's part of the search in the values
+
+// The next values that have what was typed: a million of them take some frames
+// (table_run_frame). True while there are more to look at.
+menu_filter_more :: proc(app: ^App) -> bool {
+	d := app_active(app)
+	if d == nil || len(app.filter_items) < 3 {return false}
+	f := &d.table_filter
+	n := table_filter_count(f)
+	if len(app.filter_found) * 64 < n {return false}
+	q := string(app.menu.query[:app.menu.query_len])
+	qt, _ := base.fold_text_make(transmute([]u8)q, true, context.temp_allocator)
+	t0 := time.tick_now()
+	i := app.menu.find_at
+	for ; i < n; i += 1 {
+		if i & 1023 == 1023 && time.duration_milliseconds(time.tick_since(t0)) > MENU_FIND_MS {break}
+		listed := len(app.filter_items) - 3
+		if q == "" {
+			if listed >= MENU_VALUES_MAX {break}
+		} else {
+			if !base.fold_has(&qt, table_filter_value(f, i)) {continue}
+			app.menu.found_n += 1
+			app.filter_found[i >> 6] |= 1 << uint(i & 63)
+			if listed >= MENU_VALUES_MAX {continue} // found, and too many to list
+		}
+		// THE PAYLOAD IS THE TRUE VALUE INDEX, not the row's position, so a search
+		// that hides rows cannot make a click tick the wrong value.
+		append(&app.filter_items, Menu_Item{cmd = .Table_Filter_Toggle, checked = filter_value_on, payload = i})
+	}
+	shown := len(app.filter_items) - 3
+	cut := q == "" && i < n && shown >= MENU_VALUES_MAX
+	going := i < n && !cut
+	app.menu.find_at = n if cut else i
+	// The empty value is the last one: nobody can type it.
+	if cut && table_filter_value(f, n - 1) == "" {
+		append(&app.filter_items, Menu_Item{cmd = .Table_Filter_Toggle, checked = filter_value_on, payload = n - 1})
+	}
+	// HOW MANY VALUES THERE ARE, in the row that is there already.
+	all, found := group_int(n), group_int(app.menu.found_n)
+	label := app.menu.query_label[:]
+	switch {
+	case cut:
+		app.filter_items[0].text = fmt.bprintf(label, "Type to search… (the first %s of %s values)", group_int(shown), all)
+	case q == "":
+		app.filter_items[0].text = fmt.bprintf(label, "Type to search… (%s values)", all)
+	case going:
+		app.filter_items[0].text = fmt.bprintf(label, "Search: %s_ (searching…)", q)
+	case app.menu.found_n > shown:
+		app.filter_items[0].text = fmt.bprintf(label, "Search: %s_ (%s of %s, the first %s are here)", q, found, all, group_int(shown))
+	case:
+		app.filter_items[0].text = fmt.bprintf(label, "Search: %s_ (%s of %s)", q, found, all)
+	}
+	// The row above the values means those that were found, once they all are.
+	r := &app.filter_items[1]
+	r.text, r.payload = "", 0
+	if q != "" {
+		r.text, r.payload = "(Select All Found)", MENU_ALL_FOUND
+		if !going && app.menu.found_n > 0 {r.text = fmt.bprintf(app.menu.found_label[:], "(Select All %s Found)", found)}
+	}
+	return going
+}
+
+// Menu_Item.payload of the row that means the values that were found, and not all of them.
+MENU_ALL_FOUND :: -2
+
+// Are they all known, and is there one?
+@(private = "file")
+can_select_all :: proc(app: ^App) -> bool {
+	d := app_active(app)
+	if d == nil {return false}
+	return app.menu.query_len == 0 || app.menu.found_n > 0 && app.menu.find_at >= table_filter_count(&d.table_filter)
+}
+
+// Once per frame while the list is open.
+menu_filter_frame :: proc(app: ^App) {
+	if !menu_filter_waits(app) {return}
+	menu_filter_more(app)
+	app.menu.ctx_items = app.filter_items[:]
+	for it, i in app.menu.ctx_items {
+		if app.menu.item >= 0 {break}
+		if item_enabled(app, it) {app.menu.item = i}
+	}
+}
+menu_filter_waits :: proc(app: ^App) -> bool {
+	if !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return false}
+	d := app_active(app)
+	return d != nil && app.menu.find_at < table_filter_count(&d.table_filter)
 }
 
 // Feed one typed character to the filter dropdown's search box. Returns true when
@@ -439,11 +511,11 @@ menu_is_filter_dropdown :: proc(app: ^App) -> bool {
 // three-way control rather than a button: ticked means "everything is showing",
 // and clicking it when it is ticked hides everything instead.
 @(private = "file")
-filter_all_on :: proc(app: ^App, _: Menu_Item) -> bool {
+filter_all_on :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
-	for on in d.table_filter.on {if !on {return false}}
-	return len(d.table_filter.on) > 0
+	if it.payload == MENU_ALL_FOUND {return app.menu.found_n > 0 && table_filter_all_on(&d.table_filter, app.filter_found[:])}
+	return table_filter_count(&d.table_filter) > 0 && d.table_filter.n_off == 0
 }
 
 @(private = "file")
@@ -451,7 +523,7 @@ filter_value_on :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
 	f := &d.table_filter
-	return it.payload >= 0 && it.payload < len(f.on) && f.on[it.payload]
+	return it.payload >= 0 && it.payload < table_filter_count(f) && table_filter_on(f, it.payload)
 }
 
 // A filter row's LABEL is the value it stands for, not the command's title. The
@@ -538,16 +610,36 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 		}
 		return fmt.tprintf("%s (selection)", named)
 	}
+	if dir, then, sort := sort_row(it.cmd); sort {
+		col, ok := menu_target_col(app)
+		if !ok {return named}
+		return fmt.tprintf("%s %s", "Then by" if then else "Sort", table_order_words(table_col_number(app_active(app), col), dir, title = true))
+	}
 	if it.cmd != .Table_Filter_Toggle {return base}
 	d := app_active(app)
 	if d == nil {return ""}
 	f := &d.table_filter
-	if it.payload < 0 || it.payload >= len(f.values) {return ""}
-	v := f.values[it.payload]
+	if it.payload < 0 || it.payload >= table_filter_count(f) {return ""}
+	v := table_filter_value(f, it.payload)
 	// An EMPTY cell needs a name, or its row is a checkbox with nothing beside it
 	// and no way to tell what it would hide. The grid draws an em dash for the same
 	// reason (TABLE_EMPTY_CELL).
 	return "(blank)" if v == "" else v
+}
+
+@(private = "file")
+sort_row :: proc(c: Command_Id) -> (desc, then, ok: bool) {
+	#partial switch c {
+	case .Table_Sort_Asc:
+		return false, false, true
+	case .Table_Sort_Desc:
+		return true, false, true
+	case .Table_Sort_Then_Asc:
+		return false, true, true
+	case .Table_Sort_Then_Desc:
+		return true, true, true
+	}
+	return
 }
 
 @(private = "file")
@@ -1778,6 +1870,9 @@ Menu_State :: struct {
 	// silently pre-filter the next column's values.
 	query:       [128]u8,
 	query_len:   int,
+	find_at:     int, // the first value of the column that was not looked at (menu_filter_more)
+	found_n:     int, // ...and how many before it have the query
+	found_label: [64]u8,
 	// Where the search row's label is BUILT. Its own buffer because Menu_Item.text
 	// is a borrowed string that has to outlive the frame, and the obvious way to
 	// write it -- format into the temp allocator -- dangles at the next free_all,
@@ -2540,7 +2635,7 @@ menu_row_raw :: proc(app: ^App, it: Menu_Item) -> string {
 	d := app_active(app)
 	#partial switch it.cmd {
 	case .Table_Filter_Toggle:
-		if d != nil && it.payload >= 0 && it.payload < len(d.table_filter.values) {return d.table_filter.values[it.payload]}
+		if d != nil && it.payload >= 0 && it.payload < table_filter_count(&d.table_filter) {return table_filter_value(&d.table_filter, it.payload)}
 	case .Hide_Edit:
 		if d != nil && it.cross && it.payload >= 0 && it.payload < len(d.find.hide.texts) {return d.find.hide.texts[it.payload]}
 	}

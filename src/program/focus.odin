@@ -314,7 +314,8 @@ focus_message_settle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, H: f32
 // would take an Enter or a Tab for its own.
 focus_lost_key :: proc(app: ^App, ev: plat.Input_Event) -> bool {
 	if !app.focus_lost {return false}
-	if app_since(app.focus_lost_at) >= FOCUS_LOST_GUARD {
+	// (Who types a letter is in the text by now, and the Tab after it belongs to that.)
+	if ev.kind == .Char || app_since(app.focus_lost_at) >= FOCUS_LOST_GUARD {
 		app.focus_lost = false
 		return false
 	}

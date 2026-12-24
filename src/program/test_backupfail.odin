@@ -69,8 +69,9 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	bf_line_bidx :: proc(store: string, k: int) -> int {
 		lines := strings.split_lines(bf_disk(fmt.tprintf("%s\\session.txt", store)), context.temp_allocator)
-		if 2 + k >= len(lines) {return -99}
-		f := strings.split_n(lines[2 + k], " ", 7, context.temp_allocator)
+		at := 3 + k if len(lines) > 2 && lines[2] == SESSION_CHECKED else 2 + k
+		if at >= len(lines) {return -99}
+		f := strings.split_n(lines[at], " ", 7, context.temp_allocator)
 		if len(f) < 6 {return -99}
 		n, ok := strconv.parse_int(f[5])
 		return n if ok else -99
@@ -275,6 +276,8 @@ when NEWTPAD_TESTS {
 		fmt.println("-- 9: autosave_due --")
 		t0 := time.tick_now()
 		sec :: proc(t: time.Tick, s: f64) -> time.Tick {return time.tick_add(t, time.Duration(s * f64(time.Second)))}
+		waits := [4]f64{snapshot_wait_s(0.01), snapshot_wait_s(0.25), snapshot_wait_s(1), snapshot_wait_s(60)}
+		bf_chk(&bad, waits == {10, 25, 30, 30}, fmt.tprintf("typing without a rest: snapshots of 0.01, 0.25, 1 and 60 s come every %v s (10, 25, 30, 30)", waits))
 		base_ := autosave_due(true, 3, false, {}, t0)
 		quiet := autosave_due(true, 1, false, {}, t0)
 		clean := autosave_due(false, 3, true, {}, t0)
@@ -778,7 +781,7 @@ when NEWTPAD_TESTS {
 			// Unreadable: the new number is above anything a session.txt can name.
 			num_ok := d.backup_slot - 1 >= NUMBER_BASE_UNKNOWN if unreadable else d.backup_slot > 2
 			old := b0 == "old zero\n" && b1 == "old one\n"
-			if !unreadable { // its texts are read: they are Recovered tabs, and no new text takes their numbers
+			{ // its texts are read: they are Recovered tabs, and no new text takes their numbers
 				rec, _ := plat.dir_entries(fmt.tprintf("%s\\recovered", store), context.temp_allocator)
 				old = b0 == "<missing>" && b1 == "<missing>" && len(rec) == 2 && st.opened == 2
 			}
@@ -835,9 +838,9 @@ when NEWTPAD_TESTS {
 			extra := bf_add(&a, "the 65th tab\n")
 			session_save(&a, true)
 			all := strings.split_lines(strings.trim_right(bf_disk(fmt.tprintf("%s\\session.txt", store)), "\n"), context.temp_allocator)
-			// The tab lines: not the `seq` and `order` lines after them.
-			lines := all
-			for len(lines) > 0 && (strings.has_prefix(lines[len(lines) - 1], "seq ") || strings.has_prefix(lines[len(lines) - 1], "order ")) {lines = lines[:len(lines) - 1]}
+			// The tab lines: not `checked` before them, and not `order`, `seq` and `sum` after them.
+			lines := all[1:]
+			for w in ([]string{"sum ", "seq ", "order "}) {if len(lines) > 0 && strings.has_prefix(lines[len(lines) - 1], w) {lines = lines[:len(lines) - 1]}}
 			eb := bf_disk(bf_backup(store, extra.backup_slot - 1)) if extra.backup_slot > 0 else "<none>"
 			left, _ := plat.dir_entries(dir, context.temp_allocator)
 			bf_chk(&bad, len(lines) - 2 == MAX_SESSION_TABS + 1 && eb == "the 65th tab\n" && !extra.backup_failed && len(left) == 7 && bf_disk(other) == "mine\n", fmt.tprintf("C4 tabs in session.txt %d; the tab over the limit's backup %q; files left in Recovered %d (6 + the user's own, which holds %q)", len(lines) - 2, eb, len(left), bf_disk(other)))
@@ -1269,8 +1272,9 @@ when NEWTPAD_TESTS {
 			d := bf_add(&a, "new text\n")
 			session_save(&a)
 			n := d.backup_slot - 1
-			b0 := bf_disk(bf_backup(store, 0))
-			bf_chk(&bad, hok && !st.restored && n != 0 && n != 1 && n < NUMBER_BASE_UNKNOWN && b0 == "named zero\n", fmt.tprintf("F2 held at start %v, restored %v; the new tab took backup %d; backup-0 %q", hok, st.restored, n, b0))
+			b0 := ""
+			for x in a.docs {if x != nil && x.recovered_file != "" {b0 = strings.clone(bf_disk(x.recovered_file), context.temp_allocator)}}
+			bf_chk(&bad, hok && !st.restored && n != 0 && n != 1 && n < NUMBER_BASE_UNKNOWN && b0 == "named zero\n", fmt.tprintf("F2 held at start %v, restored %v; the new tab took backup %d; the Recovered tab's file %q", hok, st.restored, n, b0))
 			app_destroy(&a)
 		}
 		return

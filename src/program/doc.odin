@@ -552,8 +552,7 @@ split_frac_at :: proc(mx, winw: f32) -> f32 {
 // is why command_dispatch frees it the instant the format returns rather than
 // deferring. Re-measure with jsonperf before moving this number again.
 //
-// Refusing loudly rather than freezing is the house style: table_sort_build
-// refuses past 100,000 rows and the summary row says so.
+// Refusing loudly rather than freezing is the house style.
 FORMAT_MAX :: 256 * 1024 * 1024
 
 // Is `n` bytes too much to format? Split out so the boundary is testable without
@@ -2444,6 +2443,7 @@ Line_Index :: struct {
 	// (index_worker).
 	src:        base.Source,
 	line_count: int, // atomic
+	eols:       base.Eol_Kinds, // atomic (eol_note): the kinds of line break met so far
 	indexed:    int, // atomic (bytes scanned, for progress)
 	total:      int, // == src.len
 	done:       bool, // atomic
@@ -2632,6 +2632,7 @@ Snapshot :: struct {
 	// later state, Enter would write the other kind of break into this one. The
 	// encoding and the BOM do not: they say how the file is written.
 	eol:       base.Line_Ending,
+	eol_one:   bool, // Document.eol_one, for the same reason
 	bytes:     int, // what all of this takes (Document.hist_bytes)
 	state_id:  u64, // the number of this state (Document.state_id)
 	// How many of Document.absorbed this text holds. The ones after are put at its
@@ -2705,7 +2706,10 @@ Document :: struct {
 	odd:           bool,
 	odd_byte:      u8,
 	form_unknown:   bool,
-	eol:        base.Line_Ending, // as opened; what a save writes back
+	// What Enter and a paste write: the kind in the first 4 KB of the file, until a command
+	// changes it. A save writes every line break as it is. doc_eol_shown is what the file has.
+	eol:        base.Line_Ending,
+	eol_one:    bool, // a command made every line break `eol`, whatever the file had
 	top:        int, // byte offset of the top visible (visual) row
 	cursor:     int, // caret byte offset
 	anchor:     int, // other end of the selection (== cursor when none)
@@ -2811,6 +2815,11 @@ Document :: struct {
 	// table_widths — table_compute_widths writes both and nothing else appends to
 	// either, which is what lets table_cols_layout index them together.
 	table_align:  [dynamic]Table_Align,
+	table_numbers: [dynamic]bool, // ...and whether those cells are all numbers (a date is none)
+	// The digits that the largest row number has, and the width of the numbers' column with
+	// them (table_num_settle); 0 before the first frame.
+	table_num_digits: int,
+	table_num_w:      f32,
 	// Widths the USER set by dragging a header edge, in cells; 0
 	// means "not set, use the sample". Separate from table_widths because that
 	// array is CLEARED to force a refit after every cell edit, so a manual width
@@ -3223,6 +3232,10 @@ Document :: struct {
 	// `revision` when the tab was opened: until it moves, the Recovered file holds
 	// this text and the tab needs no backup of its own.
 	recovered_rev:   u64,
+	// The view that its session line has, while a careful start shows it as plain text
+	// (start_watch.odin).
+	plain_view: Doc_View,
+	plain_kept: bool,
 	nl_delta:   int,
 	// Tail-follow (tail.odin). `tail_grown`: the file has grown on disk at least
 	// once while open, which is what makes the FOLLOWING cell mean something.
@@ -3739,6 +3752,7 @@ doc_index_start :: proc(doc: ^Document) {
 	doc.idx.ckpts = make([]Line_Ckpt, doc.idx.src.len / LINE_CKPT_STRIDE + 1)
 	intrinsics.atomic_store(&doc.idx.ckpt_n, 0)
 	intrinsics.atomic_store(&doc.idx.line_count, 0)
+	doc.idx.eols = {} // no worker runs
 	intrinsics.atomic_store(&doc.idx.indexed, 0)
 	intrinsics.atomic_store(&doc.idx.done, false)
 	intrinsics.atomic_store(&doc.idx.fault, false)
@@ -3765,7 +3779,7 @@ doc_index_start :: proc(doc: ^Document) {
 	// across an EDIT; nothing can carry it across a replacement, and a stale one
 	// resolves visible rows to whatever now occupies those bytes. One reset, not a
 	// sort clear (which re-applies a live filter) followed by a filter clear.
-	table_view_reset(doc)
+	table_view_reset(doc, text = true)
 	// Same wholesale replacement, same reason. NOT redundant with pt_edit_replace's
 	// invalidation: doc_recover_from_fault changes bytes (faulted pages come back as
 	// zeros) without any edit, and csvedittest's fault case fails without this line.
@@ -3792,6 +3806,7 @@ doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: line index joined")
 	save_run_stop(doc) // a save of it never lands now
 	eol_run_stop(doc)
+	table_run_stop(doc)
 	// After the join, never before: the worker writes into this array.
 	delete(doc.idx.ckpts)
 	doc.idx.ckpts = nil // same freed-but-live header hazard as lex_idx below
@@ -3828,6 +3843,7 @@ doc_close :: proc(doc: ^Document) {
 	find_fields_free(&doc.find)
 	delete(doc.table_widths)
 	delete(doc.table_align)
+	delete(doc.table_numbers)
 	delete(doc.table_user_w)
 	delete(doc.table_edit_buf)
 	delete(doc.table_edit_orig)
@@ -3837,10 +3853,6 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.table_q.ckpts)
 	doc.table_q = {} // a reload zeroes the struct anyway; a bare close must not keep a dangling header
 	table_sort_free(doc)
-	// The filter owns a clone per distinct value, three arrays and a map, and none
-	// of it was freed here -- table_sort_free sat alone on this line for the whole
-	// life of the feature. Bounded while the distinct list was capped at 512;
-	// unbounded to TABLE_SORT_MAX once that cap came off (2026-08-02).
 	table_filter_free(doc)
 	// The markdown preview's per-block layout cache owns heap storage (a source
 	// copy, a span text store, the shaper's glyph and line-box arrays, and the
@@ -3889,6 +3901,42 @@ when NEWTPAD_TESTS {
 	index_hash_hook: proc(k: int)
 }
 
+eol_note :: proc(idx: ^Line_Index, k: base.Eol_Kinds) {
+	intrinsics.atomic_or((^u8)(&idx.eols), transmute(u8)k)
+}
+
+// The line endings of the text, for everything that names them: both kinds when the file
+// has both anywhere, not only in its first 4 KB. The worker that counts the lines finds
+// them, so for a large file this can change a moment after it opened.
+doc_eol_shown :: proc(doc: ^Document) -> base.Line_Ending {
+	k := transmute(base.Eol_Kinds)intrinsics.atomic_load((^u8)(&doc.idx.eols))
+	if !doc.eol_one && k == {.LF, .CRLF} {return .Mixed}
+	return doc.eol
+}
+
+// The first line break of the file came after its first 4 KB, which said LF for want of
+// any. Every one is CRLF, so that is what Enter writes too.
+doc_eol_settle :: proc(doc: ^Document) {
+	if doc.eol != .LF || doc.eol_one || !doc_index_done(doc) || doc.idx.eols != {.CRLF} {return}
+	doc.eol = .CRLF
+	for l in ([]^[dynamic]Snapshot{&doc.undo, &doc.redo}) {
+		for &s in l {if s.eol == .LF && !s.eol_one {s.eol = .CRLF}}
+	}
+}
+
+// Lines that another program wrote came to the end of the text: how many.
+@(private = "file")
+doc_eol_grown :: proc(doc: ^Document, prev: u8, text: []u8) -> (breaks: int) {
+	k: base.Eol_Kinds
+	k, breaks = base.eol_kinds(prev, text)
+	if doc.eol_one && k - {doc.eol} != {} {
+		doc.eol_one = false
+		k += {doc.eol}
+	}
+	eol_note(&doc.idx, k)
+	return
+}
+
 @(private = "file")
 index_worker :: proc(data: rawptr) {
 	idx := (^Line_Index)(data)
@@ -3915,6 +3963,8 @@ index_worker :: proc(data: rawptr) {
 		plat.file_source_release(fs)
 	}
 	line, i, k := 0, 0, 0
+	kinds: base.Eol_Kinds
+	prev: u8 // the byte before the stride
 	for i < total {
 		if intrinsics.atomic_load(&idx.cancel) {return}
 		wend := min(i + WINDOW, total)
@@ -3950,7 +4000,13 @@ index_worker :: proc(data: rawptr) {
 				k += 1
 			}
 			scan := window[j:min(j + CHUNK, len(window))]
-			for b in scan {if b == '\n' {line += 1}}
+			found, breaks := base.eol_kinds(prev, scan)
+			line += breaks
+			prev = scan[len(scan) - 1]
+			if found - kinds != {} {
+				kinds += found
+				eol_note(idx, kinds)
+			}
 			intrinsics.atomic_store(&idx.indexed, at + len(scan))
 			intrinsics.atomic_store(&idx.line_count, line + 1)
 		}
@@ -5259,7 +5315,7 @@ doc_put_many :: proc(doc: ^Document, root: ^base.Node, length, first, old_end, n
 	push_undo(doc, .Replace)
 	when NEWTPAD_TESTS {if g_batch_step_hook != nil {g_batch_step_hook(doc)}}
 	doc.offset_epoch += 1
-	table_view_reset(doc)
+	table_view_reset(doc, text = true)
 	table_quote_invalidate(doc, first)
 	doc.idx.edit_floor = min(doc.idx.edit_floor, first)
 	if doc.html != nil {html_view_note_edit(doc, first, old_end - first, new_end - first)}
@@ -5420,6 +5476,7 @@ state_facts :: proc(doc: ^Document) -> Snapshot {
 		anchor = doc.anchor,
 		nl_delta = doc.nl_delta,
 		eol = doc.eol,
+		eol_one = doc.eol_one,
 		ckpt_doc = doc.idx.ckpt_doc,
 		state_id = doc.state_id,
 		absorbed_n = doc.absorbed_n,
@@ -5546,9 +5603,9 @@ state_put :: proc(doc: ^Document, s: Snapshot, keep_block := false) {
 	// checkpoints a wrong entry here is a cell edit written to the wrong row.
 	//
 	// table_view_reset rather than the two clears in a row: table_sort_clear on its
-	// own re-applies a live filter -- a pass over up to TABLE_SORT_MAX rows -- which
+	// own counts a live filter's rows again, which
 	// the filter clear then threw away, on every undo in a filtered grid.
-	table_view_reset(doc)
+	table_view_reset(doc, text = true)
 	// The multi-line-record scan describes the old bytes from byte 0 on; nothing
 	// recorded where the restored tree first differs, so it starts again.
 	table_quote_invalidate(doc, 0)
@@ -5562,7 +5619,7 @@ state_put :: proc(doc: ^Document, s: Snapshot, keep_block := false) {
 	doc.cursor = s.cursor
 	doc.anchor = s.anchor
 	doc.nl_delta = s.nl_delta
-	doc.eol = s.eol
+	doc.eol, doc.eol_one = s.eol, s.eol_one
 	// The bookmark set belonging to the restored state, exactly as the tree is.
 	delete(doc.bookmarks)
 	doc.bookmarks = transmute([dynamic]int)runtime.Raw_Dynamic_Array{raw_data(s.bookmarks), len(s.bookmarks), len(s.bookmarks), context.allocator}
@@ -6136,11 +6193,12 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// there -- correctly: that offset is still preceded by '\n', so it is still a
 	// line start, and it now names the first line that arrived from disk, which
 	// is the same line the mark was on, grown some content.
+	prev := doc_byte(doc, doc.pt.length - 1) if doc.pt.length > 0 else 0
 	pt_edit_replace(doc, doc.pt.length, 0, chunk, span)
 	if whole {doc.odd, doc.odd_byte = all.odd, all.odd_byte} // an odd byte got its other half, or is new
 	append(&doc.absorbed, span)
 	doc.absorbed_n = len(doc.absorbed)
-	for b in chunk {if b == '\n' {doc.nl_delta += 1}}
+	doc.nl_delta += doc_eol_grown(doc, prev, chunk)
 	doc.appended += len(chunk)
 	verify_snap_absorbed(doc, chunk)
 	doc_absorbed(doc, s0, to)
@@ -6216,12 +6274,12 @@ doc_grow :: proc(doc: ^Document, r: ^plat.File_Reader, s0: plat.File_Stamp, to: 
 		base.pt_grow_src(&doc.pt, end)
 		if end <= at {continue} // the text has these, from a copy
 		text := b[at - from:]
+		prev := doc_byte(doc, at - 1) if at > 0 else 0
 		floor := doc.idx.edit_floor
 		pt_edit_replace(doc, at, 0, text, {base.SPAN_ORIGINAL, at, end - at})
 		// The line index is about the original, and that has these lines now. So it is the
 		// index that counts them, and not nl_delta, and no edit has touched it.
-		n := 0
-		for c in text {if c == '\n' {n += 1}}
+		n := doc_eol_grown(doc, prev, text)
 		doc.idx.src, doc.idx.total, doc.idx.edit_floor = doc.pt.src, end, floor
 		intrinsics.atomic_store(&doc.idx.indexed, end)
 		intrinsics.atomic_add(&doc.idx.line_count, n)
@@ -6798,11 +6856,14 @@ doc_move_lines :: proc(doc: ^Document, delta: int) {
 	// doc_replace_range collapses to a single caret past the inserted text;
 	// restore the selection so Alt+Up/Down can be held and the move repeated.
 	// A's internal bytes kept their relative layout, so shifting both ends by
-	// A's net displacement reproduces the original selection exactly.
+	// A's net displacement reproduces the original selection exactly. Except its last break:
+	// a selection of whole lines that is now the end of a text without one would end behind
+	// the text, and a copy of it had a NUL there. And two pieces that meet can make one
+	// character (a CR and its LF): the ends are never inside (whole_land does both).
 	new_a_start := region_lo if a_first else region_lo + len(first_bytes) + len(sep_mid)
 	shift := new_a_start - lo
-	doc.anchor = orig_anchor + shift
-	doc.cursor = orig_cursor + shift
+	doc.anchor = base.whole_land(&doc.pt, orig_anchor + shift)
+	doc.cursor = base.whole_land(&doc.pt, orig_cursor + shift)
 	doc.last_edit_at = doc.cursor
 }
 

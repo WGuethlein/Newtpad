@@ -391,6 +391,7 @@ image_tex_create :: proc(gfx: ^Gfx, img: Image) -> (it: Image_Tex, ok: bool) {
 		return {}, false
 	}
 	it.w, it.h = img.tw, img.th
+	g_textures_made += 1
 	return it, true
 }
 
@@ -496,6 +497,10 @@ image_draw :: proc(gfx: ^Gfx, ip: ^Image_Pipeline, it: ^Image_Tex, x, y, w, h: f
 	if ip == nil || !ip.ok || it == nil || it.srv == nil || w <= 0 || h <= 0 {return}
 	ctx := gfx.ctx
 	inst := Image_Instance{{x, y}, {w, h}, {v0, v1}}
+	if look_takes(&inst, size_of(inst)) {
+		look_takes(&it.srv, size_of(it.srv))
+		return
+	}
 	mapped: d3d.MAPPED_SUBRESOURCE
 	if win.SUCCEEDED(ctx->Map((^d3d.IResource)(ip.instances), 0, .WRITE_DISCARD, {}, &mapped)) {
 		mem.copy(mapped.pData, &inst, size_of(inst))

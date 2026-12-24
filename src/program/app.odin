@@ -29,6 +29,7 @@ App :: struct {
 	// would dangle at that frame's free_all, which menu_open_target's own comment
 	// spells out as the trap for exactly this shape of caller.
 	filter_items: [dynamic]Menu_Item,
+	filter_found: [dynamic]u64, // the values that have what was typed there, one bit each
 	hide_items:   [dynamic]Menu_Item, // the list of the hidden texts (hide_list_items)
 	settings:      Settings,
 	// The Settings sheet (Hearth batch 8, settings_sheet.odin): a modal overlay
@@ -79,6 +80,7 @@ App :: struct {
 	tip:           Tip_State,
 	// The preview's link under the pointer, and where it goes (link_click.odin).
 	link_tip:      Link_Tip,
+	tab_hold:      Tab_Hold,
 	tab_drag:      bool,
 	tab_drag_slot: int,
 	// Where the press that began the drag landed, and whether the pointer has since
@@ -457,6 +459,12 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 		free(d)
 		append(&a.open_failed, Open_Failed{strings.clone(path), why})
 		return false
+	}
+	if store_backup_is(path) {
+		// Newtpad's own file (store_backup.odin): a copy, and never a tab of that file.
+		doc_close(d)
+		free(d)
+		return store_backup_open(a, path)
 	}
 	app_apply_view_defaults(a, d) // fresh open -- see the proc's own comment
 	app_activate(a, app_add(a, d))

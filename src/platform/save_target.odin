@@ -229,6 +229,16 @@ is_name_of_another :: proc(wpath: win.wstring) -> bool {
 	return ti.ReparseTag & 0x2000_0000 != 0
 }
 
+// Where the file or folder at `path` really is, whatever it is spelled like: every link, short
+// name and mapped drive followed, and without the `\\?\`. One open. False: it cannot be asked.
+file_final_path :: proc(path: string) -> (real: string, ok: bool) {
+	h := win.CreateFileW(wide_path(path), win.FILE_READ_ATTRIBUTES, SAVE_SHARE_ALL, nil, win.OPEN_EXISTING, win.FILE_FLAG_BACKUP_SEMANTICS, nil)
+	if h == win.INVALID_HANDLE_VALUE {return}
+	defer win.CloseHandle(h)
+	s := handle_final_path(h) or_return
+	return path_identity(s), true
+}
+
 // Where the open file is, every link on the way followed: `\\?\C:\...`, or
 // `\\?\UNC\server\share\...` on a share. A volume with no drive letter and no folder
 // has only its volume name, which every file call takes as well. Temp-allocated.

@@ -5324,6 +5324,7 @@ md_layout_ensure :: proc(
 	measure: f32,
 	in_ctx: Md_Ctx = {},
 ) -> ^Md_Layout {
+	when NEWTPAD_TESTS {start_crash_here("layout")}
 	// Allocated on the first preview pass and never before: a document that is
 	// never previewed pays nothing, which is most of them.
 	if doc.md_layout == nil {doc.md_layout = make([]Md_Layout, MD_LAYOUT_SLOTS)}
@@ -6500,8 +6501,8 @@ Md_Sel_Probe :: struct {
 // Copying needs each block's rendered spans, which means laying each block out --
 // shaping included. That is cheap per block and unbounded over a document, and
 // Ctrl+A on a large markdown file is exactly the case that would discover it. So
-// it refuses past this and says so, the same shape as JSON_FORMAT_MAX and
-// TABLE_SORT_MAX rather than a new idea.
+// it refuses past this and says so, the same shape as FORMAT_MAX
+// rather than a new idea.
 //
 // 4 MB is far past any hand-written document and well inside what one frame can
 // absorb; the number is a starting point rather than a measurement, which is
@@ -7722,7 +7723,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		return
 	case .Fence_Open:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h) - md_cont_px(ytop)}, color = pal.code_bg, radius = {r, r, 0, 0}}})
+		md_box_part(gfx, qp, cx + lay.cbox, md_cont_px(ytop), x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h), r, true, false, pal.code_bg)
 		if lay.label != "" {
 			lpx := md_label_px(m)
 			asc, _, _ := plat.text_vmetrics(text, lpx, .Body)
@@ -7731,7 +7732,7 @@ md_block_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text,
 		return
 	case .Fence_Close:
 		r := m.fence_radius
-		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {cx + lay.cbox, md_cont_px(ytop)}, size = {x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h - lay.ctail) - md_cont_px(ytop)}, color = pal.code_bg, radius = {0, 0, r, r}}}) // not the closing callouts' tail
+		md_box_part(gfx, qp, cx + lay.cbox, md_cont_px(ytop), x1 - lay.crpad - cx - lay.cbox, md_cont_px(ytop + lay.h - lay.ctail), r, false, true, pal.code_bg) // not the closing callouts' tail
 		return
 	case .Table:
 		// Decoration only. The CELLS fall through to shaped_draw below, from

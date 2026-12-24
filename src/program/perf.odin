@@ -45,7 +45,8 @@ perf_init :: proc() {
 		return
 	}
 	g_perf.on = true
-	g_perf.path = p
+	g_perf.path = plat.path_absolute(p, context.allocator) // written at the end, from another folder
+	delete(p)
 	g_perf.t0 = time.tick_now()
 }
 

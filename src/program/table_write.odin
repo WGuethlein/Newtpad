@@ -151,11 +151,7 @@ table_write_cells :: proc(doc: ^Document, to: Table_Pos, fill: Table_Fill) -> (r
 		doc.table_header_mode, doc.table_headerless = .Data, true
 	}
 	indexed := table_indexed(doc)
-	view: Table_View
-	if indexed {
-		view = table_view_take(doc)
-		table_view_reset(doc)
-	}
+	view := table_view_hold(doc)
 	doc_batch_begin(doc, .Replace)
 	#reverse for e in edits {doc_replace_range(doc, e.at, e.n, transmute([]u8)e.text)}
 	ok := doc_batch_end(doc, len(edits))
@@ -172,7 +168,29 @@ table_write_cells :: proc(doc: ^Document, to: Table_Pos, fill: Table_Fill) -> (r
 		doc.top = clamp(moved(edits[:], doc.top), 0, doc.pt.length)
 		clear(&doc.table_widths) // the columns fit again in the next frame
 	}
-	if indexed {kept = table_view_put(doc, &view)}
+	switch {
+	case !ok:
+		table_view_back(doc, &view) // the text is what it was
+	case !table_view_stays(doc, &view, len(rows) + added):
+		kept = table_view_put(doc, &view)
+	case:
+		shifts := make([dynamic]Row_Shift, 0, len(edits), context.temp_allocator)
+		#reverse for e in edits {append(&shifts, Row_Shift{e.at, len(e.text) - e.n})}
+		lines := make([dynamic]int, 0, len(rows), context.temp_allocator)
+		for row in rows {append(&lines, moved(edits[:], row.p))}
+		news := make([dynamic]int, 0, added, context.temp_allocator)
+		if added > 0 {
+			at := made // before the other cells got longer or shorter
+			for e in edits[:len(edits) - 1] {at += len(e.text) - e.n}
+			append(&news, at)
+			for len(news) < added {
+				q := base.pt_line_end_cap(&doc.pt, news[len(news) - 1], RENDER_LINE_CAP) + 1
+				if q >= doc.pt.length || table_byte_at(doc, q - 1) != '\n' {break}
+				append(&news, q)
+			}
+		}
+		if len(news) != added || !table_view_go_on(doc, &view, shifts[:], lines[:], news[:]) {kept = table_view_put(doc, &view)}
+	}
 	if !ok {return .Dropped, .None, 0, kept}
 	table_cur_put(doc, {p = made if to.below else moved(edits[:], p), col = col})
 	doc.table_cur.reveal = true
@@ -255,7 +273,7 @@ write_one :: proc(app: ^App, doc: ^Document, c: Table_Pos, val: string) {
 	case .Open: // no memory: said by notice_tick. Nothing is typed here that could be lost
 		table_edit_cancel(doc)
 	case .Written:
-		doc.table_cur.owed = table_sorted(doc)
+		table_owe(doc, c.p)
 	case .Same, .Lost:
 	}
 	doc.table_cur.reveal, doc.table_cur.resume = true, false // typing after this replaces the value

@@ -577,8 +577,8 @@ fc_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: in
 
 // Is any rect of the current match under the card's box?
 find_card_covers_match :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, drawn: int, card: ui.Rect) -> bool {
-	q: [64]plat.Quad
-	n := fc_match_rects(doc, t, px, char_w, drawn, q[:])
+	q := row_quads(drawn)
+	n := fc_match_rects(doc, t, px, char_w, drawn, q)
 	for r in q[:n] {
 		if r.pos.x < card.x + card.w && card.x < r.pos.x + r.size.x && r.pos.y < card.y + card.h && card.y < r.pos.y + r.size.y {return true}
 	}
@@ -622,8 +622,8 @@ find_card_clear :: proc(doc: ^Document, t: ^plat.Text, card: ui.Rect, px, char_w
 		doc_update_hscroll(doc) // ensure-visible may just have panned: the rects read H_SCROLL
 		drawn := doc_drawn_rows(doc, winh, lh)
 		rows := doc_visible_rows(doc, winh, lh)
-		q: [64]plat.Quad
-		n := fc_match_rects(doc, t, px, char_w, drawn, q[:])
+		q := row_quads(drawn)
+		n := fc_match_rects(doc, t, px, char_w, drawn, q)
 		hit := -1
 		for r, i in q[:n] {
 			if r.pos.x < card.x + card.w && card.x < r.pos.x + r.size.x && r.pos.y < card.y + card.h && card.y < r.pos.y + r.size.y {hit = i;break}
@@ -2802,12 +2802,12 @@ when NEWTPAD_TESTS {
 }
 
 // Highlight rectangles for visible matches (dim; behind text and the selection).
-find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
+find_match_quads :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int) -> []plat.Quad {
 	f := &doc.find
-	if !f.active || find_total(doc) == 0 || doc.search.lines {return 0} // a line is no match
+	if !f.active || find_total(doc) == 0 || doc.search.lines {return nil} // a line is no match
 	// The one range-to-rects producer (wordhi.odin), shared with the word
 	// highlight so the two cannot disagree about where a byte range is drawn.
-	return range_rects(doc, t, px, char_w, rows, {find = true}, g_theme[.Find_Match_Bg], out)
+	return range_quads(doc, t, px, char_w, rows, {find = true}, g_theme[.Find_Match_Bg])
 }
 
 // --- scrollbar match marks ---

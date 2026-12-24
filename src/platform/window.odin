@@ -51,7 +51,8 @@ END_SESSION_REASON: cstring16 : "Newtpad has unsaved changes that are not backed
 // while it genuinely needs continuous frames (a drag auto-scrolling).
 //
 // A screen reader's question is answered here and does not end the wait (uia_serve).
-window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
+// True: the time went by, and nothing arrived.
+window_wait_message :: proc(w: ^Window, timeout_ms: u32) -> (nothing: bool) {
 	until := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
 	left := timeout_ms
 	for {
@@ -62,12 +63,16 @@ window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
 		when NEWTPAD_TESTS {
 			if g_drive.on && g_drive.wait_n > 0 {n, h = u32(g_drive.wait_n), &g_drive.wait[0]}
 		}
-		if MsgWaitForMultipleObjectsEx(n, h, left, QS_ALLINPUT, 0) != n {return} // the time is over, or a handle
+		got := MsgWaitForMultipleObjectsEx(n, h, left, QS_ALLINPUT, 0)
+		if got != n {return got == win.WAIT_TIMEOUT} // the time is over, or a handle
 		if !uia_serve(w, until) {return}
 		left = u32(max(0, time.duration_milliseconds(time.tick_diff(time.tick_now(), until))))
-		if left == 0 {return}
+		if left == 0 {return true}
 	}
 }
+
+// Minimized: no pixel of the window is on a screen.
+window_minimized :: proc(w: ^Window) -> bool {return w.hwnd != nil && bool(win.IsIconic(w.hwnd))}
 @(default_calling_convention = "system")
 foreign dwmapi {
 	DwmExtendFrameIntoClientArea :: proc(hwnd: win.HWND, margins: ^MARGINS) -> win.HRESULT ---

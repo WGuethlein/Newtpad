@@ -99,6 +99,7 @@ Lex_State_Index :: struct {
 
 @(private = "file")
 lex_index_worker :: proc(data: rawptr) {
+	when NEWTPAD_TESTS {start_crash_here("worker")}
 	idx := (^Lex_State_Index)(data)
 	c := idx.content
 	// A rebuild lexes a private copy of its view, read here on the worker so the

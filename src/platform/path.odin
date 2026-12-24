@@ -526,10 +526,10 @@ lock_try :: proc(path: string) -> bool {
 // owner at a time is the main store's lock, not this handle).
 
 // Open `path` for writing, created if missing, cut to zero bytes.
-journal_open :: proc(path: string) -> (h: rawptr, ok: bool) {
+journal_open :: proc(path: string, cut := true) -> (h: rawptr, ok: bool) {
 	hh := win.CreateFileW(wide_path(path), win.GENERIC_WRITE, win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE, nil, win.OPEN_ALWAYS, win.FILE_ATTRIBUTE_NORMAL, nil)
 	if hh == win.INVALID_HANDLE_VALUE {return nil, false}
-	win.SetEndOfFile(hh)
+	if cut {win.SetEndOfFile(hh)}
 	return rawptr(hh), true
 }
 
@@ -687,4 +687,45 @@ env_read :: proc(name: string, allocator := context.temp_allocator) -> (value: s
 	s, err := strings.clone(string(text[:m]), allocator)
 	if err != nil {return "", .Failed}
 	return s, .Set
+}
+
+// --- the current folder ----------------------------------------------------------------
+//
+// Windows keeps the current folder of every process open: while it is that of a running
+// Newtpad, nobody can rename it, delete it or eject its USB stick. So once the command line
+// is read, the current folder becomes the user's own one, which nobody can take away.
+//
+// What still needs the one that Newtpad was started in: the Open and Save As dialogs, where
+// it can be the first folder shown and is what a relative name is under. They get it back
+// for as long as they are open (start_folder_enter).
+@(private = "file")
+g_start_folder: [1024]u16
+@(private = "file")
+g_start_folder_n: u32
+
+// Before this: every relative path from outside has been made whole.
+start_folder_leave :: proc() {
+	if g_start_folder_n == 0 {
+		n := win.GetCurrentDirectoryW(u32(len(g_start_folder)), &g_start_folder[0])
+		if n == 0 || int(n) >= len(g_start_folder) {return} // too long to come back to: stay
+		g_start_folder_n = n
+	}
+	home, _ := env_read("USERPROFILE")
+	if home != "" && path_kind(home) != .Relative && bool(win.SetCurrentDirectoryW(win.utf8_to_wstring(home, context.temp_allocator))) {return}
+	windows: [win.MAX_PATH]u16
+	if n := win.GetSystemDirectoryW(&windows[0], u32(len(windows))); n > 0 && int(n) < len(windows) {win.SetCurrentDirectoryW(cstring16(&windows[0]))}
+}
+
+// A folder that is gone by now is simply not entered.
+start_folder_enter :: proc() {
+	if g_start_folder_n > 0 {win.SetCurrentDirectoryW(cstring16(&g_start_folder[0]))}
+}
+
+// A path in a variable that is read again later, made whole before the folder changes.
+env_path_absolute :: proc(name: string) {
+	v, _ := env_read(name)
+	if v == "" {return}
+	if whole := path_absolute(v); whole != v {
+		win.SetEnvironmentVariableW(win.utf8_to_wstring(name, context.temp_allocator), win.utf8_to_wstring(whole, context.temp_allocator))
+	}
 }

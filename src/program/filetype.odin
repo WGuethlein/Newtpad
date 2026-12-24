@@ -351,6 +351,11 @@ Resolve_Why :: enum u8 {
 doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
 	when NEWTPAD_TESTS {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
 	if doc == nil || doc.kind != .Text {return}
+	// A careful start (start_watch.odin): everything is plain text, unless the user says.
+	if start_careful() && doc.type_src != .User {
+		doc_type_set(doc, .Plain, .Default)
+		return
+	}
 	// 1. The user's answer (or a remembered one) stands, across a reload and an
 	//    append. A Save As to an extension that names a DIFFERENT type drops it:
 	//    `notes.txt` forced to CSV and saved as `notes.json` is JSON.

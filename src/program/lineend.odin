@@ -85,8 +85,7 @@ eol_run_on :: proc(d: ^Document) -> bool {return eol_run_of(d) != nil}
 @(private = "file")
 eol_run_worker :: proc(data: rawptr) {
 	r := (^Eol_Run)(data)
-	if r.fsrc != nil {plat.file_source_hold(r.fsrc)}
-	r.out = eol_run_work(r)
+	r.out = eol_run_work(r) // (held since before the thread began: line_ending_dispatch)
 	if r.fsrc != nil {plat.file_source_release(r.fsrc)}
 	intrinsics.atomic_store(&r.done, true)
 	sync.sema_post(&r.woke)
@@ -228,8 +227,10 @@ line_ending_dispatch :: proc(app: ^App, doc: ^Document, eol: base.Line_Ending) {
 	}
 	r := eol_run_new(doc, eol)
 	if r != nil {
+		if r.fsrc != nil {plat.file_source_hold(r.fsrc)} // from now on the file does not grow under the view
 		if n, _ := append(&g_eol_runs, r); n == 1 {r.th = thread.create_and_start_with_data(r, eol_run_worker)}
 		if r.th == nil {
+			if r.fsrc != nil {plat.file_source_release(r.fsrc)}
 			eol_run_end(r, false)
 			eol_run_free(r)
 			r = nil
@@ -288,8 +289,8 @@ eol_run_land :: proc(r: ^Eol_Run) -> Eol_Result {
 	if r.out == .No_Memory || r.out == .Unreadable {return r.out}
 	if r.out == .Same {
 		// No edit, so no undo step: the state only has another mode from now on.
-		if doc.eol == eol {return .Same}
-		doc.eol = eol
+		if doc_eol_shown(doc) == eol {return .Same}
+		doc.eol, doc.eol_one = eol, true
 		eol_choice_keep(doc)
 		doc_run_end(doc)
 		return .Mode_Only
@@ -316,7 +317,7 @@ eol_run_land :: proc(r: ^Eol_Run) -> Eol_Result {
 	fold_valid := doc.md_fold_epoch == doc.offset_epoch
 	doc_put_many(doc, root, len(r.text), 0, old_len, len(r.text))
 	r.text = nil // the text's now
-	doc.eol = eol
+	doc.eol, doc.eol_one = eol, true
 	for p in places {
 		if p.to != nil {p.to^ = p.off + p.add} else {doc.bookmarks[p.mark] = p.off}
 	}
@@ -357,7 +358,7 @@ eol_choice_keep :: proc(doc: ^Document) {
 	for l in ([]^[dynamic]Snapshot{&doc.undo, &doc.redo}) {
 		for &s in l {
 			// (Lines of another program that the state gets when it comes back can have any.)
-			if lines + s.nl_delta <= 1 && s.absorbed_n == doc.absorbed_n {s.eol = doc.eol}
+			if lines + s.nl_delta <= 1 && s.absorbed_n == doc.absorbed_n {s.eol, s.eol_one = doc.eol, true}
 		}
 	}
 }
@@ -399,6 +400,7 @@ beside_frame :: proc(app: ^App, reports: ^[dynamic]Watch_Entry) -> (changed: boo
 		for d in app.docs {if d != nil && d.gen == gen {eol_run_note_changed(app)}}
 	}
 	clear(&g_eol_lost)
+	for d in app.docs {if d != nil {doc_eol_settle(d)}}
 	for i := len(g_eol_runs) - 1; i >= 0; i -= 1 {
 		r := g_eol_runs[i]
 		if r.doc.revision != r.revision {
@@ -410,13 +412,14 @@ beside_frame :: proc(app: ^App, reports: ^[dynamic]Watch_Entry) -> (changed: boo
 			changed = true
 		}
 	}
+	table_run_frame(app)
 	grow_frame(app, reports)
 	return
 }
 
 beside_wait_ms :: proc(app: ^App) -> (ms: int, ok: bool) {
 	ms, ok = grow_wait_ms(app)
-	if len(g_eol_runs) > 0 || len(g_eol_lost) > 0 {return min(ms, 33), true}
+	if len(g_eol_runs) > 0 || len(g_eol_lost) > 0 || table_run_waits(app) {return min(ms, 33), true}
 	return
 }
 

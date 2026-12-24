@@ -686,7 +686,7 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 		for hc in heads {
 			for hh in table_header_layout(doc, char_w, W, px, hc.c) {
 				if hh.c == hc.c && hh.has_chev {
-					add(&out, fmt.tprintf("table.header[%d].chevron", hc.c), hh.chevron.x, hh.chevron.y, hh.chevron.w, hh.chevron.h, "menu_ctx", .None, hc.c)
+					add(&out, fmt.tprintf("table.header[%d].chevron", hc.c), hh.button.x, hh.button.y, hh.button.w, hh.button.h, "menu_ctx", .None, hc.c)
 				}
 			}
 			add(&out, fmt.tprintf("table.header[%d]", hc.c), hc.body.x, hc.body.y, hc.body.w, hc.body.h, "sort", .None, hc.c)

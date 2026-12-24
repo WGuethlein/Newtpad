@@ -110,7 +110,8 @@ store_marks :: proc() -> [dynamic]Store_Mark {
 	if !ok {return out}
 	read :: proc(out: ^[dynamic]Store_Mark, dir: string) {
 		b, ok := plat.file_read_all(pjoin({dir, "session.txt"}), context.temp_allocator)
-		if !ok {return}
+		if !ok || !strings.contains(string(b), "\nadopted ") {return}
+		if session_txt_parse(string(b)).damage != .None {return} // its word is not enough to delete a store
 		s := string(b)
 		for line in strings.split_lines_iterator(&s) {
 			if !strings.has_prefix(line, "adopted ") {continue}
@@ -284,10 +285,23 @@ store_remove :: proc(dir: string, lock: ^rawptr, left := "-") -> bool {
 // (Write_Error.Kept). For a backup that session.txt names, and for session.txt, that name is
 // then the only place of the text: it gets its own name back before anything sweeps temporary
 // files. A temporary name that does not say which backup it is goes to the Recovered folder.
+//
+// A session.txt that is damaged names nothing for sure: then each such file counts, and a new
+// session.txt that is whole and still has its temporary name takes the place of the damaged one.
 store_tmp_rescue :: proc(dir: string) {
 	sp := pjoin({dir, "session.txt"})
 	names, _ := plat.dir_entries(dir, context.temp_allocator)
-	if ex, _ := plat.path_exists(sp); !ex {
+	damaged := false
+	for n in names {if plat.atomic_tmp_is_of(n, "session.txt") {damaged = session_txt_read(dir).damage != .None;break}}
+	if ex, _ := plat.path_exists(sp); ex && damaged {
+		for n in names {
+			if !plat.atomic_tmp_is_of(n, "session.txt") {continue}
+			b, ok := plat.file_read_all(pjoin({dir, n}), context.temp_allocator)
+			if t := session_txt_parse(string(b)); !ok || t.damage != .None || !t.proven {continue}
+			if session_put_aside(dir, true) {plat.file_rename_over(pjoin({dir, n}), sp)}
+			break
+		}
+	} else if !ex {
 		for n in names {
 			if !plat.atomic_tmp_is_of(n, "session.txt") {continue}
 			b, ok := plat.file_read_all(pjoin({dir, n}), context.temp_allocator)
@@ -300,6 +314,18 @@ store_tmp_rescue :: proc(dir: string) {
 	for n in names {if strings.has_suffix(n, ".newtpad~") {any = true}}
 	if !any {return}
 	named, _ := session_named_numbers(dir)
+	if session_txt_read(dir).damage != .None {
+		for n in names {
+			if !strings.has_prefix(n, "backup-") || !strings.has_suffix(n, ".newtpad~") {continue}
+			own := strings.trim_suffix(n, ".newtpad~")
+			if k, isb := backup_index_of(own); !isb {
+				recovered_move(pjoin({bdir, n}), 0, UNTITLED)
+			} else if ex, _ := plat.path_exists(pjoin({bdir, own})); !ex {
+				plat.file_move(pjoin({bdir, n}), backup_path(bdir, k))
+			}
+		}
+		return
+	}
 	for n in names {
 		if !strings.has_suffix(n, ".newtpad~") {continue}
 		for k in named {

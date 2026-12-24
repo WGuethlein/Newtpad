@@ -3390,16 +3390,23 @@ when NEWTPAD_TESTS {
 			// The line an older Newtpad reads: the same fields, the time and the size
 			// zero. From v0.142.1 on that is "unknown" there too; before, the live file's
 			// stamp, which is what such a build made of the old line as well.
+			// The first tab's line: the one after `active` and the words that newer builds add.
+			tab_line :: proc(store: string) -> string {
+				for l in strings.split_lines(ss_disk(fmt.tprintf("%s\\session.txt", store)), context.temp_allocator) {
+					if len(l) > 0 && l[0] >= '0' && l[0] <= '9' {return l}
+				}
+				return ""
+			}
 			store := ss_store("r12-line")
 			p := fmt.tprintf("%s\\f.txt", store)
 			a, d := ss_app_open(p, "read\n")
 			ss_type(d, "x")
 			session_save(a)
-			l1 := strings.split_lines(ss_disk(fmt.tprintf("%s\\session.txt", store)), context.temp_allocator)[2]
+			l1 := tab_line(store)
 			ss_write(p, THEIRS)
 			ss_poll(d)
 			session_save(a)
-			l2 := strings.split_lines(ss_disk(fmt.tprintf("%s\\session.txt", store)), context.temp_allocator)[2]
+			l2 := tab_line(store)
 			f1, f2 := strings.split_n(l1, " ", 15, context.temp_allocator), strings.split_n(l2, " ", 15, context.temp_allocator)
 			same := len(f1) == 15 && len(f2) == 15
 			for k in 0 ..< min(len(f1), len(f2)) {if k != 6 && k != 7 && f1[k] != f2[k] {same = false}}

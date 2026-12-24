@@ -164,6 +164,7 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 // the journal into backups and session.txt (emergency_adopt).
 @(private = "file")
 diag_on_fatal :: proc() {
+	start_crashed()
 	if g_diag.primary && g_diag.app != nil {
 		if emergency_write(g_diag.app) {intrinsics.atomic_store(&g_diag.written, true)}
 	}

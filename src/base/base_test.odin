@@ -387,3 +387,45 @@ test_decode_ascii_runs :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// 32 bytes at a time and one by one say the same, at every length and across every seam.
+@(test)
+test_eol_kinds :: proc(t: ^testing.T) {
+	data := make([]u8, 40_000)
+	defer delete(data)
+	seed := u32(7)
+	for mode in 0 ..< 4 {
+		for &b, i in data {
+			seed = seed * 1664525 + 1013904223
+			r := (seed >> 16) % 7
+			b = 'x'
+			switch mode {
+			case 0:
+				b = '\n' // more than a lane of the count holds
+			case 1:
+				b = '\r' if i % 2 == 0 else '\n'
+			case 2:
+				b = '\r' if r < 2 else ('\n' if r < 4 else 'x')
+			case 3:
+				b = '\n' if r == 0 else 'x'
+			}
+		}
+		for n in ([]int{0, 1, 2, 31, 32, 33, 34, 63, 64, 65, 200, 8159, 8160, 8161, 8193, 39_999}) {
+			for from in ([]int{0, 1, 2, 5}) {
+				if from + n > len(data) {continue}
+				d := data[from:from + n]
+				prev := data[from - 1] if from > 0 else 0
+				lf, cl := 0, 0
+				for b, i in d {
+					if b != '\n' {continue}
+					if (d[i - 1] if i > 0 else prev) == '\r' {cl += 1} else {lf += 1}
+				}
+				want: Eol_Kinds
+				if lf > 0 {want += {.LF}}
+				if cl > 0 {want += {.CRLF}}
+				k, breaks := eol_kinds(prev, d)
+				testing.expectf(t, k == want && breaks == lf + cl, "mode %d, %d bytes from %d: %v, %d (want %v, %d)", mode, n, from, k, breaks, want, lf + cl)
+			}
+		}
+	}
+}

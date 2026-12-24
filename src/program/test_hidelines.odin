@@ -706,7 +706,7 @@ when NEWTPAD_TESTS {
 		for x in "übers" {palette_input_rune(&app, x)}
 		hl_chk(bad, len(app.palette.results) > 0 && !app.palette.results[0].is_cmd, fmt.tprintf("the palette finds the tab Übersicht (%d results)", len(app.palette.results)))
 		palette_close(&app)
-		for v in ([]string{"École", "ecole", "ÉCOLE", "nothing"}) {append(&d.table_filter.values, strings.clone(v))}
+		for v in ([]string{"École", "ecole", "ÉCOLE", "nothing"}) {base.value_add(&d.table_filter.values, v)}
 		app.menu.query_len = copy(app.menu.query[:], "éc")
 		shown := 0
 		for it in menu_filter_items(&app) {if it.cmd == .Table_Filter_Toggle {shown += 1}}

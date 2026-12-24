@@ -228,8 +228,8 @@ Color_Role :: enum u8 {
 	// The preview's CALLOUT colors, one per Obsidian color family (13 callout
 	// types share 7: Md_Callout_Of maps them). Obsidian: --callout-* = the
 	// --color-*-rgb of its theme, so they differ between Obsidian Dark and Light.
-	// Derived for Dark and Light as the fixed values batch 2 drew (Obsidian
-	// Dark's), so neither theme's look moves.
+	// A callout's title is drawn in them on a tenth of themselves, so each theme has the
+	// lightness that reads at 4.5 to 1 there, with the same hues (seencallouttest).
 	Md_Callout_Blue,
 	Md_Callout_Cyan,
 	Md_Callout_Green,
@@ -435,7 +435,7 @@ theme_dark :: proc() -> Theme {
 		.Border_Subtle   = hx(0x33312F), // line: the one frame hairline, separators
 		.Border_Strong   = hx(0x43413E), // line-2: floating surfaces, controls
 		.Text_Muted      = hx(HEARTH_QUIET_DARK), // text-3, 6.2 on editor
-		.Text_Dim        = hx(0x6A6660), // DISABLED ONLY (WCAG-exempt)
+		.Text_Dim        = hx(0x76726C), // DISABLED ONLY; 3.0 on raised
 		.Text_Secondary  = hx(0xC3BEB6), // text-2, 9.3
 		.Text_Primary    = hx(0xF1EEE9), // text, 14.9
 		.Text_Bright     = hx(0xF1EEE9), // D has one strong text color
@@ -466,11 +466,11 @@ theme_dark :: proc() -> Theme {
 		.Md_Strike       = {0.616, 0.573, 0.518, 1}, // = Md_Muted
 		.Md_Table_Head   = {0.169, 0.153, 0.141, 1}, // v0.117.0's Bg_Raised
 		.Md_Table_Zebra  = {0.149, 0.137, 0.125, 1}, // v0.117.0's Table_Zebra
-		.Md_Callout_Blue   = theme_rgb(2, 122, 255), // Obsidian Dark's, as batch 2 drew them
+		.Md_Callout_Blue   = theme_rgb(53, 138, 254), // Obsidian Dark's, blue and red a little lighter: titles have 4.5
 		.Md_Callout_Cyan   = theme_rgb(83, 223, 221),
 		.Md_Callout_Green  = theme_rgb(68, 207, 110),
 		.Md_Callout_Orange = theme_rgb(233, 151, 63),
-		.Md_Callout_Red    = theme_rgb(251, 70, 76),
+		.Md_Callout_Red    = theme_rgb(252, 71, 77),
 		.Md_Callout_Purple = theme_rgb(168, 130, 255),
 		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
 		.Md_Link_Icon      = {0.616, 0.573, 0.518, 1}, // = Md_Muted
@@ -528,7 +528,7 @@ theme_light :: proc() -> Theme {
 		.Border_Subtle   = hx(0xE5E0D6),
 		.Border_Strong   = hx(0xD5CEC1),
 		.Text_Muted      = hx(HEARTH_QUIET_LIGHT), // text-3, 6.8 on editor
-		.Text_Dim        = hx(0xA9A194), // DISABLED ONLY
+		.Text_Dim        = hx(0x91897D), // DISABLED ONLY; 3.0 on the frame
 		.Text_Secondary  = hx(0x484239), // 9.6
 		.Text_Primary    = hx(0x2A2621), // 14.5
 		.Text_Bright     = hx(0x2A2621),
@@ -559,13 +559,13 @@ theme_light :: proc() -> Theme {
 		.Md_Strike       = {0.420, 0.380, 0.337, 1}, // = Md_Muted
 		.Md_Table_Head   = {1, 1, 1, 1}, // v0.117.0's Bg_Raised
 		.Md_Table_Zebra  = {0.957, 0.945, 0.918, 1}, // v0.117.0's Table_Zebra
-		.Md_Callout_Blue   = theme_rgb(2, 122, 255),
-		.Md_Callout_Cyan   = theme_rgb(83, 223, 221),
-		.Md_Callout_Green  = theme_rgb(68, 207, 110),
-		.Md_Callout_Orange = theme_rgb(233, 151, 63),
-		.Md_Callout_Red    = theme_rgb(251, 70, 76),
-		.Md_Callout_Purple = theme_rgb(168, 130, 255),
-		.Md_Callout_Gray   = theme_rgb(158, 158, 158),
+		.Md_Callout_Blue   = theme_rgb(0, 102, 217), // Obsidian Dark's hues, dark enough for a title on this page: 4.5
+		.Md_Callout_Cyan   = theme_rgb(2, 119, 118),
+		.Md_Callout_Green  = theme_rgb(0, 123, 53),
+		.Md_Callout_Orange = theme_rgb(157, 91, 0),
+		.Md_Callout_Red    = theme_rgb(209, 11, 41),
+		.Md_Callout_Purple = theme_rgb(123, 83, 203),
+		.Md_Callout_Gray   = theme_rgb(107, 107, 107),
 		.Md_Link_Icon      = {0.420, 0.380, 0.337, 1}, // = Md_Muted
 		.Md_Text         = V117_LIGHT_TEXT, // #3D372F
 		.Md_Bold         = {0.173, 0.149, 0.125, 1}, // #2C2620
@@ -825,7 +825,12 @@ theme_derive_follow :: proc(t: ^Theme, set: bit_set[Color_Role]) -> (derived: bi
 // sits on there, since a role is opaque. The project notes' table maps each role to
 // its variable. Obsidian's palette fails some of the contrast rules Dark and
 // Light are held to (themetest lists them): those are Obsidian's choices and
-// are kept, not "fixed", because the point of this theme is to match.
+// are kept, not "fixed", because the point of this theme is to match. The callout colors are
+// the exception (2026-12-24): a callout's title is drawn in them, on a fill of a tenth of
+// the same color, and has 4.5 to 1 there. The hue is Obsidian's, the lightness is as near
+// as that allows, and the value in brackets is Obsidian's (seencallouttest).
+// So are the texts of the window itself (footer, placeholders, hints, shortcuts, "Saved"):
+// 4.5 to 1 where they stand, 3 to 1 for what is switched off (seentexttest).
 theme_obsidian_dark :: proc() -> Theme {
 	h :: theme_rgb
 	t := Theme {
@@ -835,8 +840,8 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Bg_Hover        = h(53, 53, 53), // --background-modifier-hover (white 0.067) over --background-secondary
 		.Border_Subtle   = h(54, 54, 54), // --background-modifier-border
 		.Border_Strong   = h(85, 85, 85), // --background-modifier-border-focus
-		.Text_Muted      = h(102, 102, 102), // --text-faint (list markers, checkbox border, gutter)
-		.Text_Dim        = h(85, 85, 85), // --color-base-40 (below faint: disabled only)
+		.Text_Muted      = h(157, 157, 157), // --text-faint, 102 there; 4.5 on a highlighted row
+		.Text_Dim        = h(115, 115, 115), // --color-base-40, 85 there (disabled only); 3.0 on raised
 		.Text_Secondary  = h(179, 179, 179), // --text-muted
 		.Text_Primary    = h(218, 218, 218), // --text-normal
 		.Text_Bright     = h(218, 218, 218), // --text-normal (--bold-color inherits it; nothing is brighter)
@@ -851,7 +856,7 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Find_Match_Bg   = h(120, 101, 18), // --text-highlight-bg (rgba(255,208,0,0.4)) over --background-primary
 		.Link            = h(166, 138, 249), // --link-color (= --link-external-color)
 		.Warning         = h(233, 151, 63), // --text-warning
-		.Danger          = h(251, 70, 76), // --background-modifier-error
+		.Danger          = h(255, 83, 85), // --background-modifier-error
 		.Success         = h(68, 207, 110), // --text-success
 		.Md_Heading      = h(218, 218, 218), // --h1..h6-color are unset: headings inherit --text-normal
 		.Md_Code         = h(218, 218, 218), // --code-normal
@@ -863,11 +868,11 @@ theme_obsidian_dark :: proc() -> Theme {
 		.Md_Strike       = h(218, 218, 218), // del keeps --text-normal (ref dump)
 		.Md_Table_Head   = h(30, 30, 30), // --table-header-background: transparent, i.e. the page
 		.Md_Table_Zebra  = h(30, 30, 30), // --table-row-alt-background: transparent, i.e. the page
-		.Md_Callout_Blue   = h(2, 122, 255), // --callout-info/note/todo
+		.Md_Callout_Blue   = h(61, 142, 255), // --callout-info/note/todo, lighter (2, 122, 255)
 		.Md_Callout_Cyan   = h(83, 223, 221), // --callout-summary/tip
 		.Md_Callout_Green  = h(68, 207, 110), // --callout-success
 		.Md_Callout_Orange = h(233, 151, 63), // --callout-question/warning
-		.Md_Callout_Red    = h(251, 70, 76), // --callout-fail/error/bug
+		.Md_Callout_Red    = h(255, 76, 80), // --callout-fail/error/bug, lighter (251, 70, 76)
 		.Md_Callout_Purple = h(168, 130, 255), // --callout-example
 		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
@@ -913,6 +918,8 @@ theme_obsidian_dark :: proc() -> Theme {
 	// the chrome roles this theme states unchanged, so its preview is unchanged
 	// by construction.
 	theme_derive_all(&t, THEME_HEARTH_ROLES)
+	t[.Md_Muted] = h(102, 102, 102) // --text-faint: the page keeps Obsidian's
+	t[.Accent_Text] = h(166, 139, 255) // the accent, light enough for text on every surface
 	return t
 }
 
@@ -927,8 +934,8 @@ theme_obsidian_light :: proc() -> Theme {
 		.Bg_Hover        = h(230, 230, 230), // --background-modifier-hover (black 0.067) over --background-secondary
 		.Border_Subtle   = h(224, 224, 224), // --background-modifier-border
 		.Border_Strong   = h(189, 189, 189), // --background-modifier-border-focus
-		.Text_Muted      = h(171, 171, 171), // --text-faint
-		.Text_Dim        = h(189, 189, 189), // --color-base-40
+		.Text_Muted      = h(103, 103, 103), // --text-faint, 171 there; 4.5 on a highlighted row
+		.Text_Dim        = h(142, 142, 142), // --color-base-40, 189 there (disabled only); 3.0 on the frame
 		.Text_Secondary  = h(92, 92, 92), // --text-muted
 		.Text_Primary    = h(34, 34, 34), // --text-normal
 		.Text_Bright     = h(34, 34, 34), // --text-normal
@@ -942,9 +949,9 @@ theme_obsidian_light :: proc() -> Theme {
 		.Table_Zebra     = h(250, 250, 250), // --background-primary-alt
 		.Find_Match_Bg   = h(255, 236, 153), // --text-highlight-bg over --background-primary
 		.Link            = h(138, 92, 245), // --link-color
-		.Warning         = h(236, 117, 0), // --text-warning
-		.Danger          = h(233, 49, 71), // --background-modifier-error
-		.Success         = h(8, 185, 78), // --text-success
+		.Warning         = h(179, 87, 1), // --text-warning, darker (236, 117, 0)
+		.Danger          = h(219, 30, 60), // --background-modifier-error, darker (233, 49, 71)
+		.Success         = h(0, 137, 55), // --text-success, darker (8, 185, 78)
 		.Md_Heading      = h(34, 34, 34), // inherits --text-normal
 		.Md_Code         = h(34, 34, 34), // --code-normal
 		.Md_Code_Bg      = h(250, 250, 250), // --code-background
@@ -955,13 +962,13 @@ theme_obsidian_light :: proc() -> Theme {
 		.Md_Strike       = h(34, 34, 34), // --text-normal
 		.Md_Table_Head   = h(255, 255, 255), // transparent: the page
 		.Md_Table_Zebra  = h(255, 255, 255), // transparent: the page
-		.Md_Callout_Blue   = h(8, 109, 221), // --callout-info/note/todo
-		.Md_Callout_Cyan   = h(0, 191, 188), // --callout-summary/tip
-		.Md_Callout_Green  = h(8, 185, 78), // --callout-success
-		.Md_Callout_Orange = h(236, 117, 0), // --callout-question/warning
-		.Md_Callout_Red    = h(233, 49, 71), // --callout-fail/error/bug
-		.Md_Callout_Purple = h(120, 82, 238), // --callout-example
-		.Md_Callout_Gray   = h(158, 158, 158), // --callout-quote
+		.Md_Callout_Blue   = h(0, 105, 217), // --callout-info/note/todo, darker (8, 109, 221)
+		.Md_Callout_Cyan   = h(0, 121, 119), // --callout-summary/tip, darker (0, 191, 188)
+		.Md_Callout_Green  = h(0, 126, 50), // --callout-success, darker (8, 185, 78)
+		.Md_Callout_Orange = h(173, 84, 0), // --callout-question/warning, darker (236, 117, 0)
+		.Md_Callout_Red    = h(211, 14, 54), // --callout-fail/error/bug, darker (233, 49, 71)
+		.Md_Callout_Purple = h(117, 78, 234), // --callout-example, darker (120, 82, 238)
+		.Md_Callout_Gray   = h(109, 109, 109), // --callout-quote, darker (158, 158, 158)
 		.Md_Link_Icon      = h(136, 136, 136), // the external-link SVG's #888 (links reference PNG)
 		.Bookmark        = h(138, 92, 245), // --text-accent
 		.Match_Mark      = h(236, 117, 0), // --color-orange
@@ -1005,6 +1012,8 @@ theme_obsidian_light :: proc() -> Theme {
 	// the chrome roles this theme states unchanged, so its preview is unchanged
 	// by construction.
 	theme_derive_all(&t, THEME_HEARTH_ROLES)
+	t[.Md_Muted] = h(171, 171, 171) // --text-faint: the page keeps Obsidian's
+	t[.Accent_Text] = h(115, 82, 193) // the accent, dark enough for text on every surface
 	return t
 }
 

@@ -13,6 +13,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
 
@@ -115,7 +116,7 @@ when NEWTPAD_TESTS {
 		if !ok {return false}
 		c, _ := table_cur(t.d)
 		for k in table_cols_layout(t.d, TK_CW, W) {
-			if k.c == c.col {return k.x >= table_gutter_w() - 1.5 && (r.w >= k.w - 1.5 || r.w >= table_view_w(W) - 1.5)}
+			if k.c == c.col {return k.x >= table_gutter_w(t.d) - 1.5 && (r.w >= k.w - 1.5 || r.w >= table_view_w(t.d, W) - 1.5)}
 		}
 		return false
 	}
@@ -134,12 +135,51 @@ when NEWTPAD_TESTS {
 		W := f32(t.w.width)
 		for k in table_cols_layout(t.d, TK_CW, W) {
 			if k.c != col {continue}
-			t.w.mouse_x, t.w.mouse_y = i32(max(k.x, table_gutter_w()) + 12), i32(table_row_rect_y(TK_PX, row) + 5)
+			t.w.mouse_x, t.w.mouse_y = i32(max(k.x, table_gutter_w(t.d)) + 12), i32(table_row_rect_y(TK_PX, row) + 5)
 		}
 		t.w.mouse_pressed, t.w.mouse_count, t.w.mouse_shift = true, count, shift
 		table_press(&t.a, t.d, &t.h.text, &t.w, TK_PX, TK_CW, tk_rows(t))
 		t.w.mouse_pressed = false
 		tk_frame(t)
+	}
+
+	// A row with a new value waits in its place while the user is in it, and goes to its new one
+	// however they leave: the random user found Shift and a click, and a search.
+	@(private = "file")
+	tk_waiting_row :: proc(t: ^Tk) {
+		fmt.println("-- the row that waits --")
+		for way in 0 ..< 5 {
+			d := tk_open(t, "k,v\nb,1\nc,2\nd,3\ne,4\n")
+			table_sort_set(d, 0, false)
+			tk_frame(t)
+			p, _ := table_sort_row_at(d, 2) // d
+			table_cur_put(d, {p = p, col = 0})
+			if way == 4 { // still open when Filter... is chosen
+				f := table_field_on(d, p, 0)
+				table_edit_begin(d, {p = p, col = 0}, f.s, f.e, f.val)
+				clear(&d.table_edit_buf)
+				table_filter_open(d, 1)
+			} else {
+				table_delete(&t.a, d)
+			}
+			tk_frame(t)
+			first, _ := table_sort_row_at(d, 0)
+			tk_chk(t, first != p, "the row of the current cell waits")
+			switch way {
+			case 0:
+				tk_press(t, 0, 0)
+			case 1:
+				tk_press(t, 0, 0, 1, true)
+			case 2:
+				d.cursor, d.anchor = 5, 5 // a search that jumps
+				tk_frame(t)
+			case 3, 4:
+				table_sort_scroll_top(d) // the marks of a filter were changed
+			}
+			first, _ = table_sort_row_at(d, 0)
+			tk_chk(t, first == p && !d.table_cur.owed, fmt.tprintf("...and goes to its place after %s", "a click" if way == 0 else "Shift and a click" if way == 1 else "a search" if way == 2 else "a check mark"))
+			tk_shut(t)
+		}
 	}
 
 	tablekeys_test :: proc() -> int {
@@ -165,6 +205,7 @@ when NEWTPAD_TESTS {
 		tk_events(t)
 		tk_random(t)
 		tk_large(t)
+		tk_waiting_row(t)
 		app_destroy(&t.a)
 		return t.bad
 	}
@@ -751,6 +792,20 @@ when NEWTPAD_TESTS {
 		tk_key(t, .C, ctrl = true)
 		tk_chk(t, tk_clip() == "f150", "...and copy takes the cell")
 		tk_shut(t)
+
+		// A line over 8,192 bytes is several rows, and one can begin inside a character. The
+		// message there says "Edit it in the text view": what is typed there then must not
+		// cut the character in two (randomuser.py).
+		for keys in ([][]plat.Key{{.Down, .Down, .Down}, {.End, .Up}, {.End}}) {
+			d = tk_open(t, fmt.tprintf("a,b\n1,2\n%s", strings.repeat("日本,", 3000, context.temp_allocator)))
+			for key in keys {tk_key(t, key, ctrl = key == .End)}
+			tk_chk(t, base.pt_char_floor(&d.pt, d.cursor) == d.cursor, fmt.tprintf("a row inside a long line: the caret at %d is not inside a character (%v)", d.cursor, keys))
+			tk_key(t, .T, ctrl = true)
+			tk_type(t, "Z")
+			tk_chk(t, !d.table && d.modified && utf8.valid_string(doc_debug_string(d)), "...and a letter typed in the text view cuts none")
+			free_notices(t)
+			tk_shut(t)
+		}
 	}
 	@(private = "file")
 	doc_set_caret_for_test :: proc(d: ^Document, at: int) {d.cursor, d.anchor = at, at}
@@ -1580,7 +1635,7 @@ when NEWTPAD_TESTS {
 					if bl {continue}
 					c, _ := table_cur(d)
 					what = fmt.tprintf("filter to the value of %d", col)
-					if !table_filter_to_value(d, col, c.p) {continue}
+					if table_filter_to_value(d, col, c.p) != .Kept {continue}
 					resume = false
 					table_sort_scroll_top(d)
 					tk_frame(t)
@@ -1677,7 +1732,7 @@ when NEWTPAD_TESTS {
 		if d.anchor != d.cursor {return "a hidden selection"}
 		if d.table_editing {return "a cell is still open"}
 		if table_indexed(d) {
-			for off in d.table_sort.offs {
+			for off in ts_offs(d) {
 				if off > 0 && table_byte_at(d, off - 1) != '\n' {return "a row of the index begins inside a line"}
 			}
 		}

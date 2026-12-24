@@ -543,12 +543,59 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// Lines that a command moves can meet as one line break, or as a letter and its accent: the
+	// caret and the selection are never put inside. Found by randomuser.py.
+	@(private = "file")
+	tc_lines :: proc(s: string) -> (why: string) {
+		d := tc_doc(s)
+		defer {doc_close(d);free(d)}
+		{
+			// Whole lines, moved to the end of a text that ends without a break.
+			m := tc_doc("a\nb\nlast")
+			m.anchor, m.cursor = 0, 4
+			doc_move_lines(m, 1)
+			if m.anchor != 5 || m.cursor != m.pt.length {why = fmt.tprintf("two lines moved down: %d to %d of %d", m.anchor, m.cursor, m.pt.length)}
+			doc_close(m)
+			free(m)
+			if why != "" {return}
+		}
+		is_stop :: proc(s: string, at: int) -> bool {
+			_, on := slice.binary_search(tc_stops(s), at)
+			return on
+		}
+		stops := tc_stops(s)
+		for name in ([]string{"up", "down", "duplicate", "delete", "join", "trim", "sort", "upper", "comment"}) do for at in stops do for other in stops {
+			d.cursor, d.anchor = at, other
+			steps := len(d.undo)
+			switch name {
+			case "up": doc_move_lines(d, -1)
+			case "down": doc_move_lines(d, 1)
+			case "duplicate": doc_duplicate_lines(d)
+			case "delete": doc_delete_lines(d)
+			case "join": doc_join_lines(d)
+			case "trim": doc_trim_trailing(d)
+			case "sort": doc_sort_lines(d, .Ascending)
+			case "upper": doc_change_case(d, .Upper)
+			case "comment": doc_toggle_line_comment(d)
+			}
+			got := tc_now(d)
+			if !is_stop(got, d.cursor) || !is_stop(got, d.anchor) {return fmt.tprintf("%s with the caret at %d and %d of %q puts it at %d and %d of %q", name, at, other, s, d.cursor, d.anchor, got)}
+			for len(d.undo) > steps {doc_undo(d)}
+			if now := tc_now(d); now != s {return fmt.tprintf("%s and undo: %q", name, now)}
+		}
+		return ""
+	}
+
 	text_characters_part :: proc(bad: ^int) {
 		chk :: proc(bad: ^int, ok: bool, label: string) {
 			if !ok {bad^ += 1}
 			fmt.printfln("  %-4s %s", "ok" if ok else "FAIL", label)
 		}
 		fmt.println("-- G: one key at each caret stop of a damaged text --")
+		for t in ([]string{"b\ntail\r", "a\r\nb\r\nc\r", "e\n\u0301x\nf", " \u0301a \n \u0301b\n", "x\r\n\r\ny", "👩\n\u200d👧\nz"}) {
+			why := tc_lines(t)
+			chk(bad, why == "", fmt.tprintf("G line commands on %q%s%s", t, ": " if why != "" else "", why))
+		}
 		if tc_text.chains[.Doc].n == 0 && !plat.text_load_faces(&tc_text) {
 			chk(bad, false, "no fonts: cannot lay out a line")
 			return

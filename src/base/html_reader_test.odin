@@ -764,3 +764,30 @@ html_conv_c0_reference :: proc(t: ^testing.T) {
 	testing.expectf(t, !bad && !strings.contains(md, "\\|"), "a C0 reference leaked: %q", md)
 	testing.expectf(t, strings.contains(md, "�a") && strings.contains(md, "�c"), "a C0 reference is U+FFFD: %q", md)
 }
+
+// An item that starts inside a block of the open item does not close that block (item_closes),
+// so the end of the block still ends the line. Sabotage: leave `item_closes` out.
+@(test)
+html_conv_item_in_block :: proc(t: ^testing.T) {
+	for b in ([]string{"section", "form", "article", "blockquote", "details"}) {
+		one := conv(strings.concatenate({"<ul><li>a<", b, "><li>q</", b, "><span>after</span></ul>"}, context.temp_allocator))
+		testing.expectf(t, !strings.contains(one, "qafter") && strings.contains(one, "after"), "<li> in <%s>: %q", b, one)
+		two := conv(strings.concatenate({"<dl><dd>a<", b, "><dd>q</", b, "><span>after</span></dl>"}, context.temp_allocator))
+		testing.expectf(t, !strings.contains(two, "qafter") && strings.contains(two, "after"), "<dd> in <%s>: %q", b, two)
+	}
+	// ...and an ordinary list with no end tags is what it was.
+	md := conv("<ul><li>a<li><div>b<li><p>c</ul>")
+	testing.expectf(t, strings.contains(md, "- a") && strings.contains(md, "- b") && strings.contains(md, "- c") && !strings.contains(md, "- - "), "items with no end: %q", md)
+}
+
+// A block in a table, but in no cell, is ignored but for this: its words do not run into the
+// next ones. An end tag with no start changes nothing, as in a browser.
+@(test)
+html_conv_block_outside_cells :: proc(t: ^testing.T) {
+	for b in ([]string{"pre", "summary", "h2", "section"}) {
+		md := conv(strings.concatenate({"<table><tr><", b, ">one</", b, "><a>two</a></tr></table>"}, context.temp_allocator))
+		testing.expectf(t, strings.contains(md, "one two"), "<%s> in a row: %q", b, md)
+	}
+	md := conv("<table><tr><td>a</section>b</td></tr></table>")
+	testing.expectf(t, strings.contains(md, "ab"), "an end with no start: %q", md)
+}

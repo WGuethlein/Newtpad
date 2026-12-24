@@ -159,7 +159,7 @@ when NEWTPAD_TESTS {
 		// THE WORDS. Every message: a sentence or two, no bracket, no word in capitals, a
 		// button; and a way to put it away only where nothing can be lost by it.
 		for kind in Tab_Note_Kind {
-			if kind == .None || kind == .Saving || kind == .Line_Ends {continue} // (saveruntest and freezetest have those rows)
+			if kind == .None || kind == .Saving || kind == .Line_Ends || kind == .Table_Order {continue} // (saveruntest, freezetest and tablelargetest have those rows)
 			N := tab_note_of(d, kind)
 			shout := false
 			for w in strings.fields(N.text, context.temp_allocator) {

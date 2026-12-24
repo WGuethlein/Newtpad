@@ -4,6 +4,7 @@
 package base
 
 import "base:intrinsics"
+import "core:simd"
 import "core:unicode/utf8"
 
 Encoding :: enum {
@@ -299,6 +300,41 @@ detect_line_ending :: proc(data: []u8) -> Line_Ending {
 	if crlf > 0 && lf > 0 {return .Mixed}
 	if crlf > 0 {return .CRLF}
 	return .LF // no newlines at all: LF is the harmless default
+}
+
+// The line breaks of `data`, and which kinds they are. `prev` is the byte before it. For the
+// worker that counts the lines of a file, so it looks at 32 bytes at once: with the kinds,
+// it is faster than the plain count of the lines was without them.
+Eol_Kinds :: bit_set[Line_Ending; u8]
+
+eol_kinds :: proc(prev: u8, data: []u8) -> (kinds: Eol_Kinds, breaks: int) {
+	if len(data) == 0 {return}
+	crlf := int(prev == '\r' && data[0] == '\n')
+	breaks = int(data[0] == '\n')
+	i := 1
+	N :: 32
+	V :: #simd[N]u8
+	lf, cr: V = '\n', '\r'
+	#no_bounds_check for i + N <= len(data) {
+		// A lane counts one per round, so 255 rounds at most fit in it.
+		n, m: V
+		for _ in 0 ..< min(255, (len(data) - i) / N) {
+			is_lf := simd.lanes_eq(intrinsics.unaligned_load((^V)(&data[i])), lf)
+			n = simd.sub(n, is_lf)
+			m = simd.sub(m, simd.bit_and(is_lf, simd.lanes_eq(intrinsics.unaligned_load((^V)(&data[i - 1])), cr)))
+			i += N
+		}
+		for v in simd.to_array(n) {breaks += int(v)}
+		for v in simd.to_array(m) {crlf += int(v)}
+	}
+	for ; i < len(data); i += 1 {
+		if data[i] != '\n' {continue}
+		breaks += 1
+		crlf += int(data[i - 1] == '\r')
+	}
+	if crlf > 0 {kinds += {.CRLF}}
+	if breaks > crlf {kinds += {.LF}}
+	return
 }
 
 // Rewrite line endings. Returns a fresh buffer.

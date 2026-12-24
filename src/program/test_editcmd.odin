@@ -345,13 +345,13 @@ when NEWTPAD_TESTS {
 		cw := plat.text_char_width(t, 16)
 		i := strings.index(src, "needle")
 		d.anchor, d.cursor = i, i + 6
-		mine: [WORD_HI_MAX_HITS]plat.Quad
+		mine: [256]plat.Quad
 		nm := word_hi_rects(&d, t, px, cw, rows, mine[:])
 		find_open(&d, false)
 		clear(&d.find.query)
 		for r in "needle" {find_input_rune(&d, r)}
 		find_wait(&d)
-		theirs: [WORD_HI_MAX_HITS]plat.Quad
+		theirs: [256]plat.Quad
 		nf := find_match_rects(&d, t, px, cw, rows, theirs[:])
 		find_close(&d)
 		same := nm == nf
@@ -515,7 +515,7 @@ when NEWTPAD_TESTS {
 		defer doc_close(&d)
 		d.wrap = false
 		d.anchor, d.cursor = 0, 15
-		out: [WORD_HI_MAX_HITS]plat.Quad
+		out: [256]plat.Quad
 		t0 := time.tick_now()
 		n := word_hi_rects(&d, t, 16, plat.text_char_width(t, 16), 40, out[:])
 		ms := time.duration_milliseconds(time.tick_since(t0))

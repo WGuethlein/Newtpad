@@ -75,7 +75,7 @@ Title_Metrics :: struct {
 	div_w, div_h:   f32, // hairline x 16
 	tab_h:          f32, // 30
 	tab_min:        f32, // 96
-	tab_max:        f32, // 200
+	tab_max:        f32, // 280
 	tab_gap:        f32, // 4
 	tab:            Tab_Metrics, // a tab's inside (tab_layout)
 	over_h:         f32, // 26: the "+N" button
@@ -99,6 +99,15 @@ Title_In :: struct {
 	titles: []string, // the menu titles, in order ("File", "Edit", ...)
 	tabs:   []string, // each live tab's label, in display order
 	active: int, // index into `tabs` of the active tab, or -1
+	hold:   Title_Hold,
+}
+
+// Tabs are being closed one after another with the mouse, so the row keeps the widths it
+// had: the next tab takes the place AND the width of the closed one, and its x comes to
+// lie under the pointer. Nothing is held when `ws` is empty.
+Title_Hold :: struct {
+	ws:    []f32, // the widths of the first shown tabs
+	taken: bit_set[Title_Step], // the steps the row had taken: they move the first tab
 }
 
 // One tab the row shows: its card, and the card's inside.
@@ -248,6 +257,21 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 	max_label := over_text(&over_buf, max(n - 1, 1))
 	over_w := px(m.over_pad + measure(mm, max_label, .Body) + m.over_chev_gap + m.over_chev + m.over_pad)
 
+	// The room for the tabs and the "+N", with these steps taken.
+	tabs_room :: proc(in_: Title_In, m: Title_Metrics, taken: bit_set[Title_Step], W, caps_x, titles_sum: f32) -> f32 {
+		x := m.pad_l // left of the tabs
+		if .Mark not_in taken {x += m.mark + m.mark_gap}
+		if in_.mode == .Merged {
+			if .Menus in taken {x += m.menu_btn} else {x += titles_sum}
+			if .Divider not_in taken {x += m.div_ml + m.div_w + m.div_mr} else {x += m.tab_gap}
+		}
+		right := caps_x
+		if .Search not_in taken {right -= m.search_w + m.search_mr}
+		drag_min := m.drag_min_floor if .Mark in taken else m.drag_min
+		plus_w := f32(0) if .Plus in taken else m.plus_ml + m.plus
+		return right - drag_min - x - plus_w
+	}
+
 	// One trial per number of steps taken, smallest first.
 	Trial :: struct {
 		taken:  bit_set[Title_Step],
@@ -256,23 +280,11 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 		over:   bool,
 		ok:     bool,
 	}
-	try :: proc(in_: Title_In, m: Title_Metrics, taken: bit_set[Title_Step], W, caps_x, titles_sum, over_w: f32, n_titles: int, nat_all: []f32, active, cap_n: int) -> (t: Trial) {
+	try :: proc(in_: Title_In, m: Title_Metrics, taken: bit_set[Title_Step], W, caps_x, titles_sum, over_w: f32, nat_all: []f32, active, cap_n: int) -> (t: Trial) {
 		t.taken = taken
 		t.shown = make([dynamic]int, 0, len(nat_all), context.temp_allocator)
 		t.widths = make([dynamic]f32, 0, len(nat_all), context.temp_allocator)
-		merged := in_.mode == .Merged
-		// Left of the tabs.
-		x := m.pad_l
-		if .Mark not_in taken {x += m.mark + m.mark_gap}
-		if merged {
-			if .Menus in taken {x += m.menu_btn} else {x += titles_sum}
-			if .Divider not_in taken {x += m.div_ml + m.div_w + m.div_mr} else {x += m.tab_gap}
-		}
-		right := caps_x
-		if .Search not_in taken {right -= m.search_w + m.search_mr}
-		drag_min := m.drag_min_floor if .Mark in taken else m.drag_min
-		plus_w := f32(0) if .Plus in taken else m.plus_ml + m.plus
-		avail := right - drag_min - x - plus_w // for the tabs and the "+N"
+		avail := tabs_room(in_, m, taken, W, caps_x, titles_sum)
 		n := len(nat_all)
 		if n == 0 {
 			t.ok = avail >= 0
@@ -313,10 +325,40 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 		return
 	}
 
+	// The held widths, and after them the tabs that a closed one made room for.
+	try_hold :: proc(in_: Title_In, m: Title_Metrics, W, caps_x, titles_sum, over_w: f32, nat_all: []f32, active, cap_n: int) -> (t: Trial) {
+		h := in_.hold
+		n := len(nat_all)
+		if len(h.ws) == 0 || len(h.ws) > min(n, cap_n) {return}
+		avail := tabs_room(in_, m, h.taken, W, caps_x, titles_sum)
+		t.taken = h.taken
+		t.shown = make([dynamic]int, 0, n, context.temp_allocator)
+		t.widths = make([dynamic]f32, 0, n, context.temp_allocator)
+		used := -m.tab_gap
+		for w, i in h.ws {
+			append(&t.shown, i)
+			append(&t.widths, w)
+			used += m.tab_gap + w
+		}
+		for k := len(h.ws); k < min(n, cap_n); k += 1 {
+			room := avail - used - m.tab_gap - (m.tab_gap + over_w if k + 1 < n else 0)
+			if room < m.tab_min {break}
+			append(&t.shown, k)
+			append(&t.widths, min(nat_all[k], room))
+			used += m.tab_gap + min(nat_all[k], room)
+		}
+		k := len(t.shown)
+		t.over = k < n
+		if active >= k {t.shown[k - 1] = active}
+		t.ok = used + (m.tab_gap + over_w if t.over else 0) <= avail
+		return
+	}
+
 	cap_n := min(TITLE_TABS_MAX, len(tabs_buf))
 	steps := TITLE_GIVE_WAY
-	best: Trial
+	best := try_hold(in_, m, W, caps_x, titles_sum, over_w, nat_all, active, cap_n)
 	for level in 0 ..= len(steps) {
+		if best.ok {break}
 		taken: bit_set[Title_Step]
 		for i in 0 ..< level {
 			s := steps[i]
@@ -325,8 +367,7 @@ title_bar_layout :: proc(in_: Title_In, m: Title_Metrics, mm: Metrics, tabs_buf:
 			if in_.mode == .Own_Row && (s == .Menus || s == .Divider) {continue}
 			taken += {s}
 		}
-		best = try(in_, m, taken, W, caps_x, titles_sum, over_w, n_titles, nat_all, active, cap_n)
-		if best.ok {break}
+		best = try(in_, m, taken, W, caps_x, titles_sum, over_w, nat_all, active, cap_n)
 	}
 	L.taken = best.taken
 	L.fits = best.ok

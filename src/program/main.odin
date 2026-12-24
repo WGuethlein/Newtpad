@@ -185,6 +185,12 @@ main :: proc() {
 	// its tabs are outside hot-exit and crash recovery. The tear-off is allowed to
 	// produce one only because it refuses to tear off anything unsaved.
 	path, detach, dx, dy, dw, dh := parse_args(os.args)
+	// Whole before anything keeps it, as the hand-over to a running window does: the session
+	// records the tab's path, and the next start runs in another folder, where a relative one
+	// is no file, or another one. And the folder of the start is given back (start_folder_leave).
+	path = plat.path_absolute(path, context.allocator)
+	plat.env_path_absolute("NEWTPAD_SESSION_DIR")
+	plat.start_folder_leave()
 	when NEWTPAD_TESTS {if g_driver.on {dx, dy, dw, dh = g_driver.args.x, g_driver.args.y, g_driver.args.w, g_driver.args.h}}
 
 	// One instance per user: a second launch hands its file to the running window
@@ -212,6 +218,7 @@ main :: proc() {
 	// a primary in another Windows session of this account each keep a store of
 	// their own (session_take_store), so two live processes never write one.
 	main_store, other_session := session_take_store(primary, detach)
+	main_store = start_begin(main_store) // starts that crashed before this one (start_watch.odin)
 	perf_mark("start: instance_claim")
 
 	window := plat.window_create("Newtpad", dw, dh, dx, dy)
@@ -297,6 +304,7 @@ main :: proc() {
 			notice_post(&app, note, .Info, .Other_Session)
 		}
 	}
+	if start_mode() == .Bare {start.adopted = start_bare_adopt(&app)}
 	had_session, restored := start.had_session, start.restored
 	perf_mark("start: session_restore")
 	// A session we couldn't load still owns its backups; don't sweep them.
@@ -339,10 +347,7 @@ main :: proc() {
 			handed_over = true
 		}
 	} else if path != "" {
-		// Absolute before anything keeps it, as the hand-over to a running window
-		// does: the session records the tab's path, and the next start runs in
-		// another folder, where a relative one is no file, or another one.
-		if !app_open_path(&app, plat.path_absolute(path)) {
+		if !app_open_path(&app, path) {
 			fmt.eprintfln("Newtpad: could not open %q", path)
 		}
 	}
@@ -480,6 +485,7 @@ main :: proc() {
 	//  2. The show has to happen after render_frame's present, not before it,
 	//     or the flash is exactly back.
 	first_frame := true
+	last_look: u64 // frame_shows_something_new
 	// A device recovered this frame (device_recover): draw the next one without
 	// waiting for input. gfx_losses bounds how often (gfx_loss_decide).
 	redraw_now := false
@@ -517,6 +523,7 @@ main :: proc() {
 		// still tick), and a long one when there is nothing to poll (so a file changed
 		// on disk still surfaces within the watcher's own ~1 s cadence).
 		open_waits := window.open_count > 0 && !question_active(&app) // for the first frame with no input
+		quiet := false // the loop woke because its time was over
 		drive_busy := false // a driven command in flight spins like a held drag
 		when NEWTPAD_TESTS {drive_busy = drive_wants_frame(&g_driver)}
 		if !first_frame && !redraw_now && !asked && !(window.mouse_down || app.tab_drag) && !plat.window_input_waiting(window) && !open_waits && !drive_busy {
@@ -555,7 +562,7 @@ main :: proc() {
 			// throttle: no message arrives when any of them ends.
 			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			if ms, ok := tabs_later_wait_ms(&app); ok {idle = min(idle, ms)}
-			plat.window_wait_message(window, u32(max(1, idle)))
+			quiet = plat.window_wait_message(window, u32(max(1, idle)))
 		} else {
 			// gfxlosttest: the wait was skipped for the recovery and nothing else.
 			when NEWTPAD_TESTS {if redraw_now && !first_frame && !asked && !(window.mouse_down || app.tab_drag) && !plat.window_input_waiting(window) && !open_waits && !drive_busy {g_test_recover_redraws += 1}}
@@ -1246,8 +1253,8 @@ main :: proc() {
 			} else if doc.table && doc.kind == .Text && table_chevron_at_cursor(doc, char_w, f32(window.width), f32(cx), f32(cy), px) {
 				// The header's menu chevron, through the same table_header_at the
 				// press resolves and out of the same table_header_layout the chevron
-				// is DRAWN from -- so the pointer changes over exactly the mark the
-				// user can see, and only there. AFTER the edge branch above, which is
+				// is DRAWN from -- so the pointer changes over exactly the button that
+				// is filled under it, and only there. AFTER the edge branch above, which is
 				// where that precedence becomes visible to the user: inside the ±4px
 				// divider zone the pointer stays .SizeWE even on a hovered column.
 				want = .Hand
@@ -1658,7 +1665,7 @@ main :: proc() {
 
 		md_preview_follow(&gfx, &text, doc, px, f32(window.width), f32(window.height), app.settings.split_frac)
 
-		render_frame(&rc)
+		if frame_shows_something_new(&rc, &last_look, quiet, plat.window_minimized(window) && !first_frame) {render_frame(&rc)}
 		if first_frame {
 			first_frame = false
 			perf_mark("start: FIRST PRESENT")
@@ -1710,19 +1717,18 @@ main :: proc() {
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
 		pieces_frame(&app) // what was typed in a file that went away (pieces.odin)
 		tabs_later_frame(&app)
+		start_frame(&app, window)
 
 		// Autosave the session once input has settled (primary instance only) --
 		// and, while typing never settles, at least every SESSION_SNAPSHOT_MAX_S
 		// after the first unsaved input: a session of
 		// continuous typing otherwise never snapshots, and a crash or a killed
-		// process loses all of it. The interval stretches to 100x the last
-		// snapshot's own cost, so a forced one never takes more than 1% of the
-		// time (a 128 MB dirty buffer, the backup cap, costs ~100 ms).
+		// process loses all of it.
 		if session_dirty && !dirty_tracked {
 			dirty_tracked = true
 			dirty_since = app_now()
 		}
-		overdue := time.duration_seconds(app_since(dirty_since)) > max(SESSION_SNAPSHOT_MAX_S, 100 * last_snapshot_s)
+		overdue := time.duration_seconds(app_since(dirty_since)) > snapshot_wait_s(last_snapshot_s)
 		if owns_store && autosave_due(session_dirty, time.duration_seconds(app_since(last_input)), overdue || save_now, sched, time.tick_now()) {
 			save_now = false
 			t_snap := time.tick_now()
@@ -1828,6 +1834,7 @@ main :: proc() {
 @(require_results)
 frame_tab_strip :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> ^Document {
 	if window.mouse_pressed {app.kbd_tab_focus = false} // a click is not keyboard focus
+	tab_hold_settle(app, window)
 	tabs_hit_test(app, window, text)
 	// An in-progress tab reorder follows the cursor and ends on release.
 	if app.tab_drag {
@@ -2407,7 +2414,7 @@ hscroll_model :: proc(doc: ^Document, t: ^plat.Text, winw, char_w: f32) -> (m: H
 		// table_cols_fitting, a column COUNT, paired with a pos that was a column
 		// INDEX, so hscrollbar_geo's `max + span` total was two units added
 		// together and the thumb resized as it moved.
-		m.span = max(1, int(table_view_w(winw)))
+		m.span = max(1, int(table_view_w(doc, winw)))
 		m.kind = .Grid_Px
 		return
 	}
@@ -3068,11 +3075,35 @@ hscrollbar_pos_at :: proc(b: Hbar, thumb_x: f32, m: Hscroll) -> int {
 	return clamp(int(frac * f32(m.max) + 0.5), 0, m.max)
 }
 
+// Is there anything to draw? Always, after a message, a key or the mouse. When the loop only
+// woke because its time was over, the picture is looked at first (plat.draw_look_begin), and
+// an idle window draws nothing. The first look after a real frame has nothing to compare
+// with, so one frame too many is drawn, never one too few. A minimized window draws
+// nothing at all: its next picture is that of the restore.
+frame_shows_something_new :: proc(rc: ^Render_Ctx, last: ^u64, quiet, hidden: bool) -> bool {
+	if !quiet && !hidden {
+		last^ = 0
+		return true
+	}
+	was := last^
+	ok: bool
+	last^, ok = frame_look(rc)
+	if hidden {last^ = 0}
+	return !ok || !hidden && last^ != was
+}
+
+frame_look :: proc(rc: ^Render_Ctx) -> (picture: u64, ok: bool) {
+	plat.draw_look_begin()
+	render_frame(rc)
+	return plat.draw_look_end(rc.gfx)
+}
+
 // Draw one frame from current state. No input handling — safe to call from the
 // main loop or the WM_SIZE handler. vsync=false (resize) presents immediately so
 // clustered WM_SIZE repaints don't each stall on vsync.
 @(optimization_mode = "favor_size")
 render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
+	when NEWTPAD_TESTS {start_crash_here("picture")}
 	gfx, text, quad_pipe, window := rc.gfx, rc.text, rc.quads, rc.window
 	// Nothing on a lost device: after a failed recovery there is no context to
 	// draw through (on_resize's comment). The second guard, for any caller.
@@ -3158,12 +3189,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// here rather than inside table_draw because the frame loop asks the same
 		// producer for the pointer shape, and a repaint that arrives without going
 		// round the loop (a resize) must still light the header the pointer is over.
-		hov := TABLE_SORT_NONE
+		hov, hov_menu := TABLE_SORT_NONE, false
 		{
 			hx, hy := plat.window_cursor_client(window)
 			if c, ok := table_header_hover_col(doc, char_w, f32(window.width), f32(hx), f32(hy), px); ok {hov = c}
+			hov_menu = table_chevron_at_cursor(doc, char_w, f32(window.width), f32(hx), f32(hy), px)
 		}
-		bottom = table_draw(gfx, quad_pipe, text, doc, px, char_w, trows, f32(window.width), f32(window.height), hov)
+		bottom = table_draw(gfx, quad_pipe, text, doc, px, char_w, trows, f32(window.width), f32(window.height), hov, hov_menu)
 		// Underline links in the cells while Ctrl is held (or Show-links is on).
 		if plat.key_ctrl_down() || rc.app.settings.link_style != .Hover {
 			for tl in table_links(doc, text, px, char_w, trows, f32(window.width)) {
@@ -3182,9 +3214,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// FATAL / CRITICAL line, below the current line's tint, the find marks and
 		// the selection. In the filter view too: its rows are still log lines.
 		{
-			logq: [128]plat.Quad
-			if nl := log_error_rects(doc, text, px, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), drawn, logq[:]); nl > 0 {
-				plat.quads_draw(gfx, quad_pipe, logq[:nl])
+			logq := row_quads(drawn)
+			if nl := log_error_rects(doc, text, px, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), drawn, logq); nl > 0 {
+				quads_draw_all(gfx, quad_pipe, logq[:nl])
 			}
 		}
 		if !doc.filter && rc.app.settings.current_line {
@@ -3199,37 +3231,31 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// through the same range_rects producer as the find matches), then
 		// find-match highlights (dim), then the selection (bright).
 		{
-			wordq: [WORD_HI_MAX_HITS]plat.Quad
-			if nw := word_hi_rects(doc, text, px, char_w, drawn, wordq[:]); nw > 0 {
-				plat.quads_draw(gfx, quad_pipe, wordq[:nw])
-			}
+			quads_draw_all(gfx, quad_pipe, word_hi_quads(doc, text, px, char_w, drawn))
 		}
 		// In the filter view too: a listed line shows WHERE on it
 		// the text is, as the unfiltered view does. The same producer, on the
 		// list's own rows.
 		{
-			findq: [80]plat.Quad
-			if nfq := find_match_rects(doc, text, px, char_w, drawn, findq[:]); nfq > 0 {
-				find_match_draw(gfx, quad_pipe, findq[:nfq])
-			}
+			find_match_draw(gfx, quad_pipe, find_match_quads(doc, text, px, char_w, drawn))
 		}
 		if doc.filter {
 			// The filter view's Gap rows: a quiet Bg_Sunk band with hairlines, under their labels.
-			gapq: [96]plat.Quad
-			if ng := filter_gap_rects(doc, text, px, drawn, 0, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), gapq[:]); ng > 0 {
-				plat.quads_draw(gfx, quad_pipe, gapq[:ng])
+			gapq := row_quads(drawn, 3)
+			if ng := filter_gap_rects(doc, text, px, drawn, 0, doc_editor_right(doc, f32(window.width), rc.app.settings.split_frac), gapq); ng > 0 {
+				quads_draw_all(gfx, quad_pipe, gapq[:ng])
 			}
 		}
 		// The selection draws in the filter view too -- the FILTER selection, which
 		// doc_selection_rects reads through doc_view_sel_range -- and in the
 		// unfiltered fallback a filter with no rows shows.
 		if !doc_filtering(doc) || filter_list_owns(doc) {
-			selq: [80]plat.Quad
+			selq := row_quads(drawn, 2) // the current match has a line round it: two for a row
 			// A column rectangle is still a selection (same fill role,
 			// Selection_Doc) -- it just gets its geometry from block_row_range
 			// instead of the linear anchor/cursor pair, so the draw call
 			// swaps procedures rather than branching inside one of them.
-			ns := block_selection_rects(doc, text, px, char_w, drawn, selq[:]) if block_active(doc) else doc_selection_rects(doc, text, px, char_w, drawn, selq[:])
+			ns := block_selection_rects(doc, text, px, char_w, drawn, selq) if block_active(doc) else doc_selection_rects(doc, text, px, char_w, drawn, selq)
 			if ns > 0 {
 				// The CURRENT find hit: when the
 				// selection is the match find stepped to, it is drawn in
@@ -3240,15 +3266,13 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 					for k in 0 ..< nr {
 						find_match_shape(&selq[k])
 						selq[k].color = g_theme[.Find_Match_Current]
-						if ns < len(selq) {
-							selq[ns] = selq[k]
-							selq[ns].color = g_theme[.Accent]
-							selq[ns].stroke = hairline()
-							ns += 1
-						}
+						selq[ns] = selq[k]
+						selq[ns].color = g_theme[.Accent]
+						selq[ns].stroke = hairline()
+						ns += 1
 					}
 				}
-				plat.quads_draw(gfx, quad_pipe, selq[:ns])
+				quads_draw_all(gfx, quad_pipe, selq[:ns])
 			}
 		}
 
@@ -3344,9 +3368,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		// The log error rows' tint runs from x = 0 too: its left end goes back
 		// first (it is under the current line's), from the same producer.
 		{
-			logq: [128]plat.Quad
-			nl := log_error_rects(doc, text, px, GUTTER.clip_x, drawn, logq[:])
-			if nl > 0 {plat.quads_draw(gfx, quad_pipe, logq[:nl])}
+			logq := row_quads(drawn)
+			nl := log_error_rects(doc, text, px, GUTTER.clip_x, drawn, logq)
+			if nl > 0 {quads_draw_all(gfx, quad_pipe, logq[:nl])}
 		}
 		// The current-line tint runs from x = 0 under everything; the strip just
 		// erased its left end, so put that end back. Same producer, clipped to the
@@ -3379,9 +3403,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	// missed when this was written, and the stray ticks it produced sat in the
 	// left margin pointing at nothing.
 	if doc != nil && doc.kind == .Text && !doc.table && doc.md_mode != .Preview {
-		bmq: [80]plat.Quad
-		if nbq := doc_bookmark_rects(doc, text, px, drawn, bmq[:]); nbq > 0 {
-			plat.quads_draw(gfx, quad_pipe, bmq[:nbq])
+		bmq := row_quads(drawn)
+		if nbq := doc_bookmark_rects(doc, text, px, drawn, bmq); nbq > 0 {
+			quads_draw_all(gfx, quad_pipe, bmq[:nbq])
 		}
 	}
 
@@ -3788,6 +3812,8 @@ resize_temp_end :: proc(arena: ^runtime.Arena) {
 // for the 2 s debounce. Chosen against the measured cost (questiontest R9: about
 // 0.75 ms per dirty MB in a debug build, ~100 ms at the 128 MB backup cap).
 SESSION_SNAPSHOT_MAX_S :: 10.0
+// ...and the longest when each snapshot is slow (snapshot_wait_s).
+SESSION_SNAPSHOT_LATEST_S :: 30.0
 
 // How long after a failed backup write that tab is first tried again. Each retry that fails doubles it, up to BACKUP_RETRY_MAX_S: a
 // disk that stays full costs one write per FAILED tab every 5 minutes. A success
@@ -3807,6 +3833,14 @@ Autosave_Sched :: struct {
 	retry_at:    time.Tick, // the earliest failing tab's retry time (zero: none)
 	txt_hold:    time.Tick, // no pass before this: the last session.txt write failed
 	txt_retry_s: f64, // that hold's interval, doubling like a tab's
+}
+
+// How long typing without a rest goes on before the next snapshot is forced. It stretches to
+// 100x the last one's own cost, so that it takes about 1 % of the time, but never past
+// SESSION_SNAPSHOT_LATEST_S: on a slow disk or a busy PC a snapshot of 0.25 s made it 25 s,
+// one of a second 100 s, and all of that is lost in a power cut (the random user, seed 30023).
+snapshot_wait_s :: proc(cost_s: f64) -> f64 {
+	return clamp(100 * cost_s, SESSION_SNAPSHOT_MAX_S, SESSION_SNAPSHOT_LATEST_S)
 }
 
 // Whether the autosave runs this frame. Pure, so backupfailtest can ask it. New

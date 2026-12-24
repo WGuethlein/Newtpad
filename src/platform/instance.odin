@@ -319,13 +319,13 @@ when NEWTPAD_TESTS {
 	}
 }
 
-// Absolute form of `path`, temp-allocated. Falls back to the input unchanged if
+// Absolute form of `path`, temp-allocated by default. Falls back to the input unchanged if
 // the OS can't resolve it (the caller's open attempt reports the real error).
-path_absolute :: proc(path: string) -> string {
+path_absolute :: proc(path: string, allocator := context.temp_allocator) -> string {
 	if path == "" {return ""}
 	buf: [4096]u16
 	n := win.GetFullPathNameW(win.utf8_to_wstring(path), u32(len(buf)), win.LPCWSTR(&buf[0]), nil)
-	if n == 0 || int(n) >= len(buf) {return path}
-	s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), context.temp_allocator)
-	return path if err != nil else s
+	if n == 0 || int(n) >= len(buf) {return strings.clone(path, allocator)}
+	s, err := win.wstring_to_utf8(win.wstring(&buf[0]), int(n), allocator)
+	return strings.clone(path, allocator) if err != nil else s
 }

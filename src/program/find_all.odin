@@ -113,10 +113,10 @@ find_all_running :: proc(app: ^App) -> bool {
 }
 
 // Is all that can be counted now counted? A tab whose file is not read while memory is short
-// has no end that a person could wait for. `unread`: how many of those there are.
+// has no end that a person could wait for, nor has one in a careful start. `unread`: how many of those there are.
 find_all_counted :: proc(app: ^App) -> (counted: bool, unread: int) {
 	src := app_active(app)
-	short := memory_short()
+	short := later_paused()
 	for d in app.docs {
 		if d == nil {continue}
 		if d.fcount.s.th != nil {return false, 0}

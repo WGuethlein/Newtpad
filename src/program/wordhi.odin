@@ -25,12 +25,6 @@ import plat "src:platform"
 // The longest selection that lights other uses. Longer than any identifier; a
 // selection past it is prose or a block, and lighting copies of it is noise.
 WORD_HI_MAX :: 200
-// The most bytes the highlight reads in one frame. RENDER_LINE_CAP per row is
-// what the draw itself is bounded by; this caps the whole screen at 64 rows'
-// worth, so a frame of 8 KB rows costs at most what the draw already paid.
-WORD_HI_FRAME_BUDGET :: 64 * RENDER_LINE_CAP
-// The most occurrences lit per frame (one quad each, more on wrapped spans).
-WORD_HI_MAX_HITS :: 256
 // How far either side of the caret Ctrl+D (and a bare-caret case change) looks
 // for the edges of a word. A "word" longer than this is not one.
 WORD_SCAN_CAP :: 4096
@@ -77,13 +71,30 @@ range_from :: proc(doc: ^Document, r: Ranges, off: int) -> int {
 	return lo
 }
 
+// Room for `per` marks on each row of the window, for a producer that makes at most that many.
+row_quads :: proc(rows: int, per := 1) -> []plat.Quad {
+	return make([]plat.Quad, max(rows, 0) * per, context.temp_allocator)
+}
+
+// plat.quads_draw drops what is over plat.MAX_QUADS: a page of marks goes out in parts.
+quads_draw_all :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, quads: []plat.Quad) {
+	for i := 0; i < len(quads); i += plat.MAX_QUADS {
+		plat.quads_draw(gfx, qp, quads[i:min(i + plat.MAX_QUADS, len(quads))])
+	}
+}
+
 // Rectangles for every range in `src` that
 // falls on a visible row, clipped per visual row: a range that wraps gets a rect
-// on every row it touches. find_match_rects and word_hi_rects both draw through
+// on every row it touches. The find matches and the highlighted word both draw through
 // this, so a find match and a word highlight over the same bytes are the same
 // pixels -- the seam wordhitest checks.
-range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, src: Ranges, col: [4]f32, out: []plat.Quad) -> int {
-	if !src.find && len(src.starts) == 0 {return 0}
+//
+// ALL of them, however many: a fixed count here left the lower rows of a dense page
+// unmarked, as if nothing matched there. What bounds them is the picture: one that lies
+// beside the text column gets no rect, and a row reads its cells once, from left to right.
+range_quads :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, src: Ranges, col: [4]f32) -> []plat.Quad {
+	if !src.find && len(src.starts) == 0 {return nil}
+	out := make([dynamic]plat.Quad, 0, 64, context.temp_allocator)
 	lh := line_height(px)
 	// Each row looks for the first range that can reach it, when the last one that was drawn
 	// ends before it: between two rows of the filter, and in a line that is longer than what
@@ -92,8 +103,7 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 	mi := -1
 
 	it := visible_begin(doc, t, rows)
-	n := 0
-	for n < len(out) {
+	for {
 		row, start, end, vis_end, _, wrapped, ok := visible_next(&it)
 		if !ok {break}
 		// A Gap has no bytes. A context row holds no match START (it would be a
@@ -103,7 +113,11 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 		if at, n, ok := range_at(doc, src, max(mi, 0)); mi < 0 || ok && at + n <= start {mi = range_from(doc, src, start)}
 		ry := row_rect_y(px, row)
 		rhs := 0 if wrapped else H_SCROLL
-		for n < len(out) {
+		// The cells the row shows: [rhs, right). One more on the right, which is cut.
+		right := min(rhs + doc.view_cols + 1, VISIBLE_COLS) if doc.view_cols > 0 else VISIBLE_COLS
+		cells: Row_Cells
+		ind := f32(0)
+		for {
 			m, len_, rok := range_at(doc, src, mi)
 			if !rok || !row_has_start(doc, m, end, vis_end) {break}
 			mend := m + len_
@@ -115,22 +129,65 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 			// bytes correctly -- so the two disagreed on screen. This is that file's
 			// range rule, not a second geometry.
 			if mend > start {
-				startcol := min(line_cell_col(doc, t, start, max(m, start)), VISIBLE_COLS)
-				endcol := min(line_cell_col(doc, t, start, min(mend, vis_end)), VISIBLE_COLS)
-				// The row's hanging indent, from the same producer the draw and
-				// the click read -- a match highlight that ignored it would sit to the
-				// left of the text it is supposed to be marking on a continuation row.
-				ind := f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
-				sx := col_x(char_w, startcol, rhs) + ind
-				ex := col_x(char_w, endcol, rhs) + ind
-				out[n] = {pos = {sx, ry}, size = {max(ex - sx, 2), lh}, color = col}
-				n += 1
+				if !cells.on {
+					cells = row_cells_begin(doc, start, vis_end)
+					// The row's hanging indent, from the same producer the draw and
+					// the click read -- a match highlight that ignored it would sit to the
+					// left of the text it is supposed to be marking on a continuation row.
+					ind = f32(row_indent_cells(doc, t, start, doc.view_cols)) * char_w
+				}
+				startcol := row_cells_at(&cells, t, max(m, start))
+				if startcol > right {break} // the rest of the row is beside the window; the next row looks again
+				endcol := min(row_cells_at(&cells, t, min(mend, vis_end)), VISIBLE_COLS)
+				if endcol >= rhs {
+					sx := col_x(char_w, startcol, rhs) + ind
+					ex := col_x(char_w, endcol, rhs) + ind
+					append(&out, plat.Quad{pos = {sx, ry}, size = {max(ex - sx, 2), lh}, color = col})
+				}
 			}
 			if mend > end {break} // continues onto the next row; keep `mi` on it
 			mi += 1
 		}
 	}
-	return n
+	return out[:]
+}
+
+// line_cell_col for one offset after the other of a row. Asked from the row's start each
+// time, a row of 500 marks reads its cells 500 times over.
+@(private = "file")
+Row_Cells :: struct {
+	on:         bool,
+	start:      int,
+	text:       []u8,
+	at, col:    int, // `col` cells lie before text[at]
+}
+
+@(private = "file")
+row_cells_begin :: proc(doc: ^Document, start, vis_end: int) -> (c: Row_Cells) {
+	buf := make([]u8, clamp(vis_end - start, 0, VISIBLE_COLS * 4), context.temp_allocator)
+	c = {on = true, start = start, text = buf[:base.pt_read(&doc.pt, start, buf)]}
+	return
+}
+
+@(private = "file")
+row_cells_at :: proc(c: ^Row_Cells, t: ^plat.Text, off: int) -> int {
+	to := clamp(off - c.start, 0, len(c.text))
+	if to < c.at {c.at, c.col = 0, 0}
+	c.col += plat.text_cells(t, c.text[c.at:to], c.col, .Doc)
+	c.at = to
+	return c.col
+}
+
+when NEWTPAD_TESTS {
+	range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, src: Ranges, col: [4]f32, out: []plat.Quad) -> int {
+		return copy(out, range_quads(doc, t, px, char_w, rows, src, col))
+	}
+	word_hi_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
+		return copy(out, word_hi_quads(doc, t, px, char_w, rows))
+	}
+	find_match_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
+		return copy(out, find_match_quads(doc, t, px, char_w, rows))
+	}
 }
 
 // --- words ------------------------------------------------------------------
@@ -185,12 +242,10 @@ word_hi_query :: proc(doc: ^Document) -> (word: []u8, ok: bool) {
 
 // The whole-word occurrences of `word` that START on a visible row, ascending.
 // Reads each row once, plus len(word) bytes past it so an occurrence that wraps
-// onto the next row is still found on the row it starts on, under
-// WORD_HI_FRAME_BUDGET.
+// onto the next row is still found on the row it starts on.
 word_hi_ranges :: proc(doc: ^Document, t: ^plat.Text, rows: int, word: []u8, starts, lens: ^[dynamic]int) {
 	if len(word) == 0 {return}
 	L := doc.pt.length
-	budget := WORD_HI_FRAME_BUDGET
 	it := visible_begin(doc, t, rows)
 	last := -1 // the last start appended: rows of one line never report one twice
 	for {
@@ -202,8 +257,6 @@ word_hi_ranges :: proc(doc: ^Document, t: ^plat.Text, rows: int, word: []u8, sta
 		w1 := min(L, end + len(word) + 1)
 		n := w1 - w0
 		if n <= 0 {continue}
-		if n > budget {break}
-		budget -= n
 		buf := make([]u8, n, context.temp_allocator)
 		if base.pt_read(&doc.pt, w0, buf) != n {break}
 		// Starts in [start, end): the rows partition the line, so each start is
@@ -219,7 +272,6 @@ word_hi_ranges :: proc(doc: ^Document, t: ^plat.Text, rows: int, word: []u8, sta
 			append(starts, at)
 			append(lens, len(word))
 			last = at
-			if len(starts) >= WORD_HI_MAX_HITS {return}
 		}
 	}
 }
@@ -229,13 +281,13 @@ word_hi_ranges :: proc(doc: ^Document, t: ^plat.Text, rows: int, word: []u8, sta
 // is related" fill the chrome already uses for hover, a step off the canvas and
 // well below Selection_Doc and Find_Match_Bg -- so the selection and a find match
 // both read above it.
-word_hi_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
+word_hi_quads :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int) -> []plat.Quad {
 	word, ok := word_hi_query(doc)
-	if !ok {return 0}
+	if !ok {return nil}
 	starts := make([dynamic]int, 0, 32, context.temp_allocator)
 	lens := make([dynamic]int, 0, 32, context.temp_allocator)
 	word_hi_ranges(doc, t, rows, word, &starts, &lens)
-	return range_rects(doc, t, px, char_w, rows, {starts = starts[:], lens = lens[:]}, g_theme[.Bg_Hover], out)
+	return range_quads(doc, t, px, char_w, rows, {starts = starts[:], lens = lens[:]}, g_theme[.Bg_Hover])
 }
 
 // --- Select Next Occurrence (Ctrl+D) -------------------------------------------

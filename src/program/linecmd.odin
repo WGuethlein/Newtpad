@@ -135,8 +135,9 @@ line_write :: proc(doc: ^Document, region_lo, region_hi: int, out: []u8, edits: 
 	doc_batch_begin(doc, .Replace)
 	doc_replace_range(doc, region_lo, region_hi - region_lo, out)
 	if !doc_batch_end(doc, 1) {return .No_Memory}
-	doc.anchor = line_map_offset(edits, a, a < c)
-	doc.cursor = line_map_offset(edits, c, c < a)
+	// What was on both sides of an edit can be one character now.
+	doc.anchor = base.whole_land(&doc.pt, line_map_offset(edits, a, a < c))
+	doc.cursor = base.whole_land(&doc.pt, line_map_offset(edits, c, c < a))
 	doc.last_edit_at = doc.cursor
 	return .Ok
 }
@@ -274,6 +275,7 @@ doc_join_lines :: proc(doc: ^Document) -> Line_Result {
 	if !had_sel {
 		// The caret goes to the (first) join point.
 		p := edits[0].at + edits[0].ins
+		p = base.whole_land(&doc.pt, p) // the joined line can begin with an accent
 		doc.anchor, doc.cursor = p, p
 		doc.last_edit_at = p
 	} else {

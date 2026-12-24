@@ -568,6 +568,7 @@ Html_Mark :: struct {
 
 @(private = "file")
 Html_Table :: struct {
+	loose:      int, // blocks begun outside every cell and not ended: ignored, but for the gap at their end
 	buf:        [dynamic]u8,
 	cells:      [dynamic]Html_Cell,
 	rows:       [dynamic]Html_Row,
@@ -1373,6 +1374,23 @@ table_base :: #force_inline proc(c: ^Html_Conv) -> i32 {
 open_in_scope :: #force_inline proc(c: ^Html_Conv, tag: Html_Tag) -> i32 {
 	t := c.top[u8(tag)]
 	return t if t > table_base(c) else 0
+}
+
+// May the start of a new item (<li>, <dt>, <dd>) close the open one at `x`? The standard looks
+// up the open elements and stops at a block such as <section> or <form>: the new item is
+// inside that one, and the open item goes on around it. Only <address>, <div> and <p> let it
+// through. Without this the section was closed with the item, its end tag found nothing, and
+// what came after it ran into the last word (a random page in the gate, 2026-12-24).
+@(private = "file")
+item_closes :: proc(c: ^Html_Conv, x: i32) -> bool {
+	for i := i32(c.depth); i > x; i -= 1 {
+		#partial switch c.stack[i - 1].tag {
+		case .Address, .Div, .P, .Legend:
+		case:
+			return false
+		}
+	}
+	return true
 }
 
 @(private = "file")
@@ -2571,7 +2589,11 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 	}
 	// Everything left is a block on the stack. Outside a cell in a table it is
 	// ignored (a <form> around rows, say): the rows are what matter.
-	if tbl != nil && !tbl.in_cell {return}
+	if tbl != nil && !tbl.in_cell {
+		tbl.loose += 1
+		cur_em(c).space = true
+		return
+	}
 	if c.depth >= HTML_MAX_DEPTH {
 		c.overflow += 1
 		em_end_block(c, cur_em(c))
@@ -2585,7 +2607,7 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 		for ht := Html_Tag(.H1); ht <= .H6; ht += Html_Tag(1) {h = max(h, open_in_scope(c, ht))}
 		if h > 0 {pop_to(c, h)}
 	case .Li:
-		if li := open_in_scope(c, .Li); li > 0 && li > c.list_top {pop_to(c, li)}
+		if li := open_in_scope(c, .Li); li > 0 && li > c.list_top && item_closes(c, li) {pop_to(c, li)}
 		if c.list_top <= table_base(c) {
 			e := push(c, .Ul)
 			if e != nil {
@@ -2597,7 +2619,7 @@ on_start :: #force_no_inline proc(c: ^Html_Conv) {
 	case .Dt, .Dd:
 		dl := open_in_scope(c, .Dl)
 		x := max(open_in_scope(c, .Dt), open_in_scope(c, .Dd))
-		if x > dl {pop_to(c, x)}
+		if x > dl && item_closes(c, x) {pop_to(c, x)}
 	}
 	em := need_cell(c)
 	em_end_block(c, em)
@@ -2726,6 +2748,11 @@ on_end :: #force_no_inline proc(c: ^Html_Conv) {
 	}
 	if x := open_in_scope(c, tag); x > 0 {
 		pop_to(c, x)
+	} else if c.tdepth > 0 && c.tables[c.tdepth - 1].loose > 0 {
+		// The end of a block that was ignored at its start: its last word and the next one
+		// are not one word (`<table><pre>a</pre><b>c</b>`).
+		c.tables[c.tdepth - 1].loose -= 1
+		cur_em(c).space = true
 	} else if tag == .P {
 		em_end_block(c, cur_em(c)) // `</p>` with none open: an empty paragraph break
 	}

@@ -189,7 +189,7 @@ footer_cell_unusual :: proc(doc: ^Document, k: Footer_Kind) -> bool {
 	case .Enc:
 		return doc.enc != .UTF8
 	case .Eol:
-		return doc.eol == .Mixed
+		return doc_eol_shown(doc) == .Mixed
 	case .Tab:
 		ik := doc_indent(doc)
 		return ik == .Tabs || ik == .Mixed
@@ -398,7 +398,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 		add(&cells, &ins, text, {kind = .Saved, label = "Saved", role = .Success}, .Left, false, false)
 	}
 	if s := footer_selection_text(doc); s != "" {
-		add(&cells, &ins, text, {kind = .Selection, label = s, slot = footer_selection_text(doc, true), role = .Accent}, .Left, false, false)
+		add(&cells, &ins, text, {kind = .Selection, label = s, slot = footer_selection_text(doc, true), role = .Accent_Text}, .Left, false, false)
 	}
 	// `Following`: the view is pinned to the bottom of a file that grew while open.
 	// A click scrolls a page up, which is what stops following.
@@ -427,7 +427,7 @@ doc_footer_layout :: proc(app: ^App, doc: ^Document, text: ^plat.Text, winw, win
 	}
 	{
 		u := footer_cell_unusual(doc, .Eol)
-		add(&cells, &ins, text, {kind = .Eol, label = base.line_ending_name(doc.eol), role = .Warning if u else .Text_Muted, flyout = true}, .Right, !u, false)
+		add(&cells, &ins, text, {kind = .Eol, label = base.line_ending_name(doc_eol_shown(doc)), role = .Warning if u else .Text_Muted, flyout = true}, .Right, !u, false)
 	}
 	{
 		u := footer_cell_unusual(doc, .Tab)
@@ -597,7 +597,7 @@ footer_open_flyout :: proc(app: ^App, k: Footer_Kind, cell: ui.Rect, winw: f32, 
 	case .Enc:
 		menu_open_target(app, footer_enc_items, 0, 0, {}, keyboard)
 	case .Eol:
-		menu_open_target(app, footer_eol_items_mixed if (app_active(app) != nil && app_active(app).eol == .Mixed) else footer_eol_items, 0, 0, {}, keyboard)
+		menu_open_target(app, footer_eol_items_mixed if (app_active(app) != nil && doc_eol_shown(app_active(app)) == .Mixed) else footer_eol_items, 0, 0, {}, keyboard)
 	case .Tab:
 		menu_open_target(app, footer_tab_items, 0, 0, {}, keyboard)
 	case:
@@ -635,7 +635,8 @@ fl_enc_is :: proc(app: ^App, it: Menu_Item) -> bool {
 fl_eol_is :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
-	return (it.cmd == .Eol_CRLF && d.eol == .CRLF) || (it.cmd == .Eol_LF && d.eol == .LF)
+	e := doc_eol_shown(d)
+	return (it.cmd == .Eol_CRLF && e == .CRLF) || (it.cmd == .Eol_LF && e == .LF)
 }
 @(private = "file")
 fl_tab_is :: proc(app: ^App, it: Menu_Item) -> bool {return app.settings.tab_width == it.payload}
@@ -768,7 +769,7 @@ footer_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Docume
 			rd.rect(dl, {pos = {o.box.x, o.box.y}, size = {o.box.w, o.box.h}, color = g_theme[.Bg_Hover], radius = {R6, R6, R6, R6}})
 		}
 		col := g_theme[c.role]
-		if c.role == .Text_Muted && (hc == &c || open) {col = g_theme[.Text_Primary]}
+		if (c.role == .Text_Muted || c.role == .Warning) && (hc == &c || open) {col = g_theme[.Text_Primary]}
 		chrome_text(dl, c.label, footer_label_x(text, &c), F.base_y, UI_SMALL_PX, on_hover(lit, col))
 	}
 	// Between the sides: what the program is busy with. Not a cell, it does nothing.

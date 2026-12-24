@@ -60,7 +60,8 @@ when NEWTPAD_TESTS {
 		s := ee_disk(fmt.tprintf("%s\\session.txt", store))
 		i := strings.index(s, "\nseq ")
 		if i < 0 {return s, ""}
-		return s[:i + 1], strings.trim_space(s[i + 5:])
+		seq = s[i + 5:]
+		return s[:i + 1], seq[:strings.index(seq, "\n")]
 	}
 
 	// An App with: a dirty untitled tab with bookmarks, a clean file tab, and a

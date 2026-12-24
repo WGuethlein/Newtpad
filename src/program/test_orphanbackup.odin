@@ -142,8 +142,9 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	ob_line_bidx :: proc(store: string, k: int) -> int {
 		lines := strings.split_lines(ob_disk(fmt.tprintf("%s\\session.txt", store)), context.temp_allocator)
-		if 2 + k >= len(lines) {return -99}
-		f := strings.split_n(lines[2 + k], " ", 7, context.temp_allocator)
+		at := 3 + k if len(lines) > 2 && lines[2] == SESSION_CHECKED else 2 + k
+		if at >= len(lines) {return -99}
+		f := strings.split_n(lines[at], " ", 7, context.temp_allocator)
 		if len(f) < 6 {return -99}
 		v, vok := strconv.parse_int(f[5])
 		return v if vok else -99

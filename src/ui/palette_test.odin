@@ -49,3 +49,19 @@ palette_list_caps_at_400_then_scrolls :: proc(t: ^testing.T) {
 	S := palette_panel_layout(rows[:], 0, 1280, 300, true, PM, out[:])
 	testing.expect(t, S.box.y + S.box.h <= 300 - 16 + 0.01, "the panel stays inside a short window")
 }
+
+// The smallest windows show three rows, with and without the hint, and no row leaves the
+// window. A window with room is as it was.
+@(test)
+test_palette_short_window :: proc(t: ^testing.T) {
+	rows := [?]Palette_Row_Kind{.Heading, .Item, .Item, .Item, .Item, .Item, .Item, .Item}
+	for h in ([]f32{200, 240, 280, 300, 400, 800}) {
+		out: [8]Palette_Row_Out
+		P := palette_panel_layout(rows[:], 0, 360, h, true, PM, out[:])
+		testing.expectf(t, len(P.rows) >= 3, "%v tall: %d rows", h, len(P.rows))
+		testing.expectf(t, P.box.y >= PM.edge && P.box.y <= PM.top && P.box.y + P.box.h <= h - PM.edge + 1, "%v tall: the panel is at %v..%v", h, P.box.y, P.box.y + P.box.h)
+		testing.expectf(t, h < 400 || P.box.y == PM.top && P.hint.h == PM.hint_h, "%v tall: a window with room moves nothing", h)
+		one := palette_panel_layout(rows[:2], 0, 360, h, true, PM, out[:])
+		testing.expectf(t, one.box.y == P.box.y, "%v tall: typing does not move the panel (%v, %v)", h, one.box.y, P.box.y)
+	}
+}

@@ -1311,6 +1311,8 @@ file_save_dialog :: proc(owner: win.HWND, name := "") -> (path: string, ok: bool
 		Flags        = u32(win.OFN_OVERWRITEPROMPT | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
 	when NEWTPAD_TESTS {if drive_trip("file_save_dialog") {return "", false}}
+	start_folder_enter()
+	defer start_folder_leave()
 	dialog_dlls_load()
 	if !win.GetSaveFileNameW(&ofn) {
 		return "", false
@@ -1347,6 +1349,8 @@ file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 		Flags        = u32(win.OFN_FILEMUSTEXIST | win.OFN_EXPLORER | win.OFN_NOCHANGEDIR),
 	}
 	when NEWTPAD_TESTS {if drive_trip("file_open_dialog") {return "", false}}
+	start_folder_enter()
+	defer start_folder_leave()
 	dialog_dlls_load()
 	if !win.GetOpenFileNameW(&ofn) {
 		return "", false

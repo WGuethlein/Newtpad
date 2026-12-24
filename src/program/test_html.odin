@@ -132,6 +132,17 @@ when NEWTPAD_TESTS {
 				ht_chk(&bad, s.path == tab.path && raw_data(s.path) != raw_data(tab.path) && s.path_owned, "the shadow has the tab's path, in its own copy")
 				ht_chk(&bad, s.html_out != nil && s.html_out.owner == rawptr(tab) && tab.html_out == nil, "html_out is on the shadow only, and names the tab as its owner")
 				ht_chk(&bad, md_pdoc(tab) == s && md_pdoc(s) == s, "md_pdoc gives the tab's shadow, and a shadow itself")
+				// The tab's message rows (a file deleted by another program) shorten the page too.
+				was, mode := tab.note_h, tab.md_mode
+				tab.note_h, tab.md_mode = was + 60, .Preview
+				s.note_h = was // what a frame before the message left
+				_, _, _, bot, _ := md_pane_box(tab, 1000, 700, 0.5)
+				s.md_mode = tab.md_mode
+				_, _, _, stale, _ := md_pane_box(s, 1000, 700, 0.5)
+				ht_chk(&bad, stale != bot, "(the page of a shadow that was not told ends lower)")
+				_, _, _, page, _ := md_pane_box(md_pdoc(tab), 1000, 700, 0.5)
+				ht_chk(&bad, page == bot, "the page of an HTML file ends above the tab's messages")
+				tab.note_h, tab.md_mode = was, mode
 				ht_chk(&bad, md_img_owner(s) == rawptr(tab) && md_img_owner(tab) == rawptr(tab), "an image the shadow asks for is owned by the tab")
 				ht_chk(&bad, s.idx.th == nil && s.lex_idx.th == nil, "no line index and no lex index run over the shadow")
 				ht_chk(&bad, strings.contains(string(s.html_out.md[:]), "# Title"), fmt.tprintf("the shadow's text is the converter's (%q)", string(s.html_out.md[:])))

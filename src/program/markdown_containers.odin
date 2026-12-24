@@ -1330,13 +1330,11 @@ md_cont_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, 
 		case .Callout:
 			kind := Md_Callout(e.mark)
 			r := sx(4)
-			rad := [4]f32{0, 0, 0, 0}
-			if !bridge {rad[0], rad[1] = r, r}
 			// The block that closes this callout carries its bottom corners.
-			if blk.ccloses > 0 && md_cont_closes_at(path, k, int(blk.ccloses)) {rad[2], rad[3] = r, r}
+			closes := blk.ccloses > 0 && md_cont_closes_at(path, k, int(blk.ccloses))
 			fill := md_over(md_callout_color(kind, 0.1), under)
 			under = fill
-			plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {(x1 - rin) - x, bot - top}, color = fill, radius = rad}})
+			md_box_part(gfx, qp, x, top, (x1 - rin) - x, bot, r, !bridge, closes, fill)
 			rin += sx(12)
 			if lay.cls.ctitle && k == int(path.n) - 1 && !bridge && h > 0 {
 				// The icon: an 18px box at the title's left, baseline-aligned with it.
@@ -2264,6 +2262,28 @@ md_cont_fence_next :: proc(f: Md_Fence, line: string, off: int) -> Md_Fence {
 	}
 	if o := md_fence_of(rest); o.n > 0 {return o}
 	return md_fence_of(line)
+}
+
+// One part of a box that several blocks make together: a callout's, a code block's. `first`
+// has the round corners at the top, `last` those at the bottom. Whole pixels from top to bot.
+//
+// A quad with a round corner is soft on ALL its edges, so where it met the next part a row
+// of the page shone through: a fine line across the box. The corners are a small quad of
+// their own, and the rest lies over its soft end with hard edges. `col` is opaque.
+md_box_part :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, x, top, w, bot, r: f32, first, last: bool, col: [4]f32) {
+	h := bot - top
+	if h <= 0 || w <= 0 {return}
+	c := f32(int(r + 0.999)) + 1 // the rows with a corner in them
+	if first == last || h <= c {
+		k := r if first || last else 0
+		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {x, top}, size = {w, h}, color = col, radius = {k, k, k, k}}})
+		return
+	}
+	round := min(h, 2 * c)
+	plat.quads_draw(gfx, qp, []plat.Quad {
+		{pos = {x, top if first else bot - round}, size = {w, round}, color = col, radius = {r, r, r, r}},
+		{pos = {x, top + c if first else top}, size = {w, h - c}, color = col},
+	})
 }
 
 md_cont_px :: #force_inline proc(v: f32) -> f32 {

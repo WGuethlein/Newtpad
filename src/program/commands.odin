@@ -445,10 +445,10 @@ command_table := [Command_Id]Command {
 	.Sort_Lines_Desc          = {"Sort Lines Descending", "Edit", .Active},
 	.Remove_Duplicate_Lines   = {"Remove Duplicate Lines", "Edit", .Active},
 	.Format_Document          = {"Format Document", "Edit", .Active},
-	.Table_Sort_Asc           = {title = "Sort Ascending", category = "Table", target = .Menu},
-	.Table_Sort_Desc          = {title = "Sort Descending", category = "Table", target = .Menu},
-	.Table_Sort_Then_Asc      = {title = "Then by Ascending", category = "Table", target = .Menu},
-	.Table_Sort_Then_Desc     = {title = "Then by Descending", category = "Table", target = .Menu},
+	.Table_Sort_Asc           = {title = "Sort A to Z", category = "Table", target = .Menu},
+	.Table_Sort_Desc          = {title = "Sort Z to A", category = "Table", target = .Menu},
+	.Table_Sort_Then_Asc      = {title = "Then by A to Z", category = "Table", target = .Menu},
+	.Table_Sort_Then_Desc     = {title = "Then by Z to A", category = "Table", target = .Menu},
 	.Table_Sort_Remove        = {title = "Remove from Sort", category = "Table", target = .Menu},
 	.Table_Sort_Clear         = {title = "Clear Sort", category = "Table", target = .Menu},
 	.Table_First_Row_Is_Data  = {"First Row Is Data", "Table", .Active},
@@ -1128,6 +1128,10 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 	target := plat.save_target(path)
 	if target.err != .None {
 		report_save(app, {err = target.err, code = target.code}, path, doc)
+		return .Failed
+	}
+	if store_backup_named(target.real) && store_backup_is(target.real) {
+		notice_error(app, "Newtpad did not save here, because it writes its own backups over this file. Choose another folder.", .Save_Failed, {{"Save As…", .Save_As, ""}}, doc.gen)
 		return .Failed
 	}
 	if res, taken := save_run_meets(app, doc, path, target.real, after); taken {return res}
@@ -3553,8 +3557,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// these are file-sized (the output is the larger of the two, since indent is
 		// what this adds), and the temp arena is freed but never SHRUNK: one format
 		// of a 60 MB file would leave a ~190 MB high-water mark for the rest of the
-		// process's life. table_sort_build makes exactly this argument for exactly
-		// this reason, and it is also what a sabotage pass found here -- with the
+		// process's life. It is also what a sabotage pass found here -- with the
 		// ceiling removed, the failure was not the size guard but the temp arena
 		// refusing the allocation, which then surfaced as "not valid JSON".
 		kind := format_kind_for(doc)
@@ -3655,7 +3658,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 		if block_active(doc) {block_clear(doc)} // a rectangle cannot survive a whole-buffer rewrite
 		if !doc_replace_range(doc, 0, doc.pt.length, out) {break}
-		doc.eol = eol // every line break of the text is this one now
+		doc.eol, doc.eol_one = eol, true // every line break of the text is this one now
 		doc.cursor, doc.anchor, doc.top = 0, 0, 0
 		app_note(app, "Formatted.")
 	case .Toggle_Wrap:
@@ -3855,18 +3858,14 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// "it doesn't look like it actually filters anything" was:
 		// the filter worked and was thrown away a moment later.
 		if table_filtered(doc) && doc.table_filter.col == col {
+			table_filter_stays(doc)
 			menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
 			break
 		}
-		if !table_filter_open(doc, col) {
-			if doc.table_filter.refused {
-				app_note(app, fmt.tprintf("Too many rows to filter. The limit is %d rows.", TABLE_SORT_MAX))
-			}
-			break
-		}
-		// Reopened as a dropdown of values, anchored where the header menu was, so
-		// the two read as one gesture rather than as a menu that vanished.
-		menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
+		// The list of the values, anchored where the header menu was, so the two read as
+		// one gesture. In a large table it opens when it is ready (table_list_frame).
+		if why := table_not_made(.Kept, table_filter_open(doc, col, true, {app.menu.ctx_x, app.menu.ctx_y}, app.menu.ctx_kbd)); why != "" {app_note(app, why)}
+		table_list_frame(app)
 	case .Table_Filter_Toggle:
 		if doc == nil || !doc.table {break}
 		f := &doc.table_filter
@@ -3874,8 +3873,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// target uses, and for the same reason: the command runs after the menu that
 		// chose it has closed.
 		i := app.menu.ctx_payload
-		if i >= 0 && i < len(f.on) {
-			f.on[i] = !f.on[i]
+		if i >= 0 && i < table_filter_count(f) && f.active {
+			table_filter_stays(doc)
+			table_filter_mark(f, i, !table_filter_on(f, i))
 			table_filter_apply(doc)
 			table_sort_scroll_top(doc)
 		}
@@ -3885,9 +3885,13 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// A three-way control, not a button: ticked means everything is showing, so
 		// clicking it then hides everything. Untick-all is what you press before
 		// picking two values out of two hundred, and without it that is 198 clicks.
-		all := true
-		for on in f.on {if !on {all = false}}
-		for i in 0 ..< len(f.on) {f.on[i] = !all}
+		if !f.active {break}
+		table_filter_stays(doc)
+		if app.menu.ctx_payload == MENU_ALL_FOUND {
+			table_filter_mark_found(f, app.filter_found[:], !table_filter_all_on(f, app.filter_found[:]))
+		} else {
+			table_filter_mark_all(f, f.n_off > 0)
+		}
 		table_filter_apply(doc)
 		table_sort_scroll_top(doc)
 	case .Table_Filter_Clear:
@@ -3938,13 +3942,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if !ok {break}
 		// Exclusive with Ctrl+L, as .Table_Filter_Open is: one row set, one owner.
 		if d.filter {d.filter = false}
-		if !table_filter_to_value(d, c.col, c.line) {
-			if d.table_filter.refused {
-				app_note(app, fmt.tprintf("Too many rows to filter. The limit is %d rows.", TABLE_SORT_MAX))
-			}
-			break
-		}
-		table_sort_scroll_top(d)
+		if why := table_not_made(.Kept, table_filter_to_value(d, c.col, c.line)); why != "" {app_note(app, why)}
 	case .Open_Link_At:
 		// THE link the press found, from the target's own copy -- never the caret's
 		// line (.Open_Link's rule), so a pick after the caret, the selection or the
@@ -3964,17 +3962,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// the header menu.
 		if doc != nil && doc.table {
 			table_edit_commit(doc, resort = false)
+			// THE ROW SET CHANGES: the sort goes, and a filter looks for its rows again. Kept as
+			// they are, a visible row would be the line beside the one that is drawn, and the
+			// cell editor writes through that.
+			table_sort_clear(doc)
+			view := table_view_hold(doc)
 			// The person has now answered, so the mode stops being Auto and the
 			// heuristic stops being consulted for this document.
 			doc.table_header_mode = .Header if doc.table_headerless else .Data
 			table_headerless_resolve(doc, app.settings.table_header_mode)
-			// THE ROW SET JUST CHANGED, so the sort has to go. Every offset in the
-			// permutation was built when the row set had one more (or one fewer) row
-			// at the front, and a visible row would resolve to the line beside the
-			// one drawn -- which the cell editor then writes through. Same reason
-			// table_sort_shift drops a sort when a newline moves, reached by a
-			// different route.
-			table_sort_clear(doc)
+			if why := table_undo_note(table_view_put(doc, &view), ""); why != "" {app_note(app, why)}
 			table_sort_scroll_top(doc)
 			// ...and the columns re-fit: line 0 has moved between the band and the
 			// data, so it now counts toward a different one of the two.

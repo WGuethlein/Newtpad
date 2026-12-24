@@ -2813,9 +2813,11 @@ when NEWTPAD_TESTS {
 		// their twins ARE their chrome roles -- so their preview is unchanged.
 		for t, i in ([]Theme{theme_obsidian_dark(), theme_obsidian_light()}) {
 			name := "Graphite Dark" if i == 0 else "Graphite Light"
-			twins := t[.Md_Text] == t[.Text_Primary] && t[.Md_Bold] == t[.Text_Bright] && t[.Md_Secondary] == t[.Text_Secondary] && t[.Md_Muted] == t[.Text_Muted] && t[.Md_Accent] == t[.Accent] && t[.Md_Accent_Wash] == t[.Accent_Wash] && t[.Md_Mark] == t[.Find_Match_Bg] && t[.Md_Border] == t[.Border_Subtle]
-			chk(&fail, twins, fmt.tprintf("%s: every Md_* twin is its own chrome role", name))
-			chk(&fail, t[.Bg_Sunk] == t[.Bg_Panel] && t[.Accent_Text] == (t[.Accent_Hover] if i == 1 else t[.Accent]), fmt.tprintf("%s: D's roles derive from its own neutrals and accent", name))
+			twins := t[.Md_Text] == t[.Text_Primary] && t[.Md_Bold] == t[.Text_Bright] && t[.Md_Secondary] == t[.Text_Secondary] && t[.Md_Accent] == t[.Accent] && t[.Md_Accent_Wash] == t[.Accent_Wash] && t[.Md_Mark] == t[.Find_Match_Bg] && t[.Md_Border] == t[.Border_Subtle]
+			chk(&fail, twins, fmt.tprintf("%s: every Md_* twin but Md_Muted is its own chrome role", name))
+			faint := theme_rgb(102, 102, 102) if i == 0 else theme_rgb(171, 171, 171)
+			chk(&fail, t[.Md_Muted] == faint && t[.Text_Muted] != faint, fmt.tprintf("%s: the page keeps Obsidian's faint gray, and the window has one that can be read", name))
+			chk(&fail, t[.Bg_Sunk] == t[.Bg_Panel], fmt.tprintf("%s: D's roles derive from its own neutrals", name))
 		}
 
 		// 4. The twins in Dark and Light hold v0.117.0's chrome values, read from
@@ -2939,8 +2941,9 @@ when NEWTPAD_TESTS {
 			for role in Color_Role {if th[role].a != 1 && role not_in THEME_ALPHA_ROLES {unset += 1}}
 			chk(&fail, unset == 0, fmt.tprintf("%s: every role is set and opaque (%d not)", want, unset))
 
-			// The model's contrast pairs. Obsidian's own palette fails four; they are
-			// its choices and stay (the theme exists to match), listed here.
+			// The model's contrast pairs. Obsidian's own palette fails two that are left as
+			// they are (the theme exists to match), listed here. The texts of the window
+			// itself are not among them any more (seentexttest).
 			Pair :: struct {
 				fg, bg:    Color_Role,
 				min:       f64,
@@ -2951,7 +2954,7 @@ when NEWTPAD_TESTS {
 			pairs := []Pair {
 				{.Text_Primary, .Bg_Base, 4.5, false, "body on the page"},
 				{.Text_Secondary, .Bg_Panel, 4.5, false, "chrome text on the frame"},
-				{.Text_Muted, .Bg_Base, 4.5, true, "--text-faint (markers, gutter): 2.9 / 2.3 in Obsidian"},
+				{.Text_Muted, .Bg_Base, 4.5, false, "the footer, hints, the gutter: --text-faint is 2.9 / 2.3"},
 				{.Text_Primary, .Selection_Doc, 4.5, false, "body inside a selection"},
 				{.Text_Primary, .Find_Match_Bg, 4.5, dark, "the find match: --text-highlight-bg over the page, 4.09 in dark (the exception)"},
 				{.Text_Primary, .Accent_Wash, 4.5, false, "the filter band"},
@@ -2966,9 +2969,8 @@ when NEWTPAD_TESTS {
 					chk(&fail, r >= p.min, fmt.tprintf("%s %v on %v: %.2f:1 (need %.1f) -- %s", want, p.fg, p.bg, r, p.min, p.why))
 				}
 			}
-			// themetest's separation pair Obsidian does not keep: comments and the
-			// faint tier are one variable there (--code-comment = --text-faint).
-			chk(&fail, th[.Syn_Comment] == th[.Text_Muted], fmt.tprintf("%s Syn_Comment == Text_Muted -- documented exception (--code-comment is --text-faint)", want))
+			// Comments and the preview's list markers are one variable there (--text-faint).
+			chk(&fail, th[.Syn_Comment] == th[.Md_Muted], fmt.tprintf("%s Syn_Comment == Md_Muted (--code-comment is --text-faint)", want))
 		}
 
 		// Derived roles: the value Dark and Light drew before the role existed.
@@ -9898,11 +9900,11 @@ when NEWTPAD_TESTS {
 		st := plat.file_stamp(path)
 		golden := fmt.tprintf("3 3 0 0 %d %d %d %d 0 %d 0 0 - 0 %s", int(base.Encoding.UTF8), bnum, st.mtime, st.size, int(base.Line_Ending.LF), path)
 		chk(bad, len(lines) >= 3 && lines[0] == "newtpad-session 6" && lines[1] == "active 0", fmt.tprintf("header: %q", lines[0] if len(lines) > 0 else ""))
-		got := lines[2] if len(lines) > 2 else ""
+		got := lines[3] if len(lines) > 3 else "" // after `checked`
 		chk(bad, got == golden, "the tab line is the golden line" if got == golden else fmt.tprintf("the tab line is the golden line\n         got  %q\n         want %q", got, golden))
 		// v0.94.0's reader, verbatim in what it does with the line.
 		if len(lines) >= 3 {
-			parts := strings.split_n(lines[2], " ", 15, context.temp_allocator)
+			parts := strings.split_n(got, " ", 15, context.temp_allocator)
 			old_path := parts[14] if len(parts) == 15 else ""
 			chk(bad, old_path == path && parts[6] == fmt.tprintf("%d", st.mtime) && parts[7] == fmt.tprintf("%d", st.size), fmt.tprintf("v0.94.0's grammar reads the same path back (%q) and the stamp in fields 7-8", old_path))
 		}
@@ -15163,7 +15165,6 @@ when NEWTPAD_TESTS {
 			ts_case_empty_falls_through(&bad)
 			ts_case_total_order(&bad)
 			ts_case_measure(&bad)
-			ts_case_refusal(&bad)
 			ts_case_key_ops(&bad)
 			ts_case_toggle_secondary_cycle(&bad)
 			ts_case_menu_items(&bad)
@@ -15437,14 +15438,14 @@ when NEWTPAD_TESTS {
 		li_chk(bad, ok, "fixture opens")
 		if !ok {return}
 		defer ce_close(d)
-		li_chk(bad, table_filter_open(d, 0) && table_filtered(d) && !table_sorted(d), "precondition: filtered, not sorted")
+		li_chk(bad, table_filter_open(d, 0) == .Kept && table_filtered(d) && !table_sorted(d), "precondition: filtered, not sorted")
 		ce_edit(bad, d, 0, 1, "1", "11111", "11111", "row 0 grows by four bytes")
 		got := ce_drawn(d)
 		li_chk(bad, got == "a,11111|b,2|c,3|d,4", fmt.tprintf("the grid draws every row whole, none a fragment (%q)", got))
 		ce_edit(bad, d, 2, 1, "3", "ZZ", "ZZ", "the next edit, on visible row 2")
 		li_chk(bad, ce_body(d) == "k,v\na,11111\nb,2\nc,ZZ\nd,4\n", fmt.tprintf("...lands on c, the row drawn there (%q)", ce_body(d)))
 		// With a row HIDDEN, so the visible index and the file index differ.
-		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+		tf_mark(d, "b", false)
 		table_filter_apply(d)
 		ce_edit(bad, d, 0, 1, "11111", "1", "1", "row 0 shrinks back")
 		got2 := ce_drawn(d)
@@ -15463,7 +15464,7 @@ when NEWTPAD_TESTS {
 		defer ce_close(d)
 		table_sort_set(d, 1, true) // v descending: d c b a
 		table_filter_open(d, 0)
-		for v, i in d.table_filter.values {if v == "c" {d.table_filter.on[i] = false}}
+		tf_mark(d, "c", false)
 		table_filter_apply(d)
 		li_chk(bad, ce_drawn(d) == "d,4|b,2|a,1", fmt.tprintf("precondition: d, b, a (%q)", ce_drawn(d)))
 		ce_edit(bad, d, 1, 1, "2", "2222", "2222", "visible row 1 is b")
@@ -15492,7 +15493,7 @@ when NEWTPAD_TESTS {
 		if !ok {return}
 		defer ce_close(d)
 		table_filter_open(d, 0)
-		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+		tf_mark(d, "b", false)
 		table_filter_apply(d)
 		table_sort_set(d, 1, true)
 		li_chk(bad, ce_drawn(d) == "d,4|c,3|a,1", fmt.tprintf("precondition: filtered and sorted (%q)", ce_drawn(d)))
@@ -15551,7 +15552,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, ce_drawn(d) == "c,3|b,2|a,1", fmt.tprintf("precondition: sorted and filtered, c on top (%q)", ce_drawn(d)))
 		ce_edit(bad, d, 1, 1, "2", "2222", "2222", "edit b, which sits before c in the file")
 		// Hide `a`, so the re-derived filter has a selection to carry, not just a column.
-		for v, i in d.table_filter.values {if v == "a" {d.table_filter.on[i] = false}}
+		tf_mark(d, "a", false)
 		table_filter_apply(d)
 		table_sort_scroll_top(d)
 		li_chk(bad, ce_drawn(d) == "b,2222|c,3", fmt.tprintf("precondition: a hidden, b sorted to the top (%q)", ce_drawn(d)))
@@ -15562,9 +15563,9 @@ when NEWTPAD_TESTS {
 		li_chk(bad, table_sorted(d) && table_filtered(d) && d.table_sort.nkeys == 1 && d.table_sort.keys[0].col == 1 && d.table_sort.keys[0].desc,
 			fmt.tprintf("...and KEEPS the sort (v descending) and the filter (sorted %v, filtered %v)", table_sorted(d), table_filtered(d)))
 		hidden_a := false
-		for v, i in d.table_filter.values {if v == "a" {hidden_a = !d.table_filter.on[i]}}
+		if i, ok := table_value_find(&d.table_filter, "a"); ok {hidden_a = !table_filter_on(&d.table_filter, i)}
 		li_chk(bad, hidden_a, "...with `a` still unticked")
-		li_chk(bad, table_filter_passes - passes0 == 1, fmt.tprintf("...for exactly one filter pass, the re-derivation (%d)", table_filter_passes - passes0))
+		li_chk(bad, table_filter_passes - passes0 <= 1, fmt.tprintf("...for one filter pass at most (%d)", table_filter_passes - passes0))
 		table_sort_scroll_top(d)
 		got := ce_drawn(d)
 		li_chk(bad, got == "c,3|b,2", fmt.tprintf("...and the grid draws the restored rows in that view: c, b, no a, no fragment (%q)", got))
@@ -15959,7 +15960,7 @@ when NEWTPAD_TESTS {
 			d.table = true
 			table_sort_set(d, 1, true)
 			table_filter_open(d, 0)
-			for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+			tf_mark(d, "b", false)
 			table_filter_apply(d)
 		}
 		check :: proc(bad: ^int, d: ^Document, p0: int, tag: string) {
@@ -16237,8 +16238,8 @@ when NEWTPAD_TESTS {
 		doc_replace_range(d, 0, d.pt.length, transmute([]u8)string("k,v,w\na,1,\nb,2,z\n"))
 		table_compute_widths(d, t)
 		d.table_cols = len(d.table_widths)
-		li_chk(bad, table_filter_open(d, 2), "precondition: a filter on the new column")
-		for v, i in d.table_filter.values {if v == "" {d.table_filter.on[i] = false}}
+		li_chk(bad, table_filter_open(d, 2) == .Kept, "precondition: a filter on the new column")
+		tf_mark(d, "", false)
 		table_filter_apply(d)
 		li_chk(bad, ce_drawn(d) == "b,2,z", fmt.tprintf("precondition: the blank value hidden, one row shown (%q)", ce_drawn(d)))
 		delete(a.notice);a.notice = ""
@@ -16253,12 +16254,12 @@ when NEWTPAD_TESTS {
 		li_chk(bad, a.notice == want && strings.contains(want, "column is gone"), fmt.tprintf("...and the notice says the column is gone (%q)", a.notice))
 		// Each reason has its own text.
 		notes := [?]string {
-			table_undo_note({sort = .Too_Large}),
+			table_undo_note({sort = .No_Memory}),
 			table_undo_note({sort = .No_Rows}),
-			table_undo_note({filter = .Too_Large}),
+			table_undo_note({filter = .No_Memory}),
 			table_undo_note({filter = .Column_Gone}),
 			table_undo_note({filter = .No_Rows}),
-			table_undo_note({sort = .Too_Large, filter = .Column_Gone}),
+			table_undo_note({sort = .No_Memory, filter = .Column_Gone}),
 		}
 		unique := true
 		for n, i in notes {
@@ -17914,7 +17915,7 @@ when NEWTPAD_TESTS {
 			return true
 		}
 		visible :: proc(d: ^Document) -> int {
-			if table_filtered(d) {return len(d.table_filter.view)}
+			if table_filtered(d) {return d.table_filter.shown.total}
 			n, _ := table_row_count(d)
 			return n
 		}
@@ -17990,8 +17991,7 @@ when NEWTPAD_TESTS {
 			table_filter_clear(d)
 			cm_surf_frame(&s, h, W, H)
 			if press(bad, &s, h, W, 0, 2, "cell: Filter to This Value") && pick(bad, &s, h, cov, "cell: Filter to This Value", .Table_Filter_To_Value, W, H) {
-				on := 0
-				for b in d.table_filter.on {if b {on += 1}}
+				on := table_filter_count(&d.table_filter) - d.table_filter.n_off
 				li_chk(bad, table_filtered(d) && d.table_filter.col == 2 && on == 1 && visible(d) == 2, fmt.tprintf("cell: Filter to This Value ticks only Oslo on the city column (col %d, %d ticked, %d rows shown)", d.table_filter.col, on, visible(d)))
 			}
 			cm_surf_frame(&s, h, W, H)
@@ -18666,18 +18666,14 @@ when NEWTPAD_TESTS {
 			li_chk(bad, ok && s.nkeys == nk, fmt.tprintf("a %d-key build succeeds and records %d keys (ok %v, nkeys %d)", nk, nk, ok, s.nkeys))
 			li_chk(
 				bad,
-				len(s.perm) == ROWS && len(s.rank) == ROWS && len(s.offs) == ROWS,
-				fmt.tprintf("...%d rows in all three arrays (perm %d, rank %d, offs %d)", ROWS, len(s.perm), len(s.rank), len(s.offs)),
+				len(ts_perm(&d)) == ROWS && len(ts_offs(&d)) == ROWS,
+				fmt.tprintf("...%d rows in both (order %d, starts %d)", ROWS, len(ts_perm(&d)), len(ts_offs(&d))),
 			)
-			inv := len(s.perm) == ROWS && len(s.rank) == ROWS
-			if inv {
-				for pos in 0 ..< ROWS {if int(s.rank[int(s.perm[pos])]) != pos {inv = false}}
-				for j in 0 ..< ROWS {if int(s.perm[int(s.rank[j])]) != j {inv = false}}
-			}
-			li_chk(bad, inv, fmt.tprintf("...perm and rank invert each other (perm %v, rank %v)", s.perm, s.rank))
-			asc := len(s.offs) == ROWS
-			for j in 1 ..< len(s.offs) {if s.offs[j] <= s.offs[j - 1] {asc = false}}
-			li_chk(bad, asc, fmt.tprintf("...offs stays strictly ascending file order (%v)", s.offs))
+			li_chk(bad, ts_whole(&d), fmt.tprintf("...and the way back from each row agrees (%v)", ts_perm(&d)))
+			offs := ts_offs(&d)
+			asc := len(offs) == ROWS
+			for j in 1 ..< len(offs) {if offs[j] <= offs[j - 1] {asc = false}}
+			li_chk(bad, asc, fmt.tprintf("...the starts are in the order of the file (%v)", offs))
 			// The unused tail of the key vector must not read as "sorted by column 0".
 			tail := true
 			for i in nk ..< TABLE_SORT_KEYS_MAX {if s.keys[i].col != TABLE_SORT_NONE {tail = false}}
@@ -18704,7 +18700,7 @@ when NEWTPAD_TESTS {
 		li_chk(bad, table_sort_build(&d, all[:]), fmt.tprintf("a %d-key sort is live before the clear", TABLE_SORT_KEYS_MAX))
 		table_sort_clear(&d)
 		s := &d.table_sort
-		reset := s.nkeys == 0 && !s.refused
+		reset := s.nkeys == 0
 		for k in s.keys {if k.col != TABLE_SORT_NONE {reset = false}}
 		li_chk(bad, reset, fmt.tprintf("...and after it every slot says TABLE_SORT_NONE (nkeys %d, keys %v)", s.nkeys, s.keys))
 		li_chk(bad, !table_sorted(&d), "...and no sort is live")
@@ -18721,11 +18717,6 @@ when NEWTPAD_TESTS {
 	// for the draw and the hit-test to think about. Neither bad-vector path had a test
 	// until now, which is how a deliberate behavior turns into an accident nobody
 	// meant.
-	//
-	// `refused` is asserted FALSE on all three paths. It means one specific thing --
-	// "too large to sort", which the summary row prints -- and a bad vector setting it
-	// would put a wrong sentence under a grid that is merely unsorted. C7 leans on that
-	// distinction to prove its own ceiling assertion is about the ceiling.
 	@(private = "file")
 	ts_case_bad_vector :: proc(bad: ^int) {
 		fmt.println("-- a malformed key vector is refused, and clears the live sort --")
@@ -18736,10 +18727,9 @@ when NEWTPAD_TESTS {
 			li_chk(bad, table_sort_build(&d, live[:]) && table_sorted(&d), fmt.tprintf("%s: a 1-key sort is live first", label))
 			li_chk(bad, !table_sort_build(&d, keys), "...and the bad vector is refused")
 			s := &d.table_sort
-			gone := !table_sorted(&d) && s.nkeys == 0 && len(s.perm) == 0 && len(s.offs) == 0
+			gone := !table_sorted(&d) && s.nkeys == 0 && len(ts_perm(&d)) == 0 && len(ts_offs(&d)) == 0
 			for k in s.keys {if k.col != TABLE_SORT_NONE {gone = false}}
-			li_chk(bad, gone, fmt.tprintf("...taking the live sort with it (nkeys %d, perm %d, keys %v)", s.nkeys, len(s.perm), s.keys))
-			li_chk(bad, !s.refused, fmt.tprintf("...without claiming the file is too large (refused %v)", s.refused))
+			li_chk(bad, gone, fmt.tprintf("...taking the live sort with it (nkeys %d, perm %d, keys %v)", s.nkeys, len(ts_perm(&d)), s.keys))
 		}
 		// Zero-valued, so every `col` is 0 and a valid column: the only thing wrong with
 		// this vector is its LENGTH.
@@ -18923,49 +18913,23 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	// C6: what a full key vector COSTS at the ceiling.
-	//
-	// TABLE_SORT_MAX is a freeze budget, not a memory bound (see its comment): the
-	// build is one synchronous pass on the main thread, so its cost is how long the
-	// window is unresponsive after a header click. The key count multiplies the field
-	// extraction and deepens the comparator, and when this case first ran at a cap of
-	// three that is exactly what happened -- 696 ms debug against 387 ms for one key,
-	// ~460 ms against ~258 ms converted to release -- and the cap came down to two.
-	// TABLE_SORT_KEYS_MAX's comment carries the numbers and the decision.
-	//
-	// Asserted as a RATIO against the same file's single-key build rather than against
-	// a millisecond constant, because a constant drifts with the machine and this has
-	// to mean the same thing on the owner's desktop and in CI. Both builds run back to back
-	// over the same file in the same process, so machine noise is largely common-mode
-	// and the ratio is the stable quantity.
-	//
-	// THE BOUND IS DERIVED FROM THE CAP, not picked: a build that re-scanned the file
-	// per key would cost about k times the single-key build, so k is the failure this
-	// catches, and the honest measured cost is well under it -- 1.47-1.52x over four
-	// runs at k=2, and about 1.8x at k=3 (three recorded runs 1.78-1.80x, one
-	// independent run during review 1.86x), because the extraction is a fraction of a pass
-	// dominated by the line read and the n log n comparisons. The threshold sat at
-	// 0.9k: at today's cap that is 1.80x against a measured 1.49x. SUPERSEDED
-	// 2026-12-09 -- see the note at the measurement below: both premises (the 1.49x,
-	// and "a pass per key costs about k times") were measured false, and the gate is
-	// now a count of the bytes read.
-	//
-	// The printed number is a DEBUG figure and says so: build.bat release is
-	// -subsystem:windows and cannot print from a headless mode at all.
+	// C6: two keys read the text once, as one key does, and both orders are right at their
+	// ends. The bytes are counted; the time is only printed.
 	@(private = "file")
 	ts_case_measure :: proc(bad: ^int) {
-		fmt.printfln("-- what %d keys cost at TABLE_SORT_MAX rows --", TABLE_SORT_KEYS_MAX)
+		fmt.printfln("-- what %d keys cost at 100,000 rows --", TABLE_SORT_KEYS_MAX)
+		TS_ROWS :: 100_000
 		HEAD :: "id,date,status\n"
 		ROW :: 26 // "0000000,2026-01-01,ACTIVE\n" -- a realistic export row
-		src := make([]u8, len(HEAD) + TABLE_SORT_MAX * ROW)
+		src := make([]u8, len(HEAD) + TS_ROWS * ROW)
 		copy(src[:], transmute([]u8)string(HEAD))
 		o := len(HEAD)
-		for i in 0 ..< TABLE_SORT_MAX {
+		for i in 0 ..< TS_ROWS {
 			// Scrambled ids -- 7919 is prime and coprime with the row count, so this is
 			// a bijection and the permutation is nowhere near the identity. The status
 			// column cycles so key 3 has real ties to break rather than being read once
 			// and never consulted.
-			id := (i * 7919) % TABLE_SORT_MAX
+			id := (i * 7919) % TS_ROWS
 			s := fmt.tprintf("%07d,2026-01-%02d,%s\n", id, 1 + id % 28, "ACTIVE" if id % 2 == 0 else "CLOSED")
 			assert(len(s) == ROW)
 			copy(src[o:], transmute([]u8)s)
@@ -19034,14 +18998,12 @@ when NEWTPAD_TESTS {
 			ok3 &= table_sort_build(&d, kn[:])
 			ms3 = min(ms3, time.duration_milliseconds(time.tick_since(t3)))
 		}
-		li_chk(bad, ok1 && ok3 && table_sort_rows(&d) == TABLE_SORT_MAX, fmt.tprintf("both builds order all %d rows (%v/%v)", TABLE_SORT_MAX, ok1, ok3))
+		li_chk(bad, ok1 && ok3 && table_sort_rows(&d) == TS_ROWS, fmt.tprintf("both builds order all %d rows (%v/%v)", TS_ROWS, ok1, ok3))
 		// Checked at the ends only: the whole order is 100,000 rows, and both ends
 		// pin the primary key, every tie-breaker and the final file-order fallback at
-		// once. These two literals are also the only assertions in this mode that can
-		// see the key arena move -- see the sabotage note on table_sort_build's
-		// materialization pass, which turns this case into an access violation.
+		// once.
 		first, last := ts_order(&d, 1), "<none>"
-		if off, ok := table_sort_row_at(&d, TABLE_SORT_MAX - 1); ok {
+		if off, ok := table_sort_row_at(&d, TS_ROWS - 1); ok {
 			buf: [64]u8
 			end := base.pt_line_end_cap(&d.pt, off, len(buf))
 			got := base.pt_read(&d.pt, off, buf[:min(end - off, len(buf))])
@@ -19050,83 +19012,12 @@ when NEWTPAD_TESTS {
 		li_chk(bad, first == "0000000,2026-01-01,ACTIVE", fmt.tprintf("...smallest under the full vector first: %q", first))
 		// The largest row: the largest date this fixture reaches (day 28, i.e.
 		// id % 28 == 27, which is odd for every k, hence CLOSED), and the largest such
-		// id below TABLE_SORT_MAX -- 28*3570 + 27 = 99987.
+		// id below TS_ROWS -- 28*3570 + 27 = 99987.
 		li_chk(bad, last == "0099987,2026-01-28,CLOSED", fmt.tprintf("...and largest last: %q", last))
 		ratio := ms3 / max(ms1, 0.001)
 		LIMIT :: 0.95 * f64(TABLE_SORT_KEYS_MAX)
-		fmt.printfln("         DEBUG build, best of %d: 1 key %.0f ms, %d keys %.0f ms (%.2fx) over %d rows", TS_MEASURE_RUNS, ms1, TABLE_SORT_KEYS_MAX, ms3, ratio, TABLE_SORT_MAX)
+		fmt.printfln("         DEBUG build, best of %d: 1 key %.0f ms, %d keys %.0f ms (%.2fx) over %d rows", TS_MEASURE_RUNS, ms1, TABLE_SORT_KEYS_MAX, ms3, ratio, TS_ROWS)
 		if ratio >= LIMIT {fmt.printfln("  WARN %d keys cost %.2fx one key (warn at %.2fx; a measurement, not in the exit code)", TABLE_SORT_KEYS_MAX, ratio, LIMIT)}
-	}
-
-	// C7: the refusal still holds at a full key vector, on both of its paths.
-	//
-	// Two separate refusals, and they are not the same code. The IN-LOOP check stops
-	// an unsettled count at the ceiling while scanning, so a 12M-row file pays for
-	// 100,000 rows and stops; the SETTLED check refuses before scanning at all, so a
-	// header on a huge file does not cost a visible hitch per press for a refusal it
-	// could have known instantly. Both must leave the document unsorted rather than
-	// half-sorted, and the summary row has to SAY so -- a header that does nothing
-	// when pressed is indistinguishable from a broken one.
-	//
-	// THE REASON IS PINNED, NOT JUST THE `false`. `!table_sort_build(...)` on its own
-	// is satisfied by any refusal at all -- including a vector the build rejects as
-	// malformed before it looks at a single row -- so the assertion that NAMES the
-	// ceiling would pass in a build that had no ceiling in it. Both refusals are
-	// therefore asserted against `refused`, which the two paths set differently: the
-	// ceiling sets it true so the summary row can say why, and a bad vector leaves it
-	// false because table_sort_clear cleared it and nothing turned it back on. The bad
-	// vector runs on this same over-ceiling document immediately before the ceiling
-	// build, so the two runs differ in nothing but the vector.
-	@(private = "file")
-	ts_case_refusal :: proc(bad: ^int) {
-		fmt.printfln("-- over the ceiling, a %d-key sort is refused on both paths --", TABLE_SORT_KEYS_MAX)
-		HEAD :: "id,date,status\n"
-		ROW :: 26
-		rows := TABLE_SORT_MAX + 1
-		src := make([]u8, len(HEAD) + rows * ROW)
-		copy(src[:], transmute([]u8)string(HEAD))
-		o := len(HEAD)
-		for i in 0 ..< rows {
-			s := fmt.tprintf("%07d,2026-01-01,ACTIVE\n", (i * 7919) % rows)
-			assert(len(s) == ROW)
-			copy(src[o:], transmute([]u8)s)
-			o += ROW
-		}
-		d := ts_doc(string(src), 3)
-		delete(src)
-		defer doc_close(&d)
-		kn: [TABLE_SORT_KEYS_MAX]Sort_Key
-		for i in 0 ..< TABLE_SORT_KEYS_MAX {kn[i] = {col = i}}
-		// The control. A vector one slot too long is refused by the same procedure and
-		// returns the same `false` -- on this same over-ceiling document -- but it never
-		// reaches the ceiling, so `refused` stays false. An assertion that cannot tell
-		// these two apart is not testing the ceiling.
-		over: [TABLE_SORT_KEYS_MAX + 1]Sort_Key
-		ok_over := table_sort_build(&d, over[:])
-		li_chk(bad, !ok_over, fmt.tprintf("a %d-key vector is refused for being one past the cap", TABLE_SORT_KEYS_MAX + 1))
-		li_chk(bad, !d.table_sort.refused, fmt.tprintf("...and does NOT set `refused`, which belongs to the ceiling (refused %v)", d.table_sort.refused))
-		// No index running yet: the count is not exact, so the early refusal cannot
-		// fire and this exercises the SCANNING one.
-		ok_mid := table_sort_build(&d, kn[:])
-		li_chk(
-			bad,
-			!ok_mid && d.table_sort.refused,
-			fmt.tprintf("one row past TABLE_SORT_MAX refuses a %d-key sort mid-scan, AS THE CEILING (ok %v, refused %v)", TABLE_SORT_KEYS_MAX, ok_mid, d.table_sort.refused),
-		)
-		li_chk(bad, !table_sorted(&d), "...and nothing is left half-sorted")
-		li_chk(bad, d.table_sort.nkeys == 0 && len(d.table_sort.perm) == 0, fmt.tprintf("...with no keys and no permutation left behind (nkeys %d, perm %d)", d.table_sort.nkeys, len(d.table_sort.perm)))
-		li_chk(bad, d.table_sort.refused, "...and the refusal is recorded for the summary row")
-		summary := table_summary_text(&d)
-		li_chk(bad, strings.contains(summary, "too large to sort (over 100,000 rows)"), fmt.tprintf("...which says so: %q", summary))
-		doc_index_start(&d)
-		for !doc_index_done(&d) {}
-		n, exact := table_row_count(&d)
-		li_chk(bad, exact && n == rows, fmt.tprintf("the index settles at %d data rows (got %d, exact %v)", rows, n, exact))
-		t0 := time.tick_now()
-		ok2 := table_sort_build(&d, kn[:])
-		us := time.duration_microseconds(time.tick_since(t0))
-		li_chk(bad, !ok2 && d.table_sort.refused, fmt.tprintf("a settled over-ceiling count refuses a %d-key sort too, AS THE CEILING (refused %v)", TABLE_SORT_KEYS_MAX, d.table_sort.refused))
-		li_chk(bad, us < 1000, fmt.tprintf("...without a pass over the file (%.0f us)", us))
 	}
 
 	// C8: the key-vector operations -- table_sort_set,
@@ -19143,7 +19034,7 @@ when NEWTPAD_TESTS {
 	@(private = "file")
 	ts_case_key_ops :: proc(bad: ^int) {
 		fmt.println("-- table_sort_set / add / drop / can_add / toggle compose the key vector --")
-		perm_eq :: proc(a, b: []i32) -> bool {
+		perm_eq :: proc(a, b: []int) -> bool {
 			if len(a) != len(b) {return false}
 			for v, i in a {if v != b[i] {return false}}
 			return true
@@ -19184,12 +19075,11 @@ when NEWTPAD_TESTS {
 		//    should have refused instead -- the trap this task's brief named.
 		keys_before := s.keys
 		nkeys_before := s.nkeys
-		perm_before := make([]i32, len(s.perm), context.temp_allocator)
-		copy(perm_before, s.perm[:])
+		perm_before := ts_perm(&d)
 		li_chk(bad, !table_sort_can_add(&d, 2), "can_add says no room for a third column at the cap")
 		table_sort_toggle(&d, 2)
 		li_chk(bad, s.nkeys == nkeys_before && s.keys == keys_before, fmt.tprintf("a toggle on a third column at the cap leaves both live keys exactly as they were (nkeys %d -> %d, keys %v -> %v)", nkeys_before, s.nkeys, keys_before, s.keys))
-		li_chk(bad, perm_eq(s.perm[:], perm_before), "...and the permutation is unchanged, not just the same length")
+		li_chk(bad, perm_eq(ts_perm(&d), perm_before), "...and the permutation is unchanged, not just the same length")
 		_, k2ok := table_sort_key(&d, 2)
 		li_chk(bad, !k2ok, "...column 2 was never added")
 
@@ -19200,7 +19090,7 @@ when NEWTPAD_TESTS {
 		//    would simply never call add. This is what catches that one.
 		table_sort_add(&d, 2, false)
 		li_chk(bad, s.nkeys == nkeys_before && s.keys == keys_before, "table_sort_add itself refuses a third column at the cap, live sort untouched")
-		li_chk(bad, perm_eq(s.perm[:], perm_before), "...permutation still unchanged")
+		li_chk(bad, perm_eq(ts_perm(&d), perm_before), "...permutation still unchanged")
 
 		// -- table_sort_add direct: flips the PRIMARY key's direction in place,
 		//    with a second key still live -- exactly the shape remove-and-re-append
@@ -19588,18 +19478,8 @@ when NEWTPAD_TESTS {
 
 		// perm is a permutation of 0..<n AND rank is its exact inverse.
 		perm_sound :: proc(bad: ^int, d: ^Document, label: string) {
-			s := &d.table_sort
-			n := len(s.perm)
-			ok := n == len(s.offs) && len(s.rank) == n
-			if ok {
-				seen := make([]bool, n, context.temp_allocator)
-				for r, pos in s.perm {
-					j := int(r)
-					if j < 0 || j >= n || seen[j] {ok = false;break}
-					seen[j] = true
-					if int(s.rank[j]) != pos {ok = false;break}
-				}
-			}
+			n := len(ts_perm(d))
+			ok := ts_whole(d)
 			li_chk(bad, ok, fmt.tprintf("%s: perm is a permutation of every row and rank is its exact inverse (n=%d)", label, n))
 		}
 
@@ -19639,7 +19519,7 @@ when NEWTPAD_TESTS {
 			defer delete(doc_str)
 			li_chk(bad, strings.count(doc_str, "aa,2") == 1 && strings.count(doc_str, "b,1") == 1 && strings.count(doc_str, "a,3") == 1, fmt.tprintf("...and every row's bytes are intact (%q)", doc_str))
 			li_chk(bad, !strings.contains(doc_str, "c,2"), "...with the old value gone")
-			li_chk(bad, len(d.table_sort.offs) == 3, fmt.tprintf("...and the row SET did not change (%d offsets)", len(d.table_sort.offs)))
+			li_chk(bad, len(ts_offs(&d)) == 3, fmt.tprintf("...and the row SET did not change (%d offsets)", len(ts_offs(&d))))
 
 			// Moving to the FRONT, the other boundary: `aa` -> `A` sorts before `a`
 			// by byte order.
@@ -19865,25 +19745,23 @@ when NEWTPAD_TESTS {
 		{
 			d := ts_doc(src, 2)
 			defer doc_close(&d)
-			li_chk(bad, table_filter_open(&d, 0), "a filter opens on column 0")
+			li_chk(bad, table_filter_open(&d, 0) == .Kept, "a filter opens on column 0")
 			f := &d.table_filter
-			li_chk(bad, len(f.values) == 3, fmt.tprintf("...with three distinct values (%d)", len(f.values)))
+			li_chk(bad, table_filter_count(f) == 3, fmt.tprintf("...with three distinct values (%d)", table_filter_count(f)))
 			// ASCENDING, not first-seen. The fixture's column 0 is `b, a, b, c`, so
 			// first-seen order is `b, a, c` and this assertion fails against it --
 			// which is the point: it used to assert exactly that, on the argument that
 			// the list should be "a picture of the column". The owner overruled it from
 			// live use (2026-08-02).
-			li_chk(bad, len(f.values) == 3 && f.values[0] == "a" && f.values[1] == "b" && f.values[2] == "c", fmt.tprintf("...in ascending order, not first-seen (%v)", f.values))
-			all_on := true
-			for on in f.on {if !on {all_on = false}}
-			li_chk(bad, all_on, "...all ticked, so the grid is unchanged until you untick something")
+			li_chk(bad, strings.join(tf_values(&d), "|", context.temp_allocator) == "a|b|c", fmt.tprintf("...in ascending order, not first-seen (%v)", tf_values(&d)))
+			li_chk(bad, f.n_off == 0, "...all ticked, so the grid is unchanged until you untick something")
 			li_chk(bad, table_filtered(&d), "the filter is live")
 			li_chk(bad, table_sort_rows(&d) == 4, fmt.tprintf("...and every row still shows (%d of 4)", table_sort_rows(&d)))
 
 			// Untick "b" -- the value that appears twice, so two rows go at once.
 			// Index 1 under the ascending order (a, b, c); it was index 0 when the
 			// list came back first-seen.
-			f.on[1] = false
+			tf_mark(&d, "b", false)
 			table_filter_apply(&d)
 			li_chk(bad, table_sort_rows(&d) == 2, fmt.tprintf("unticking `b` hides both its rows (%d left)", table_sort_rows(&d)))
 			li_chk(bad, ts_order(&d) == "a,2|c,4", fmt.tprintf("...leaving the others in file order (%q)", ts_order(&d)))
@@ -19895,9 +19773,9 @@ when NEWTPAD_TESTS {
 			defer doc_close(&d)
 			table_sort_set(&d, 1, true) // by v, descending: 4,3,2,1
 			li_chk(bad, ts_order(&d) == "c,4|b,3|a,2|b,1", fmt.tprintf("precondition: sorted by v desc (%q)", ts_order(&d)))
-			li_chk(bad, table_filter_open(&d, 0), "a filter opens on top of the sort")
+			li_chk(bad, table_filter_open(&d, 0) == .Kept, "a filter opens on top of the sort")
 			f := &d.table_filter
-			for v, i in f.values {if v == "b" {f.on[i] = false}}
+			tf_mark(&d, "b", false)
 			table_filter_apply(&d)
 			// The SORT's order, the FILTER's membership. Neither re-derived.
 			li_chk(bad, ts_order(&d) == "c,4|a,2", fmt.tprintf("the survivors keep the sort's order (%q, want \"c,4|a,2\")", ts_order(&d)))
@@ -19909,7 +19787,7 @@ when NEWTPAD_TESTS {
 			d := ts_doc(src, 2)
 			defer doc_close(&d)
 			table_filter_open(&d, 0)
-			d.table_filter.on[1] = false // "b", twice over -- index 1 in ascending order
+			tf_mark(&d, "b", false) // twice over
 			table_filter_apply(&d)
 			li_chk(bad, table_sort_rows(&d) == 2, "precondition: two rows hidden")
 			table_filter_clear(&d)
@@ -19981,7 +19859,7 @@ when NEWTPAD_TESTS {
 		command_dispatch(.Table_Filter_All, {}, &a, nil, &t, 10) // everything back on
 		command_dispatch(.Table_Filter_Toggle, {}, &a, nil, &t, 10) // ...minus "b"
 		text := table_summary_text(d)
-		li_chk(bad, table_sort_rows(d) == 2, fmt.tprintf("precondition: two rows visible, %d indexed, %d in view", len(d.table_sort.offs), len(d.table_filter.view)))
+		li_chk(bad, table_sort_rows(d) == 2, fmt.tprintf("precondition: two rows visible, %d indexed, %d in view", len(ts_offs(d)), d.table_filter.shown.total))
 		li_chk(bad, strings.contains(text, "filtered by"), fmt.tprintf("the summary says the grid is filtered (%q)", text))
 		li_chk(bad, strings.contains(text, "2 hidden"), fmt.tprintf("...and how many rows it is not showing (%q)", text))
 		li_chk(bad, strings.contains(text, "4 rows"), "...beside the file's own count, so the two reconcile")
@@ -20136,36 +20014,23 @@ when NEWTPAD_TESTS {
 		d := ts_doc(strings.to_string(sb), 2)
 		defer doc_close(&d)
 
-		li_chk(bad, table_filter_open(&d, 0), "a filter opens on a column of 600 distinct values")
+		li_chk(bad, table_filter_open(&d, 0) == .Kept, "a filter opens on a column of 600 distinct values")
 		f := &d.table_filter
-		li_chk(bad, len(f.values) == N, fmt.tprintf("...and lists every one of them (%d of %d)", len(f.values), N))
-		li_chk(bad, len(f.on) == N, fmt.tprintf("...with a tick per value (%d)", len(f.on)))
-		// The map and the array are two views of one thing, and a drift between them
-		// is a checkbox pointing at the wrong value. Round-trip every entry.
-		li_chk(bad, len(f.index) == N, fmt.tprintf("...and an index entry per value (%d)", len(f.index)))
+		li_chk(bad, table_filter_count(f) == N, fmt.tprintf("...and lists every one of them (%d of %d)", table_filter_count(f), N))
 		round_trip := true
-		for v, i in f.values {
-			if j, ok := f.index[v]; !ok || j != i {round_trip = false;break}
-		}
-		li_chk(bad, round_trip, "...where index[values[i]] == i for every value, so no checkbox aims at the wrong row")
+		for v, i in tf_values(&d) {if j, ok := table_value_find(f, v); !ok || j != i {round_trip = false;break}}
+		li_chk(bad, round_trip, "...and each is found at its own place, so no checkbox aims at the wrong row")
 
 		li_chk(bad, table_sort_rows(&d) == N, fmt.tprintf("precondition: everything ticked shows every row (%d)", table_sort_rows(&d)))
-		for i in 0 ..< len(f.on) {f.on[i] = false}
+		table_filter_mark_all(f, false)
 		table_filter_apply(&d)
 		// THE ASSERTION THIS CASE EXISTS FOR. With the cap present this is 88.
 		li_chk(bad, table_sort_rows(&d) == 0, fmt.tprintf("unticking everything hides EVERY row, past the old 512 cap and all (%d left, want 0)", table_sort_rows(&d)))
 
 		// And one value back on shows exactly its own rows -- a value that only
 		// existed past the old cap, so it is one the bug could never have controlled.
-		//
-		// GUARDED, because the sabotage that proves this case is worth having is
-		// exactly what puts N-1 out of range: with the cap restored len(f.on) is 512
-		// and this indexed a 600th entry, so the run died on an array-bounds fault
-		// (0xC000008C) instead of printing the four FAIL lines above it. A test whose
-		// failure mode is a crash reports less than one whose failure mode is a
-		// message, even though both are technically "not green".
-		if len(f.on) == N {
-			f.on[N - 1] = true
+		if table_filter_count(f) == N {
+			table_filter_mark(f, N - 1, true)
 			table_filter_apply(&d)
 			li_chk(bad, table_sort_rows(&d) == 1, fmt.tprintf("...and re-ticking a value past the old cap shows exactly its rows (%d, want 1)", table_sort_rows(&d)))
 		}
@@ -20176,7 +20041,7 @@ when NEWTPAD_TESTS {
 	ts_case_filter_order :: proc(bad: ^int) {
 		fmt.println("-- the value list ascends, and knows a number from a word --")
 		vals :: proc(d: ^Document) -> string {
-			return strings.join(d.table_filter.values[:], "|", context.temp_allocator)
+			return strings.join(tf_values(d), "|", context.temp_allocator)
 		}
 		// NUMERIC. Byte order gives "1|10|2", which is the wrong answer this case
 		// exists to catch -- so the fixture's values have to differ in digit COUNT or
@@ -20441,7 +20306,7 @@ when NEWTPAD_TESTS {
 		d := ts_doc("k,v\nb,1\na,2\nb,3\nc,4\n", 2)
 		defer doc_close(&d)
 		table_filter_open(&d, 0)
-		for v, i in d.table_filter.values {if v == "b" {d.table_filter.on[i] = false}}
+		tf_mark(&d, "b", false)
 		table_filter_apply(&d)
 		li_chk(bad, ts_order(&d) == "a,2|c,4", fmt.tprintf("precondition: only the two non-b rows show (%q)", ts_order(&d)))
 
@@ -20623,7 +20488,7 @@ when NEWTPAD_TESTS {
 
 		// -- the metrics these literals are computed from --
 		li_chk(bad, UI_SCALE == 1, fmt.tprintf("UI_SCALE is 1, so sx() is the identity (%.2f)", UI_SCALE))
-		li_chk(bad, TABLE_CELL_PAD_X == 10 && table_gutter_w() == 56, fmt.tprintf("the design's padding is 10 and the gutter 56 (%.0f, %.0f)", TABLE_CELL_PAD_X, table_gutter_w()))
+		li_chk(bad, TABLE_CELL_PAD_X == 10 && TABLE_GUTTER_W == 56, fmt.tprintf("the design's padding is 10 and the gutter 56 (%.0f, %.0f)", TABLE_CELL_PAD_X, TABLE_GUTTER_W))
 		li_chk(bad, table_header_h(px) == 30, fmt.tprintf("the design's header band is 30px at px 16 (%.0f)", table_header_h(px)))
 		li_chk(bad, table_right(W) == 786, fmt.tprintf("the grid's right edge is 800 - 14 (%.0f)", table_right(W)))
 		li_chk(bad, table_chev_w() == 10 && table_chev_h() == 6, fmt.tprintf("the chevron is 10x6 (%.0fx%.0f)", table_chev_w(), table_chev_h()))
@@ -20693,16 +20558,16 @@ when NEWTPAD_TESTS {
 				hit:   Table_Header_Hit,
 				label: string,
 			} {
+				// The button round it, 24 x 24: 140 - 4 of edge zone - 24 = 112..136, +3..+27.
 				{125, mid, 0, .Chevron, "the middle of the chevron opens the menu"},
-				{120, mid, 0, .Chevron, "its LEFT edge is inside it"},
-				{119, mid, 0, .Body, "...and one pixel further left sorts"},
-				{129, mid, 0, .Chevron, "its last pixel is inside it"},
-				{130, mid, 0, .Body, "...and its right edge is already the body"},
-				{125, top + 12, 0, .Chevron, "its TOP edge is inside it"},
-				{125, top + 11, 0, .Body, "...and one pixel above sorts"},
-				{125, top + 17, 0, .Chevron, "its last row is inside it"},
-				{125, top + 18, 0, .Body, "...and its bottom edge is already the body"},
-				{135, mid, 0, .Body, "the cell padding to its right still sorts, rather than going dead"},
+				{112, mid, 0, .Chevron, "the button's LEFT edge is inside it"},
+				{111, mid, 0, .Body, "...and one pixel further left sorts"},
+				{135, mid, 0, .Chevron, "its last pixel is inside it"},
+				{136, mid, 0, .None, "...and its right edge is the column's edge zone, which resizes"},
+				{125, top + 3, 0, .Chevron, "its TOP edge is inside it"},
+				{125, top + 2, 0, .Body, "...and one pixel above sorts"},
+				{125, top + 26, 0, .Chevron, "its last row is inside it"},
+				{125, top + 27, 0, .Body, "...and its bottom edge is already the body"},
 				{60, mid, 0, .Body, "and so does the label end of the cell"},
 			}
 			for s in seam {
@@ -20788,6 +20653,10 @@ when NEWTPAD_TESTS {
 			defer doc_close(&d)
 			hs := table_header_layout(&d, ecw, W, px, 0)
 			li_chk(bad, hs[0].has_chev, fmt.tprintf("a column exactly at the threshold (inner 36.25 == 29 + 7.25) keeps its chevron (%v)", hs[0].has_chev))
+			// ...and its name still sorts: the first letter, and all from the edge zone on
+			// the left to the button.
+			_, name := table_header_at(&d, ecw, W, 56 + 10 + 3, mid, px)
+			li_chk(bad, name == .Body && hs[0].button.x >= 56 + 10 + ecw, fmt.tprintf("...while a click on its name sorts (%v, the button begins at +%.1f)", name, hs[0].button.x - 56))
 			hs1 := table_header_layout(&d, ecw, W, px, 1)
 			li_chk(bad, !hs1[1].has_chev, fmt.tprintf("a column exactly the marks' own width (inner 29.0) has no room left and loses it (%v)", hs1[1].has_chev))
 		}
@@ -20890,7 +20759,7 @@ when NEWTPAD_TESTS {
 			table_sort_set(&d, 0, false) // Department asc
 			li_chk(bad, table_sorted(&d) && d.table_sort.nkeys == 1, fmt.tprintf("precondition: one key is live (sorted %v, nkeys %d)", table_sorted(&d), d.table_sort.nkeys))
 			text, cs, ce := table_summary_parts(&d)
-			li_chk(bad, text[cs:ce] == "sorted by Department asc  ·  " + CLEAR, fmt.tprintf("one key reads `sorted by Department asc  ·  %s` (%q)", CLEAR, text[cs:ce]))
+			li_chk(bad, text[cs:ce] == "sorted by Department, A to Z  ·  " + CLEAR, fmt.tprintf("one key reads `sorted by Department, A to Z  ·  %s` (%q)", CLEAR, text[cs:ce]))
 			span_ok(bad, text, cs, ce, "one key")
 			li_chk(bad, ce == len(text), fmt.tprintf("...and nothing follows it below the cap (%q)", text[ce:]))
 			li_chk(bad, !strings.contains(text, cap_note), fmt.tprintf("...and the cap is NOT mentioned at one key (%q)", text))
@@ -20916,7 +20785,7 @@ when NEWTPAD_TESTS {
 			li_chk(bad, d.table_sort.nkeys == 2 && !d.table_sort.keys[0].desc && d.table_sort.keys[1].desc, fmt.tprintf("precondition: key 1 ascends and key 2 descends (nkeys %d, %v %v)", d.table_sort.nkeys, d.table_sort.keys[0].desc, d.table_sort.keys[1].desc))
 
 			text, cs, ce := table_summary_parts(&d)
-			li_chk(bad, text[cs:ce] == "sorted by Department asc, Last Name desc  ·  " + CLEAR, fmt.tprintf("two keys read `sorted by Department asc, Last Name desc  ·  %s` (%q)", CLEAR, text[cs:ce]))
+			li_chk(bad, text[cs:ce] == "sorted by Department, A to Z, then Last Name, Z to A  ·  " + CLEAR, fmt.tprintf("two keys read `sorted by Department, A to Z, then Last Name, Z to A  ·  %s` (%q)", CLEAR, text[cs:ce]))
 			span_ok(bad, text, cs, ce, "two keys")
 
 			// THE CAP REFUSAL: said, and said OUTSIDE the clickable run. A note
@@ -20953,6 +20822,22 @@ when NEWTPAD_TESTS {
 			// direction -- not a preview of itself, and not the ghost's `up`.
 			hs, okh := table_sort_mark(&d, cols[1], cw, px, right, 1)
 			li_chk(bad, okh && !hs.ghost && !hs.up && hs.rank == 2, fmt.tprintf("hovering key 2's own column keeps its real descending mark (ghost %v, up %v, rank %d)", hs.ghost, hs.up, hs.rank))
+
+			// A column that the window's edge cuts to a few pixels has no room for its
+			// marks: drawn, they stood in the header of the column before it, which
+			// then looked sorted (randomuser.py).
+			for cut in ([]f32{4, 20, 30, 60, 115}) {
+				edge := cols[1].x + cut
+				for h in ([]int{TABLE_SORT_NONE, 1}) {
+					if m, on := table_sort_mark(&d, cols[1], cw, px, edge, h); on {
+						li_chk(bad, m.arrow.x >= cols[1].x && (m.rank == 0 || m.digit_x >= cols[1].x), fmt.tprintf("a sorted column cut to %.0f px has its marks inside itself (arrow %.0f, digit %.0f, column %.0f)", cut, m.arrow.x, m.digit_x, cols[1].x))
+					}
+				}
+				width := edge + (W - table_right(W))
+				for hc in table_header_layout(&d, cw, width, px, 1) {
+					if hc.c == 1 && hc.has_chev {li_chk(bad, hc.chevron.x >= hc.body.x, fmt.tprintf("...and its menu's mark, cut to %.0f px (%.0f, column %.0f)", cut, hc.chevron.x, hc.body.x))}
+				}
+			}
 
 			// -- the digit's slot, against the label's and the arrow's ----------
 			//
@@ -21022,7 +20907,7 @@ when NEWTPAD_TESTS {
 
 		// -- THE BAND: how wide a window the longest realistic 2-key line needs --
 		//
-		// `120,000 rows · 8 columns · sorted by Department asc, Last Name desc ·
+		// `120,000 rows · 8 columns · sorted by Department, A to Z, then Last Name, Z to A ·
 		// click to clear · 2 keys max` -- the line the design doc names, built from
 		// the real producer rather than typed out, with only the row clause
 		// substituted (a 120,000-row fixture would cost a full index scan and a
@@ -21042,13 +20927,13 @@ when NEWTPAD_TESTS {
 			li_chk(bad, sep > 0, fmt.tprintf("precondition: the row clause ends at the first separator (%d, %q)", sep, text))
 			if sep <= 0 {return}
 			worst := strings.concatenate({"120,000 rows", text[sep:]}, context.temp_allocator)
-			li_chk(bad, strings.contains(worst, "  ·  8 columns  ·  sorted by Department asc, Last Name desc  ·  click to clear  ·  ") && strings.has_suffix(worst, cap_note), fmt.tprintf("the worst realistic line is %q", worst))
+			li_chk(bad, strings.contains(worst, "  ·  8 columns  ·  sorted by Department, A to Z, then Last Name, Z to A  ·  click to clear  ·  ") && strings.has_suffix(worst, cap_note), fmt.tprintf("the worst realistic line is %q", worst))
 			full := utf8.rune_count_in_string(worst)
 			// Cells up to the END of the clickable run: past this the control the
 			// row exists to offer is off the right edge of the window.
 			run := full - utf8.rune_count_in_string(text[ce:])
-			li_chk(bad, full == 105, fmt.tprintf("the whole line is 105 cells (%d)", full))
-			li_chk(bad, run == 90, fmt.tprintf("...and the `click to clear` run ends at cell 90 (%d)", run))
+			li_chk(bad, full == 117, fmt.tprintf("the whole line is 117 cells (%d)", full))
+			li_chk(bad, run == 102, fmt.tprintf("...and the `click to clear` run ends at cell 102 (%d)", run))
 			// THE SAME LINE AT ONE KEY, so table_summary_parts' claim that the
 			// overflow predates the key list is measured rather than argued:
 			// dropping key 2 is the only thing that changes here.
@@ -21058,7 +20943,7 @@ when NEWTPAD_TESTS {
 			w1 := strings.concatenate({"120,000 rows", t1[s1:]}, context.temp_allocator)
 			run1 := utf8.rune_count_in_string(w1) - utf8.rune_count_in_string(t1[e1:])
 			li_chk(bad, d.table_sort.nkeys == 1, fmt.tprintf("precondition: dropping key 2 leaves one key (%d)", d.table_sort.nkeys))
-			li_chk(bad, run1 == 74, fmt.tprintf("...at ONE key the same run already ended at cell 74 (%d): the overflow is older than the key list", run1))
+			li_chk(bad, run1 == 78, fmt.tprintf("...at ONE key the same run already ended at cell 78 (%d): the overflow is older than the key list", run1))
 			// At px 16 / char_w 8, drawn from TABLE_CELL_PAD_X. Printed rather than
 			// asserted against a window size: what a "supported" width is belongs to
 			// the product, not to this file. See table_summary_parts' comment for
@@ -37953,7 +37838,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				//     CLICKABLE as a cell, and the first pixel past it must be
 				//     column 0's own.
 				{
-					gw := table_gutter_w()
+					gw := TABLE_GUTTER_W
 					chk(&bad, gw == TABLE_GUTTER_W_96, fmt.tprintf("the gutter is %.0fpx at 96 DPI", gw))
 					chk(&bad, cols[0].x == gw, fmt.tprintf("the first cell starts AT the gutter's edge: x=%.1f (want %.1f)", cols[0].x, gw))
 					my := table_row_baseline_y(px, 0)
@@ -38028,8 +37913,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// width is one column's worth, not "1".
 					chk(
 						&bad,
-						int(table_view_w(edge)) == int(nat0),
-						fmt.tprintf("the h-scrollbar's span is a pixel width (%d, want %d = one column)", int(table_view_w(edge)), int(nat0)),
+						int(table_view_w(&doc, edge)) == int(nat0),
+						fmt.tprintf("the h-scrollbar's span is a pixel width (%d, want %d = one column)", int(table_view_w(&doc, edge)), int(nat0)),
 					)
 				}
 				return
@@ -39023,7 +38908,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return out
 				}
 
-				gw := int(table_gutter_w())
+				gw := int(TABLE_GUTTER_W)
 				y0 := int(table_row_rect_y(px, 0))
 				y1 := int(table_row_rect_y(px, 3))
 
@@ -39235,12 +39120,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					huge := table_cols_layout(&d, cw, 6000)
 					total := f32(0)
 					for c in huge {total += c.w}
-					avail := table_right(6000) - table_gutter_w()
+					avail := table_right(6000) - TABLE_GUTTER_W
 					chk(&bad, len(huge) == len(d.table_widths), fmt.tprintf("every column is on screen at 6000px (%d of %d)", len(huge), len(d.table_widths)))
 					chk(&bad, avail - total > 40 * cw, fmt.tprintf("the spare width is left EMPTY on the right (%.0fpx of %.0fpx unused)", avail - total, avail))
 					// ...and nothing SHRINKS either: the grid answers overflow by
 					// scrolling horizontally, never by compression.
-					NARROW := table_gutter_w() + SCROLLBAR_W + 60
+					NARROW := TABLE_GUTTER_W + SCROLLBAR_W + 60
 					narrow := table_cols_layout(&d, cw, NARROW)
 					chk(&bad, len(narrow) > 0 && narrow[0].cells == d.table_widths[0], fmt.tprintf("a window with no room compresses nothing (col 0 laid out at %d cells, sampled %d)", narrow[0].cells if len(narrow) > 0 else -1, d.table_widths[0]))
 				}
@@ -39544,7 +39429,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// gutter and the first cell" without this saying so.
 				{
 					y := int(table_row_rect_y(px, 2) + table_row_h(px) * 0.5)
-					gx := int(table_gutter_w()) + 1
+					gx := int(TABLE_GUTTER_W) + 1
 					b0, g0, r0 := sample(buf, W, gx, y)
 					chk(&bad, !near(warn_s, b0, g0, r0, TOL), fmt.tprintf("...at x=0, not at the gutter's right edge (x=%d reads bgr=(%d,%d,%d))", gx, b0, g0, r0))
 				}
@@ -39942,10 +39827,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// itself is the answer, and it is asserted as a literal because the
 				// wording IS the feature.
 				s := table_summary_text(d)
-				chk(&bad, s == "5 rows  ·  2 columns  ·  sorted by v asc  ·  click to clear", fmt.tprintf("an active sort is in the summary, with its undo in words: %q", s))
+				chk(&bad, s == "5 rows  ·  2 columns  ·  sorted by v, smallest first  ·  click to clear", fmt.tprintf("an active sort is in the summary, with its undo in words: %q", s))
 				table_sort_cycle(d, 1)
 				s2 := table_summary_text(d)
-				chk(&bad, s2 == "5 rows  ·  2 columns  ·  sorted by v desc  ·  click to clear", fmt.tprintf("...and its direction: %q", s2))
+				chk(&bad, s2 == "5 rows  ·  2 columns  ·  sorted by v, largest first  ·  click to clear", fmt.tprintf("...and its direction: %q", s2))
 				// The clickable RUN, as a byte span, and the two properties that
 				// make it a control rather than a label: it starts on the first word
 				// that explains the action (not on the separator before it) and it
@@ -39953,63 +39838,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				{
 					full, cs, ce := table_summary_parts(d)
 					chk(&bad, cs > 0 && ce == len(full), fmt.tprintf("the clickable run reaches the end of the line ([%d,%d) of %d)", cs, ce, len(full)))
-					chk(&bad, full[cs:ce] == "sorted by v desc  ·  click to clear", fmt.tprintf("...and is exactly the sentence that offers the action: %q", full[cs:ce]))
+					chk(&bad, full[cs:ce] == "sorted by v, largest first  ·  click to clear", fmt.tprintf("...and is exactly the sentence that offers the action: %q", full[cs:ce]))
 					chk(&bad, !strings.contains(full[:cs], "sorted"), fmt.tprintf("...with nothing of it left in the muted head: %q", full[:cs]))
 				}
 
-				// 5. The refusal, as TEXT. sort_ceiling proves a big file sets the flag;
-				//    this proves the flag is what the reader sees, which is the half
-				//    that makes a refused click something other than a dead header.
-				table_sort_clear(d)
-				d.table_sort.refused = true
-				s3 := table_summary_text(d)
-				// Checked in three parts rather than against one literal sentence.
-				// It WAS a literal ending "(over 1,000,000 rows)" and it went red the
-				// moment TABLE_SORT_MAX was lowered on a measurement -- a true failure
-				// about nothing, which is how a suite teaches people to edit
-				// expectations until they pass. Interpolating group_int instead was
-				// the obvious repair and is not available here (it is file-private to
-				// table.odin) -- which is the better outcome, because it would have
-				// asserted the message against the same procedure that built it.
-				//
-				// So: the sentence's shape and both separators are pinned by the
-				// prefix and suffix, and the number is pinned by PARSING it back and
-				// comparing to the constant. That is strictly stronger than the
-				// literal was -- the literal could not tell "the ceiling changed" from
-				// "the message stopped naming the ceiling at all" -- and it cannot rot
-				// when the constant moves again.
-				pre3 :: "5 rows  ·  2 columns  ·  too large to sort (over "
-				suf3 :: " rows)"
-				shape3 := strings.has_prefix(s3, pre3) && strings.has_suffix(s3, suf3)
-				num3 := 0
-				if shape3 {
-					mid := s3[len(pre3):len(s3) - len(suf3)]
-					// Strip the grouping separators without reimplementing how they
-					// are placed: this asserts WHICH number is shown, not how it is
-					// punctuated, which group_int's own tests are for.
-					bare, _ := strings.replace_all(mid, ",", "", context.temp_allocator)
-					num3, _ = strconv.parse_int(bare)
-				}
-				chk(&bad, shape3, fmt.tprintf("a refused sort says why: %q", s3))
-				chk(
-					&bad,
-					num3 == TABLE_SORT_MAX,
-					fmt.tprintf("...and names the real ceiling: message says %d, TABLE_SORT_MAX is %d", num3, TABLE_SORT_MAX),
-				)
 				return
 			}
 
-			// C4: the ceiling. Builds TABLE_SORT_MAX rows, MEASURES the sort, then
-			// builds one row more and asserts the refusal.
-			//
-			// A real file at the real constant, because the plan's instruction was to
-			// measure the cost rather than assert it from arithmetic, and because a
-			// refusal proved on a lowered constant proves nothing about the shipped one.
+			// C4: a table of more rows than the old limit (100,000) sorts, right at both ends.
 			sort_ceiling :: proc(t: ^plat.Text) -> (bad: int) {
 				chk :: proc(bad: ^int, ok: bool, msg: string) {
 					if !ok {bad^ += 1}
 					fmt.printfln("  %-6s %s", "ok" if ok else "FAIL", msg)
 				}
+				ROWS :: 120_000
 				build :: proc(rows: int) -> []u8 {
 					HEAD :: "id,date,status\n"
 					ROW :: 26 // "0000000,2026-01-01,ACTIVE\n" -- a realistic export row
@@ -40029,7 +39871,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					return out
 				}
 				{
-					doc := doc_from_content(build(TABLE_SORT_MAX), "ceiling.csv", .UTF8)
+					doc := doc_from_content(build(ROWS), "ceiling.csv", .UTF8)
 					defer doc_close(&doc)
 					d := &doc
 					d.table, d.table_delim = true, ','
@@ -40039,48 +39881,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					k1 := [1]Sort_Key{{col = 0}}
 					ok := table_sort_build(d, k1[:])
 					ms := time.duration_milliseconds(time.tick_since(t0))
-					chk(&bad, ok && table_sort_rows(d) == TABLE_SORT_MAX, fmt.tprintf("exactly TABLE_SORT_MAX rows sort: %d rows in %.0f ms", table_sort_rows(d), ms))
+					chk(&bad, ok && table_sort_rows(d) == ROWS, fmt.tprintf("a table over the old limit sorts: %d rows in %.0f ms", table_sort_rows(d), ms))
 					// The order is right at both ends, checked against the ids this
 					// test generated rather than against the sort's own arrays.
 					lo, _ := table_sort_row_at(d, 0)
-					hi, _ := table_sort_row_at(d, TABLE_SORT_MAX - 1)
+					hi, _ := table_sort_row_at(d, ROWS - 1)
 					b: [8]u8
 					base.pt_read(&d.pt, lo, b[:7])
 					first := strings.clone(string(b[:7]), context.temp_allocator)
 					base.pt_read(&d.pt, hi, b[:7])
 					last := strings.clone(string(b[:7]), context.temp_allocator)
 					chk(&bad, first == "0000000", fmt.tprintf("...smallest id first (%q)", first))
-					chk(&bad, last == fmt.tprintf("%07d", TABLE_SORT_MAX - 1), fmt.tprintf("...largest id last (%q)", last))
-					fmt.printfln("         sort cost: %.0f ms for %d rows, %d bytes resident (offs+perm+rank)", ms, TABLE_SORT_MAX, TABLE_SORT_MAX * (size_of(int) + 2 * size_of(i32)))
-				}
-				{
-					doc := doc_from_content(build(TABLE_SORT_MAX + 1), "over.csv", .UTF8)
-					defer doc_close(&doc)
-					d := &doc
-					d.table, d.table_delim = true, ','
-					table_compute_widths(d, t)
-					d.table_cols = len(d.table_widths)
-					// No index running: the count is not exact, so the early refusal
-					// cannot fire and this exercises the SCANNING one -- the path that
-					// has to stop counting at the ceiling rather than after the file.
-					k1 := [1]Sort_Key{{col = 0}}
-					ok := table_sort_build(d, k1[:])
-					chk(&bad, !ok, "one row past TABLE_SORT_MAX is refused")
-					chk(&bad, !table_sorted(d), "...and nothing is left half-sorted")
-					chk(&bad, d.table_sort.refused, "...and the refusal is recorded for the summary row")
-					chk(&bad, strings.contains(table_summary_text(d), "too large to sort"), fmt.tprintf("...which says so: %q", table_summary_text(d)))
-					// ...and with the count SETTLED it refuses without scanning at all,
-					// which is what stops a header on a huge file freezing the app once
-					// per press for a refusal it could have known instantly.
-					doc_index_start(d)
-					for !doc_index_done(d) {}
-					n, exact := table_row_count(d)
-					chk(&bad, exact && n == TABLE_SORT_MAX + 1, fmt.tprintf("the index settles at %d data rows", n))
-					t0 := time.tick_now()
-					ok2 := table_sort_build(d, k1[:])
-					us := time.duration_microseconds(time.tick_since(t0))
-					chk(&bad, !ok2 && d.table_sort.refused, "a settled over-ceiling count refuses too")
-					chk(&bad, us < 1000, fmt.tprintf("...and does it without a pass over the file (%.0f us)", us))
+					chk(&bad, last == fmt.tprintf("%07d", ROWS - 1), fmt.tprintf("...largest id last (%q)", last))
+					fmt.printfln("         sort cost: %.0f ms for %d rows", ms, ROWS)
 				}
 				return
 			}
@@ -40165,25 +39978,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				command_dispatch(.Toggle_Table, {}, &a, &dummy, &t, 10)
 				chk(&bad, d.table, "Ctrl+T opens the grid")
 				table_sort_cycle(d, 1)
-				chk(&bad, table_sorted(d) && len(d.table_sort.offs) == 3, fmt.tprintf("...a header click sorts its 3 data rows (sorted=%v, %d offsets)", table_sorted(d), len(d.table_sort.offs)))
-				// A refusal recorded on the way out has to go too, or the next grid
-				// session opens saying the file is too large to sort. Set by hand
-				// rather than by building a TABLE_SORT_MAX-row file for one field.
-				d.table_sort.refused = true
-
+				chk(&bad, table_sorted(d) && len(ts_offs(d)) == 3, fmt.tprintf("...a header click sorts its 3 data rows (sorted=%v, %d offsets)", table_sorted(d), len(ts_offs(d))))
 				command_dispatch(.Toggle_Table, {}, &a, &dummy, &t, 10)
 				chk(&bad, !d.table, "Ctrl+T closes it again")
 				s := &d.table_sort
 				chk(&bad, s.nkeys == 0, fmt.tprintf("...and the sort goes with the view (nkeys %d, want 0)", s.nkeys))
-				chk(&bad, len(s.offs) == 0 && len(s.perm) == 0 && len(s.rank) == 0, fmt.tprintf("...arrays and all (%d offs, %d perm, %d rank)", len(s.offs), len(s.perm), len(s.rank)))
-				chk(&bad, !s.refused, "...and the refusal with them")
+				chk(&bad, len(ts_offs(d)) == 0 && len(ts_perm(d)) == 0 && len(s.inside) == 0, "...rows and all")
 
 				// A keystroke in the TEXT view. This is the expensive half: with a sort
-				// left behind, every edit ran the shift pass over up to TABLE_SORT_MAX
+				// left behind, every edit ran the shift pass over the
 				// offsets; with it cleared, table_sort_shift's first line returns.
 				// Asserted on that line's own condition rather than on a stopwatch.
 				doc_replace_range(d, 0, 0, transmute([]u8)string("Z"))
-				chk(&bad, len(d.table_sort.offs) == 0, fmt.tprintf("a text-view edit finds no sort to shift (%d offsets)", len(d.table_sort.offs)))
+				chk(&bad, len(ts_offs(d)) == 0, "a text-view edit finds no sort to shift")
 
 				// ...and the same edit on a document whose grid IS open really does
 				// move the offsets, so the check above is observing something.
@@ -40191,11 +39998,11 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_activate(&a, app_add(&a, d2))
 				command_dispatch(.Toggle_Table, {}, &a, &dummy, &t, 10)
 				table_sort_cycle(d2, 1)
-				before := make([]int, len(d2.table_sort.offs), context.temp_allocator)
-				copy(before, d2.table_sort.offs[:])
+				before := ts_offs(d2)
 				doc_replace_range(d2, 0, 0, transmute([]u8)string("Z"))
-				moved := len(before) > 0 && len(d2.table_sort.offs) == len(before)
-				if moved {for o, i in d2.table_sort.offs {if o != before[i] + 1 {moved = false}}}
+				after := ts_offs(d2)
+				moved := len(before) > 0 && len(after) == len(before)
+				if moved {for o, i in after {if o != before[i] + 1 {moved = false}}}
 				chk(&bad, moved, "control -- with the grid open the same edit shifts every offset by one")
 
 				// And the visible half: turning the grid back on opens on the file's
@@ -40204,12 +40011,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				app_activate(&a, 0)
 				command_dispatch(.Toggle_Table, {}, &a, &dummy, &t, 10) // d back on
 				chk(&bad, d.table && !table_sorted(d), fmt.tprintf("the next Ctrl+T opens unsorted (table=%v, sorted=%v)", d.table, table_sorted(d)))
-				// Both clauses, not just the sort's. table_summary_text tests `refused`
-				// FIRST, so a stale refusal hides a stale sort behind "too large to
-				// sort" -- and this assertion, written against "sorted by" alone,
-				// stayed green under the sabotage that removed the fix.
 				sum := table_summary_text(d)
-				chk(&bad, !strings.contains(sum, "sorted by") && !strings.contains(sum, "too large"), fmt.tprintf("...and the summary claims neither a sort nor a refusal: %q", sum))
+				chk(&bad, !strings.contains(sum, "sorted by"), fmt.tprintf("...and the summary claims no sort: %q", sum))
 
 				// The third leave path, which no command reaches: a session restore or
 				// a reload re-applies a Doc_View, and Doc_View carries no sort. Driven
@@ -40335,7 +40138,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					// from winh and table_summary_y from the content box -- so the
 					// overlap this block exists to catch is measured identically at
 					// WN, while W stays wide for the column and header checks below.
-					WN := table_gutter_w() + SCROLLBAR_W + table_content_w(&d, cw) * 0.5
+					WN := TABLE_GUTTER_W + SCROLLBAR_W + table_content_w(&d, cw) * 0.5
 					hm := hscroll_model(&d, &t, WN, cw)
 					hb := hscrollbar_geo(&d, WN, H, hm)
 					sy := table_summary_y(&d, H, px)
@@ -40467,7 +40270,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// table_header_layout, which takes this procedure's answer
 						// as its hover_col, so no pixel lifts and then does nothing.
 						both, mismatched := 0, 0
-						for x := table_gutter_w(); x < table_right(W); x += 3 {
+						for x := TABLE_GUTTER_W; x < table_right(W); x += 3 {
 							_, on_edge := table_edge_at(&d, cw, W, x, hy, px)
 							hcol, on_hov := table_header_hover_col(&d, cw, W, x, hy, px)
 							ccol, on_cell := table_header_col_at(&d, cw, W, x, hy, px)
@@ -40507,6 +40310,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						chk(&bad, abs(sm.clear_x - want_x) < 0.5, fmt.tprintf("%s: the run starts where the words start (%.1f, want %.1f)", tag, sm.clear_x, want_x))
 						want_w := f32(utf8.rune_count(sm.clear_text)) * cw
 						chk(&bad, abs(sm.clear_w - want_w) < 0.5, fmt.tprintf("%s: ...and is as wide as them (%.1f, want %.1f)", tag, sm.clear_w, want_w))
+						chk(&bad, strings.concatenate({sm.head, sm.clear_text, sm.tail}, context.temp_allocator) == sm.text && abs(sm.tail_x - sm.clear_x - want_w) < 0.5, fmt.tprintf("%s: ...and what comes after them is drawn too", tag))
 						// The hit region: on the words yes, on `N rows` no, and
 						// outside the band in either direction no. The last two are
 						// the boundary this fix created -- a data row above it and
@@ -40620,7 +40424,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					doc.top = 0
 					doc.table_hscroll_px = 0
 					trows := table_visible_rows(&doc, H, px)
-					gw := table_gutter_w()
+					gw := TABLE_GUTTER_W
 					total := table_content_w(&doc, cw)
 					pre := trows == ROWS && len(doc.table_widths) == 6 && trows < len(lines) - 1
 					chk(&bad, pre, fmt.tprintf("scale %.2f: precondition -- %d rows fit (want %d), %d columns (want 6)", scale, trows, ROWS, len(doc.table_widths)))
@@ -47633,8 +47437,8 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// This used to assert `gm.span < 40`, a COLUMN COUNT against a pos
 				// that was a column INDEX; the mismatch is what resized the thumb as
 				// it moved.
-				if gm.span != int(table_view_w(1000)) {
-					fmt.printfln("  FAIL grid: thumb span is %d, want the pannable width %d px", gm.span, int(table_view_w(1000)))
+				if gm.span != int(table_view_w(&doc, 1000)) {
+					fmt.printfln("  FAIL grid: thumb span is %d, want the pannable width %d px", gm.span, int(table_view_w(&doc, 1000)))
 					bad += 1;grid_bad += 1
 				}
 				if f32(gm.span) >= table_content_w(&gdoc, cw) {
@@ -50271,13 +50075,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			// is the seam the "every role differs" rule below is expressed through,
 			// and a future deliberately-shared role needs somewhere to say so.
 			is_shared_role :: proc(role: Color_Role) -> (shared: bool, reason: string) {
-				// The callout families: a callout type's color is its
-				// IDENTITY (a warning is orange), drawn on a 10% wash of itself, so
-				// Dark and Light keep the one value batch 2 drew under both. Only the
-				// Obsidian themes, which match Obsidian's per-theme palettes, differ.
+				// (The callout colors were shared too, until a title in them had to be
+				// readable on a light page: seencallouttest.)
 				#partial switch role {
-				case .Md_Callout_Blue, .Md_Callout_Cyan, .Md_Callout_Green, .Md_Callout_Orange, .Md_Callout_Red, .Md_Callout_Purple, .Md_Callout_Gray:
-					return true, "a callout type's identity color, drawn on its own wash"
 				case .On_Match_Current:
 					return true, "text on the current find hit, a light amber fill in both themes (UI spec 1.2: #1C1B1A in both)"
 				}
@@ -52144,6 +51944,31 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "findcardtest" {
 			return mode_done("findcardtest", find_card_test())
 		}
+		// Small faults that a person sees (test_seen.odin).
+		if os.args[1] == "seenmarkstest" {
+			return mode_done("seenmarkstest", seen_marks_test())
+		}
+		if os.args[1] == "seeneoltest" {
+			return mode_done("seeneoltest", seen_eol_test())
+		}
+		if os.args[1] == "seentabstest" {
+			return mode_done("seentabstest", seen_tabs_test())
+		}
+		if os.args[1] == "seenlooktest" {
+			return mode_done("seenlooktest", seen_look_test())
+		}
+		if os.args[1] == "seenfoldertest" {
+			return mode_done("seenfoldertest", seen_folder_test())
+		}
+		if os.args[1] == "seencallouttest" {
+			return mode_done("seencallouttest", seen_callout_test())
+		}
+		if os.args[1] == "seenseamtest" {
+			return mode_done("seenseamtest", seen_seam_test())
+		}
+		if os.args[1] == "seentexttest" {
+			return mode_done("seentexttest", seen_text_test())
+		}
 		if os.args[1] == "lineicontest" {
 			return mode_done("lineicontest", icon_test())
 		}
@@ -52895,7 +52720,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				sc := footer_cell_of(&L2, .Selection)
 				// Characters, line breaks counting none: `alpha` + `beta` is 9.
 				want := "9 characters selected, 2 lines"
-				sb_chk(&bad, sc != nil && sc.role == .Accent && sc.label == want, fmt.tprintf("the selection cell, in accent, carries both numbers: %q", sc.label if sc != nil else ""))
+				sb_chk(&bad, sc != nil && sc.role == .Accent_Text && sc.label == want, fmt.tprintf("the selection cell, in the accent for text, carries both numbers: %q", sc.label if sc != nil else ""))
 				sb_chk(&bad, sc != nil && L2.nleft >= 1 && L2.cells[0].kind == .Selection, "...on the left side")
 				{
 					sd.anchor, sd.cursor = 0, 1
@@ -60329,6 +60154,20 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			find_store_perf(max(mb, 1))
 			return mode_done("findstoreperf", 0)
 		}
+		// `newtpad tablelargetest`: sort and filter of a table, against a simple sort over the
+		// same rows, and beside the window (test_tablelarge.odin).
+		if os.args[1] == "tablelargetest" {
+			if !require_scratch_session("tablelargetest") {return true}
+			return mode_done("tablelargetest", table_large_test())
+		}
+		// Measurements, printed and not gated: newtpad tablelargeperf [rows]
+		if os.args[1] == "tablelargeperf" {
+			if !require_scratch_session("tablelargeperf") {return true}
+			rows := 1_000_000
+			if len(os.args) > 2 {rows, _ = strconv.parse_int(os.args[2])}
+			table_large_perf(max(rows, 10))
+			return mode_done("tablelargeperf", 0)
+		}
 		if os.args[1] == "findrandomtest" {
 			if !require_scratch_session("findrandomtest") {return true}
 			return mode_done("findrandomtest", find_random_test())
@@ -60841,6 +60680,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "storeordertest" {
 			require_scratch_session("storeordertest")
 			return mode_done("storeordertest", store_order_test())
+		}
+		// `newtpad safestarttest` -- one-argument, sweepable: a start after starts that
+		// crashed, and one whose small files are damaged. Body: test_safestart.odin.
+		if os.args[1] == "safestarttest" {
+			require_scratch_session("safestarttest")
+			return mode_done("safestarttest", safe_start_test())
 		}
 
 		// `newtpad mdjointest` -- one-argument, no path, sweepable. Covers

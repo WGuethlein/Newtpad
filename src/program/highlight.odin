@@ -720,6 +720,7 @@ highlight_row_spans :: proc(doc: ^Document, row_bytes: []u8, state_in: base.Lex_
 	if doc == nil || len(row_bytes) == 0 || len(out) == 0 {return}
 	lexer, _, _, _ := doc_lexer(doc)
 	if lexer == nil {return}
+	when NEWTPAD_TESTS {start_crash_here("draw")}
 	toks: [HL_MAX_ROW_TOKENS]base.Token
 	tn: int
 	tn, state_out = lexer(row_bytes, state_in, toks[:])

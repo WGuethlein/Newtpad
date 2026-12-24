@@ -264,7 +264,12 @@ sheet_layout_pass :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics, list_cut
 	L.shown = true
 	L.narrow = W < m.narrow_w
 	if L.narrow {
-		L.sheet = srect(in_.win.x + m.narrow_margin, in_.win.y + m.narrow_margin, max(0, W - 2 * m.narrow_margin), max(0, H - 2 * m.narrow_margin))
+		// The smallest windows: the names of the sections need the room more than the margin.
+		mg := m.narrow_margin
+		seg := m.seg
+		seg.size, seg.pad = .Body, m.seg.pad_min
+		if seg_text_width(in_.sections[:min(len(in_.sections), SHEET_SECTIONS_MAX)], seg, mm) > W - 2 * mg - 3 * m.nav_pad_x - m.close {mg = sr(mg * 0.5)}
+		L.sheet = srect(in_.win.x + mg, in_.win.y + mg, max(0, W - 2 * mg), max(0, H - 2 * mg))
 	} else {
 		w := min(m.w_max, W - 2 * m.margin)
 		h := max(0, min(m.h_max, H - 2 * m.margin))

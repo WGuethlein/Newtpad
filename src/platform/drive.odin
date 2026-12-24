@@ -648,6 +648,14 @@ when NEWTPAD_TESTS {
 		drive_send(w, win.WM_ACTIVATE, win.WPARAM(1 if active else 0), 0)
 	}
 
+	// The size a person drags the window to, in client pixels (it has no caption of its
+	// own). Hidden windows only; Windows applies the window's smallest size itself.
+	drive_resize :: proc(w: ^Window, width, height: i32) -> bool {
+		if !g_drive.hidden {return false}
+		win.SetWindowPos(w.hwnd, nil, 0, 0, width, height, win.SWP_NOMOVE | win.SWP_NOZORDER | win.SWP_NOACTIVATE | win.SWP_NOOWNERZORDER)
+		return true
+	}
+
 	// --- observing the OS --------------------------------------------------------
 
 	Drive_Fg :: struct {
@@ -773,6 +781,7 @@ when NEWTPAD_TESTS {
 		acc:     [dynamic]u8,
 		since:   u64, // GetTickCount64 when the current client last had to send a line
 		stalled: int, // clients dropped for sending no complete line in time
+		eager:   bool, // `hello` asked for it: see the end of drive_pipe_reply
 	}
 
 	DRIVE_LINE_MAX :: 1 << 20
@@ -856,6 +865,20 @@ when NEWTPAD_TESTS {
 		drive_pipe_listen(p)
 	}
 
+	// Begin to read. The event is set when something came, or the client hung up.
+	@(private)
+	drive_pipe_read :: proc(p: ^Drive_Pipe) -> bool {
+		win.ResetEvent(p.ev)
+		p.ov = {}
+		p.ov.hEvent = p.ev
+		if !win.ReadFile(p.h, &p.rbuf[0], u32(len(p.rbuf)), nil, &p.ov) && win.GetLastError() != win.ERROR_IO_PENDING {
+			drive_pipe_drop(p) // the client hung up: listen for the next one
+			return false
+		}
+		p.state = .Reading
+		return true
+	}
+
 	// Advance the pipe without blocking. Complete request lines are appended to
 	// `lines` (allocated with context.allocator; the caller owns them). At most
 	// one line per connection is taken before a reply is required.
@@ -890,16 +913,7 @@ when NEWTPAD_TESTS {
 				p.state = .Connected
 				p.since = GetTickCount64() // the client's clock to send a line starts now
 			case .Connected:
-				win.ResetEvent(p.ev)
-				p.ov = {}
-				p.ov.hEvent = p.ev
-				if !win.ReadFile(p.h, &p.rbuf[0], u32(len(p.rbuf)), nil, &p.ov) {
-					if win.GetLastError() != win.ERROR_IO_PENDING {
-						drive_pipe_drop(p) // the client hung up: listen for the next one
-						return
-					}
-				}
-				p.state = .Reading
+				if !drive_pipe_read(p) {return}
 			case .Reading:
 				n: u32
 				if !win.GetOverlappedResult(p.h, &p.ov, &n, false) {
@@ -959,6 +973,11 @@ when NEWTPAD_TESTS {
 		p.state = .Connected
 		p.since = GetTickCount64() // a client that keeps the connection gets a fresh window
 		if !ok {drive_pipe_drop(p)}
+		// The next request is noticed only by a frame that polls, and after a reply the
+		// loop goes to sleep first: up to 1 s for each command. A client that sends
+		// thousands of them (randomuser.py) asks for the read to begin now, so that its
+		// next line wakes the loop. Not for everybody: scripts lean on that time.
+		if ok && p.eager {drive_pipe_read(p)}
 		return ok
 	}
 

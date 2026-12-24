@@ -106,7 +106,7 @@ Question :: struct {
 	total:    int, // Replace_Tabs
 	tabs:     int,
 	partial:  bool,
-	unread:   int, // Replace_Tabs: tabs whose files are not read yet, because memory is short
+	unread:   int, // Replace_Tabs: tabs whose files are not read yet (later_paused)
 	// Replace_Tabs: what the number asked about was, frozen at the ask
 	// (replace_tabs_ask): the query, and each tab counted, by gen, with its change
 	// witness. Heap-owned like `target`; the answer replaces in exactly these tabs.
@@ -446,7 +446,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		if q.unread > 0 {
 			// In place of the undo sentence: the card has three lines.
 			rest := strings.trim_suffix(v.body, "Each tab gets one undo step for its changes.")
-			v.body = strings.trim_space(fmt.tprintf("%s not read yet, because memory is short. Newtpad replaces the matches there too. %s", "1 tab is" if q.unread == 1 else fmt.tprintf("%d tabs are", q.unread), rest))
+			v.body = strings.trim_space(fmt.tprintf("%s not read yet%s. Newtpad replaces the matches there too. %s", "1 tab is" if q.unread == 1 else fmt.tprintf("%d tabs are", q.unread), "" if start_careful() else ", because memory is short", rest))
 		}
 		set(&v, {"Replace all", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {false, false})
 		v.focus = 0 // undoable

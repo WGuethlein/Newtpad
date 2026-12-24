@@ -38,7 +38,7 @@ DIVIDER_MR_96 :: f32(10)
 DIVIDER_H_96 :: f32(16)
 TAB_H_96 :: f32(30) // the card, inside the 40 px row: 5 above and below
 TAB_MIN_W_96 :: f32(96)
-TAB_MAX_W_96 :: f32(200)
+TAB_MAX_W_96 :: f32(280) // while the row has room for it
 TAB_GAP_96 :: f32(4)
 TAB_PAD_L_96 :: f32(12)
 TAB_PAD_R_96 :: f32(4)
@@ -170,6 +170,7 @@ title_bar :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text, width: f32) -> (B
 		titles = titles,
 		tabs   = labels,
 		active = active,
+		hold   = tab_hold_now(app, width, n),
 	}
 	buf := make([]ui.Title_Tab, min(n, ui.TITLE_TABS_MAX), context.temp_allocator)
 	B.lay = ui.title_bar_layout(in_, title_metrics(win), ui.Metrics{measure = chrome_measure, measure_ctx = t}, buf)
@@ -223,6 +224,44 @@ title_tab_index_at :: proc(B: Title_Bar, mx: f32) -> int {
 	return len(B.views) - 1
 }
 
+// The widths of the row while tabs are closed one after another with the mouse
+// (ui.Title_Hold). It ends when the pointer leaves the row, or anything else changes it.
+Tab_Hold :: struct {
+	ws:    [ui.TITLE_TABS_MAX]f32,
+	n:     int, // how many of them; 0: nothing is held
+	of:    int, // the tabs there are
+	width: f32, // the window's
+	scale: f32,
+	taken: bit_set[ui.Title_Step],
+}
+
+tab_hold_now :: proc(app: ^App, width: f32, tabs: int) -> ui.Title_Hold {
+	h := &app.tab_hold
+	if h.n == 0 || h.of != tabs || h.width != width || h.scale != UI_SCALE || app.tab_drag_moved {return {}}
+	return {ws = h.ws[:h.n], taken = h.taken}
+}
+
+// The tab at `at` of the row `B` was closed with a click. The last one of the row leaves
+// nothing to come under the pointer, so the row is laid out anew.
+@(private = "file")
+tab_hold_closed :: proc(app: ^App, B: Title_Bar, at: int, width: f32) {
+	h := &app.tab_hold
+	h.n = 0
+	if B.hidden == 0 && at == len(B.views) - 1 {return}
+	for v, i in B.views {
+		if i == at + 1 {continue} // it has the width of the closed one now
+		h.ws[h.n] = v.card.w
+		h.n += 1
+	}
+	h.of, h.width, h.scale, h.taken = len(B.views) + B.hidden - 1, width, UI_SCALE, B.taken
+}
+
+// Every frame: the pointer is somewhere else, so the tabs may take their room.
+tab_hold_settle :: proc(app: ^App, win: ^plat.Window) {
+	if app.tab_hold.n == 0 {return}
+	if x, y := title_pointer(win); x < 0 || y < 0 || f32(y) >= TAB_STRIP_H || x >= win.width {app.tab_hold.n = 0}
+}
+
 // Handle a press on the title area during the input phase: the tabs, "+N", +
 // and search. (The menu titles, ☰ and the own menu row are menu_hit_test's,
 // which runs first.) Returns true when it consumed the press.
@@ -271,8 +310,10 @@ tabs_hit_test :: proc(app: ^App, win: ^plat.Window, t: ^plat.Text) -> bool {
 		if win.mouse_pressed {app_new_scratch(app)} // app_add appends after the last live tab
 	case .Tab, .Tab_Close:
 		v := B.views[h.index]
+		gen := app.docs[v.slot].gen
 		if win.mouse_middle_pressed || h.kind == .Tab_Close {
 			request_close_tab(app, v.slot, win)
+			if v.slot >= len(app.docs) || app.docs[v.slot] == nil || app.docs[v.slot].gen != gen {tab_hold_closed(app, B, h.index, f32(win.width))}
 		} else {
 			app_activate(app, v.slot)
 			// Begin a reorder: keep the button "held" so a drag can follow. A plain
@@ -392,7 +433,7 @@ tabs_pointer_detaches :: proc(mx, my, w, h: i32) -> bool {
 // reached by the same argument, not a new one.
 tab_can_detach :: proc(doc: ^Document) -> bool {
 	// About's texts are no document either: every window has its own (about_docs.odin).
-	if doc == nil || about_tab(doc) || save_run_of(doc) != nil || eol_run_on(doc) {return false}
+	if doc == nil || about_tab(doc) || save_run_of(doc) != nil || eol_run_on(doc) || table_run_reads(doc) {return false}
 	// An empty untitled scratch is not a document anybody means to move, and
 	// session_save skips it for the same reason.
 	if doc.path == "" && !doc.modified && doc.pt.length == 0 {return false}
@@ -666,16 +707,19 @@ tabs_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, win: ^plat.Win
 		// in high contrast), so what is drawn on it is HighlightText.
 		on_fill := hovered && !active && !dragged
 		// Nothing is in the slot of an idle tab, so a name that was cut may use its room. The
-		// name starts at the same place in both cases.
-		slot_empty := !doc_unsaved(d) && !active && !hovered && !dragged
+		// name starts at the same place in both cases. The tab in front does the same, and
+		// shows its x while the pointer is on it: its neighbors' names were whole, and its own
+		// was cut. No card changes its width for it, so no close button changes its place.
+		cut := v.rest != v.title
+		slot_empty := !doc_unsaved(d) && (!active || cut) && !hovered && !dragged
 		chrome_text(dl, v.rest if slot_empty else v.title, v.tx, chrome_baseline(text, c.y, c.h, UI_PX), UI_PX, on_hover(on_fill, fg))
 
 		// The close slot. Dirty: the 7 px Accent dot, on every dirty tab, active or
 		// not -- and the × instead while the pointer is on the slot (Notepad's
-		// convention). Clean: the × on the active tab and on a hovered one only, so
+		// convention). Clean: the × on the active tab (see `cut`) and on a hovered one only, so
 		// a row of idle tabs is quiet. Middle-click closes any tab regardless.
 		s := v.parts.slot
-		show_x := slot_hot || (!doc_unsaved(d) && (active || hovered || dragged))
+		show_x := slot_hot || (!doc_unsaved(d) && !slot_empty)
 		if show_x {
 			if slot_hot {rrect(dl, s, g_theme[.Bg_Press], sx(MENU_TITLE_RADIUS_96))}
 			xc := g_theme[.Text_Muted]

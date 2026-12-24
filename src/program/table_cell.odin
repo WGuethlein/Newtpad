@@ -37,7 +37,9 @@ Table_Cur :: struct {
 	far_col: int,
 	epoch:   u64,
 	typed:   bool, // the open cell was opened by typing: the arrows leave it, as in a spreadsheet
-	owed:    bool, // a value of this row changed and the row is not sorted in yet
+	owed:    bool, // a value of a row changed and the row is not sorted in yet: the one at owed_p
+	owed_p:  int,
+	puts:    int, // how often a cell was made the current one, the same one too (run_moved)
 	// The open cell was closed, but not by the user's own "I am done" (a save, another tab,
 	// a file that was read again), or they could not go on from it: the next letter goes
 	// behind the value instead of over it. Until the current cell is another one.
@@ -147,10 +149,14 @@ table_cur_put :: proc(doc: ^Document, c: Table_Pos) {
 	if !c.head && c.p >= doc.pt.length && can_add(doc) {c.below = true}
 	if c.below {c.p = doc.pt.length}
 	at := doc.pt.length if c.below else c.p + field_start(table_row_shown_line(doc, c.p), table_delim_of(doc), c.col)
+	// A row that is a later part of a line over the cap can begin inside a character. The
+	// caret goes behind that one, in the same row: the text view types where it is.
+	if base.pt_char_floor(&doc.pt, at) != at {at = base.whole_land(&doc.pt, at)}
 	doc.cursor, doc.anchor = at, at
 	doc.last_edit = .None // the caret moved: a run of typing is over
 	doc.goal = {}
 	cur := &doc.table_cur
+	cur.puts += 1
 	cur.at, cur.col, cur.head, cur.below, cur.block, cur.resume = at, c.col, c.head, c.below, false, false
 	cur.seen = at
 }
@@ -286,7 +292,7 @@ show_col :: proc(doc: ^Document, col: int, char_w, width: f32) {
 		if c == col {break}
 		x += w
 	}
-	view := table_view_w(width)
+	view := table_view_w(doc, width)
 	s := table_scroll_x(doc, char_w, width)
 	if x + w > s + view {s = x + w - view}
 	if x < s {s = x} // the left edge wins in a column wider than the window
@@ -437,8 +443,7 @@ table_go :: proc(doc: ^Document, t: ^plat.Text, go: Table_Go, rows: int, extend 
 	cur := &doc.table_cur
 	if extend && cur.owed {
 		// The block goes over rows in their order, so the row takes its place first.
-		cur.owed = false
-		table_resort(doc, c.p)
+		table_pay(doc)
 		if c, ok = table_cur(doc); !ok {return} // the filter can hide it now
 	}
 	to := go_target(doc, c, go, rows)
@@ -467,8 +472,15 @@ table_go :: proc(doc: ^Document, t: ^plat.Text, go: Table_Go, rows: int, extend 
 table_leave_row :: proc(doc: ^Document, from, to: Table_Pos) {
 	cur := &doc.table_cur
 	if !cur.owed || (from.p == to.p && !to.head) || from.below {return}
-	cur.owed = false
-	table_resort(doc, from.p)
+	table_pay(doc)
+}
+
+// The row at `p` has another value, and waits in its place while the user is in it.
+table_owe :: proc(doc: ^Document, p: int) {doc.table_cur.owed, doc.table_cur.owed_p = table_sorted(doc), p}
+
+table_pay :: proc(doc: ^Document) {
+	doc.table_cur.owed = false
+	table_resort(doc, doc.table_cur.owed_p)
 }
 
 // --- the open cell --------------------------------------------------------------
@@ -553,7 +565,7 @@ table_accept :: proc(app: ^App, doc: ^Document, go: Table_Go, rows: int) {
 		filled = true
 		if !c.below {
 			if to.p > at {to.p += doc.pt.length - len0}
-			doc.table_cur.owed = table_sorted(doc)
+			table_owe(doc, c.p)
 			break
 		}
 		// The empty row is a row of the file now, and another empty one is below it.
@@ -891,6 +903,7 @@ table_press :: proc(app: ^App, doc: ^Document, t: ^plat.Text, w: ^plat.Window, p
 	}
 	if !under || !is_row {return} // below the last row
 	if w.mouse_shift && ok && !c.head && !c.below {
+		if cur.owed {table_pay(doc)} // the block goes over rows in their order
 		far_p, far_col := c.p, c.col
 		if b, bok := table_block(doc); bok && b.many {far_p, far_col = cur.far_p, cur.far_col}
 		table_cur_put(doc, {p = p, col = col})
@@ -921,7 +934,7 @@ table_menu_key :: proc(app: ^App, doc: ^Document, rc: ^Render_Ctx, W: f32) {
 	if !ok || c.below {return}
 	// A key after a scroll with the wheel: the cell comes on screen first.
 	slot := table_show_row(doc, c.p, rows) if !c.head else 0
-	x := table_gutter_w()
+	x := table_gutter_w(doc)
 	seen := false
 	for k in cols {if k.c == c.col {x, seen = max(x, k.x), true}}
 	if !seen && len(doc.table_widths) > 0 {
@@ -950,6 +963,7 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 		cur.shown = false
 		return
 	}
+	table_num_settle(doc, char_w)
 	moved := cur.shown && doc.cursor != cur.seen
 	// Something else took the user to another place, a search that ended late: the open cell
 	// is done, and the place is theirs.
@@ -967,6 +981,11 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 		table_cur_put(doc, c)
 		cur.resume = keep
 	}
+	// The user left the row by another way than the keys and the press: a search, an undo.
+	if cur.owed && !doc.table_editing {
+		if c, ok := table_cur(doc); !ok || c.head || c.below || c.p != cur.owed_p {table_pay(doc)}
+	}
+	top, by_itself := doc.top, !cur.reveal && !moved
 	table_sort_snap(doc, rows)
 	// A message came up under the rows, or the window got lower: a cell that was in sight
 	// stays so. Not for messages that are shown for a moment on request, as in the text
@@ -984,6 +1003,7 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 	}
 	cur.reveal, cur.seen, cur.shown = false, doc.cursor, true
 	table_edit_hold(doc, rows)
+	if by_itself && doc.top != top {table_run_scrolled(doc, top)}
 	cell_out_make(doc) // for the crash journal
 }
 
@@ -1035,7 +1055,7 @@ table_edit_box :: proc(doc: ^Document, t: ^plat.Text, px, char_w, width: f32, ro
 		if col.c != doc.table_edit_col {continue}
 		buf := doc.table_edit_buf[:]
 		cells := plat.text_cells(t, buf, 0, .Doc)
-		b.x = max(col.x, table_gutter_w())
+		b.x = max(col.x, table_gutter_w(doc))
 		b.y, b.h = table_row_rect_y(px, slot), table_row_h(px)
 		b.base_y = table_row_baseline_y(px, slot)
 		// Whole columns: a box that ends inside a cell leaves a piece of its text beside it.
@@ -1071,7 +1091,7 @@ table_cur_rect :: proc(doc: ^Document, px, char_w, width: f32, rows: int) -> (r:
 	}
 	for col in table_cols_layout(doc, char_w, width) {
 		if col.c != c.col {continue}
-		r.x = max(col.x, table_gutter_w())
+		r.x = max(col.x, table_gutter_w(doc))
 		r.w = min(col.x + col.w, table_right(width)) - r.x
 		return r, r.w > 0
 	}

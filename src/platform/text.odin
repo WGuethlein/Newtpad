@@ -1734,6 +1734,7 @@ text_submit_instances :: proc(gfx: ^Gfx, t: ^Text, instances: []Text_Instance) {
 	}
 
 	n := min(len(instances), MAX_TEXT_INSTANCES)
+	if look_takes(raw_data(instances), n * size_of(Text_Instance)) {return}
 	g_draw.text_clamped += len(instances) - n // see draw_trace.odin
 	draw_note_text(instances[:n])
 	if g_draw_capture != nil {append(g_draw_capture, ..instances[:n])}
@@ -1987,6 +1988,7 @@ atlas_create :: proc(gfx: ^Gfx, t: ^Text, dim: i32) -> bool {
 	if t.atlas != nil {t.atlas->Release()}
 	t.atlas, t.atlas_srv = tex, srv
 	t.atlas_gen += 1
+	g_textures_made += 1
 	t.atlas_w, t.atlas_h = dim, dim
 	t.pack_x, t.pack_y, t.shelf_h = 0, 0, 0
 	return true

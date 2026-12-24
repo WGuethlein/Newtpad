@@ -92,13 +92,12 @@ when NEWTPAD_TESTS {
 		path, text: string, // no path: an untitled text. No text: a clean tab of that file
 	}
 
-	// A store as session_save leaves it.
+	// A store as session_save leaves it. `old`: without a check sum, as builds before 0.143.14.
 	@(private = "file")
-	so_store :: proc(dir: string, tabs: []So_Tab) {
+	so_store :: proc(dir: string, tabs: []So_Tab, old := false) {
 		plat.dir_create(dir)
 		plat.dir_create(fmt.tprintf("%s\\backups", dir))
-		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, "newtpad-session 6\nactive 0\n")
+		out := make([dynamic]Session_Out, context.temp_allocator)
 		n := 0
 		for t in tabs {
 			b := -1
@@ -107,10 +106,14 @@ when NEWTPAD_TESTS {
 				n += 1
 				so_write(fmt.tprintf("%s\\backups\\backup-%d", dir, b), t.text)
 			}
-			fmt.sbprintf(&sb, "0 0 0 0 0 %d 0 0 0 0 0 0 - 0 %s\n", b, t.path)
+			append(&out, Session_Out{fmt.tprintf("0 0 0 0 0 %d 0 0 0 0 0 0 - 0 %s\n", b, t.path), b >= 0})
 		}
-		fmt.sbprintf(&sb, "seq %d\n", 1000 + len(dir))
-		so_write(fmt.tprintf("%s\\session.txt", dir), strings.to_string(sb))
+		body := session_txt_make(out[:], 0, u64(1000 + len(dir)))
+		if old {
+			body, _ = strings.replace(body, SESSION_CHECKED + "\n", "", 1, context.temp_allocator)
+			body = body[:strings.index(body, "\nsum ") + 1]
+		}
+		so_write(fmt.tprintf("%s\\session.txt", dir), body)
 	}
 
 	@(private = "file")
@@ -197,6 +200,7 @@ when NEWTPAD_TESTS {
 		so_tear_part(&bad)
 		so_recovered_part(&bad)
 		so_journal_part(&bad)
+		so_damage_part(&bad)
 		_ = os.remove_all(so_root)
 		return bad
 	}
@@ -240,7 +244,7 @@ when NEWTPAD_TESTS {
 			so_store(dir, {{"", "main text\n"}})
 			plat.dir_create(fmt.tprintf("%s\\windows", dir))
 			store := fmt.aprintf("%s\\windows\\4000000001", dir)
-			so_store(store, {{"", "torn\n"}})
+			so_store(store, {{"", "torn\n"}}, old = true) // the line below is written by hand
 			hp := fmt.aprintf("%s\\handover-4000000002-1", dir)
 			so_write(hp, "newtpad-handover 1\n0 0 0 0 0 1 \ntorn\n")
 			st := plat.file_stamp(hp)
@@ -447,6 +451,348 @@ when NEWTPAD_TESTS {
 		session_save(a, sweep)
 		so_end(a)
 		so_judge(bad, "a backup whose new text stayed beside it", {"kept beside\n", "ordinary\n"}, 0)
+	}
+
+	// session.txt is damaged (session_damage.odin): every unsaved text comes back in the first
+	// start, also after an end at any step of it, no text gets the path of another one, and the
+	// damaged file is kept.
+	@(private = "file")
+	so_damage_part :: proc(bad: ^int) {
+		fmt.println("-- a damaged session.txt --")
+		Row :: struct {
+			name:   string,
+			damage: proc(good: string) -> string,
+			held:   bool, // another program has it open and shares nothing
+			keeps:  bool, // there is something in it to keep
+		}
+		rows := []Row {
+			{"zeros", proc(s: string) -> string {return string(make([]u8, len(s), context.temp_allocator))}, false, true},
+			{"empty", proc(s: string) -> string {return ""}, false, false},
+			{"cut in the path of an unsaved text", proc(s: string) -> string {return s[:strings.index(s, "two.txt.bak") + len("two.txt")]}, false, true},
+			{"cut after a line", proc(s: string) -> string {return s[:strings.index(s, "one.txt\n") + len("one.txt\n")]}, false, true},
+			{"cut in the numbers", proc(s: string) -> string {return s[:strings.index(s, "0 0 0 0 0 1") + len("0 0 0 0 0 1")]}, false, true},
+			{"the end is zeros", proc(s: string) -> string {
+					b := make([]u8, len(s), context.temp_allocator)
+					copy(b, s[:strings.index(s, "two.txt.bak") + 3])
+					return string(b)
+				}, false, true},
+			{"zeros in the middle", proc(s: string) -> string {
+					b := make([]u8, len(s), context.temp_allocator)
+					copy(b, s)
+					for i in strings.index(s, "one.txt") ..< strings.index(s, "two.txt.bak") + 4 {b[i] = 0}
+					return string(b)
+				}, false, true},
+			{"another text", proc(s: string) -> string {return "a letter that somebody wrote to a friend\nand it has more than six words in each line\n"}, false, true},
+			{"another text in the middle", proc(s: string) -> string {
+					r, _ := strings.replace(s, "0 0 0 0 0 0 0", "a line from another text that has more words in it than a line of this file has fields\n0 0 0 0 0 0 0", 1, context.temp_allocator)
+					return r
+				}, false, true},
+			{"a wrong version line", proc(s: string) -> string {
+					r, _ := strings.replace(s, "session 6", "session six", 1, context.temp_allocator)
+					return r
+				}, false, true},
+			{"no first line", proc(s: string) -> string {return s[strings.index(s, "\n") + 1:]}, false, true},
+			{"another program has it", nil, true, true},
+		}
+		f1, f2 := fmt.aprintf("%s\\one.txt", so_root), fmt.aprintf("%s\\two.txt.bak", so_root)
+		so_write(f1, "file one\n")
+		so_write(f2, "file two\n")
+		so_write(fmt.tprintf("%s\\two.txt", so_root), "not this file\n") // what a cut path names
+		texts := []string{"first\n", "file two, edited\n", "third\n"}
+		so_damage_more(bad)
+		for r in rows do for restore in ([]bool{true, false}) {
+			if r.held && !restore {continue}
+			dir := strings.clone(so_begin(fmt.tprintf("damage-%s-%v", r.name, restore)))
+			so_store(dir, {{f1, ""}, {"", texts[0]}, {f2, texts[1]}, {"", texts[2]}})
+			sp := fmt.aprintf("%s\\session.txt", dir)
+			good, _ := plat.file_read_all(sp, context.allocator)
+			h: rawptr
+			if r.held {h, _ = plat.file_hold_for_test(sp, false)} else {so_write(sp, r.damage(string(good)))}
+			was, _ := plat.file_read_all(sp, context.allocator)
+			if !r.held {plat.disk_step_hook = so_hook}
+			a, sweep := so_start(restore)
+			w := so_wrong(a, texts, 1)
+			for d in a.docs {if d != nil && d.path != "" && !save_same_path(d.path, f1) && !save_same_path(d.path, f2) {w = fmt.tprintf("a tab has the path %q", d.path)}}
+			so_chk(bad, w == "", fmt.tprintf("%s, restore %v: each text is in one tab of the first start (%s)", r.name, restore, w))
+			said := a.notice
+			so_chk(bad, a.notice_id == .Session_Damaged, fmt.tprintf("...and it is said: %q", said))
+			plat.file_release_for_test(h)
+			session_retry_pinned()
+			session_save(a, sweep)
+			for d in a.docs {if d != nil && doc_unsaved(d) {doc_insert_text(d, transmute([]u8)string("x"));break}}
+			session_save(a, sweep)
+			plat.disk_step_hook = nil
+			so_end(a)
+			if r.held {was = good}
+			kept := false
+			names, _ := plat.dir_entries(dir, context.temp_allocator)
+			for n in names {
+				if !strings.has_prefix(n, "session-damaged-") {continue}
+				b, _ := plat.file_read_all(fmt.tprintf("%s\\%s", dir, n), context.temp_allocator)
+				if string(b) == string(was) {kept = true}
+			}
+			so_chk(bad, kept == r.keeps, fmt.tprintf("...and the damaged file is kept: %v", kept))
+			if r.held {continue}
+			// The last copies are from after the x: they are not asked.
+			so_snaps = max(so_snaps - 2, 0)
+			for s, i in so_steps {if strings.has_suffix(s, "session.txt") {so_snaps = i + 1;break}}
+			so_judge(bad, fmt.aprintf("%s, restore %v", r.name, restore), texts, 1, restore)
+		}
+	}
+
+	// The file is cut, or zeros from there on, at a sample of its places (a review tried every
+	// one); one number of a backup is another one; a line is there twice. Three starts each.
+	@(private = "file")
+	so_damage_places :: proc(bad: ^int) {
+		f := []string{fmt.aprintf("%s\\notes", so_root), fmt.aprintf("%s\\notes one", so_root), fmt.aprintf("%s\\notes one.txt", so_root)}
+		for p, i in f {so_write(p, fmt.tprintf("on the disk %d\n", i))}
+		texts := []string{"first, edited\n", "a loose note\n", "third, edited\n", "torn\n"}
+		dir := strings.clone(so_begin("damage-places"))
+		sp := fmt.aprintf("%s\\session.txt", dir)
+		Kind :: enum {
+			Cut,
+			Zeros,
+			Number,
+			Twice,
+			Bits, // one bit is another one
+			Version, // the number in the first line
+			Gone, // a piece in the middle is not there
+		}
+		runs := [Kind]int{}
+		wrong := [Kind]string{}
+		one :: proc(dir, sp: string, f, texts: []string, damage: proc(good: string, k: int, kind: int) -> string, k, kind: int) -> (why: string, more: bool) {
+			_ = os.remove_all(dir)
+			so_store(dir, {{f[2], texts[0]}, {"", texts[1]}, {f[0], ""}, {f[1], texts[2]}})
+			plat.dir_create(fmt.tprintf("%s\\windows", dir))
+			so_store(fmt.tprintf("%s\\windows\\4000000001", dir), {{"", texts[3]}})
+			good, _ := plat.file_read_all(sp, context.temp_allocator)
+			bytes := damage(string(good), k, kind)
+			if bytes == "" && k > 0 {return "", false}
+			so_write(sp, bytes)
+			for round in 0 ..< 3 {
+				so_use(dir)
+				a, sweep := so_start(true)
+				why = so_wrong(a, texts, 3)
+				for d in a.docs {
+					if d == nil || d.path == "" || !doc_unsaved(d) {continue}
+					t := string(base.pt_collect(&d.pt, context.temp_allocator))
+					if d.path != (f[2] if t == texts[0] else f[1] if t == texts[2] else "") {why = fmt.tprintf("%q has the path %q", t, d.path)}
+				}
+				if round > 0 {session_save(a, sweep)}
+				so_end(a)
+				if why != "" {return fmt.tprintf("place %d, start %d: %s", k, round + 1, why), true}
+			}
+			return "", true
+		}
+		rnd :: proc(k, what, n: int) -> int {
+			s := fmt.tprintf("%d %d", k, what)
+			return int(fnv1a(FNV_OFFSET, transmute([]u8)s) >> 20 % u64(n))
+		}
+		damage :: proc(good: string, k, kind: int) -> string {
+			switch Kind(kind) {
+			case .Cut:
+				return good[:k] if k < len(good) else ""
+			case .Zeros:
+				if k >= len(good) {return ""}
+				b := make([]u8, len(good), context.temp_allocator)
+				copy(b, good[:k])
+				return string(b)
+			case .Number:
+				// Line k's text is said to be in the next one's backup.
+				lines := strings.split(good, "\n", context.temp_allocator)
+				if k >= 4 {return ""}
+				p := strings.split_n(lines[3 + k], " ", 7, context.temp_allocator)
+				p[5] = "2" if p[5] == "0" else "0"
+				lines[3 + k] = strings.join(p, " ", context.temp_allocator)
+				return strings.join(lines, "\n", context.temp_allocator)
+			case .Twice:
+				lines := make([dynamic]string, context.temp_allocator)
+				append(&lines, ..strings.split(good, "\n", context.temp_allocator))
+				if k >= 4 {return ""}
+				inject_at(&lines, 3 + (k * 3) % 5, lines[3 + k])
+				return strings.join(lines[:], "\n", context.temp_allocator)
+			case .Bits:
+				if k >= 150 {return ""}
+				at, bit := rnd(k, 1, len(good)), rnd(k, 2, 8)
+				b := make([]u8, len(good), context.temp_allocator)
+				copy(b, good)
+				b[at] ~= 1 << uint(bit)
+				return string(b)
+			case .Version:
+				if k >= 9 {return ""}
+				v, _ := strings.replace(good, "session 6", fmt.tprintf("session %d", k + 1 if k < 5 else k + 2), 1, context.temp_allocator)
+				return v if k < 8 else good
+			case .Gone:
+				if k >= 150 {return ""}
+				x := rnd(k, 3, len(good) - 1)
+				y := x + 1 + rnd(k, 4, len(good) - x - 1)
+				return strings.concatenate({good[:x], good[y:]}, context.temp_allocator)
+			}
+			return ""
+		}
+		for kind in Kind {
+			for k := 0;; k += 23 if kind == .Cut || kind == .Zeros else 1 {
+				why, more := one(dir, sp, f, texts, damage, k, int(kind))
+				if !more {break}
+				runs[kind] += 1
+				if why != "" && wrong[kind] == "" {wrong[kind] = strings.clone(why)}
+				free_all(context.temp_allocator)
+			}
+			so_chk(bad, wrong[kind] == "", fmt.tprintf("%v: %d kinds of damage, three starts each %s", kind, runs[kind], wrong[kind]))
+		}
+	}
+
+	@(private = "file")
+	so_damage_more :: proc(bad: ^int) {
+		so_damage_places(bad)
+		{
+			// The files of older builds have no check sum, and are not damaged.
+			dir := strings.clone(so_begin("damage-older"))
+			f := fmt.aprintf("%s\\one.txt", so_root)
+			so_write(f, "file one\n")
+			so_store(dir, {{f, "file one, edited\n"}, {"", "main text\n"}}, old = true)
+			old, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", dir), context.temp_allocator)
+			a, sweep := so_start(true)
+			w := so_wrong(a, {"file one, edited\n", "main text\n"}, 0)
+			so_chk(bad, w == "" && a.notice == "" && a.docs[0].path == f, fmt.tprintf("a file of an older build: no card, and the path stays %s", w))
+			session_save(a, sweep)
+			so_end(a)
+			now, _ := plat.file_read_all(fmt.tprintf("%s\\session.txt", dir), context.temp_allocator)
+			t := session_txt_parse(string(now))
+			so_chk(bad, t.proven && t.damage == .None && !session_txt_parse(string(old)).proven, "...and the next save writes the check sum")
+			// What those builds do with a line that is no tab's (session_restore of v0.142.2 and
+			// after): under six words, it is passed over.
+			extra, tabs_ := 0, 0
+			for line, i in strings.split_lines(string(now), context.temp_allocator) {
+				if i < 2 || line == "" {continue}
+				if len(strings.split_n(line, " ", 15, context.temp_allocator)) < 6 {extra += 1} else {tabs_ += 1}
+			}
+			so_chk(bad, extra == 3 && tabs_ == 2, fmt.tprintf("an older build sees %d tabs in it, and passes over %d lines", tabs_, extra))
+		}
+		{
+			// The changes of a tab are undone in the run after it: they do not come back.
+			dir := strings.clone(so_begin("damage-undone"))
+			f := fmt.aprintf("%s\\one.txt", so_root)
+			so_write(f, "file one\n")
+			so_store(dir, {{f, "file one, edited\n"}, {"", "main text\n"}})
+			sp := fmt.aprintf("%s\\session.txt", dir)
+			good, _ := plat.file_read_all(sp, context.temp_allocator)
+			so_write(sp, fmt.tprintf("%s0 0 0", string(good)))
+			a, sweep := so_start(true)
+			session_save(a, sweep)
+			for d in a.docs {if d != nil && d.path == f {doc_reload(d)}}
+			session_save(a, sweep)
+			so_end(a)
+			b, _ := so_start(true)
+			w := so_wrong(b, {"main text\n"}, 1)
+			so_chk(bad, w == "", fmt.tprintf("changes that were given up in that run do not come back %s", w))
+			so_end(b)
+		}
+		zeros :: proc(p: string) {
+			b, _ := plat.file_read_all(p, context.temp_allocator)
+			so_write(p, string(make([]u8, len(b), context.temp_allocator)))
+		}
+		for empty in ([]bool{false, true}) {
+			// The window that is gone has the damaged one.
+			dir := strings.clone(so_begin(fmt.tprintf("damage-window-%v", empty)))
+			so_store(dir, {{"", "main text\n"}})
+			plat.dir_create(fmt.tprintf("%s\\windows", dir))
+			store := fmt.aprintf("%s\\windows\\4000000001", dir)
+			so_store(store, {{"", "torn one\n"}, {"", "torn two\n"}})
+			sp := fmt.aprintf("%s\\session.txt", store)
+			if empty {so_write(sp, "")} else {zeros(sp)}
+			plat.disk_step_hook = so_hook
+			a, sweep := so_start(true)
+			w := so_wrong(a, {"main text\n", "torn one\n", "torn two\n"}, 0)
+			said := a.notice_id == .Session_Damaged
+			session_save(a, sweep)
+			plat.disk_step_hook = nil
+			so_end(a)
+			ex, _ := plat.path_exists(fmt.tprintf("%s\\session-damaged-1.txt", dir))
+			so_chk(bad, w == "" && said && ex != empty, fmt.tprintf("in the store of a window that is gone, empty %v: said %v, kept %v %s", empty, said, ex, w))
+			so_judge(bad, "...and at every end", {"main text\n", "torn one\n", "torn two\n"}, 0)
+		}
+		{
+			// Not in this run: a backup that is not named stays where it is.
+			dir := strings.clone(so_begin("damage-sweep"))
+			so_store(dir, {{"", "main text\n"}, {"", "beside\n"}})
+			sp := fmt.aprintf("%s\\session.txt", dir)
+			good, _ := plat.file_read_all(sp, context.temp_allocator)
+			so_write(sp, string(good[:len(good) - 40]))
+			a, _ := so_start(true)
+			so_write(fmt.tprintf("%s\\backups\\backup-9", dir), "nobody knows this one\n")
+			session_save(a, true)
+			ex, _ := plat.path_exists(fmt.tprintf("%s\\backups\\backup-9", dir))
+			so_chk(bad, ex, "no backup is deleted in the run after it for not being named")
+			so_end(a)
+		}
+		{
+			// Its marks are no proof: the store that it says is done is still opened.
+			dir := strings.clone(so_begin("damage-marks"))
+			so_store(dir, {{"", "main text\n"}})
+			plat.dir_create(fmt.tprintf("%s\\windows", dir))
+			store := fmt.aprintf("%s\\windows\\4000000001", dir)
+			so_store(store, {{"", "torn\n"}})
+			m := store_mark_of(store)
+			sp := fmt.aprintf("%s\\session.txt", dir)
+			good, _ := plat.file_read_all(sp, context.temp_allocator)
+			so_write(sp, fmt.tprintf("%sadopted 4000000001 %d %d -\n0 0 0 0", string(good), m.a, m.b))
+			a, sweep := so_start(true)
+			w := so_wrong(a, {"main text\n", "torn\n"}, 0)
+			so_chk(bad, w == "", fmt.tprintf("a damaged file does not say what may be deleted (%s)", w))
+			session_save(a, sweep)
+			so_end(a)
+		}
+		{
+			// A whole new session.txt was written and never got its name.
+			dir := strings.clone(so_begin("damage-tmp"))
+			f := fmt.aprintf("%s\\one.txt", so_root)
+			so_write(f, "file one\n")
+			so_store(dir, {{f, ""}, {"", "main text\n"}, {"", "beside\n"}})
+			sp := fmt.aprintf("%s\\session.txt", dir)
+			good, _ := plat.file_read_all(sp, context.temp_allocator)
+			so_write(fmt.tprintf("%s.newtpad~", sp), string(good))
+			zeros(sp)
+			plat.disk_step_hook = so_hook
+			session_sweep_tmp()
+			a, sweep := so_start(true)
+			w := so_wrong(a, {"main text\n", "beside\n"}, 1)
+			so_chk(bad, w == "" && app_live_count(a) == 3 && a.notice == "", fmt.tprintf("a whole one under its temporary name takes its place: %d tabs %s", app_live_count(a), w))
+			session_save(a, sweep)
+			so_end(a)
+			so_judge(bad, "...and at every end", {"main text\n", "beside\n"}, 1)
+			// ...and a backup that never got its name, which nothing names for sure.
+			dir = strings.clone(so_begin("damage-tmp-backup"))
+			so_store(dir, {{"", "main text\n"}, {"", "beside\n"}})
+			plat.file_move(fmt.tprintf("%s\\backups\\backup-1", dir), fmt.tprintf("%s\\backups\\backup-1.newtpad~", dir))
+			zeros(fmt.tprintf("%s\\session.txt", dir))
+			session_sweep_tmp()
+			b, _ := so_start(true)
+			w = so_wrong(b, {"main text\n", "beside\n"}, 0)
+			so_chk(bad, w == "", fmt.tprintf("a backup under its temporary name comes back too %s", w))
+			so_end(b)
+		}
+		{
+			// Never more than a few of them, and the newest is always kept.
+			dir := strings.clone(so_begin("damage-many"))
+			for k in 0 ..< SESSION_ASIDE_MAX + 3 {
+				so_store(dir, {{"", "main text\n"}})
+				so_write(fmt.tprintf("%s\\session.txt", dir), fmt.tprintf("damaged %d", k))
+				a, sweep := so_start(true)
+				session_save(a, sweep)
+				so_end(a)
+				time.sleep(20 * time.Millisecond)
+			}
+			names, _ := plat.dir_entries(dir, context.temp_allocator)
+			n, newest := 0, false
+			for f in names {
+				if !strings.has_prefix(f, "session-damaged-") {continue}
+				n += 1
+				b, _ := plat.file_read_all(fmt.tprintf("%s\\%s", dir, f), context.temp_allocator)
+				if string(b) == fmt.tprintf("damaged %d", SESSION_ASIDE_MAX + 2) {newest = true}
+			}
+			so_chk(bad, n == SESSION_ASIDE_MAX && newest, fmt.tprintf("%d damaged files are kept, the newest one %v", n, newest))
+		}
 	}
 
 	@(private = "file")

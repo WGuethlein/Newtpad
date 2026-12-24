@@ -22,6 +22,8 @@
 // WHEN MEMORY IS SHORT (memory_short) the workers stop, and go on when it is not. A thousand
 // tabs of 15 MB are 15 GB; before, a start read them all. A tab that is needed is still read.
 //
+// IN A CAREFUL START (start_watch.odin) nobody reads them but the person who goes there.
+//
 // Files that do not open: their tabs go away, and ONE card names them, after the last one was
 // tried (later_said). The one that a person goes to is said at once.
 package main
@@ -171,11 +173,15 @@ later_worker :: proc(data: rawptr) {
 			intrinsics.atomic_store(&lane.ended, true)
 			return
 		}
+		when NEWTPAD_TESTS {start_crash_here("later")}
 		when NEWTPAD_TESTS {if g_later_hook != nil {g_later_hook(j.path)}}
 		later_read(j)
 		free_all(context.temp_allocator)
 	}
 }
+
+// The files are not read by themselves now.
+later_paused :: proc() -> bool {return memory_short() || start_careful()}
 
 // Once per frame, after the picture: start the workers, and put the files they have read
 // into their tabs.
@@ -183,7 +189,7 @@ tabs_later_frame :: proc(a: ^App) {
 	l := &a.later
 	later_said(a)
 	if len(l.jobs) == 0 {return}
-	short := memory_short()
+	short := later_paused()
 	for &th, i in l.th {
 		if th != nil && intrinsics.atomic_load(&l.lane[i].ended) {
 			thread.join(th)
@@ -226,7 +232,7 @@ later_said :: proc(a: ^App) {
 	l := &a.later
 	if len(l.failed) == 0 {return}
 	if len(l.jobs) > 0 {
-		if !memory_short() {return}
+		if !later_paused() {return}
 		for j in l.jobs {if intrinsics.atomic_load(&j.state) != .Waiting {return}}
 	}
 	append(&a.open_failed, ..l.failed[:]) // with their heap paths
@@ -260,7 +266,7 @@ tabs_later_wait_ms :: proc(a: ^App) -> (ms: int, ok: bool) {
 			taken = true
 		}
 	}
-	return 100, taken || !memory_short()
+	return 100, taken || !later_paused()
 }
 
 // The text of the tab in `slot`, now. True at once for a tab that has it. False: the file

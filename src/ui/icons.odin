@@ -45,6 +45,8 @@ Icon_Id :: enum u8 {
 	Chevron_Up,
 	Chevron_Right,
 	Chevron_Left,
+	Sort_Up, // an arrow with a stem: beside a chevron it must not look like a second one
+	Sort_Down,
 	// The caption glyphs: a 10-unit box at a 1 px-per-scale stroke,
 	// not the 16 grid at 1.5.
 	Caption_Min,
@@ -156,6 +158,10 @@ icon_prims :: proc(id: Icon_Id, buf: ^[16]Prim) -> []Prim {
 		add(buf, &n, L(6, 4, 10, 8), L(10, 8, 6, 12))
 	case .Chevron_Left:
 		add(buf, &n, L(10, 4, 6, 8), L(6, 8, 10, 12))
+	case .Sort_Up:
+		add(buf, &n, L(8, 12.5, 8, 3.5), L(4.5, 7, 8, 3.5), L(8, 3.5, 11.5, 7))
+	case .Sort_Down:
+		add(buf, &n, L(8, 3.5, 8, 12.5), L(4.5, 9, 8, 12.5), L(8, 12.5, 11.5, 9))
 	case .Menu:
 		add(buf, &n, L(2.5, 4, 13.5, 4), L(2.5, 8, 13.5, 8), L(2.5, 12, 13.5, 12))
 	case .Alert:

@@ -810,6 +810,8 @@ gfx_begin_frame :: proc(gfx: ^Gfx, r, g, b: f32) {
 	// Nothing may be issued against a dead device, and rtv is nil when the target
 	// could not be created — binding it would render into nothing at best.
 	if gfx.lost || gfx.rtv == nil {return}
+	back := [5]f32{r, g, b, f32(gfx.width), f32(gfx.height)}
+	if look_takes(&back, size_of(back)) {return}
 	// Linearized, because ClearRenderTargetView on an sRGB-typed view treats the
 	// color it is given as LINEAR and encodes it on write -- exactly as a shader
 	// return value is treated. The caller hands us an sRGB value (a theme file
@@ -876,12 +878,18 @@ when NEWTPAD_TESTS {
 	}
 }
 
+when NEWTPAD_TESTS {
+	g_frames_shown: int // frames that went to the window (idledrawtest)
+}
+
 // Present the frame. sync=1 = vsync (default, calm GPU); sync=0 = immediate,
 // used during a live resize so per-WM_SIZE presents don't each block on vblank.
 // Sync-0 needs the ALLOW_TEARING present flag to actually be immediate (otherwise
 // a flip-model present stays vblank-locked).
 gfx_end_frame :: proc(gfx: ^Gfx, sync: u32 = 1) -> Device_Status {
 	if gfx.lost {return .Lost}
+	if look_takes(nil, 0) {return .Ok}
+	when NEWTPAD_TESTS {g_frames_shown += 1}
 	// Offscreen (gfx_init_offscreen): nothing to present. Flush anyway, so the
 	// frame's commands are actually submitted to the GPU rather than left
 	// queued in the context — otherwise a headless "frame" would be a list of

@@ -140,13 +140,14 @@ when NEWTPAD_TESTS {
 // links, images, folds, preview text) goes through it; the editor's state
 // (md_mode, top, md_sync_top, caret, chrome, the menu's doc_gen) stays on the tab.
 //
-// It copies the tab's md_mode onto the shadow on EVERY call, so a hit-test in the
+// It copies the tab's md_mode and note_h onto the shadow on EVERY call, so a hit-test in the
 // same frame as Ctrl+M cannot see a stale mode: md_pane_box reads only kind and
-// md_mode from the Document it is given, so the two boxes are then the same box.
+// md_mode, and the height of the message rows, from the Document it is given, so the two
+// boxes are then the same box.
 md_pdoc :: proc(doc: ^Document) -> ^Document {
 	if doc == nil || doc.html == nil || doc.html.shadow == nil {return doc}
 	s := doc.html.shadow
-	s.md_mode = doc.md_mode
+	s.md_mode, s.note_h = doc.md_mode, doc.note_h
 	when NEWTPAD_DEBUG {
 		a0, a1, a2, a3, _ := md_pane_box(doc, 1280, 800, 0.5)
 		b0, b1, b2, b3, _ := md_pane_box(s, 1280, 800, 0.5)
