@@ -70,7 +70,7 @@ Notice_Id :: enum u8 {
 // person who does not know that a save failed can lose the text.
 notice_about_save :: proc(id: Notice_Id) -> bool {
 	#partial switch id {
-	case .Save_Failed, .Save_Read_Only, .Backup_Failed, .File_Damaged, .Cell_Lost:
+	case .Save_Failed, .Save_Read_Only, .Backup_Failed, .File_Damaged, .Cell_Lost, .Source_Reread:
 		return true
 	}
 	return false
@@ -394,7 +394,7 @@ notice_tick :: proc(a: ^App, hovered: bool) {
 // driver read.
 notice_layout_for :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Layout {
 	L := notice_layout_whole(a, text, W, H)
-	if !a.note_more && L.card.y < CONTENT_TOP + TOP_INSET + 2 * line_height(sx(BASE_PX)) {return {}} // it waits for room (notice_waits_for_room)
+	if !a.note_more && L.card.y < CONTENT_TOP + TOP_INSET + tab_note_keep(app_active(a), false) {return {}} // it waits for room (notice_waits_for_room)
 	return L
 }
 
@@ -417,7 +417,7 @@ notice_layout_whole :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_L
 	return ui.notice_layout(in_, notice_metrics(), mm)
 }
 
-// A card that would leave less than two lines of the text in sight. The footer says it
+// A card that would leave less than two lines of the text, or two rows of a table, in sight. The footer says it
 // (tab_note_waiting).
 notice_waits_for_room :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> bool {
 	return a.notice != "" && notice_shows(a) && !notice_layout_for(a, text, W, H).shown
@@ -494,6 +494,7 @@ notice_run :: proc(a: ^App, k: int) -> (cmd: Command_Id) {
 		return .None
 	}
 	cmd = act.cmd
+	a.typed.copies = id == .Source_Reread
 	// The action is about ONE tab. Gone (closed, discarded): the card goes and
 	// nothing runs -- "Try again" on the active tab would write a file the user
 	// never asked to save. app_close clears a closed tab's notices, so this is

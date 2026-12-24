@@ -29,6 +29,7 @@ Table_Cur :: struct {
 	reveal:  bool, // bring the cell on screen in this frame
 	seen:    int, // the caret of the last frame, while `shown`: a caret that something else
 	shown:   bool, // moved (a find) is brought on screen too
+	rows:    int, // how many rows that frame had: a message can take some
 	// The other corner of a block of cells. An edit moves it only in table_write.odin;
 	// after any other the block is over.
 	block:   bool,
@@ -152,6 +153,15 @@ table_cur_put :: proc(doc: ^Document, c: Table_Pos) {
 	cur := &doc.table_cur
 	cur.at, cur.col, cur.head, cur.below, cur.block, cur.resume = at, c.col, c.head, c.below, false, false
 	cur.seen = at
+}
+
+// From the header to the first row, same column. An undo puts the caret where the change was:
+// that of a Replace all with its first match in the header made the header current, and the
+// next Enter sorted the rows (history_walk).
+table_off_header :: proc(doc: ^Document) {
+	c, ok := table_cur(doc)
+	if !ok || !c.head {return}
+	if p, any := row_first(doc); any {table_cur_put(doc, {p = p, col = c.col})}
 }
 
 // Can a row be added below the last one? Not under a filter: it would be hidden, or show
@@ -752,7 +762,10 @@ table_key :: proc(app: ^App, doc: ^Document, t: ^plat.Text, cmd: Command_Id, ev:
 table_char :: proc(app: ^App, doc: ^Document, r: rune, rows: int) {
 	if r < 32 {return}
 	app.kbd_tab_focus = false // the keyboard is in the table, not in the tab row
-	if !doc.table_editing && !table_open(app, doc, .Replace, rows) {return}
+	if !doc.table_editing && !table_open(app, doc, .Replace, rows) {
+		typed_held_rune(app, doc, r)
+		return
+	}
 	doc.table_cur.reveal = true
 	table_edit_rune(doc, r)
 }
@@ -955,6 +968,13 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 		cur.resume = keep
 	}
 	table_sort_snap(doc, rows)
+	// A message came up under the rows, or the window got lower: a cell that was in sight
+	// stays so. Not for messages that are shown for a moment on request, as in the text
+	// (tab_note_clear_caret).
+	if cur.shown && rows < cur.rows && !app.note_more {
+		if c, ok := table_cur(doc); ok && !c.head && table_slot(doc, c, cur.rows) >= rows {cur.reveal = true}
+	}
+	if !app.note_more {cur.rows = rows}
 	if cur.reveal || moved {
 		if c, ok := table_cur(doc); ok {
 			table_show(doc, c, rows)
@@ -964,6 +984,7 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 	}
 	cur.reveal, cur.seen, cur.shown = false, doc.cursor, true
 	table_edit_hold(doc, rows)
+	cell_out_make(doc) // for the crash journal
 }
 
 // Table view is about to be turned on or off (.Toggle_Table): is the place the user is at

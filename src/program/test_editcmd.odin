@@ -492,6 +492,15 @@ when NEWTPAD_TESTS {
 				if near(dw, hint) {breaks += 1} else if !near(dw, 0) {ok = false}
 			}
 			ec_chk(bad, ok && breaks == 1, fmt.tprintf("word wrap at 24: %d selection rows == %d range rows, the hint on the one real break only (%d)", ns, nr, breaks))
+			// (5) A range that starts ON a wrap point is on the row below it alone, for
+			// the find marks and for the selection (reported 2026-08-02: a sliver above).
+			it := visible_begin(&d, t, 12)
+			_, _, at, _, _, _, _ := visible_next(&it)
+			d.anchor, d.cursor = at, at + 4
+			nr = range_rects(&d, t, px, cw, 12, {starts = []int{at}, lens = []int{4}}, {}, rr[:])
+			ns = doc_selection_rects(&d, t, px, cw, 12, sel[:])
+			below := row_rect_y(px, 1)
+			ec_chk(bad, nr == 1 && ns == 1 && near(rr[0].pos.y, below) && near(sel[0].pos.y, below) && rr[0].size.x > cw * 3, fmt.tprintf("a range that starts at the wrap point %d: one mark (%d) and one selection (%d), on the second row", at, nr, ns))
 		}
 	}
 

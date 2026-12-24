@@ -17,6 +17,7 @@
 // storeguardtest and windowclosetest have those cases, against folders of their own.
 package main
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -421,6 +422,99 @@ when NEWTPAD_TESTS {
 		nm_chk(bad, wrong == 0 && (refused > 0 || asked == 0), fmt.tprintf("%s: %d requests; %d times refused whole, %d times done whole, %d wrong%s%s", op.name, asked, refused, done, wrong, " -- " if first != "" else "", first))
 	}
 
+	// A search with one of its requests refused, or with that one and every later one: it finds
+	// everything, or it says that it is short, and the next one is right.
+	@(private = "file")
+	nm_search_test :: proc(bad: ^int) {
+		Case :: struct {
+			q:                  string,
+			regex, sens, count: bool,
+			n:                  int, // lines of the text: 20,000 take a worker
+		}
+		LINE :: "the First line, second-line 12 of \u00e9t\u00e9\n"
+		cases := []Case {
+			{"line", false, true, false, 40},
+			{"FIRST", false, false, false, 20_000},
+			{`(l)i\w+|[^a-f\W]{2,5}t|É`, true, false, false, 40},
+			{`[a-ÿ]+e`, true, false, false, 20_000},
+			{`l.ne`, true, true, true, 20_000},
+		}
+		for c in cases {
+			d := new(Document)
+			src := strings.repeat(LINE, c.n)
+			doc_from_content_into(d, transmute([]u8)src, "", .UTF8)
+			append(&d.find.query, c.q)
+			d.find.regex, d.find.case_sens = c.regex, c.sens
+			search :: proc(d: ^Document, count: bool) {
+				if count {find_count_start(d, 1, d.find.query[:], d.find.regex, d.find.case_sens, false)} else {find_open(d, false, true)}
+			}
+			result :: proc(d: ^Document, count: bool) -> (n: int, short, over: bool) {
+				for _ in 0 ..< 20_000 {
+					done: bool
+					if count {
+						n, done = find_count_read(d)
+						short = intrinsics.atomic_load(&d.fcount.s.truncated)
+					} else {
+						find_merge(d)
+						n, done = find_total(d), find_settled(d)
+						short = d.find.truncated || d.find.bad
+					}
+					if done {return n, short, true}
+					time.sleep(time.Millisecond)
+				}
+				return
+			}
+			search(d, c.count)
+			want, _, _ := result(d, c.count)
+			asked, said, wrong := 0, 0, 0
+			for on in ([]bool{false, true}) do for at := 1; at < 4000; at += 1 {
+				nm_heap = {context.allocator, &nm_c}
+				nm_temp = {context.temp_allocator, &nm_c}
+				{
+					context.allocator = {nm_refuse_proc, &nm_heap}
+					context.temp_allocator = {nm_refuse_proc, &nm_temp}
+					nm_c = {at = at, on = on}
+					search(d, c.count)
+					asked = nm_c.n
+					nm_c = {}
+				}
+				n, short, over := result(d, c.count)
+				if short {said += 1}
+				if !over || n != want && !short {wrong += 1}
+				if words := find_status_info(d); !c.count && short && (words == "No matches" || words == FIND_SEARCHING) {wrong += 1}
+				search(d, c.count)
+				n, short, over = result(d, c.count)
+				if !over || short || n != want {wrong += 1}
+				free_all(context.temp_allocator)
+				if asked < at {break}
+			}
+			nm_chk(bad, want > 0 && said > 0 && wrong == 0, fmt.tprintf("a search for %q in %d lines%s: %d matches, %d requests; %d times it said that it is short, %d wrong", c.q, c.n, ", counted" if c.count else "", want, asked, said, wrong))
+			doc_close(d)
+			free(d)
+		}
+		// The room for the library's tree is enough, whatever the text of the pattern.
+		pattern_tree_most = 0
+		for s in ([]string{"a", "ab", "|", "a|", "(a)", "(?:a)", `\W`, `[\W]`, `[\D\S\W]`, "[a]", "[ab]", "a{2}", "a*", "^", "[^a-z]", "(a|b)", "[a]b|", "x[a-b]?"}) {
+			for k in ([]int{1, 2, 3, 9, 33, 180, 4000}) {
+				if strings.contains(s, "(a") && k > 9 {continue}
+				q := strings.repeat(s, k, context.temp_allocator)
+				_, _ = pattern_compile(transmute([]u8)q, false, context.temp_allocator)
+			}
+			free_all(context.temp_allocator)
+		}
+		nm_chk(bad, pattern_tree_most > 0 && pattern_tree_most <= PATTERN_TREE_BYTES / 2, fmt.tprintf("the library takes %d bytes at most for each byte of a pattern, and has %d", pattern_tree_most, PATTERN_TREE_BYTES))
+		// Empty choices in a row.
+		for q in ([]string{"|", "||", "a|", "a||", "(|)", "(||b)", "a||b"}) {
+			_, f := pattern_compile(transmute([]u8)q, true, context.temp_allocator)
+			nm_chk(bad, f.kind == .None, fmt.tprintf("%q compiles (%v)", q, f.kind))
+		}
+		for q in ([]string{"", "a", "(", "a|(?:"}) {
+			long := strings.concatenate({q, strings.repeat("|", 20_000, context.temp_allocator), ")" if strings.contains(q, "(") else ""}, context.temp_allocator)
+			_, f := pattern_compile(transmute([]u8)long, true, context.temp_allocator)
+			nm_chk(bad, f.kind == .None, fmt.tprintf("%q and 20,000 | compile (%v)", q, f.kind))
+		}
+	}
+
 	// A file opens whole, or not at all: an empty or a short tab would be saved over it.
 	@(private = "file")
 	nm_open_test :: proc(bad: ^int, name, body: string, text: string, source := false) {
@@ -588,6 +682,7 @@ when NEWTPAD_TESTS {
 			nm_restore_test(&bad)
 			nm_to_recovered_test(&bad)
 		}
+		if only == "" || only == "search" {nm_search_test(&bad)}
 		for &op in ops {
 			if only != "" && !strings.contains(op.name, only) {continue}
 			nm_op_test(&bad, &op)

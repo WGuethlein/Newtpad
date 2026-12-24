@@ -180,6 +180,33 @@ gfx_force_software :: proc(on: bool) {
 	g_gfx_soft = on
 }
 
+// The factory whose list of graphics cards gfx_adapters_changed looks at. A factory keeps
+// the list it was made with, and says when Windows has another one.
+@(private = "file")
+g_adapters: ^dxgi.IFactory1
+when NEWTPAD_TESTS {
+	g_test_adapters_changed: bool // devicelosttest: the next question is answered with yes
+}
+
+// Did the list of graphics cards change since the last question (a driver that was updated, a
+// card that came or went)? The first question only takes the list. A few microseconds.
+gfx_adapters_changed :: proc() -> bool {
+	when NEWTPAD_TESTS {
+		if g_test_adapters_changed {
+			g_test_adapters_changed = false
+			return true
+		}
+	}
+	had := g_adapters != nil
+	if had {
+		if g_adapters->IsCurrent() {return false}
+		g_adapters->Release()
+		g_adapters = nil
+	}
+	if !win.SUCCEEDED(dxgi.CreateDXGIFactory1(dxgi.IFactory1_UUID, (^rawptr)(&g_adapters))) {g_adapters = nil}
+	return had
+}
+
 // Rungs a test can make fail (tests only; the type exists in every build so the
 // ladder reads the same either way, and is always empty in a shipped one).
 Gfx_Test_Fail :: enum u8 {

@@ -194,14 +194,48 @@ instance_mark_primary :: proc(w: ^Window) {
 // way out keeps taking every later launch's hand-over. NOT done by
 // testing IsWindowVisible in the search: the window is hidden during startup too,
 // and a multi-file open from Explorer must find it then.
+//
+// The open mark goes with it: a window on its way out is not one that another window may
+// leave the user to (instance_other_window).
 instance_unmark_primary :: proc(w: ^Window) {
 	if w == nil || w.hwnd == nil {return}
+	win.RemovePropW(w.hwnd, win.utf8_to_wstring(store_scoped(OPEN_PROP)))
 	instance_unmark_hwnd(w.hwnd)
 }
 
 @(private = "file")
 instance_unmark_hwnd :: proc(hwnd: win.HWND) {
 	win.RemovePropW(hwnd, win.utf8_to_wstring(store_scoped(PRIMARY_PROP)))
+}
+
+// The property on every Newtpad window that is open, torn off or not: from its first picture
+// (window_show) to the start of its shutdown. A window that is still starting has none, for
+// it can fail to start.
+@(private = "file")
+OPEN_PROP :: "NewtpadOpen"
+
+@(private)
+instance_mark_open :: proc(hwnd: win.HWND) {
+	SetPropW(hwnd, win.utf8_to_wstring(store_scoped(OPEN_PROP)), win.HANDLE(uintptr(1)))
+}
+
+// Is another Newtpad window of this user open, on this desktop and on the same store? One
+// that does not answer is not counted: nobody can go on in it.
+instance_other_window :: proc(w: ^Window) -> bool {
+	Look :: struct {
+		own:   win.HWND,
+		prop:  win.wstring,
+		found: bool,
+	}
+	if w == nil || w.hwnd == nil {return false}
+	l := Look{own = w.hwnd, prop = win.utf8_to_wstring(store_scoped(OPEN_PROP))}
+	win.EnumWindows(proc "system" (h: win.HWND, lp: win.LPARAM) -> win.BOOL {
+		l := (^Look)(uintptr(lp))
+		if h == l.own || GetPropW(h, l.prop) == nil || bool(IsHungAppWindow(h)) {return true}
+		l.found = true
+		return false
+	}, win.LPARAM(uintptr(&l)))
+	return l.found
 }
 
 // The top-level window of `class` that carries the primary mark, or nil.
@@ -223,6 +257,7 @@ foreign user32_inst {
 	SetPropW :: proc(hwnd: win.HWND, name: win.wstring, data: win.HANDLE) -> win.BOOL ---
 	@(link_name = "GetPropW")
 	GetPropW :: proc(hwnd: win.HWND, name: win.wstring) -> win.HANDLE ---
+	IsHungAppWindow :: proc(hwnd: win.HWND) -> win.BOOL ---
 	@(link_name = "FindWindowExW")
 	FindWindowExW :: proc(parent, after: win.HWND, class, title: win.wstring) -> win.HWND ---
 }
@@ -261,6 +296,13 @@ when NEWTPAD_TESTS {
 		return rawptr(h)
 	}
 	instance_test_window_destroy :: proc(h: rawptr) {if h != nil {win.DestroyWindow(win.HWND(h))}}
+	drive_window_handle_set :: proc(w: ^Window, h: rawptr) {w.hwnd = win.HWND(h)}
+	// ...and this thread looks at its messages, or its windows count as hung after 5 s.
+	instance_mark_open_for_test :: proc(h: rawptr) {
+		m: win.MSG
+		win.PeekMessageW(&m, nil, 0, 0, win.PM_NOREMOVE)
+		instance_mark_open(win.HWND(h))
+	}
 	instance_unmark_for_test :: proc(h: rawptr) {if h != nil {instance_unmark_hwnd(win.HWND(h))}}
 
 	// The hand-over's message to the primary of `class`, with the test's own

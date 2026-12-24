@@ -20,6 +20,7 @@
 // the way find_recompute scans them. A results list is owed.
 package main
 
+import "base:intrinsics"
 import "core:fmt"
 
 FIND_ALL_WORKERS :: 2
@@ -60,15 +61,19 @@ find_all_stop :: proc(app: ^App) {
 
 // Once per frame, after find_merge: reap finished count workers, and start a
 // count for every other text tab whose count is stale for the active query.
-find_all_tick :: proc(app: ^App) {
+//
+// Returns whether a step that waited went on to another tab.
+find_all_tick :: proc(app: ^App) -> (moved: bool) {
+	if d := app_active(app); d != nil {moved = find_hop(app, d)}
 	for d in app.docs {
 		if d == nil {continue}
+		if d != app_active(app) {d.find.aim_tabs = false} // the person left it: its step stays in it
 		find_count_reap(d)
 		doc_arena_tick(d)
 	}
 	replace_all_tick(app)
 	src := app_active(app)
-	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || len(src.find.query) == 0 {return}
+	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || len(src.find.query) == 0 {return moved}
 	key := find_query_key(src)
 	busy := 0
 	for d in app.docs {if d != nil && d.fcount.s.th != nil {busy += 1}}
@@ -92,6 +97,7 @@ find_all_tick :: proc(app: ^App) {
 		cost += d.fcount.s.cost
 		if cost > REGEX_WORK {break}
 	}
+	return moved
 }
 
 // Should the main loop keep polling: a count is running or still to start.
@@ -118,7 +124,7 @@ find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partia
 	}
 	if !find_count_current(d, key) {return 0, true}
 	c, done := find_count_read(d)
-	return c, !done
+	return c, !done || intrinsics.atomic_load(&d.fcount.s.truncated)
 }
 
 Find_All_Total :: struct {
@@ -160,6 +166,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 	t := find_all_totals(app)
 	plus := "+" if t.partial || t.unread else ""
 	if t.total == 0 {
+		if f.truncated {return FIND_NO_MEMORY, true}
 		if t.partial {return FIND_SEARCHING, false} // still counting: no number yet, like one tab
 		return FIND_UNREADABLE if t.unread else "No matches", true
 	}
@@ -187,7 +194,20 @@ find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
 		find_aim(doc, 1 if forward else -1, at)
 		return
 	}
-	if forward {find_next(doc)} else {find_prev(doc)}
+	tabs := app != nil && doc == app_active(app) && find_scope(app).on
+	if forward {find_next(doc, tabs)} else {find_prev(doc, tabs)}
+	if tabs {find_hop(app, doc)}
+}
+
+// A step that had to wait for its match came to the end of this tab: on to the next one, or
+// with none, round in this one. Returns whether another tab is in front now.
+find_hop :: proc(app: ^App, doc: ^Document) -> (moved: bool) {
+	dir := doc.find.hop
+	if dir == 0 {return false}
+	doc.find.hop = 0
+	if find_all_step(app, doc, dir > 0) {return true}
+	if dir > 0 {find_next(doc)} else {find_prev(doc)}
+	return false
 }
 
 find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool) {
@@ -319,6 +339,7 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 		hid := d.find.hide.off
 		d.find.hide.off = false
 		if d != src && !was_open {find_close(d)} else if hid {hide_changed(d)}
+		if one.why == .Stopped {return} // the tabs before it are done, the ones after it are left alone
 	}
 	return
 }

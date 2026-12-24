@@ -439,9 +439,9 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	slot := app.tab_drag_slot
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return false}
 	// THE ONLY TAB GOES NOWHERE. Tearing it off spawns a second window holding
-	// this document and then closes the only tab here -- which, because a window
-	// never fails to a closed state, leaves a fresh empty scratch behind. Two
-	// windows where there was one, and the original now blank: *"when you also only
+	// this document and then closes the only tab here: an empty window is left
+	// behind, or, with a third window open, this one goes (close_now) and the user
+	// has the same window again, after a start: *"when you also only
 	// have one tab open and you drag it it spawns a new instance... this shouldn't
 	// be the case"*. Every browser treats dragging a window's only
 	// tab as moving the window, which is to say as nothing.

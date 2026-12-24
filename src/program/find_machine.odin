@@ -121,6 +121,7 @@ Machine :: struct {
 	work_max:  int,
 	poll:      int, // the work at which to look at `cancel` and `work_max` again
 	cancel:    ^bool, // atomic; may be nil
+	ask:       proc() -> bool, // machine_groups: has the person stopped it? may be nil
 	// The last search's answer.
 	best:      []int, // .Match: best[0] is the start, best[1] the end
 	end:       int, // .None: the end of the line's text
@@ -133,9 +134,11 @@ Machine :: struct {
 MACHINE_POLL :: 1 << 12
 
 // `groups`: machine_groups will ask for them; a machine for machine_find only needs the
-// ends of the match. All of it is taken from `allocator`, here and once.
-machine_make :: proc(p: ^Pattern, pt: ^base.Piece_Table, window: int, groups: bool, allocator: mem.Allocator) -> (m: Machine) {
-	context.allocator = allocator
+// ends of the match. All of it is taken from `allocator`, here and once. Not ok: no memory,
+// and it must not run.
+machine_make :: proc(p: ^Pattern, pt: ^base.Piece_Table, window: int, groups: bool, allocator: mem.Allocator) -> (m: Machine, ok: bool) #optional_ok {
+	latch := Latch_Mem{backing = allocator}
+	context.allocator = {latch_mem_proc, &latch}
 	k := len(p.ops)
 	m.p = p
 	m.text = {pt = pt, buf = make([]u8, max(window, 4 * WINDOW_BACK))}
@@ -147,7 +150,7 @@ machine_make :: proc(p: ^Pattern, pt: ^base.Piece_Table, window: int, groups: bo
 	m.cap = make([]int, m.slots)
 	m.best = make([]int, max(m.slots, 2))
 	m.work_max = max(int)
-	return
+	return m, !latch.failed
 }
 
 // Can the search go on?
@@ -372,7 +375,13 @@ machine_groups :: proc(m: ^Machine, a, b: int, line_start: bool) -> (ok: bool) #
 	r, n := window_rune(t, a)
 	left := !line_start && word_rune(rune(window_byte(t, a - 1)))
 	machine_add(m, now, 0, a, line_start, n == 0, left != (n > 0 && word_rune(r)), true)
+	steps := 0
 	for i := a; now.n > 0 && !t.fault; {
+		steps += 1
+		if steps & (1 << 10 - 1) == 0 && m.ask != nil && m.ask() {
+			m.stop = .Cancel
+			return false
+		}
 		if i >= b {
 			for k in 0 ..< now.n {
 				if i > b || p.ops[now.at[k]].kind != .Match {continue}

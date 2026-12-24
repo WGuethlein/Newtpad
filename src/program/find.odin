@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
@@ -851,6 +852,9 @@ find_absorb_append :: proc(doc: ^Document) {
 @(private = "file")
 find_extend :: proc(doc: ^Document) {
 	f, s := &doc.find, &doc.search
+	// An append never selects. The first match of a query that was typed while the scan
+	// still ran is not the append's: that one is still waited for.
+	first := f.tail_owed && !f.jumped && !doc.filter
 	f.tail_owed = false
 	search_join(doc)
 	// A faulted or invalid search has nothing to extend, nor one without memory for more.
@@ -859,7 +863,7 @@ find_extend :: proc(doc: ^Document) {
 	resumable := true
 	if !s.regex {for b in s.query {if b == '\n' {resumable = false}}}
 	if !resumable {
-		find_rerun_held(doc)
+		find_rerun_held(doc, !first)
 		return
 	}
 
@@ -881,13 +885,21 @@ find_extend :: proc(doc: ^Document) {
 	// newline. find_merge settles it once the extension is merged to the end
 	// (find_sel_recheck_owed).
 	f.sel_recheck = true
-	// An append never auto-selects. The jump exists for a query being typed; here
-	// it would move the selection and the view on a file the user is watching.
-	f.jumped = true
+	// The jump exists for a query being typed; here it would move the selection and
+	// the view on a file the user is watching.
+	f.jumped = !first
 
 	// nlines counts every newline up to and including last_nl, which is exactly
 	// the newlines before `ls`.
 	s.at = store_trim(s.store, ls, {pos = ls, n = find_total(doc), last_nl = ls - 1, nlines = s.at.nlines, prev = '\n' if ls > 0 else 0, last = -1})
+	find_scan_on(doc, ls)
+	find_merge(doc)
+}
+
+// Go on with the scan from s.at, over a store that store_trim cut at the line `ls`.
+@(private = "file")
+find_scan_on :: proc(doc: ^Document, ls: int) {
+	f, s := &doc.find, &doc.search
 	s.store.total = doc.pt.length
 	f.view = store_view(s.store)
 	intrinsics.atomic_store(&s.count, s.at.n)
@@ -903,12 +915,40 @@ find_extend :: proc(doc: ^Document) {
 		if intrinsics.atomic_load(&s.fault) {
 			intrinsics.atomic_store(&s.done, true)
 		} else {
-			s.view = base.pt_view(&doc.pt)
-			s.fsrc = doc.fsrc
-			s.th = thread.create_and_start_with_data(s, search_worker)
+			search_go(doc, s)
 		}
 	}
+}
+
+// The match at `m`, which the view named, was replaced and nothing else: search again from
+// its line on. What find_extend says of an append is as true here: every match below that
+// line is still what it was. So the list keeps its rows, where a search from the top left it
+// empty until it came back to them: 0.5 s in 50 MB. False: it has to start from the top.
+@(private = "file")
+find_search_from :: proc(doc: ^Document, m: int) -> bool {
+	f, s := &doc.find, &doc.search
+	if !f.active || f.hold.on || s.store == nil || f.view.st != s.store || s.lines || hide_on(doc) || find_text_bad(doc) {return false}
+	if intrinsics.atomic_load(&s.fault) || intrinsics.atomic_load(&s.bad_pattern) || intrinsics.atomic_load(&s.truncated) {return false}
+	was := &s.store.spec
+	if was.regex != f.regex || was.case_sens != f.case_sens || was.whole_word != f.whole_word || string(was.query) != string(f.query[:]) {return false}
+	if !was.regex {for b in was.query {if b == '\n' {return false}}}
+	ls, exact := base.pt_line_start_cap(&doc.pt, m, STORE_SPAN)
+	if !exact {return false}
+	query := make([]u8, len(f.query))
+	if len(query) != len(f.query) {return false}
+	copy(query, f.query[:])
+	search_stop(doc)
+	s.query = query
+	// `m` is in a piece, so one is taken away, and it gives the state (store_trim).
+	s.at = store_trim(s.store, ls, {pos = ls, last_nl = ls - 1, prev = '\n' if ls > 0 else 0, last = -1})
+	f.dirty, f.tail_owed, f.jumped, f.ended = false, false, true, false
+	f.current, f.reselect, f.aim = -1, 0, 0
+	doc.filter_gen += 1 // other rows, as after every new search (search_reset)
+	last := f.last_current
+	find_scan_on(doc, ls)
 	find_merge(doc)
+	if f.current < 0 {f.last_current = last} // the count says it until the step to the next match is made
+	return true
 }
 
 // What the find bar keeps showing while a re-run it does not trust yet scans
@@ -940,8 +980,8 @@ find_hold_drop :: proc(f: ^Find) {
 // so the hold is taken and released in the same merge and nothing is ever drawn
 // from it.
 @(private = "file")
-find_rerun_held :: proc(doc: ^Document) {
-	find_recompute_core(doc, true, true)
+find_rerun_held :: proc(doc: ^Document, no_jump: bool) {
+	find_recompute_core(doc, no_jump, true)
 }
 
 // A held re-run finished: publish it in place of the set the hold kept on
@@ -1060,7 +1100,7 @@ search_reset :: proc(doc: ^Document) {
 	f.tail_owed = false // a restart scans the tail anyway
 	f.reselect = 0
 	f.aim, f.aim_reveal = 0, false // a new query is not the step that waited here
-	f.aim_stop, f.ended = false, false
+	f.aim_stop, f.aim_tabs, f.ended, f.hop = false, false, false, 0
 	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
 	doc.filter_top, doc.filter_top_off = 0, 0
 	// Every restart makes the filter rows mean something new, so a filter
@@ -1124,7 +1164,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			doc.search.store = nil
 		}
 	}
-	gen := doc.filter_gen
+	gen, was := doc.filter_gen, doc.find
 	hidden, hidden_ok := hide_set_ready(doc)
 	search_reset(doc)
 	hide_set_settle(doc, hold)
@@ -1141,6 +1181,9 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 		f.view = view
 		f.current = cur
 		f.truncated = short
+		// A step that waits for its match goes on waiting: the text only got longer.
+		f.aim, f.aim_at, f.aim_reveal, f.aim_stop, f.aim_tabs = was.aim, was.aim_at, was.aim_reveal, was.aim_stop, was.aim_tabs
+		f.aim_cursor, f.aim_anchor = was.aim_cursor, was.aim_anchor
 	}
 	if no_jump {f.jumped = true}
 	s.hidden, s.lines = hidden, hidden != nil && len(f.query) == 0
@@ -1174,9 +1217,7 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 			// spinning) for a search that will never publish.
 			intrinsics.atomic_store(&s.done, true)
 		} else {
-			s.view = base.pt_view(&doc.pt)
-			s.fsrc = doc.fsrc
-			s.th = thread.create_and_start_with_data(s, search_worker)
+			search_go(doc, s)
 		}
 	}
 	find_merge(doc)
@@ -1221,6 +1262,11 @@ find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens
 	s.query = make([]u8, len(query))
 	copy(s.query, query)
 	c.key, c.rev, c.length, c.live = key, doc.revision, doc.pt.length, true
+	if len(s.query) != len(query) {
+		intrinsics.atomic_store(&s.truncated, true)
+		intrinsics.atomic_store(&s.done, true)
+		return false
+	}
 	if doc.pt.length <= SEARCH_SYNC_MAX {
 		scan_all(s, &doc.pt, max(int))
 		// A fault ends it: nothing more is coming (find_recompute_core's rule). A
@@ -1242,9 +1288,22 @@ find_count_waiting :: proc(doc: ^Document) -> bool {
 // Start the worker of a count, from where the calling thread left it.
 find_count_go :: proc(doc: ^Document) {
 	s := &doc.fcount.s
-	s.view = base.pt_view(&doc.pt)
-	s.fsrc = doc.fsrc
-	s.th = thread.create_and_start_with_data(s, search_worker)
+	search_go(doc, s)
+}
+
+// Start the worker that goes on with `s`. With no memory for it the search ends here, and
+// says that it is short.
+@(private = "file")
+search_go :: proc(doc: ^Document, s: ^Search) {
+	ok: bool
+	if s.view, ok = base.pt_view(&doc.pt); ok {
+		s.fsrc = doc.fsrc
+		s.th = thread.create_and_start_with_data(s, search_worker)
+		if s.th != nil {return}
+		base.pt_view_destroy(&s.view)
+	}
+	intrinsics.atomic_store(&s.truncated, true)
+	intrinsics.atomic_store(&s.done, true)
 }
 
 // Stop and forget the count: join the worker, drop its view and its query.
@@ -1410,7 +1469,7 @@ find_merge :: proc(doc: ^Document) {
 
 	if n > 0 {
 		f.last_total = n
-		f.last_current = f.current
+		if f.current >= 0 || f.aim == 0 {f.last_current = f.current}
 	}
 }
 
@@ -1433,9 +1492,11 @@ find_aimed :: proc(doc: ^Document, dir, at, scanned: int, done: bool) -> (i: int
 //
 // `stop`: it is not the person's step but what comes after a replace. It does not go
 // round to the first match (find_ended), and in the filter the list keeps its place.
-find_aim :: proc(doc: ^Document, dir, at: int, reveal := false, stop := false) {
+//
+// `tabs`: past the last match comes the next tab (Find.hop), and not this tab's first one.
+find_aim :: proc(doc: ^Document, dir, at: int, reveal := false, stop := false, tabs := false) {
 	f := &doc.find
-	f.aim, f.aim_at, f.aim_reveal, f.aim_stop, f.ended = dir, at, reveal, stop, false
+	f.aim, f.aim_at, f.aim_reveal, f.aim_stop, f.aim_tabs, f.ended, f.hop = dir, at, reveal, stop, tabs, false, 0
 	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
 	// What is merged is all there is only if the scan is done and merged to its end.
 	done := find_merged(doc) && !f.hold.on
@@ -1449,23 +1510,34 @@ find_aim_try :: proc(doc: ^Document, dir, at, scanned: int, done: bool) {
 	if !ok {return}
 	reveal := f.aim != 0 && f.aim_reveal
 	stop := f.aim != 0 && f.aim_stop
-	if m, _, mok := find_match(doc, i); stop && mok && m < at {i = -1} // find_aimed went round
+	m, _, mok := find_match(doc, i)
+	if stop && mok && m < at {i = -1} // find_aimed went round
+	tabs := f.aim != 0 && f.aim_tabs && (!mok || (m < at) == (dir > 0))
 	f.aim, f.jumped = 0, true
+	if tabs {
+		// This tab's edge, as find_all_step knows it.
+		f.hop = dir
+		f.current = -1 if !mok else find_total(doc) - 1 if dir > 0 else 0
+		return
+	}
 	f.current = i
 	f.ended = stop && i < 0
 	if i < 0 {return}
+	f.last_current = i
+	cursor, anchor := doc.cursor, doc.anchor
 	find_select_current(doc, stay = stop)
 	// The main loop's ensure-visible otherwise skips the frame a tab switch happened
-	// in, and a small tab resolves the step inside that frame.
-	if reveal {doc.fsel.reveal = true}
+	// in: a small tab resolves a step between tabs inside that frame, and so does a
+	// tab that the person comes back to when its search has ended meanwhile.
+	if reveal || doc.cursor != cursor || doc.anchor != anchor {doc.fsel.reveal = true}
 }
 
 // The text was changed from Find, by a replace or by its undo: search again, and go on at
 // the first match at or after `at`. In the filter the list goes back to the place that
 // filter_return holds, or, when its line is gone, to the line after it. `at` < 0: no
-// match becomes the current one.
-find_search_again :: proc(doc: ^Document, at: int) {
-	find_recompute_core(doc, true)
+// match becomes the current one. `one`: where the only match that changed was, or -1.
+find_search_again :: proc(doc: ^Document, at: int, one := -1) {
+	if one < 0 || !find_search_from(doc, one) {find_recompute_core(doc, true)}
 	if doc.filter {filter_return_apply(doc)}
 	if at >= 0 {find_aim(doc, 1, at, stop = true)}
 }
@@ -1979,7 +2051,15 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto, work_max: int) {
 	mem.dynamic_arena_init(&arena)
 	defer mem.dynamic_arena_destroy(&arena)
 
+	no_memory :: proc(s: ^Search) {
+		intrinsics.atomic_store(&s.truncated, true)
+		intrinsics.atomic_store(&s.done, true)
+	}
 	pat, bad := pattern_compile(s.query, s.case_sens, mem.dynamic_arena_allocator(&arena))
+	if bad.kind == .No_Memory {
+		no_memory(s)
+		return
+	}
 	if bad.kind != .None {
 		// Say so, rather than reporting "no matches" for a pattern that never
 		// compiled. Those two look identical from the find bar and mean
@@ -1990,7 +2070,11 @@ scan_regex :: proc(s: ^Search, pt: ^base.Piece_Table, upto, work_max: int) {
 		intrinsics.atomic_store(&s.done, true) // no matches, and none are coming
 		return
 	}
-	m := machine_make(&pat, pt, min(SEARCH_BLOCK if s.again == nil else STORE_SPAN, L + 1), false, mem.dynamic_arena_allocator(&arena))
+	m, made := machine_make(&pat, pt, min(SEARCH_BLOCK if s.again == nil else STORE_SPAN, L + 1), false, mem.dynamic_arena_allocator(&arena))
+	if !made {
+		no_memory(s)
+		return
+	}
 	m.cancel = &s.cancel
 	m.work_max = work_max
 	defer if work_max != max(int) {s.cost = m.work}
@@ -2289,6 +2373,33 @@ find_subst_end :: proc(sub: ^Subst) {
 	sub^ = {}
 }
 
+// A replace works on the thread that draws, and one match of many MB can take it seconds:
+// `(.{1,300})+` with `$1` took 13 s on a line of 5 MB. Esc stops it, and nothing is changed.
+// Not in the first moment: an Esc right behind the press is meant for the card.
+@(private = "file")
+g_replace_look: time.Tick
+@(private = "file")
+g_replace_stopped: bool
+when NEWTPAD_TESTS {
+	g_test_replace_stop: bool // replacemanytest: Esc waits
+}
+
+@(private = "file")
+replace_stop_begin :: proc() {
+	g_replace_stopped = false
+	g_replace_look = time.tick_add(time.tick_now(), 250 * time.Millisecond)
+}
+
+replace_stop_asked :: proc() -> bool {
+	when NEWTPAD_TESTS {if g_test_replace_stop {g_replace_stopped = true}}
+	now := time.tick_now()
+	if !g_replace_stopped && time.tick_diff(g_replace_look, now) >= 0 {
+		g_replace_look = time.tick_add(now, 50 * time.Millisecond)
+		g_replace_stopped = plat.window_esc_take()
+	}
+	return g_replace_stopped
+}
+
 // Expand `repl` for the match at [m, m+mlen) of `pt`, appending to `out`. `pt` must not
 // change between two calls with the same `sub`: its machine reads through a window.
 //
@@ -2306,7 +2417,14 @@ find_subst_one :: proc(sub: ^Subst, pt: ^base.Piece_Table, m, mlen: int, repl: [
 		append(out, ..repl)
 		return
 	}
-	if sub.m.p == nil {sub.m = machine_make(&sub.re, pt, SUBST_WINDOW, true, mem.dynamic_arena_allocator(&sub.arena))}
+	if sub.m.p == nil {
+		made: bool
+		if sub.m, made = machine_make(&sub.re, pt, SUBST_WINDOW, true, mem.dynamic_arena_allocator(&sub.arena)); !made {
+			sub.ok = false // the callers ask for a refusal before they write (edit_mem_failed)
+			return
+		}
+		sub.m.ask = replace_stop_asked
+	}
 	resize(&sub.src, mlen)
 	resize(&sub.src, base.pt_read(pt, m, sub.src[:]))
 	line_start := m == 0 || window_byte(&sub.m.text, m - 1) == '\n'
@@ -2374,7 +2492,9 @@ find_select_current :: proc(doc: ^Document, stay := false) {
 // The end of the published list is the end of the matches only when the scan is done.
 // So a step past it waits for the next match (find_aim) and does not turn round to the
 // first one: that one is above the user, and Replace Match would write over it.
-find_next :: proc(doc: ^Document) {
+//
+// `tabs`: Find in All Tabs is on (find_aim).
+find_next :: proc(doc: ^Document, tabs := false) {
 	f := &doc.find
 	stale := f.dirty
 	find_merge(doc) // what is published by now
@@ -2388,10 +2508,10 @@ find_next :: proc(doc: ^Document) {
 	}
 	at := find_from(doc)
 	if m, _, ok := find_current_match(doc); ok {at = m + 1}
-	find_aim(doc, 1, at)
+	find_aim(doc, 1, at, tabs = tabs)
 }
 
-find_prev :: proc(doc: ^Document) {
+find_prev :: proc(doc: ^Document, tabs := false) {
 	f := &doc.find
 	stale := f.dirty
 	find_merge(doc)
@@ -2403,7 +2523,7 @@ find_prev :: proc(doc: ^Document) {
 		find_select_current(doc)
 		return
 	}
-	find_aim(doc, -1, find_from(doc) if f.current < 0 else 0)
+	find_aim(doc, -1, find_from(doc) if f.current < 0 else 0, tabs = tabs)
 }
 
 // Where a step starts when no match is the current one: at the caret that the view
@@ -2439,12 +2559,13 @@ find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	// find_invalidate -> search_stop, which frees search.query -- the pattern the
 	// expansion has to be re-matched with.
 	had := subst_fault_begin(doc)
+	replace_stop_begin()
 	rep: []u8
 	{
 		// An expansion that ran out of memory is short (editmem.odin).
 		context.allocator, context.temp_allocator = edit_mem_begin()
 		rep = find_replacement_for(doc, m, n)
-		if edit_mem_failed(doc) {
+		if edit_mem_failed(doc) || g_replace_stopped {
 			subst_fault_end(doc, had)
 			return false
 		}
@@ -2471,7 +2592,7 @@ find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	// On from the end of what was written, so that text is not searched again. A match
 	// of no length is still there, right behind it (`$`): one further, as Replace All
 	// steps over it (find_keep).
-	find_search_again(doc, at + (1 if n == 0 else 0))
+	find_search_again(doc, at + (1 if n == 0 else 0), m)
 	return false
 }
 
@@ -2522,6 +2643,7 @@ Replace_All_Why :: enum u8 {
 	No_Room, // there is not enough memory for it: `need` bytes
 	No_Memory, // there was none on the way (Document.no_memory)
 	Not_All, // the search had no memory for all matches
+	Stopped, // the person pressed Esc
 }
 
 Replace_All :: struct {
@@ -2590,16 +2712,19 @@ find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
 	m := many_begin(doc, gap, {&p.cursor, &p.anchor, &p.top})
 	w: Match_Walk
 	defer match_walk_end(&w)
-	next, same := 0, 0
+	next, same, seen := 0, 0, 0
+	replace_stop_begin()
 	for many_ok(&m) {
 		at, n, ok := match_walk_next(doc, &w)
 		if !ok {break}
+		seen += 1
+		if seen & (1 << 12 - 1) == 0 && replace_stop_asked() {break}
 		if !find_keep(&next, at, n) {continue}
 		text := f.replace[:]
 		if use_sub {
 			clear(&rep)
 			find_subst_one(&sub, &doc.pt, at, n, f.replace[:], &rep)
-			if doc.pt.fault || edit_mem_refused() {break}
+			if doc.pt.fault || edit_mem_refused() || g_replace_stopped {break}
 			text = rep[:]
 		}
 		if m.count + same == 0 {m.caret = at + len(text)}
@@ -2620,6 +2745,11 @@ find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
 	if edit_mem_failed(doc) {
 		many_drop(&m)
 		r.why = .No_Memory
+		return
+	}
+	if g_replace_stopped {
+		many_drop(&m)
+		r.why = .Stopped
 		return
 	}
 	count := m.count + same
@@ -3080,6 +3210,9 @@ find_status_info :: proc(doc: ^Document) -> string {
 		// invalid pattern and a pattern with no matches look identical otherwise,
 		// and they mean entirely different things. The card says WHY: find_pattern_reason.
 		return find_pattern_reason(doc)
+	case !find_settled(doc) && f.current < 0 && f.aim != 0 && f.last_current >= 0:
+		// A step waits for its match, after a replace for one: the last figure until then.
+		return find_count_words(f.last_current, max(f.last_total, find_total(doc)), true)
 	case find_total(doc) > 0:
 		// "+": the number is not final, because the scan is still running (in a small
 		// file too, REGEX_WORK), stopped for want of memory, or met bytes that cannot be
@@ -3095,6 +3228,8 @@ find_status_info :: proc(doc: ^Document) -> string {
 		return FIND_SEARCHING
 	case search_faulted(doc):
 		return FIND_UNREADABLE // not "No matches": part of the text was never looked at
+	case f.truncated:
+		return FIND_NO_MEMORY // nor here
 	}
 	// Spec the design's no-results state: the words, in Danger, with a Danger edge on
 	// the field. (It was "0 / 0" while the count sat in a column of its own.)
@@ -3108,6 +3243,8 @@ FIND_SEARCHING :: "Searching…"
 // The scan met a part of the file that cannot be read any more (another program
 // replaced it), and found nothing before that.
 FIND_UNREADABLE :: "Could not read the file"
+// There was no memory for the search, and it found nothing before that.
+FIND_NO_MEMORY :: "Not enough memory"
 
 // Why the pattern does not compile, in words (spec: "the reason, in
 // Danger"). The worker only says THAT it failed (search.bad_pattern); this

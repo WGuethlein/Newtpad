@@ -108,6 +108,7 @@ App :: struct {
 	// A text was read again under an edit in this frame: nothing else in the frame
 	// edits either (commands.odin edit_may_begin). Off at the frame's end.
 	edits_dropped:   bool,
+	typed:           Typed_Held, // ...and what is typed until the typing pauses (typed_held.odin)
 	notice_wait:    [dynamic]Notice_Waiting, // queued behind an Error
 	// Files that did not open since the last frame said so (open_fails_say).
 	open_failed:    [dynamic]Open_Failed,
@@ -600,6 +601,8 @@ app_destroy :: proc(a: ^App) {
 	for &q in a.question.queue {question_free(&q)}
 	delete(a.question.queue)
 	delete(a.close_marks)
+	delete(a.typed.text)
+	delete(a.typed.said)
 	closed_destroy(a)
 }
 

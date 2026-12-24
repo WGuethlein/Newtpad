@@ -1003,7 +1003,7 @@ when NEWTPAD_TESTS {
 			{"UTF-16 with an odd byte, as it is", BODY, .UTF16LE, 0, BODY},
 			{"...as UTF-8", BODY, .UTF8, 1, "\xEF\xBB\xBFab"},
 			{"...as Windows-1252", BODY, .CP1252, 1, "ab"},
-			{"half a pair, as UTF-8", "\xFF\xFEa\x00\x3D\xD8b\x00", .UTF8, 0, "\xEF\xBB\xBFa\xED\xA0\xBDb"}, // kept: the bytes say which half it was
+			{"half a pair, as UTF-8", "\xFF\xFEa\x00\x3D\xD8b\x00", .UTF8, 1, "\xEF\xBB\xBFa\xED\xA0\xBDb"}, // asked about; the answer puts U+FFFD there (lastlosstest)
 			{"half a pair, as Windows-1252", "\xFF\xFEa\x00\x3D\xD8b\x00", .CP1252, 1, "a?b"},
 			{"a stray byte, as UTF-8", "éé \xE9", .UTF8, 0, "éé \xE9"},
 			{"a stray byte, as UTF-16", "éé \xE9", .UTF16LE, 1, "\xFF\xFE\xE9\x00\xE9\x00 \x00\xFD\xFF"},
@@ -1043,7 +1043,7 @@ when NEWTPAD_TESTS {
 			{"UTF-8 with a stray byte, set to UTF-16", "éé \xE9", .Enc_UTF16LE, "Some text cannot be saved as UTF-16 LE", 3, {.Cancel, .Primary, .Other}, {"éé \xE9", "éé \xE9", "\xFF\xFE\xE9\x00\xE9\x00 \x00\xFD\xFF"}},
 			{"UTF-16 with half a pair, set to Windows-1252", "\xFF\xFEa\x00\x3D\xD8b\x00", .Enc_CP1252, "Some text cannot be saved as Windows-1252", 3, {.Other}, {"a?b"}},
 			{"UTF-16 with an odd byte, set to Windows-1252", "\xFF\xFEa\x00b\x00c", .Enc_CP1252, "The last byte cannot be saved as Windows-1252", 2, {.Cancel, .Other}, {"\xFF\xFEa\x00b\x00c", "ab"}},
-			{"UTF-16 with half a pair and an odd byte, set to Windows-1252", "\xFF\xFEa\x00\x3D\xD8c", .Enc_CP1252, "Some text cannot be saved as Windows-1252", 3, {.Cancel, .Primary, .Other}, {"\xFF\xFEa\x00\x3D\xD8c", "a\xED\xA0\xBD", "a?"}},
+			{"UTF-16 with half a pair and an odd byte, set to Windows-1252", "\xFF\xFEa\x00\x3D\xD8c", .Enc_CP1252, "Some text cannot be saved as Windows-1252", 3, {.Cancel, .Other}, {"\xFF\xFEa\x00\x3D\xD8c", "a?"}},
 			{"UTF-16 with an odd byte, as it is", "\xFF\xFEa\x00b\x00c", .Enc_UTF16LE, "", 0, {.None}, {"\xFF\xFEa\x00b\x00c"}},
 		}
 		for r in rows do for ans, i in r.answers {

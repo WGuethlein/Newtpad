@@ -105,7 +105,7 @@ range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 		rhs := 0 if wrapped else H_SCROLL
 		for n < len(out) {
 			m, len_, rok := range_at(doc, src, mi)
-			if !rok || m > end {break}
+			if !rok || !row_has_start(doc, m, end, vis_end) {break}
 			mend := m + len_
 			// A match can span visual rows -- word wrap, or a logical line past
 			// RENDER_LINE_CAP. Emit a clipped rect on EVERY row it touches and only

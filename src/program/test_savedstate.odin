@@ -2760,6 +2760,7 @@ when NEWTPAD_TESTS {
 	ss_next_frame :: proc(a: ^App) {
 		if d := app_active(a); d != nil {ss_frame(d)}
 		disk_remade_settle(a)
+		a.typed.gen = 0 // the typing has paused
 	}
 
 	@(private = "file")
@@ -3012,6 +3013,7 @@ when NEWTPAD_TESTS {
 			case:
 				ss_chk(bad, ok && whole(d) && ss_text(d) == want && d.modified && !d.disk_changed, fmt.tprintf("21 a cell, the file replaced, %s: written (%v), marked %v", how, ss_text(d) == want, d.disk_changed))
 			}
+			table_lost_tick(a) // the frame ends
 			ss_quit(a)
 			os.remove(p)
 			free_all(context.temp_allocator)
@@ -3703,8 +3705,8 @@ when NEWTPAD_TESTS {
 	// --- the random test one level up: autosave, kill, crash, exit, restart ---------
 	//
 	// What is on disk when a process ends decides what the next start must show.
-	// `kept` is the tab as the last written session (or journal) recorded it:
-	// unsaved, with its text, or clean, and then the file itself is its text.
+	// `kept` is the tab as the last written session (or journal) recorded it, or as the last
+	// save left it: unsaved, with its text, or clean, and then the file itself is its text.
 
 	@(private = "file")
 	Ss_Kept :: struct {
@@ -3807,10 +3809,12 @@ when NEWTPAD_TESTS {
 				theirs := file != "<missing>" && file != seen
 				res := save_request(a, d, p, &w)
 				name = fmt.tprintf("Ctrl+S (%v)", res)
+				saved := res == .Saved
 				if res == .Saved && theirs {why = fmt.tprintf("Ctrl+S went over %q with no question", file)}
 				if res == .Asked {
 					if ss_n(&r, 3) > 0 {
 						ss_answer(a, .Other, &w)
+						saved = true
 						name = "Ctrl+S, asked, saved over it"
 					} else {
 						ss_answer(a, .Cancel, &w)
@@ -3822,6 +3826,9 @@ when NEWTPAD_TESTS {
 					delete(seen)
 					seen = strings.clone(ss_disk(p))
 					polled = true
+					// The save took the older backup away: a process that ends now starts again
+					// with the file, clean, and not with the text of the last autosave.
+					if saved {ss_kept_set(&kept, d, seen)}
 				}
 			case roll < 72:
 				session_save(a, true, time.tick_now())

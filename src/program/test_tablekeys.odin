@@ -155,6 +155,8 @@ when NEWTPAD_TESTS {
 		tk_moves(t)
 		tk_edits(t)
 		tk_undo_button(t)
+		tk_undo_all(t)
+		tk_message(t)
 		tk_blocks(t)
 		tk_header(t)
 		tk_shapes(t)
@@ -896,6 +898,11 @@ when NEWTPAD_TESTS {
 				doc_take_disk_change(d, plat.file_stamp(path), &t.h.text)
 			case .Rewrite:
 				_ = os.write_entire_file(path, transmute([]u8)strings.concatenate({"NAME", body[4:]}, context.temp_allocator))
+				// The size is the same, and the file's clock has steps of up to 16 ms: a later time.
+				if st, err := os.stat(path, context.temp_allocator); err == nil {
+					later := time.time_add(st.modification_time, time.Second)
+					os.change_times(path, later, later)
+				}
 				doc_take_disk_change(d, plat.file_stamp(path), &t.h.text)
 			case .Wheel, .Wheel_Short:
 				wheel(t, 1, 0)
@@ -1766,6 +1773,64 @@ when NEWTPAD_TESTS {
 			}
 			tk_text(t, "h,i\npin,q\nfig,r\n", "two undo steps bring everything back" if typed else "a cell that was only opened does not stop it")
 			free_notices(t)
+			tk_shut(t)
+		}
+	}
+
+	// Undo in the table of a Replace all that was made in the text and changed the header too:
+	// a cell of the rows stays current, and Enter does not sort.
+	@(private = "file")
+	tk_undo_all :: proc(t: ^Tk) {
+		fmt.println("-- the undo of a replace that changed the header too --")
+		tk_open(t, "hi,i\npin,q\nfig,r\n")
+		t.d.table = false
+		find_open(t.d, true, true)
+		find_input_rune(t.d, 'i')
+		append(&t.d.find.replace, "III")
+		find_wait(t.d)
+		command_dispatch(.Find_Replace_All, {}, &t.a, nil, nil, 20)
+		find_close(t.d)
+		t.d.table = true
+		tk_frame(t)
+		tk_press(t, 1, 1)
+		tk_key(t, .Z, ctrl = true)
+		tk_text(t, "hi,i\npin,q\nfig,r\n", "the text is as it was")
+		tk_is(t, "0:pin", "a cell of the rows is current")
+		tk_key(t, .Enter)
+		tk_chk(t, !table_indexed(t.d), "Enter does not sort")
+		free_notices(t)
+		tk_shut(t)
+	}
+
+	// A message that comes up takes rows from the table: the cell that was in the last one
+	// is brought into sight, and one that the person scrolled away from is not.
+	@(private = "file")
+	tk_message :: proc(t: ^Tk) {
+		fmt.println("-- a message comes up under the rows --")
+		sb := strings.builder_make() // tk_shut frees the temporary memory
+		defer strings.builder_destroy(&sb)
+		strings.write_string(&sb, "h,i\n")
+		for k in 0 ..< 200 {fmt.sbprintf(&sb, "r%d,x\n", k)}
+		for away in ([]bool{false, true}) {
+			d := tk_open(t, strings.to_string(sb))
+			tk_frame(t)
+			last := tk_rows(t) - 1
+			tk_press(t, last, 0, 2)
+			tk_type(t, "abc")
+			if away {
+				d.top, _ = table_step(d, d.top, 60)
+				tk_frame(t)
+			}
+			top := d.top
+			d.note_h = 90
+			tk_frame(t)
+			box := table_edit_box(d, &t.h.text, TK_PX, TK_CW, f32(t.w.width), tk_rows(t))
+			if away {
+				tk_chk(t, d.table_editing && !box.ok && d.top == top, fmt.tprintf("scrolled away before: the view stays (%d, %d)", d.top, top))
+			} else {
+				tk_chk(t, tk_rows(t) <= last && d.table_editing && box.ok, fmt.tprintf("the open cell of row %d is in sight with %d rows left", last, tk_rows(t)))
+			}
+			d.table_editing = false
 			tk_shut(t)
 		}
 	}

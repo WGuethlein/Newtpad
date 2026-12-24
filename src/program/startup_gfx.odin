@@ -222,7 +222,8 @@ settings_save_note_shown :: proc() -> bool {
 // saved the session and closed Newtpad. Now the frame loop makes the device and
 // everything on it again and keeps going, the tabs as they were. A device that
 // keeps failing is bounded: the third loss inside 30 s moves to software drawing,
-// and three more there give up into the old save-and-close.
+// and three more there give up into the old save-and-close. From software it goes back
+// to the card once (gfx_hardware_again).
 
 GFX_LOSS_WINDOW :: 30 * time.Second
 GFX_LOSS_LIMIT :: 3
@@ -235,8 +236,35 @@ Gfx_Loss_Action :: enum u8 {
 
 // The last losses, oldest first.
 Gfx_Losses :: struct {
-	at: [GFX_LOSS_LIMIT]time.Tick,
-	n:  int,
+	at:         [GFX_LOSS_LIMIT]time.Tick,
+	n:          int,
+	hard:       bool, // this run has drawn with a graphics card
+	again:      bool, // ...and has tried to go back to one
+	asked:      time.Tick, // when the list of cards was last looked at
+	changed_at: time.Tick, // and when it last changed
+}
+
+// Drawing moved from the card to software. When the list of graphics cards has changed and
+// then stayed the same for this long, the driver update that took the card away is over.
+GFX_AGAIN_QUIET :: 10 * time.Second
+
+// Every frame: back to the graphics card, once in a run, when it is there again. The device is
+// marked as lost, and the recovery that follows in the same frame goes to the card, or stays
+// in software when that fails. Never when software was asked for from outside
+// (NEWTPAD_GFX), for then this run had no card.
+gfx_hardware_again :: proc(gfx: ^plat.Gfx, l: ^Gfx_Losses, now: time.Tick) {
+	if !gfx.software {
+		l.hard = true
+		return
+	}
+	if !l.hard || l.again || time.tick_diff(l.asked, now) < time.Second {return}
+	l.asked = now
+	if plat.gfx_adapters_changed() {l.changed_at = now}
+	if l.changed_at == {} || time.tick_diff(l.changed_at, now) < GFX_AGAIN_QUIET {return}
+	base.log_info("gfx: the list of graphics cards changed; trying the card again")
+	l.again, l.n = true, 0
+	plat.gfx_force_software(false)
+	plat.gfx_force_lost(gfx)
 }
 
 // Record a loss at `now` and say what to do. Pure (no device): devicelosttest
@@ -291,7 +319,7 @@ device_recover :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, quads: ^plat
 		return false
 	}
 	if action == .Recover_Software {
-		base.log_warn("gfx: device lost %d times in %v; drawing in software from now on", GFX_LOSS_LIMIT, GFX_LOSS_WINDOW)
+		base.log_warn("gfx: device lost %d times in %v; drawing in software", GFX_LOSS_LIMIT, GFX_LOSS_WINDOW)
 		plat.gfx_force_software(true)
 	}
 	md_images_device_lost()

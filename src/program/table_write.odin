@@ -493,6 +493,7 @@ table_paste :: proc(app: ^App, doc: ^Document, w: ^plat.Window) {
 Table_Lost :: struct {
 	text, name: string, // heap; the last one
 	due:        bool, // not said yet
+	gen:        u64, // the tab, until the keys after it are held (table_lost_hold)
 }
 @(private = "file")
 g_table_lost: Table_Lost
@@ -501,7 +502,28 @@ table_lose :: proc(doc: ^Document, text: []u8) {
 	l := &g_table_lost
 	delete(l.text)
 	delete(l.name)
-	l^ = {text = strings.clone(string(text)), name = strings.clone(doc_display_name(doc)), due = true}
+	l^ = {text = strings.clone(string(text)), name = strings.clone(doc_display_name(doc)), due = true, gen = doc.gen}
+}
+
+// The keys that come after a cell that could not be written were typed for the old file too
+// (typed_held.odin). Whoever committed the cell may not have the App: so the next edit asks,
+// and the frame.
+table_lost_hold :: proc(app: ^App, doc: ^Document) {
+	l := &g_table_lost
+	if app == nil || doc == nil || l.gen == 0 || l.gen != doc.gen {return}
+	l.gen = 0
+	typed_held_begin(app, doc)
+}
+
+lost_text_short :: proc(s: string) -> string {
+	return s if len(s) <= 80 else fmt.tprintf("%s…", s[:base.char_floor(transmute([]u8)s, 80)])
+}
+
+// The session ends, and nobody will see that card: a file in the Recovered folder has the text.
+table_lost_keep :: proc() {
+	l := &g_table_lost
+	if !l.due || l.text == "" {return}
+	if dst, ok := recovered_free_path(0, l.name, plat.process_id()); ok && kept_write(dst, transmute([]u8)l.text) {l.due = false}
 }
 
 // Does the user still have to be told? Then a tab or the window that is about to close
@@ -510,14 +532,19 @@ table_lost_due :: proc() -> bool {return g_table_lost.due}
 
 table_lost_tick :: proc(app: ^App) {
 	l := &g_table_lost
+	table_lost_hold(app, app_active(app))
+	l.gen = 0 // lost on the way to another tab: a key that comes later is for the new text
 	if !l.due || app == nil {return}
 	l.due = false
-	shown := l.text
-	if len(shown) > 80 {shown = fmt.tprintf("%s…", shown[:base.char_floor(transmute([]u8)shown, 80)])}
+	shown := lost_text_short(l.text)
 	notice_error(app, fmt.tprintf("%s changed on disk and was read again. What you typed in the cell was not written: %s", l.name, shown), .Cell_Lost, {{"Copy the text", .Table_Copy_Lost, ""}})
 }
 
+// The button of that card, and of the one for letters typed into a text read again
+// (typed_held.odin). Both can be up, each with a text of its own.
 table_lost_copy :: proc(app: ^App, w: ^plat.Window) {
-	if g_table_lost.text == "" {return}
-	if !plat.clipboard_set_text(w.hwnd if w != nil else nil, g_table_lost.text) {app_error(app, clip_fail_text(.None, false))}
+	text := string(app.typed.said[:]) if app.typed.copies else g_table_lost.text
+	app.typed.copies = false
+	if text == "" {return}
+	if !plat.clipboard_set_text(w.hwnd if w != nil else nil, text) {app_error(app, clip_fail_text(.None, false))}
 }

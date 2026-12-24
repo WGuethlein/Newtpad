@@ -16,6 +16,7 @@
 // number is not lower.
 package main
 
+import "core:fmt"
 import "core:strings"
 
 FIND_HISTORY_MAX :: 100
@@ -333,18 +334,35 @@ replace_undo_live :: proc(app: ^App) -> bool {
 	return false
 }
 
-// The button. In each tab where the replace is still the newest change.
+// The button. In each tab where the replace is still the newest change. The others keep it,
+// and a card says so: their names, or how many.
 replace_undo_run :: proc(app: ^App) {
-	n := 0
+	n, left := 0, 0
+	name := ""
 	for t in app.replaced {
 		// A value that is still being typed in a cell is written first. It is then the newest
 		// change, and this button undoes nothing in that tab.
 		for d in app.docs {if d != nil && d.gen == t.gen {table_edit_settle(d)}}
 		d, r := replaced_find(app, t)
-		if d == nil {continue}
+		if d == nil {
+			for o in app.docs {
+				if o != nil && o.gen == t.gen {
+					left += 1
+					name = doc_name_said(o)
+				}
+			}
+			continue
+		}
 		n += 1
 		fh_replace_run(app, d, r^, false)
 	}
-	if n == 0 {app_note(app, "The text changed after the replace. Use Undo in the Edit menu.")}
+	switch {
+	case n == 0:
+		app_note(app, "The text changed after the replace. Use Undo in the Edit menu.")
+	case left == 1:
+		app_note(app, fmt.tprintf("The replace was not undone in %s, because its text changed after it. To undo it there, use Undo in the Edit menu.", name))
+	case left > 1:
+		app_note(app, fmt.tprintf("The replace was not undone in %d other tabs, because their text changed after it. To undo it there, use Undo in the Edit menu.", left))
+	}
 	clear(&app.replaced)
 }

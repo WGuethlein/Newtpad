@@ -10,7 +10,7 @@
 // a file that another program changed puts its row away, and then the footer goes on saying
 // it (Footer_Kind.Message), with a click that brings the row back.
 //
-// THE TEXT KEEPS TWO LINES. In a window too low for that, rows and cards wait, and the same
+// THE TEXT KEEPS TWO LINES, and a table two rows. In a window too low for that, rows and cards wait, and the same
 // place in the footer says what waits; a click there or F6 shows it over the text.
 //
 // A card (notice.odin) is news about something that happened. The two never say the same at
@@ -71,7 +71,11 @@ tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind, a: ^App = nil) -> (N: Tab_No
 	case .Salvaged:
 		set(&N, "This file changed on disk while Newtpad read it. Parts of the text may be missing in this tab.", reload, save_as)
 	case .Damaged:
-		set(&N, "This file changed on disk before Newtpad could copy it. Parts of your text may be missing.", save_as, reload)
+		if d.pieces_file != "" && d.pieces_seen {
+			set(&N, "This file changed on disk, and parts of this text are missing. What you typed is in the Recovered folder.", {"Open folder", .Open_Recovered_Folder, ""}, reload)
+		} else {
+			set(&N, "This file changed on disk before Newtpad could copy it. Parts of your text may be missing.", save_as, reload)
+		}
 	case .Gone:
 		set(&N, "This file is not on disk any more. Its text is still in this tab.", save, save_as)
 	case .Changed:
@@ -164,10 +168,18 @@ Tab_Note_View :: struct {
 	n_waits: int,
 }
 
-// The room between the title row and the footer that rows and cards may take: all but two
-// lines of the text, or all of it when the person asked to see them (App.note_more).
-tab_note_room :: proc(a: ^App, H: f32) -> f32 {
-	return H - CONTENT_TOP - TOP_INSET - STATUS_BAR_H - (0 if a.note_more else 2 * line_height(sx(BASE_PX)))
+// What the messages leave of the text, from its top: two lines. Of a table: its header and
+// two rows, and below them, for the rows of messages, its own band.
+tab_note_keep :: proc(d: ^Document, band: bool) -> f32 {
+	px := sx(BASE_PX)
+	if d == nil || !d.table || d.kind != .Text {return 2 * line_height(px)}
+	return table_header_h(px) + 2 * table_row_h(px) + (table_bottom_band_h(px) if band else 0)
+}
+
+// The room between the title row and the footer that the rows may take: all but that, or
+// all of it when the person asked to see them (App.note_more).
+tab_note_room :: proc(a: ^App, d: ^Document, H: f32) -> f32 {
+	return H - CONTENT_TOP - TOP_INSET - STATUS_BAR_H - (0 if a.note_more else tab_note_keep(d, true))
 }
 
 tab_note_metrics :: proc() -> ui.Tab_Note_Metrics {
@@ -195,7 +207,7 @@ tab_note_view :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> (V:
 		k += 1
 	}
 	if k == 0 {return}
-	room := tab_note_room(a, H)
+	room := tab_note_room(a, d, H)
 	// Asked for in a low window: the card first, and the rows only with room beside it.
 	if a.note_more {room -= notice_layout_whole(a, text, W, H).card.h}
 	V.L = ui.tab_note_layout(ins[:k], W, H - STATUS_BAR_H, room, tab_note_metrics())

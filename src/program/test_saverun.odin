@@ -155,6 +155,13 @@ when NEWTPAD_TESTS {
 		root, _ := session_dir()
 		so_root = fmt.aprintf("%s\\saverun-%d", root, os.get_pid())
 		plat.dir_create(so_root)
+		// A store of its own: a mode that ran before this one can have left a settings.txt with
+		// Restore session off, and then a close asks.
+		home := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+		store := fmt.aprintf("%s\\store", so_root)
+		plat.dir_create(store)
+		os.set_env("NEWTPAD_SESSION_DIR", store)
+		defer os.set_env("NEWTPAD_SESSION_DIR", home)
 		g_save_wait_ms = 1
 		defer g_save_wait_ms = 0
 		if len(args) > 0 && args[0] == "kills" {return sr_kills(args[1:])}

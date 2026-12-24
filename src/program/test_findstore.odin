@@ -15,6 +15,7 @@ package main
 import "base:intrinsics"
 import "core:fmt"
 import "core:math/rand"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -454,12 +455,87 @@ when NEWTPAD_TESTS {
 		st_chk(bad, d.top > 1 && d.top < 400 && first == 0 && n == 5, fmt.tprintf("from byte %d on, inside match %d: %d of 5 rows are marked", d.top, first, n))
 	}
 
+	// Replace, one match after the other: the search goes on from the line of the match, and
+	// what it has then is what a search from the top has. The filter's rows are there at once.
+	@(private = "file")
+	st_replace_on :: proc(bad: ^int) {
+		fmt.println("-- after Replace the list keeps its rows --")
+		sb := strings.builder_make()
+		defer strings.builder_destroy(&sb)
+		for i := 0; strings.builder_len(sb) < 6 << 20; i += 1 {
+			fmt.sbprintf(&sb, "%d %s item n=%d %s\n", i, "ERROR ERROR" if i % 7 == 0 else "WARN" if i % 3 == 0 else "ok", i, strings.repeat("ERROR,", 40, context.temp_allocator) if i % 501 == 0 else "")
+		}
+		Case :: struct {
+			q, with:     string,
+			regex, word: bool,
+		}
+		keep := store_keep_text
+		defer store_keep_text = keep
+		for c, ci in ([]Case{{"ERROR", "x", false, false}, {"ERROR", "ERROR ERROR", false, true}, {"ERROR", "a\nERROR\n", false, false}, {`ERR(O)R\b`, "$1", true, false}, {"WARN", "", false, false}, {`^\d+ ERROR`, "", true, false}}) {
+			store_keep_text = 0 if ci % 2 == 0 else keep // pieces that are searched again, and written ones
+			d := st_open(strings.to_string(sb), c.q, c.regex, true, c.word)
+			append(&d.find.replace, c.with)
+			find_wait(d)
+			d.view_rows = 30
+			find_set_filter(d, true)
+			find_wait(d)
+			gone, wrong, slow, first := 0, "", 0, false
+			for round in 0 ..< 12 {
+				n := find_total(d)
+				d.find.current = clamp(n * (round + 1) / 14, 0, n - 1)
+				at, _, _ := find_current_match(d)
+				ri, _ := filter_row_of(d, at)
+				d.filter_top = clamp(ri - 10, 0, filter_row_count(d) - 1)
+				before, _ := filter_row_at(d, d.filter_top)
+				find_replace_current(d)
+				after, ok := filter_row_at(d, d.filter_top)
+				if !ok || after.line_start != before.line_start || d.filter_return.pending {gone += 1}
+				if !intrinsics.atomic_load(&d.search.done) {slow += 1}
+				find_wait(d)
+				at_, lens, ls := find_matches_all(d), find_matches_all(d, true), find_lines_all(d)
+				nos := find_lines_all(d, true)
+				find_recompute(d)
+				find_wait(d)
+				if !slice.equal(at_, find_matches_all(d)) || !slice.equal(lens, find_matches_all(d, true)) || !slice.equal(ls, find_lines_all(d)) || !slice.equal(nos, find_lines_all(d, true)) {wrong = fmt.tprintf("round %d", round)}
+			}
+			st_chk(bad, gone == 0 && slow > 0, fmt.tprintf("%q -> %q: the first row is the same at once, 12 times (%d not; %d with the search still running)", c.q, c.with, gone, slow))
+			st_chk(bad, wrong == "", fmt.tprintf("...and the matches are those of a search from the top %s", wrong))
+			st_close(d)
+			free_all(context.temp_allocator)
+		}
+	}
+
+	// A step, or the first match of a query, that waits while the file grows.
+	@(private = "file")
+	st_waits :: proc(bad: ^int) {
+		fmt.println("-- a file that grows does not end a wait --")
+		for step in ([]bool{true, false}) {
+			for q in ([]string{"last\n", "last"}) {
+				d := st_open("one\ntwo\nlast", q)
+				find_wait(d)
+				d.cursor, d.anchor = 2, 2
+				// As it is while the scan runs: no match yet, and the append came in the middle.
+				f := &d.find
+				f.aim, f.aim_at, f.aim_reveal, f.jumped = 1 if step else 0, 4, step, step
+				f.aim_cursor, f.aim_anchor = 2, 2
+				f.tail_owed = true
+				base.pt_insert(&d.pt, d.pt.length, transmute([]u8)string("\nlast\n"))
+				find_merge(d)
+				find_wait(d)
+				st_chk(bad, d.anchor == 8 && d.cursor == 8 + len(q) && d.fsel.reveal, fmt.tprintf("%q, %s: the match is selected and shown [%d, %d)", q, "a step" if step else "the first match", d.anchor, d.cursor))
+				st_close(d)
+			}
+		}
+	}
+
 	find_store_test :: proc() -> (bad: int) {
 		rand.reset(7)
 		st_answers(&bad)
 		st_borders(&bad)
 		st_threads(&bad)
 		st_edited(&bad)
+		st_replace_on(&bad)
+		st_waits(&bad)
 		st_bar(&bad)
 		st_above(&bad)
 		st_large(&bad)

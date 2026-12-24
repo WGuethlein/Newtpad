@@ -489,14 +489,12 @@ when NEWTPAD_TESTS {
 			at_start := ob_disk(b0)
 			rec0 := ob_recovered(root)
 			session_save(&a, !st.had_session || st.restored)
-			kept := ob_disk(b0)
 			rec := ob_recovered(root)
-			ob_chk(&bad, ob_tabs(&a) == 0 && at_start == "not adopted\n" && len(rec0) == 0 && kept == "not adopted\n" && len(rec) == 0, fmt.tprintf("11 restore off: tabs %d; at start backup-0 %q, recovered %v; after a save backup-0 %q, recovered %v", ob_tabs(&a), at_start, rec0, kept, rec))
+			ob_chk(&bad, ob_tabs(&a) == 1 && at_start == "<missing>" && len(rec0) == 1 && len(rec) == 1, fmt.tprintf("11 restore off: the unsaved text opens as a Recovered tab (tabs %d; at start backup-0 %q, recovered %v; after a save recovered %v)", ob_tabs(&a), at_start, rec0, rec))
 			app_destroy(&a)
 		}
 		{
-			// The next start with restore on: nothing names the reserved backup,
-			// so its text comes back as a Recovered tab.
+			// The next start with restore on: the same tab, once.
 			a: App
 			a.settings = settings_default()
 			st := session_start_restore(&a, true)

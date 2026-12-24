@@ -881,6 +881,7 @@ window_create :: proc(title: string, width, height: i32, x: i32 = win.CW_USEDEFA
 // both no-ops anyway.
 window_show :: proc(w: ^Window) {
 	if w.hwnd == nil {return}
+	instance_mark_open(w.hwnd)
 	// A driven window is shown WITHOUT activation, and never asks for the
 	// foreground; with --hidden it is not shown at all.
 	when NEWTPAD_TESTS {

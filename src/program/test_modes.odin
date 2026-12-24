@@ -27523,6 +27523,15 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			db.find.tail_owed = false
 			fa_settle(&a)
 			chk(&bad, a.active == sa && da.find.current == 1, fmt.tprintf("Shift+F3 before the first match of a tab still scanning goes back to a's LAST (active %d, current %d)", a.active, da.find.current))
+			// Forward from the last match that was published, which is the last one of all:
+			// the step waits for the end of the scan and goes to the next tab then.
+			app_activate(&a, sb_slot)
+			fa_settle(&a)
+			db.find.current = find_total(db) - 1
+			db.find.tail_owed = true
+			find_step(&a, db, true)
+			fa_settle(&a)
+			chk(&bad, a.active == sc_slot && dc.find.current == 0, fmt.tprintf("F3 past the last match of a tab still scanning goes on to c's first (active %d, current %d)", a.active, dc.find.current))
 			app_activate(&a, sa)
 		}
 
@@ -60772,6 +60781,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done("undobytestest", undo_bytes_test())
 		}
 
+		// `newtpad lastlosstest` -- one-argument, sweepable: the small ways to lose a text, or to
+		// be told something about it that is not so. Body: test_lastloss.odin.
+		if os.args[1] == "lastlosstest" {
+			require_scratch_session("lastlosstest")
+			return mode_done("lastlosstest", last_loss_test())
+		}
+
 		// `newtpad storeordertest` -- one-argument, sweepable: a store, a backup or a
 		// Recovered file goes only after what replaces it is on the disk. A process that ends
 		// after any one change of any file loses no text. Body: test_storeorder.odin.
@@ -61621,7 +61637,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				m0 := find_matches_all(&doc)[0] if find_total(&doc) > 0 else -1
 				exact := false
 				if m0 >= row1 {
-					mcol := line_cell_col(&doc, &t, row1, m0)
+					// On the row that it starts on. It begins the third row: a match at a wrap
+					// point left a sliver at the end of the row above until v0.143.10.
+					from := e1 if m0 >= e1 else row1
+					mcol := line_cell_col(&doc, &t, from, m0)
 					want := col_x(cw, mcol, 0) + f32(ind) * cw
 					for i in 0 ..< nm {
 						if abs(marks[i].pos.x - want) < 1 {exact = true}

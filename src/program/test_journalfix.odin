@@ -420,6 +420,8 @@ when NEWTPAD_TESTS {
 			doc_insert_text(d, transmute([]u8)string("Y"))
 			// The backup cannot be replaced (a scanner holds it without share-delete).
 			bp := fmt.tprintf("%s\\backups\\backup-%d", store, d.backup_slot - 1)
+			// The save deletes that backup (backup_drop); here it could not.
+			plat.file_write_atomic(bp, transmute([]u8)stale)
 			h, hok := plat.file_hold_for_test(bp, false)
 			session_save(&a, false)
 			if hok {plat.file_release_for_test(h)}
@@ -1172,7 +1174,9 @@ when NEWTPAD_TESTS {
 			slot := d.backup_slot - 1
 			jm_crash(&a)
 			app_destroy(&a)
-			h, hok := plat.file_hold_for_test(fmt.tprintf("%s\\backups\\backup-%d", store, slot), false)
+			bp := fmt.tprintf("%s\\backups\\backup-%d", store, slot)
+			plat.file_write_atomic(bp, transmute([]u8)string("STALE v1\n")) // the save could not delete it either
+			h, hok := plat.file_hold_for_test(bp, false)
 			b: App
 			app_new_scratch(&b)
 			session_start_restore(&b, true)

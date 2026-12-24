@@ -61,7 +61,7 @@ REM library that is not a KnownDLL belongs in this list; tools\drive\dllplanttes
 REM --scan tells.
 set "OPT=-debug"
 set "NP_LINK=/STACK:8388608 /DEPENDENTLOADFLAG:0x800"
-for %%D in (d3d11 D3DCOMPILER_47 DWrite WindowsCodecs dwmapi dbghelp urlmon WINHTTP) do set "NP_LINK=!NP_LINK! /DELAYLOAD:%%D.dll"
+for %%D in (d3d11 dxgi D3DCOMPILER_47 DWrite WindowsCodecs dwmapi dbghelp urlmon WINHTTP) do set "NP_LINK=!NP_LINK! /DELAYLOAD:%%D.dll"
 set "RELSYM=-debug -define:NEWTPAD_DEBUG=false -source-code-locations:filename"
 if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
 if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed %RELSYM% -define:NEWTPAD_TESTS=true"

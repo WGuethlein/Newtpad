@@ -11,6 +11,7 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -5226,7 +5227,6 @@ table_edit_anchored :: proc(doc: ^Document, rows: int) -> bool {
 // Cost: one capped read per frame while a cell edit is open, in 512-byte chunks
 // so nothing here puts an 8 KB buffer on the frame loop's stack. table_row_start
 // already walks the same lines every frame; this walks one of them again.
-@(private = "file")
 table_edit_line_intact :: proc(doc: ^Document) -> bool {
 	if doc.table_edit_below {return true} // it has no line yet
 	if doc.table_edit_line < 0 || doc.table_edit_line > doc.pt.length {return false}
@@ -5296,6 +5296,31 @@ Table_Commit :: enum u8 {
 	Written,
 	Open, // not written for now, and the cell stays open: the file is gone, or no memory
 	Lost, // the row is not there any more: the text is in the error card (table_lose)
+}
+
+// The bytes that the open cell writes in place of [table_edit_s, table_edit_e). Only after
+// table_edit_line_intact. `temp`: edit_mem_begin's, so a caller can ask if it is whole.
+table_edit_ser :: proc(doc: ^Document, delim: u8, temp: mem.Allocator) -> string {
+	at, n := doc.table_edit_s, doc.table_edit_e - doc.table_edit_s
+	// A field that WAS quoted stays quoted. Read from the span itself rather than
+	// carried from table_edit_start: table_edit_line_intact has just proved
+	// these are the bytes the field was parsed from, and a quoted field's raw span
+	// begins with its quote by the grammar's own definition (base.Csv_Field.quoted).
+	quoted := false
+	if n > 0 {
+		q: [1]u8
+		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
+	} else if doc.table_edit_pad > 0 {
+		quoted = doc.table_edit_quote
+	}
+	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted, allocator = temp)
+	if pad := doc.table_edit_pad; pad > 0 {
+		b := make([]u8, pad + len(ser), temp)
+		for &c in b[:min(pad, len(b))] {c = delim}
+		if len(b) == pad + len(ser) {copy(b[pad:], ser)}
+		ser = string(b)
+	}
+	return ser
 }
 
 table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
@@ -5376,27 +5401,10 @@ table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
 	delim := table_delim_of(doc)
 	line, col := doc.table_edit_line, doc.table_edit_col
 	at, n := doc.table_edit_s, doc.table_edit_e - doc.table_edit_s
-	// A field that WAS quoted stays quoted. Read from the span itself rather than
-	// carried from table_edit_start: table_edit_line_intact above has just proved
-	// these are the bytes the field was parsed from, and a quoted field's raw span
-	// begins with its quote by the grammar's own definition (base.Csv_Field.quoted).
-	quoted := false
-	if n > 0 {
-		q: [1]u8
-		quoted = base.pt_read(&doc.pt, at, q[:]) == 1 && q[0] == '"'
-	} else if doc.table_edit_pad > 0 {
-		quoted = doc.table_edit_quote
-	}
 	// Without memory the cell stays open, with what was typed in it: closing it would
 	// throw that away.
 	_, temp := edit_mem_begin()
-	ser := csv_serialize(string(doc.table_edit_buf[:]), delim, force_quote = quoted, allocator = temp)
-	if pad := doc.table_edit_pad; pad > 0 {
-		b := make([]u8, pad + len(ser), temp)
-		for &c in b[:min(pad, len(b))] {c = delim}
-		if len(b) == pad + len(ser) {copy(b[pad:], ser)}
-		ser = string(b)
-	}
+	ser := table_edit_ser(doc, delim, temp)
 	if edit_mem_failed(doc) || !doc_replace_range(doc, at, n, transmute([]u8)ser) {
 		doc.table_editing = true
 		return .Open
@@ -5515,8 +5523,9 @@ table_edit_flush :: proc(doc: ^Document) -> (r: Table_Commit) {
 //   - table_edit_settle closes it: the user goes to another tab, or tears this one off.
 //     When they come back and type, they go on with the value (Table_Cur.resume).
 //
-// The session autosave does neither: it can come in the middle of a word, and the backup
-// waits for the edit.
+// The session autosave does neither: it can come in the middle of a word. The backup gets
+// the text with the cell in it, and the document stays as it is (cell_out.odin).
+//
 // An open cell, taken out of a document that is about to be read again, and put back.
 Table_Cell :: struct {
 	open:                       bool,

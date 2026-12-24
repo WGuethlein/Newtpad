@@ -1537,7 +1537,10 @@ main :: proc() {
 		doc = app_active(&app)
 		tail_pin := doc.tail_follow && doc_tail_pinned(doc, &text)
 		find_merge(doc)
-		find_all_tick(&app) // Find in All Tabs: the other tabs' counts (find_all.odin)
+		if find_all_tick(&app) { // Find in All Tabs: the other tabs' counts, and a step to one (find_all.odin)
+			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
+			doc = app_active(&app)
+		}
 		find_again_tick(&app) // an F3 whose search took longer than its key press
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 		// Rebuild a lex index an edit made stale, once the buffer has been still
@@ -1669,6 +1672,7 @@ main :: proc() {
 		// change), here or in a resize repaint. Every D3D object is invalid now.
 		// Make them all again and keep going, the tabs as they are (owner decision
 		// D3, device_recover); the next frame draws at once.
+		gfx_hardware_again(&gfx, &gfx_losses, time.tick_now())
 		if plat.gfx_is_lost(&gfx) {
 			action := gfx_loss_decide(&gfx_losses, time.tick_now(), plat.gfx_software_requested())
 			redraw_now = device_recover(&app, &gfx, &text, &quad_pipe, action)
@@ -1704,6 +1708,7 @@ main :: proc() {
 		// source gets its original copied to a private spool -- background tabs
 		// too. A no-op for memory documents. Never changes the tab.
 		for d in app.docs {if d != nil {doc_pin_poll(d)}}
+		pieces_frame(&app) // what was typed in a file that went away (pieces.odin)
 		tabs_later_frame(&app)
 
 		// Autosave the session once input has settled (primary instance only) --
@@ -3859,6 +3864,7 @@ on_end_session :: proc "contextless" (user: rawptr, ending: bool) -> bool {
 	defer resize_temp_end(&arena)
 	context.temp_allocator = scratch
 	app_settle_cell_edits(c.app) // an open grid cell's text is unsaved work too
+	if ending {table_lost_keep()}
 	risks := session_keep(c.app, c.owns, c.can_sweep, forced = ending)
 	// The clean tabs and their places too: with nothing unsaved session_keep writes
 	// no session.txt.

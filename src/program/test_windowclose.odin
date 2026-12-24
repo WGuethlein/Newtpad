@@ -273,6 +273,7 @@ when NEWTPAD_TESTS {
 		wc_restart_marks_part(&bad)
 		if !wc_drive_on(&bad) {return bad}
 		wc_plain_part(&bad)
+		wc_last_tab_part(&bad)
 		wc_large_part(&bad)
 		wc_failing_part(&bad)
 		wc_txt_part(&bad)
@@ -342,6 +343,70 @@ when NEWTPAD_TESTS {
 		closed = wc_close(b, &w)
 		wc_chk(bad, closed && b.question.asked == 0 && e.modified, "a clean tab, and an untitled one emptied again: no question, also with Restore session off")
 		wc_leave(b)
+	}
+
+	// --- the last tab, with and without another window -------------------------------
+	//
+	// Two bare windows of this process, never shown: `own` is the window under test, and
+	// `other` has the mark of an open Newtpad window or not.
+	@(private = "file")
+	wc_last_tab_part :: proc(bad: ^int) {
+		fmt.println("-- the last tab of a window --")
+		cls := fmt.tprintf("NewtpadLastTab.%d", plat.drive_pid())
+		own, other := plat.instance_test_window(cls, false), plat.instance_test_window(cls, false)
+		defer plat.instance_test_window_destroy(own)
+		defer plat.instance_test_window_destroy(other)
+		// A window with one tab: the empty one of the start goes.
+		only :: proc(a: ^App, p: string) -> ^Document {
+			d := wc_open(a, p, "file\n")
+			for x, slot in a.docs {if x != nil && x != d {close_now(a, slot)}}
+			return d
+		}
+		w: plat.Window
+		plat.drive_window_handle_set(&w, own)
+
+		store := wc_store("last-alone")
+		a := wc_start()
+		only(a, fmt.tprintf("%s\\f.txt", store))
+		plat.instance_mark_open_for_test(own)
+		request_close_tab(a, a.active, &w)
+		wc_chk(bad, !w.should_close && app_live_count(a) == 1 && app_active(a).path == "", "the only window (another one is still starting): an empty tab, and it stays")
+		plat.instance_mark_open_for_test(other)
+		only(a, fmt.tprintf("%s\\f.txt", store))
+		wc_open(a, fmt.tprintf("%s\\g.txt", store), "file\n")
+		request_close_tab(a, a.active, &w)
+		wc_chk(bad, !w.should_close && app_live_count(a) == 1, "another window is open, one tab of two is closed: the window stays")
+		// The mark is per store, so it is made again for each one.
+		wc_free(a)
+
+		store = wc_store("last")
+		plat.instance_mark_open_for_test(other)
+		b := wc_start()
+		only(b, fmt.tprintf("%s\\f.txt", store))
+		request_close_tab(b, b.active, &w)
+		gone := w.should_close && wc_frame(b, &w)
+		wc_leave(b)
+		got := wc_next()
+		wc_chk(bad, gone && got == `Untitled:""`, fmt.tprintf("another window is open: this one closes (%v), and nothing comes back: %s", gone, got))
+
+		for ans in ([]Question_Answer{.Other, .Cancel, .Primary}) {
+			w.should_close = false
+			store = wc_store(fmt.tprintf("last-%v", ans))
+			plat.instance_mark_open_for_test(other)
+			c := wc_start()
+			p := fmt.tprintf("%s\\f.txt", store)
+			d := only(c, p)
+			wc_type(d, "edit")
+			wc_hold()
+			request_close_tab(c, c.active, &w)
+			asked := question_active(c) && !w.should_close
+			gone = wc_answer(c, &w, ans)
+			wc_leave(c)
+			got = wc_next()
+			want := `Untitled:""` if ans != .Cancel else `f.txt*:"file\nedit"`
+			disk := wc_disk(p)
+			wc_chk(bad, asked && gone == (ans != .Cancel) && got == want && disk == ("file\nedit" if ans == .Primary else "file\n"), fmt.tprintf("unsaved text, %v: asked first (%v), closed (%v), the next start: %s, the file: %q", ans, asked, gone, got, disk))
+		}
 	}
 
 	// --- 2: a text over the limit ---------------------------------------------------

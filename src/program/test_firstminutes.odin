@@ -190,6 +190,31 @@ when NEWTPAD_TESTS {
 		defer active_render_ctx = nil
 		BASE_PX = f32(clamp(app.settings.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX))
 		d := fm_doc(&app, strings.repeat("line\n", 200, context.temp_allocator), "C:\\x\\notes.txt")
+		// A table keeps its header and two rows, or the messages wait (reported in v0.143.7).
+		tb := fm_doc(&app, strings.repeat("a,b,c\n", 200, context.temp_allocator), "C:\\x\\t.csv")
+		tb.table, tb.table_delim = true, ','
+		few, shown := 0, 0
+		for dpi in ([]u32{96, 144, 192}) {
+			h.window.dpi = dpi
+			metrics_recompute(&rc)
+			for hh in ([]i32{220, 260, 300, 340, 400, 800}) {
+				for card in ([]bool{false, true}) {
+					W, H := f32(420), f32(hh)
+					tb.modified, tb.disk_changed, tb.backup_failed = true, !card, !card
+					if card {notice_error(&app, "Could not save t.csv. The file is read-only.", .Save_Failed, {{"Save as…", .Save_As, ""}}, tb.gen)}
+					tab_note_settle(&app, tb, &h.text, W, H)
+					L := notice_layout_for(&app, &h.text, W, H)
+					V := tab_note_view(&app, tb, &h.text, W, H)
+					if L.shown || V.n > 0 {
+						shown += 1
+						if table_visible_rows(tb, H, rc.px) < 2 || L.shown && L.card.y < table_row_rect_y(rc.px, 2) {few += 1}
+					} else if tab_note_waiting(&app, tb, &h.text, W, H) == "" {few += 1}
+					app_error_dismiss(&app)
+				}
+			}
+		}
+		fm_chk(&bad, few == 0 && shown > 5, fmt.tprintf("a table keeps two rows above a message, or the footer says it (%d wrong, %d shown)", few, shown))
+		for x, i in app.docs {if x == d {app_activate(&app, i)}}
 		n, off, wrong, low := 0, 0, 0, 0
 		for dpi in ([]u32{96, 144, 192}) {
 			h.window.dpi = dpi

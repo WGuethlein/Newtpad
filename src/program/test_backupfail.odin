@@ -467,8 +467,8 @@ when NEWTPAD_TESTS {
 	}
 
 	// --- review: restore off, and an orphan is adopted ----------------------
-	// The old session's backups must survive a start that does not restore them,
-	// whatever else the start adopts (the project notes: restore off keeps them).
+	// The old session's unsaved texts must survive a start that does not restore it,
+	// whatever else the start adopts: they are in the Recovered folder.
 	@(private = "file")
 	bf_restoreoff_adopt_part :: proc() -> (bad: int) {
 		fmt.println("-- DA2: restore off + an adopted orphan --")
@@ -501,13 +501,13 @@ when NEWTPAD_TESTS {
 			bf_add(&a, "typed after the start\n")
 			session_save(&a, true)
 			old0, old1 := 0, 0
-			names, _ := plat.dir_entries(fmt.tprintf("%s\\backups", store), context.temp_allocator)
+			names, _ := plat.dir_entries(fmt.tprintf("%s\\recovered", store), context.temp_allocator)
 			for n in names {
-				b := bf_disk(fmt.tprintf("%s\\backups\\%s", store, n))
+				b := bf_disk(fmt.tprintf("%s\\recovered\\%s", store, n))
 				if b == "OLD SESSION untitled zero\n" {old0 += 1}
 				if b == "OLD SESSION untitled one\n" {old1 += 1}
 			}
-			bf_chk(&bad, old0 == 1 && old1 == 1 && !st.restored, fmt.tprintf("DA2 restore off, adopted %d, restored %v: old texts in backups\\ %d and %d (files %v)", st.adopted, st.restored, old0, old1, names))
+			bf_chk(&bad, old0 == 1 && old1 == 1 && !st.restored, fmt.tprintf("DA2 restore off, adopted %d, restored %v: old texts in the Recovered folder %d and %d (files %v)", st.adopted, st.restored, old0, old1, names))
 			app_destroy(&a)
 		}
 		return
@@ -777,12 +777,16 @@ when NEWTPAD_TESTS {
 			b0, b1 := bf_disk(bf_backup(store, 0)), bf_disk(bf_backup(store, 1))
 			// Unreadable: the new number is above anything a session.txt can name.
 			num_ok := d.backup_slot - 1 >= NUMBER_BASE_UNKNOWN if unreadable else d.backup_slot > 2
-			bf_chk(&bad, !st.restored && b0 == "old zero\n" && b1 == "old one\n" && num_ok, fmt.tprintf("C2 %s: after two saves with the sweep on, backup-0 %q, backup-1 %q; the new tab took backup %d", label, b0, b1, d.backup_slot - 1))
+			old := b0 == "old zero\n" && b1 == "old one\n"
+			if !unreadable { // its texts are read: they are Recovered tabs, and no new text takes their numbers
+				rec, _ := plat.dir_entries(fmt.tprintf("%s\\recovered", store), context.temp_allocator)
+				old = b0 == "<missing>" && b1 == "<missing>" && len(rec) == 2 && st.opened == 2
+			}
+			bf_chk(&bad, !st.restored && old && num_ok, fmt.tprintf("C2 %s: after two saves with the sweep on, backup-0 %q, backup-1 %q; the new tab took backup %d", label, b0, b1, d.backup_slot - 1))
 			app_destroy(&a)
 		}
 		if !unreadable {
-			// The next start with restore on: nothing names the old backups, so they
-			// come back as Recovered tabs.
+			// The next start with restore on: the same two tabs, once each.
 			a: App
 			a.settings = settings_default()
 			st := session_start_restore(&a, true)

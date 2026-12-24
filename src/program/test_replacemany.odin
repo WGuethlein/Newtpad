@@ -517,8 +517,33 @@ when NEWTPAD_TESTS {
 		}
 	}
 
+	// Esc in the middle of a long replace, of all matches and of one: nothing is changed.
+	@(private = "file")
+	rm_stopped :: proc(bad: ^int) {
+		defer g_test_replace_stop = false
+		for c in ([]Rm_Case{{src = strings.repeat("a line\n", 5000, context.temp_allocator), query = "line", repl = "x"}, {src = strings.repeat("ab", 3000, context.temp_allocator), query = "(.{1,3})+", repl = "$1", regex = true}}) {
+			d := rm_doc(c)
+			d.find.current = 0
+			caret, steps, state := d.cursor, len(d.undo), d.state_id
+			g_test_replace_stop = true
+			r := find_replace_all_ex(d)
+			said := replace_refused_text(d, r)
+			same := rm_text(d) == c.src && d.cursor == caret && len(d.undo) == steps && d.state_id == state
+			if c.regex {
+				find_replace_current(d)
+				same = same && rm_text(d) == c.src && len(d.undo) == steps
+			}
+			g_test_replace_stop = false
+			after := find_replace_all_ex(d)
+			rm_chk(bad, r.why == .Stopped && r.replaced == 0 && same && said != "" && after.why == .Done && rm_text(d) != c.src, fmt.tprintf("%q: stopped (%v), nothing is changed (%v), %q; the next one runs (%v)", c.query, r.why, same, said, after.why))
+			doc_close(d)
+			free(d)
+		}
+	}
+
 	replace_many_test :: proc() -> (bad: int) {
 		rand.reset(11)
+		rm_stopped(&bad)
 		rm_same(&bad, 1500)
 		rm_million(&bad)
 		rm_index(&bad)

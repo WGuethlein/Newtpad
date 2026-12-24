@@ -1239,7 +1239,7 @@ save_done :: proc(app: ^App, doc: ^Document, path: string, out: Save_Outcome, af
 	if save_closes_tab(after) && app != nil {
 		for d, i in app.docs {
 			if d == doc {
-				close_now(app, i)
+				close_now(app, i, w)
 				break
 			}
 		}
@@ -1384,7 +1384,7 @@ request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 		question_ask(app, Question{kind = .Close_Tab}, d)
 		return
 	}
-	close_now(app, slot)
+	close_now(app, slot, w)
 }
 
 // --- closing the window ----------------------------------
@@ -1537,7 +1537,9 @@ window_close_discard :: proc(app: ^App) {
 // text, and that file can be its only copy on disk.
 reload_discarding :: proc(app: ^App, d: ^Document, force_enc: Maybe(base.Encoding) = nil) -> bool {
 	file, stamp := strings.clone(d.recovered_file, context.temp_allocator), d.recovered_stamp
+	backup := d.backup_slot
 	if !doc_reload_forced(d, force_enc) {return false}
+	backup_drop(backup)
 	if file != "" {
 		d.recovered_file, d.recovered_stamp = strings.clone(file), stamp // the reload let go of it
 		recovered_release(app, d)
@@ -2126,6 +2128,8 @@ replace_refused_text :: proc(doc: ^Document, r: Replace_All) -> string {
 	#partial switch r.why {
 	case .Faulted:
 		return replace_faulted_text(doc)
+	case .Stopped:
+		return "The replace was stopped. Nothing was changed."
 	case .Not_All:
 		return "There was not enough memory to find all matches. Nothing was changed."
 	case .No_Room:
@@ -2288,7 +2292,10 @@ sort_lines_dispatch :: proc(app: ^App, doc: ^Document, mode: Sort_Mode) {
 // there is no newline case to worry about: Enter is .Insert_Newline, which
 // drops the rectangle with every other block-unaware mutating command below.
 editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
-	if !edit_may_begin(app, doc) {return}
+	if !edit_may_begin(app, doc) {
+		typed_held_rune(app, doc, r)
+		return
+	}
 	if block_active(doc) {
 		buf, n := utf8.encode_rune(r)
 		if !block_replace(doc, t, buf[:n]) {block_edit_note(app)}
@@ -2311,15 +2318,17 @@ editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
 //   question_run          Replace in all tabs, for each tab, before the first one
 //
 // When the text was read again, the edit was aimed at one that is not there any more.
-// It is dropped, with everything else that wants to edit in this frame, and a notice
-// says so. A new command that edits goes into command_edits_text and into the list of
+// It is dropped, with everything that wants to edit until the typing pauses
+// (typed_held.odin), and a notice says so. A new command that edits goes into command_edits_text and into the list of
 // savedstatetest part 20; test builds count an edit that did not ask (g_edit_unchecked).
 edit_may_begin :: proc(app: ^App, doc: ^Document) -> bool {
-	if app != nil && app.edits_dropped {return false}
+	table_lost_hold(app, doc)
+	if app != nil && (app.edits_dropped || typed_held_on(app, doc)) {return false}
 	fresh := doc_source_fresh(doc)
 	if fresh == .Ready {return true}
 	if app != nil {
 		app.edits_dropped = true
+		if fresh == .Reread {typed_held_begin(app, doc)}
 		edit_refused_note(app, doc, fresh)
 	}
 	return false
@@ -2989,7 +2998,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Read view draws no caret: its keys move the view. The table has a current cell.
 	if view_key(app, doc, t, w, cmd, ev, rows) {return}
 	// Enter in the search field finds; in the replace field it replaces.
-	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && (doc.find.field == 0 || doc.find.hide.row)) && !edit_may_begin(app, doc) {return}
+	if doc != nil && command_edits_text(cmd) && !(cmd == .Find_Confirm && (doc.find.field == 0 || doc.find.hide.row)) && !edit_may_begin(app, doc) {
+		typed_held_command(app, doc, cmd)
+		return
+	}
 	// Every caret command ends with the caret on screen (the frame reads the request).
 	if doc != nil && command_shows_caret(cmd) {doc.fsel.reveal = true}
 	// A live rectangle is only meaningful to the handful of commands that know
@@ -3172,7 +3184,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if !md_sel_ok(md_pdoc(doc)) {return}
 			if rc := active_render_ctx; rc != nil && rc.window != nil {
 				if s, sok := md_preview_sel_text(rc.gfx, t, md_pdoc(doc), rc.px, f32(rc.window.width), f32(rc.window.height), app.settings.split_frac); sok && s != "" {
-					plat.clipboard_set_text(w.hwnd, s)
+					if !plat.clipboard_set_text(w.hwnd if w != nil else nil, s) {app_error(app, clip_fail_text(.None, false))}
 				} else {
 					// Loud rather than a silent no-op: the only way this fails is
 					// the MD_COPY_MAX refusal, and a Ctrl+C that quietly does
@@ -4202,8 +4214,11 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 	case .Tab_Copy_Path:
 		if d, _, ok := menu_cmd_tab(app); ok && d.path != "" {
-			plat.clipboard_set_text(w.hwnd if w != nil else nil, d.path)
-			app_note(app, "Path copied.")
+			if plat.clipboard_set_text(w.hwnd if w != nil else nil, d.path) {
+				app_note(app, "Path copied.")
+			} else {
+				app_error(app, clip_fail_text(.None, false))
+			}
 		}
 	case .Tab_Close_This:
 		// Distinct from .Tab_Close, which is Ctrl+W and closes the ACTIVE tab. This

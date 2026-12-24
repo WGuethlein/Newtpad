@@ -203,6 +203,7 @@ question_capture :: proc(q: ^Question, d: ^Document) {
 question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	if app == nil || q.kind == .None {return false}
 	nq := q
+	pieces_keep(d) // the words say what is kept
 	if d != nil {question_capture(&nq, d)}
 	for &o in app.question.queue {
 		if o.kind == nq.kind && o.gen == nq.gen {return false}
@@ -366,17 +367,20 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 				v.body = "Newtpad could not back up these changes. If you close without saving, they are lost."
 			}
 		}
+		if d != nil && pieces_held(d) {v.body = "Parts of this text are gone, because the file changed on disk. " + PIECES_STAY}
 		v.focus = 0 // Save loses nothing
 	case .Reload:
 		v.oracle = "confirm_discard"
 		v.title = fmt.tprintf("Reload %s from disk?", name)
 		v.body = "Newtpad reads the file again. The changes you have not saved in this tab are lost." if q.half == .Fine else question_half_body(q.half)
+		if d != nil && pieces_held(d) {v.body = "Newtpad reads the file again. " + PIECES_STAY}
 		set(&v, {"Reload", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1 // the primary loses data: Cancel has focus
 	case .Reopen_Encoding:
 		v.oracle = "confirm_reopen"
 		v.title = fmt.tprintf("Reopen %s as %s?", name, enc_name(q.enc))
 		v.body = "Newtpad reads the file again from disk. The changes you have not saved in this tab are lost." if q.half == .Fine else question_half_body(q.half)
+		if d != nil && pieces_held(d) {v.body = "Newtpad reads the file again. " + PIECES_STAY}
 		set(&v, {"Reopen", "Cancel"}, {.Primary, .Cancel}, {'r', 'c'}, {true, false})
 		v.focus = 1
 	case .Lossy_Encoding:
@@ -394,6 +398,11 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 		v.title = fmt.tprintf("Some text cannot be saved as %s", e)
 		v.body = fmt.tprintf("%d character%s in %s %s no %s form and will be saved as \"%s\".", q.lost, "" if q.lost == 1 else "s", name, "has" if q.lost == 1 else "have", e, "?" if q.enc == .CP1252 else "\uFFFD")
 		if q.odd {v.body = fmt.tprintf("%s The file also ends with half a character, which is left out in UTF-8 too.", v.body)}
+		if q.enc == .UTF8 { // half pairs: there is no second encoding to offer
+			set(&v, {"Save as UTF-8", "Cancel"}, {.Primary, .Cancel}, {'u', 'c'}, {true, false})
+			v.focus = 1
+			return
+		}
 		set(&v, {"Save as UTF-8", fmt.tprintf("Save as %s", e), "Cancel"}, {.Primary, .Other, .Cancel}, {'u', 'd', 'c'}, {false, true, false})
 		v.focus = 0 // UTF-8 keeps every character
 	case .Save_Damaged:
@@ -803,14 +812,14 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 			save(app, q, d, slot, p, w)
 		case .Other:
 			if !close_needs_prompt(d) {
-				if !q.closing {close_now(app, slot)}
+				if !q.closing {close_now(app, slot, w)}
 				return
 			}
 			if question_target_changed(q, d) {
 				question_reask(app, q, d)
 				return
 			}
-			if q.closing {window_close_mark(app, d)} else {close_now(app, slot)}
+			if q.closing {window_close_mark(app, d)} else {close_now(app, slot, w)}
 		case .Cancel, .None:
 		}
 	case .Reload:
@@ -836,10 +845,19 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 		case .Primary:
 			// Keep the text, change the container. A BOM would surprise anything
 			// parsing this file, so it is written BOM-less.
+			//
+			// Half a surrogate pair has no form in UTF-8 either. Asked about that one already
+			// (q.enc): U+FFFD, as the question said. Else the save asks.
+			asked := q.enc == .UTF8
+			if asked && !doc_halves_replace(d) {
+				d.no_memory = true
+				if question_closing(q) {window_close_stop(app, slot)}
+				return
+			}
 			d.enc = .UTF8
 			d.had_bom = false
 			doc_modified_settle(d) // the file holds it in the old encoding until the save below lands
-			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = true, over = q.over)
+			save(app, q, d, slot, p, w, skip_damaged = true, skip_lossy = asked || doc_save_lost(d) - int(doc_odd_lost(d)) <= 0, over = q.over)
 		case .Other:
 			// The loss was chosen with its count in front of the user: a count that
 			// has moved since is not the one they chose.
@@ -929,17 +947,26 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 // Close a tab whose question is answered (or that needed none). Ctrl+Shift+T can
 // bring a file-backed tab back (recent.odin), reopened from disk: discarded edits
 // stay discarded.
-close_now :: proc(app: ^App, slot: int) {
+//
+// The window goes with its last tab when another Newtpad window is open; the only window keeps an empty tab. By the ordinary close: the gate
+// (window_close_request) has the last word, and the store ends as after the X. `w` nil:
+// the caller closes the window itself, or has none.
+close_now :: proc(app: ^App, slot: int, w: ^plat.Window = nil) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
 	// A Recovered tab the user closed (session.odin recovered_open): the answer
 	// discarded the text or it is saved, so its copy in the Recovered folder goes
 	// too, or it would come back at every start. Only here: a tear-off and the
 	// exit close through app_close, and keep it.
 	if app.docs[slot].recovered_file != "" {recovered_release(app, app.docs[slot])}
+	slot_no := app.docs[slot].backup_slot
 	half_saved_let_go(app.docs[slot])
 	half_saved_open_say(app, app.docs[slot]) // before the tab goes: which file it was
 	closed_push(app, app.docs[slot])
+	last := app_live_count(app) == 1
 	app_close(app, slot)
+	backup_drop(slot_no) // after the workers that could write it
+	// Not under an Error that is not read yet, or the message would go with the window.
+	if last && !app_error_active(app) && plat.instance_other_window(w) {w.should_close = true}
 }
 
 // --- paint ------------------------------------------------------------------------

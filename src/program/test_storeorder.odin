@@ -347,7 +347,7 @@ when NEWTPAD_TESTS {
 			clean := 1
 			if r.main {
 				so_store(dir, {{f1, ""}, {"", "main text\n"}})
-				if r.restore {append(&texts, "main text\n")}
+				append(&texts, "main text\n") // with the setting off it is a Recovered tab
 				clean += 1
 			}
 			plat.dir_create(fmt.tprintf("%s\\windows", dir))
@@ -433,7 +433,7 @@ when NEWTPAD_TESTS {
 			plat.disk_step_hook = nil
 			so_end(a)
 			texts := []string{"recovered text\n", "handed over\n", "in the session\n", "a backup nobody names\n"}
-			so_judge(bad, fmt.tprintf("restore %v", restore), texts if restore else texts[:2], 0, restore)
+			so_judge(bad, fmt.tprintf("restore %v", restore), texts if restore else texts[:3], 0, restore)
 		}
 		// A commit that failed with the old file gone (Write_Error.Kept) leaves the only text in
 		// the temporary file.

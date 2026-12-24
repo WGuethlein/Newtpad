@@ -81,6 +81,7 @@ Pattern_Fault_Kind :: enum {
 	Groups, // more than nine, or too many in each other
 	Too_Large,
 	Text, // not UTF-8, or a NUL
+	No_Memory, // nothing is wrong with the pattern
 	Other,
 }
 
@@ -94,12 +95,34 @@ Pattern_Fault :: struct {
 @(private = "file")
 PATTERN_COUNT_DIGITS :: 5
 
+// NO MEMORY IS A FAULT LIKE THE OTHERS, never the end of the program. What is built here
+// asks once, at the end (Latch_Mem). The library's parser writes through every pointer it is
+// given without a look at it, so all that it can take is there before it starts.
 pattern_compile :: proc(query: []u8, case_sens: bool, allocator: mem.Allocator) -> (p: Pattern, fault: Pattern_Fault) {
-	context.allocator = allocator
-	context.temp_allocator = allocator
+	latch := Latch_Mem{backing = allocator}
+	context.allocator = {latch_mem_proc, &latch}
+	context.temp_allocator = context.allocator
+	p, fault = pattern_make(query, case_sens, &latch)
+	if latch.failed {return {}, {kind = .No_Memory}}
+	return
+}
+
+@(private = "file")
+pattern_make :: proc(query: []u8, case_sens: bool, latch: ^Latch_Mem) -> (p: Pattern, fault: Pattern_Fault) {
 	t := Pattern_Text{src = string(query)}
-	if fault = pattern_text(&t); fault.kind != .None {return}
-	tree, perr := rx_parser.parse(string(t.out[:]), {.Unicode})
+	if fault = pattern_text(&t); fault.kind != .None || latch.failed {return}
+	if len(t.out) > PATTERN_MAX_TEXT {return p, {kind = .Too_Large}}
+	room, _ := mem.alloc_bytes_non_zeroed(len(t.out) * PATTERN_TREE_BYTES + 4 << 10)
+	if room == nil {return}
+	tree_arena: mem.Arena
+	mem.arena_init(&tree_arena, room)
+	tree: rx_parser.Node
+	perr: rx_parser.Error
+	{
+		context.allocator = mem.arena_allocator(&tree_arena)
+		tree, perr = rx_parser.parse(string(t.out[:]), {.Unicode})
+	}
+	when NEWTPAD_TESTS {pattern_tree_most = max(pattern_tree_most, (tree_arena.peak_used - 4 << 10) / max(len(t.out), 1))}
 	if perr != nil {return p, pattern_parse_fault(&t, perr)}
 
 	w := Pattern_Writer{fold = !case_sens}
@@ -107,10 +130,40 @@ pattern_compile :: proc(query: []u8, case_sens: bool, allocator: mem.Allocator) 
 	pattern_node(&w, tree)
 	pattern_op(&w, .Save, 1)
 	pattern_op(&w, .Match)
-	if w.fault != .None {return p, {kind = w.fault}}
+	if w.fault != .None || latch.failed {return p, {kind = w.fault}}
 	p.ops, p.classes, p.groups = w.ops[:], w.classes[:], w.groups
 	pattern_starts(&p)
 	return
+}
+
+// The longest text of a pattern, as the library reads it, and the most memory that its tree
+// takes for each byte of it: a `\\W` in a class is five ranges in an array that is made
+// twice as large each time, and what it leaves behind is not used again.
+@(private = "file")
+PATTERN_MAX_TEXT :: 1 << 18
+PATTERN_TREE_BYTES :: 512
+when NEWTPAD_TESTS {
+	pattern_tree_most: int // nomemorytest: the most that was taken
+}
+
+// An allocator that gives nothing more after the first refusal, and says that there was one.
+// (A dynamic arena that got no block hands out bad pointers afterwards.) What was made with
+// it must not outlive it.
+Latch_Mem :: struct {
+	backing: mem.Allocator,
+	failed:  bool,
+}
+
+latch_mem_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	l := (^Latch_Mem)(data)
+	takes := mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed
+	if takes && size > 0 && l.failed {return nil, .Out_Of_Memory}
+	b, err := l.backing.procedure(l.backing.data, mode, size, alignment, old, old_size, loc)
+	if takes && size > 0 && (err != nil || raw_data(b) == nil) {
+		l.failed = true
+		return nil, .Out_Of_Memory
+	}
+	return b, err
 }
 
 // The reason a pattern was refused, in words. `query` is what the user typed.
@@ -145,6 +198,8 @@ pattern_fault_text :: proc(query: []u8, f: Pattern_Fault) -> string {
 		return "The regex is too large"
 	case .Text:
 		return "The regex is not valid text"
+	case .No_Memory:
+		return "There is not enough memory for this search"
 	case .Other:
 	}
 	return "The regex is not valid"
@@ -172,9 +227,11 @@ pattern_text :: proc(t: ^Pattern_Text) -> (fault: Pattern_Fault) {
 	s := t.src
 	open: [dynamic]int
 	empty := false // the last thing written was `(`, `(?:` or `|`
+	nothing := false // the choice before this one was empty, and `|` came right after it
 	for i := 0; i < len(s); {
 		was_empty := empty
 		empty = false
+		defer if !empty {nothing = false}
 		switch s[i] {
 		case '\\':
 			n: int
@@ -201,7 +258,7 @@ pattern_text :: proc(t: ^Pattern_Text) -> (fault: Pattern_Fault) {
 			n := 3 if strings.has_prefix(s[i:], "(?:") else 1
 			pattern_put(t, s[i:i + n], i)
 			i += n
-			empty = true
+			empty, nothing = true, false
 		case ')':
 			if len(open) == 0 {return {kind = .Unopened, at = i}}
 			pop(&open)
@@ -211,7 +268,11 @@ pattern_text :: proc(t: ^Pattern_Text) -> (fault: Pattern_Fault) {
 			pattern_put(t, ")", i)
 			i += 1
 		case '|':
-			pattern_put(t, "|", i)
+			// Empty choices in a row are one: the second is never taken. The library calls
+			// itself for each of them, and 20,000 ended the program.
+			choice_empty := was_empty || i == 0
+			if !(choice_empty && nothing) {pattern_put(t, "|", i)}
+			nothing = choice_empty
 			i += 1
 			empty = true
 		case 0:
@@ -397,7 +458,10 @@ pattern_op :: proc(w: ^Pattern_Writer, kind: Pattern_Op_Kind, x := 0, y := 0, r 
 		w.fault = .Too_Large
 		return at - 1
 	}
-	append(&w.ops, Pattern_Op{kind = kind, r = r, x = i32(x), y = i32(y)})
+	if n, _ := append(&w.ops, Pattern_Op{kind = kind, r = r, x = i32(x), y = i32(y)}); n != 1 {
+		w.fault = .No_Memory
+		return max(at - 1, 0)
+	}
 	return at
 }
 
@@ -422,9 +486,12 @@ pattern_node :: proc(w: ^Pattern_Writer, n: rx_parser.Node) {
 	case ^rx_parser.Node_Rune_Class:
 		at, ok := w.of_node[v]
 		if !ok {
-			if w.fold {pattern_fold(&v.data)}
-			for r in v.runes {append(&v.ranges, rx_parser.Rune_Class_Range{r, r})}
-			at = pattern_class_add(w, v.ranges[:], v.negating)
+			set: rx_parser.Rune_Class_Data // a copy: the tree's own memory has no room for more
+			append(&set.runes, ..v.runes[:])
+			append(&set.ranges, ..v.ranges[:])
+			if w.fold {pattern_fold(&set)}
+			for r in set.runes {append(&set.ranges, rx_parser.Rune_Class_Range{r, r})}
+			at = pattern_class_add(w, set.ranges[:], v.negating)
 			w.of_node[v] = at
 		}
 		pattern_op(w, .Class, int(at))
@@ -448,6 +515,7 @@ pattern_node :: proc(w: ^Pattern_Writer, n: rx_parser.Node) {
 			at = a.left
 		}
 		append(&alts, at)
+		if len(alts) == 0 {return} // no memory: pattern_compile says so
 		ends := make([dynamic]int)
 		for k := len(alts) - 1; k > 0; k -= 1 {
 			split := pattern_op(w, .Split)
@@ -625,6 +693,7 @@ pattern_fold :: proc(c: ^rx_parser.Rune_Class_Data) {
 @(private = "file")
 pattern_starts :: proc(p: ^Pattern) {
 	seen := make([]bool, len(p.ops))
+	if len(seen) != len(p.ops) {return} // no memory (pattern_compile)
 	todo := make([dynamic]i32)
 	// What can be the first character, past every test that takes none. `from_bol`: is
 	// anything reached without passing a `^`?

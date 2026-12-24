@@ -2844,6 +2844,7 @@ Document :: struct {
 	// offset compare alone reads a sort as "nothing moved" while [s,e) has come
 	// to span a different row's field. See table_edit_line_intact (table.odin).
 	table_edit_snap:   [dynamic]u8,
+	cell_out:          Cell_Out, // the open cell's text for the backup and the crash journal
 	table_edit_pad:    int, // separators in front of the value: a cell that a short row does not have
 	table_edit_quote:  bool, // ...and such a cell's quotes: those of the one before it
 	table_edit_below:  bool, // it is in the empty row after the last one
@@ -3044,6 +3045,9 @@ Document :: struct {
 	// How that state was read or written. The same text in another encoding, or
 	// with a BOM more or less, is other bytes.
 	saved_enc:  base.Encoding,
+	// A save put U+FFFD in place of half pairs (doc_halves_replace). An undo brings them back,
+	// and the next save asks again.
+	halves_out: bool,
 	saved_bom:  bool,
 	saved_len:  int, // and how long that text is; an unmodified document's own length
 	// The bytes of every append absorbed from the file (doc_absorb_append), in
@@ -3138,6 +3142,12 @@ Document :: struct {
 	// Ends with a save of the whole text: the document is then read again from what it
 	// wrote (doc_save_reread).
 	src_damaged:  bool,
+	// ...and then what was typed is in this file in the Recovered folder (pieces.odin).
+	pieces_file:  string, // heap
+	pieces_stamp: plat.File_Stamp,
+	pieces_rev:   u64, // the revision it was written at, if `pieces_seen`
+	pieces_seen:  bool,
+	pieces_at:    time.Tick, // the last try
 	// The last save of this tab failed with the old file gone, and its text stayed in
 	// this file beside it (Write_Error.Kept). The next save that has the text in a
 	// file takes it away, while it is still what that save wrote.
@@ -3179,6 +3189,8 @@ Document :: struct {
 	// write nothing new first checks the file still has it: another program may
 	// have deleted, emptied or replaced it.
 	backup_size:  i64,
+	// The open cell that is in it beside the text of that revision (Cell_Out.id); 0: none.
+	backup_cell:  u64,
 	// The last session_save needed a backup of this buffer and could not write it: the footer warns and the autosave retries. False after a good
 	// backup and for a buffer that needs none (clean, or over BACKUP_MAX).
 	backup_failed: bool,
@@ -3371,6 +3383,8 @@ Find :: struct {
 	// The aim of a replace: it does not go round to the first match, and the list keeps
 	// its place (find_search_again). `ended`: it found none (find_ended).
 	aim_stop:     bool,
+	aim_tabs:     bool, // past the last match comes the next tab (find_aim)
+	hop:          int, // a step came to this tab's last match (1) or its first (-1): find_hop
 	ended:        bool,
 	// The caret and the anchor when the wait began, for the aim and for the
 	// auto-select: a caret that moved since then is the user's, and ends the wait.
@@ -3803,6 +3817,8 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.table_edit_buf)
 	delete(doc.table_edit_orig)
 	delete(doc.table_edit_snap)
+	delete(doc.cell_out.text)
+	doc.cell_out = {}
 	delete(doc.table_q.ckpts)
 	doc.table_q = {} // a reload zeroes the struct anyway; a bare close must not keep a dangling header
 	table_sort_free(doc)
@@ -3832,6 +3848,8 @@ doc_close :: proc(doc: ^Document) {
 	delete(doc.recovered_file)
 	delete(doc.recovered_title)
 	doc.recovered_file, doc.recovered_title = "", ""
+	delete(doc.pieces_file) // the name: the file is all that is left of what was typed
+	doc.pieces_file = ""
 	delete(doc.save_kept) // the name; the file is the user's to find, and the card named it
 	doc.save_kept = ""
 	plat.file_close(&doc.fv)
@@ -4308,12 +4326,13 @@ doc_form_settle :: proc(doc: ^Document) {
 doc_odd_lost :: proc(doc: ^Document) -> bool {return doc.odd && doc.enc != .UTF16LE && doc.enc != .UTF16BE}
 
 // How many characters a save in the tab's encoding would lose: the ones that
-// Windows-1252 does not have; for UTF-16 the bytes that are no text; for any other
-// encoding the odd last byte of a UTF-16 file. Not zero: ask before the save.
+// Windows-1252 does not have; for UTF-16 the bytes that are no text; for UTF-8 the halves
+// of a surrogate pair, when the file on disk is not UTF-8 with them in it already; for any
+// but UTF-16 the odd last byte of a UTF-16 file. Not zero: ask before the save.
 doc_save_lost :: proc(doc: ^Document) -> (lost: int) {
 	doc_form_settle(doc)
 	if doc_odd_lost(doc) {lost = 1}
-	if doc.enc == .UTF8 {return}
+	if doc.enc == .UTF8 {return lost + (doc_halves(doc) if doc.saved_enc != .UTF8 || doc.halves_out else 0)}
 	buf: [16 * 1024]u8
 	for pos := 0; pos < doc.pt.length; {
 		n := base.pt_read_ex(&doc.pt, pos, buf[:], true)
@@ -4325,6 +4344,44 @@ doc_save_lost :: proc(doc: ^Document) -> (lost: int) {
 		pos += n
 	}
 	return
+}
+
+// How many halves of a surrogate pair the text has (encoding.odin, base: three bytes each,
+// ED A0..BF xx). UTF-8 has no form for them: a program that reads such a file sees other
+// letters, and so does Newtpad, when little else in it says that it is UTF-8. `at` gets
+// their places.
+@(private = "file")
+doc_halves :: proc(doc: ^Document, at: ^[dynamic]int = nil) -> (n: int) {
+	buf: [16 * 1024]u8
+	for pos := 0; pos < doc.pt.length; {
+		got := base.pt_read_ex(&doc.pt, pos, buf[:], true)
+		if got == 0 {break}
+		for i := 0; i + 2 < got; i += 1 {
+			if buf[i] != 0xED || buf[i + 1] & 0xE0 != 0xA0 || buf[i + 2] & 0xC0 != 0x80 {continue}
+			n += 1
+			if at != nil {append(at, pos + i)}
+		}
+		if pos + got >= doc.pt.length {break}
+		pos += max(got - 2, 1) // one can lie across the end; two bytes are never a whole one
+	}
+	return
+}
+
+// Each half becomes U+FFFD, as the question before the save said: one undo step. Both have
+// three bytes, so nothing else moves. False without memory: nothing changed.
+doc_halves_replace :: proc(doc: ^Document) -> bool {
+	_, temp := edit_mem_begin()
+	at := make([dynamic]int, 0, 16, temp)
+	n := doc_halves(doc, &at)
+	if edit_mem_refused() || len(at) != n {return false}
+	if n == 0 {return true}
+	cursor, anchor := doc.cursor, doc.anchor
+	if !doc_batch_begin(doc, .Replace) {return false}
+	for p in at {doc_replace_range(doc, p, 3, {0xEF, 0xBF, 0xBD})}
+	if !doc_batch_end(doc, n) {return false}
+	doc.cursor, doc.anchor = cursor, anchor
+	doc.halves_out = true
+	return true
 }
 
 // THE FIRST STEP OF EVERY SAVE. A large file is read in blocks from the file itself
@@ -4388,6 +4445,7 @@ doc_save_reread :: proc(doc: ^Document) {
 	}
 	doc.recovered = false
 	doc.src_damaged, doc.modified = true, true
+	doc.pieces_rev, doc.pieces_seen = doc.revision, true // the file has it all until the next edit
 }
 
 doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
@@ -4484,9 +4542,10 @@ doc_save_landed :: proc(doc: ^Document, app: ^App, newpath: string, t: plat.Save
 	doc.form_unknown = false // the file is the tab's own now
 	if what.form.enc != .UTF16LE && what.form.enc != .UTF16BE {doc.odd = false} // ...and does not have the byte any more
 	path_changed := doc.path != newpath
-	if doc.path_owned {
-		delete(doc.path)
-	}
+	// The old name goes last: `t.real` can be that very memory, when the caller saves to
+	// doc.path, and the stamp below is asked by it.
+	old_path := doc.path if doc.path_owned else {}
+	defer delete(old_path)
 	doc.path = newpath
 	doc.path_owned = true
 	doc.saved_id = what.state_id
@@ -4502,6 +4561,9 @@ doc_save_landed :: proc(doc: ^Document, app: ^App, newpath: string, t: plat.Save
 	// was written since the save began is newer.
 	if same || doc.backup_rev <= what.revision {doc.backup_good = false}
 	backup_run_void(doc)
+	// Its file goes too: a process that ends before the next session.txt would start again
+	// with that older text, as unsaved.
+	if same {backup_drop(doc.backup_slot)}
 	when NEWTPAD_TESTS {if save_commit_hook != nil {save_commit_hook(t.real)}}
 	// Record the file as we just left it, or the watcher reports our own write
 	// as an external change on its next pass. The mtime and the ID are read
@@ -4533,6 +4595,7 @@ doc_save_landed :: proc(doc: ^Document, app: ^App, newpath: string, t: plat.Save
 	verify_snap_free(&doc.vsnap)
 	doc.shash = nil
 	if path_changed {doc_type_resolve(doc, .Path_Changed)} // Save As: the name may say something new
+	if same {pieces_done(doc)}
 	if reread {doc_save_reread(doc)}
 	half_saved_drop(app, half) // last: the document can have read its text from the copy
 }
@@ -5890,6 +5953,7 @@ history_walk :: proc(doc: ^Document, back: bool, n: int) {
 	doc.pre_root, doc.pre_len = doc.pt.root, doc.pt.length
 	intrinsics.atomic_store(&doc.pre_ok, true)
 	intrinsics.atomic_add(&doc.editing, 1)
+	c, in_table := table_cur(doc)
 	for _ in 0 ..< steps {
 		cur := state_take(doc) // the state we leave keeps its own description
 		cur.kind, cur.count, cur.cell = doc.state_kind, doc.state_count, doc.state_cell
@@ -5905,6 +5969,7 @@ history_walk :: proc(doc: ^Document, back: bool, n: int) {
 	intrinsics.atomic_sub(&doc.editing, 1)
 	intrinsics.atomic_store(&doc.pre_ok, false)
 	doc.last_edit = .None
+	if in_table && !c.head {table_off_header(doc)} // the table changes no header itself
 }
 
 // Change the encoding the document will be SAVED as. The buffer is already
@@ -8117,6 +8182,13 @@ doc_row_ends_at_break :: proc(doc: ^Document, vis_end: int) -> bool {
 	return b == '\n' || b == '\r'
 }
 
+// Is a range that starts at `at` on the row that ends at `end`, or below it? At a soft wrap
+// `end` is the next row's first byte: marked on both rows, it left a sliver at the right end
+// of this one. At a line break or the end of the text it is this row's.
+row_has_start :: proc(doc: ^Document, at, end, vis_end: int) -> bool {
+	return at < end || at == end && (end >= doc.pt.length || doc_row_ends_at_break(doc, vis_end))
+}
+
 doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
 	lo, hi := doc_view_sel_range(doc) // the filter's selection over filter rows, never the hidden one
 	if lo == hi {return 0}
@@ -8130,7 +8202,7 @@ doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows
 		// A Gap is never selectable: it shares its offset with the next row, so the
 		// overlap test alone would paint it.
 		if it.kind == .Gap {continue}
-		if lo <= end && hi > start { // selection overlaps [start, end]
+		if row_has_start(doc, lo, end, vis_end) && hi > start { // selection overlaps [start, end]
 			rhs := 0 if wrapped else H_SCROLL
 			startcol := min(line_cell_col(doc, t, start, max(start, lo)), VISIBLE_COLS)
 			endcol := min(line_cell_col(doc, t, start, min(vis_end, hi)), VISIBLE_COLS)

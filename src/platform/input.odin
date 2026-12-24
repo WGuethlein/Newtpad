@@ -272,6 +272,10 @@ held_press_back :: proc "contextless" (w: ^Window) {
 //
 // It stops after a mouse press. The frame acts on the press after the keys that came
 // before it; what came after it is taken by the next frame.
+//
+// And before the release that ends a drag, when the drag moved in this call: after a frame
+// that took long all of it waits here, and the release would end the drag before a frame
+// had seen where it went.
 window_pump_events :: proc(w: ^Window) {
 	msg: win.MSG
 	held_press_back(w)
@@ -280,6 +284,7 @@ window_pump_events :: proc(w: ^Window) {
 		return
 	}
 	w.pump_more = false
+	dragged := false
 	// Room first: with no memory for an event its message stays with Windows.
 	for input_reserve(&w.input, INPUT_ROOM) {
 		if !win.PeekMessageW(&msg, nil, 0, 0, win.PM_REMOVE) {
@@ -287,6 +292,7 @@ window_pump_events :: proc(w: ^Window) {
 			break
 		}
 		pressed := window_pressed(w)
+		x, y := w.mouse_x, w.mouse_y
 		switch msg.message {
 		case win.WM_QUIT:
 			w.should_close = true
@@ -302,7 +308,21 @@ window_pump_events :: proc(w: ^Window) {
 			w.pump_more = true
 			break
 		}
+		dragged = dragged || w.mouse_down && (w.mouse_x != x || w.mouse_y != y)
+		if dragged && win.PeekMessageW(&msg, nil, 0, 0, win.PM_NOREMOVE) && msg.message == win.WM_LBUTTONUP {
+			w.pump_more = true
+			break
+		}
 	}
+}
+
+// In the middle of long work on this thread: is Esc the next key that waits? Then it is taken,
+// and the work has to end. Every other key stays where it is. The look also tells Windows
+// that the program is alive.
+window_esc_take :: proc() -> bool {
+	msg: win.MSG
+	if !win.PeekMessageW(&msg, nil, win.WM_KEYDOWN, win.WM_KEYDOWN, win.PM_NOREMOVE) || msg.wParam != win.VK_ESCAPE {return false}
+	return bool(win.PeekMessageW(&msg, nil, win.WM_KEYDOWN, win.WM_KEYDOWN, win.PM_REMOVE))
 }
 
 @(private = "file")

@@ -119,6 +119,7 @@ g_emerg: struct {
 	rhash:  u64, // ...over the current record
 	failed: bool, // a write failed: the trailer is not written
 	last:   u64, // the last id this process used
+	cell:   ^Cell_Out, // while a text is written: the open cell in it
 }
 @(private = "file")
 g_emerg_buf: [EMERG_BUF]u8
@@ -260,6 +261,21 @@ emerg_put_val :: proc "contextless" (p: rawptr, size: int) {
 	emerg_put(([^]u8)(p)[:size])
 }
 
+// The bytes of the text from `pos` on, without the ones that the open cell replaces, and
+// with what it writes (g_emerg.cell; cell_out.odin).
+@(private = "file")
+emerg_put_text :: proc "contextless" (b: []u8, pos: int) #no_bounds_check {
+	o := g_emerg.cell
+	if o == nil {
+		emerg_put(b)
+		return
+	}
+	k := clamp(o.at - pos, 0, len(b))
+	emerg_put(b[:k])
+	if o.at >= pos && o.at < pos + len(b) {emerg_put(o.text[:])}
+	emerg_put(b[max(k, clamp(o.at + o.n - pos, 0, len(b))):])
+}
+
 // Walk `pt`'s pieces in order. With `emit`, write their bytes; without, only
 // check them. False if the tree cannot be read as a whole: a piece out of its
 // chunk or its source, a source that is a file (its reads take a cache and a
@@ -302,7 +318,7 @@ emerg_walk :: proc "contextless" (pt: ^base.Piece_Table, root: ^base.Node, lengt
 		}
 		total += pc.len
 		if total > length {return false}
-		if emit {emerg_put(bytes)}
+		if emit {emerg_put_text(bytes, total - pc.len)}
 		n = n.right
 	}
 	return total == length
@@ -379,14 +395,15 @@ emergency_write :: proc(a: ^App) -> bool #no_bounds_check {
 emerg_keeps :: proc "contextless" (d: ^Document, ti: int) -> bool {
 	if d == nil || about_tab(d) {return false}
 	if d.path == "" && !d.modified && d.pt.length == 0 {return false}
-	needs := doc_unsaved(d) || (d.path == "" && d.pt.length > 0)
+	needs := doc_unsaved(d) || cell_out(d) != nil || (d.path == "" && d.pt.length > 0)
 	if ti >= MAX_SESSION_TABS && !needs {return false}
 	return true
 }
 
 @(private = "file")
 emerg_record :: proc(d: ^Document) #no_bounds_check {
-	needs := doc_unsaved(d) || (d.path == "" && d.pt.length > 0)
+	cell := cell_out(d)
+	needs := doc_unsaved(d) || cell != nil || (d.path == "" && d.pt.length > 0)
 	// THE RULE: the journal's text for a tab is never worse than its named
 	// autosave, and never nothing when a text exists. In the middle of a command
 	// (between the halves of a replace, between the edits of Replace All or a
@@ -413,6 +430,8 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 		want_text = length <= BACKUP_MAX
 		text_ok = want_text && emerg_walk(&d.pt, root, length, false)
 	}
+	if !text_ok || root != d.pt.root {cell = nil} // it fits the text as it is now
+	text_len := length + (len(cell.text) - cell.n if cell != nil else 0)
 	mtime, size := session_stamp_of(d)
 	r := Emerg_Rec {
 		magic       = EMERG_REC_MAGIC,
@@ -431,7 +450,7 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 		size        = size,
 		nbook       = u32(min(len(d.bookmarks), SESSION_BOOKMARKS_MAX)),
 		path_len    = u32(len(d.path)),
-		text_len    = i64(length) if text_ok else 0,
+		text_len    = i64(text_len) if text_ok else 0,
 	}
 	rec_path := d.path
 	if emerg_recovered_unedited(d) {
@@ -456,7 +475,10 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 	if text_ok {
 		// The second walk writes; the first proved the tree whole. The main
 		// thread is stopped (or is this thread), so nothing changed between.
+		g_emerg.cell = cell
 		if !emerg_walk(&d.pt, root, length, true) {g_emerg.failed = true}
+		g_emerg.cell = nil
+		if cell != nil && cell.at == length {emerg_put(cell.text[:])} // a new row at the end
 	}
 	h := g_emerg.rhash
 	emerg_put_val(&h, 8)
@@ -675,6 +697,14 @@ emergency_adopt_file :: proc(dir, path: string, kept, to_recovered: bool) -> (r:
 			if !fok || !kept_write(dst, er.text) {
 				r.outcome = .Failed
 				return
+			}
+		}
+		// With Restore session off the start opens what session.txt names too
+		// (session_start_restore). The autosave of a text that is in the Recovered folder now
+		// is an older one of it, and a clean tab's is older than its file.
+		if same && !kept {
+			for &er in j.records {
+				if er.rec.flags & (EMERG_TEXT | EMERG_CLEAN) != 0 && er.rec.backup >= 0 {plat.file_delete(fmt.tprintf("%s\\backups\\backup-%d", dir, er.rec.backup))}
 			}
 		}
 		r.outcome = .Stale

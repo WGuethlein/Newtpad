@@ -710,6 +710,36 @@ when NEWTPAD_TESTS {
 		}
 		q := question_head(&app)
 		gx_chk(bad, q != nil && q.kind == .Close_Tab, "the Close question is still showing after three recoveries")
+
+		// In software now. Back to the card when the list of cards changed and was quiet for
+		// 10 s, once.
+		losses.hard = true // as the frames before the loss have it
+		t0 := time.tick_now()
+		after :: proc(t0: time.Tick, s: f64) -> time.Tick {return time.tick_add(t0, time.Duration(s * f64(time.Second)))}
+		for s in 0 ..< 30 {gfx_hardware_again(&gfx, &losses, after(t0, f64(s)))}
+		gx_chk(bad, !plat.gfx_is_lost(&gfx) && gfx.software, "the cards are the same for 30 s: still in software")
+		plat.g_test_adapters_changed = true
+		gfx_hardware_again(&gfx, &losses, after(t0, 40))
+		gfx_hardware_again(&gfx, &losses, after(t0, 45))
+		plat.g_test_adapters_changed = true // the update goes on
+		gfx_hardware_again(&gfx, &losses, after(t0, 46))
+		gfx_hardware_again(&gfx, &losses, after(t0, 55))
+		gx_chk(bad, !plat.gfx_is_lost(&gfx), "the list changed, and again 6 s later: it waits")
+		gfx_hardware_again(&gfx, &losses, after(t0, 57))
+		lost := plat.gfx_is_lost(&gfx)
+		act := gfx_loss_decide(&losses, after(t0, 57), plat.gfx_software_requested())
+		ok := lost && device_recover(&app, &gfx, &text, &qp, act)
+		gx_chk(bad, ok && act == .Recover && !gfx.software && gfx.how == .Hardware, fmt.tprintf("10 s later: drawing with the card again (%v, %v, software %v)", lost, act, gfx.software))
+		b := shot(&gfx, &rc)
+		differ, _, _ := dr_diff(a, b)
+		gx_chk(bad, differ == 0, fmt.tprintf("the next frame equals the first one (%d pixels differ)", differ))
+		for _ in 0 ..< 3 {
+			plat.gfx_force_lost(&gfx)
+			device_recover(&app, &gfx, &text, &qp, gfx_loss_decide(&losses, after(t0, 60), plat.gfx_software_requested()))
+		}
+		plat.g_test_adapters_changed = true
+		for s in 61 ..< 100 {gfx_hardware_again(&gfx, &losses, after(t0, f64(s)))}
+		gx_chk(bad, gfx.software && !plat.gfx_is_lost(&gfx), "three losses again: software, and it stays there")
 	}
 
 	// A loss that ResizeBuffers reports, before any Present: a window that grows

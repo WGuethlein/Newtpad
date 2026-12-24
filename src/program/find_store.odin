@@ -343,7 +343,7 @@ store_flush :: proc(st: ^Match_Store) -> bool {
 	return true
 }
 
-// The text got longer, and everything below `ls`, the start of a line, is as it was. Take
+// The text changed, and everything below `ls`, the start of a line, is as it was. Take
 // away what has to be searched again, and give the state to go on from. The last piece goes
 // too while it is short, so a file that grows by a line at a time does not get a piece for
 // each line. No worker may run.
@@ -353,7 +353,7 @@ store_trim :: proc(st: ^Match_Store, ls: int, from: Scan_State) -> Scan_State {
 	for np := st.np; np > 0; np -= 1 {
 		p := store_piece(st, np - 1)
 		if p.last < ls && ls - p.at.pos >= STORE_SPAN {break}
-		if p.at.pos < ls {from = p.at} else {from.n = p.at.n}
+		if p.at.pos < ls {from = p.at} else {from.n, from.nlines = p.at.n, p.at.nlines} // in the line at `ls`
 		st.line, st.lines = p.line, p.line0
 		if c := len(st.arena) - 1; c >= 0 && len(p.data) > 0 {
 			// Its room is the last that was taken, or lies in a chunk before.
