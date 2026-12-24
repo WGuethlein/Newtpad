@@ -400,7 +400,7 @@ menu_filter_query_rune :: proc(app: ^App, r: rune) -> bool {
 menu_filter_query_back :: proc(app: ^App) -> bool {
 	if !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return false}
 	if app.menu.query_len == 0 {return false} // nothing to delete: let Backspace mean what it means
-	app.menu.query_len -= base.char_before(app.menu.query[:app.menu.query_len])
+	app.menu.query_len = base.whole_back(app.menu.query[:app.menu.query_len], app.menu.query_len)
 	menu_filter_requery(app)
 	return true
 }

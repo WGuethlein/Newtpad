@@ -54,11 +54,12 @@ test_characters :: proc(t: ^testing.T) {
 	for i := len(text) - 1; i >= 0; i -= 1 {pt_insert(&pt, 0, transmute([]u8)text[i:i + 1])} // ...then one for each byte
 	want := []int{0, 1, 2, 4, 5, 6, 9, 13, 14, 15}
 	for k in 0 ..< len(want) - 1 {
-		testing.expect_value(t, pt_char_next(&pt, want[k]), want[k + 1])
-		testing.expect_value(t, pt_char_prev(&pt, want[k + 1]), want[k])
+		testing.expect_value(t, whole_next(&pt, want[k]), want[k + 1])
+		testing.expect_value(t, whole_prev(&pt, want[k + 1]), want[k])
+		for i in want[k] ..< want[k + 1] {testing.expect_value(t, pt_char_floor(&pt, i), want[k])}
 	}
-	testing.expect_value(t, pt_char_next(&pt, len(text)), len(text))
-	testing.expect_value(t, pt_char_prev(&pt, 0), 0)
+	testing.expect_value(t, whole_next(&pt, len(text)), len(text))
+	testing.expect_value(t, whole_prev(&pt, 0), 0)
 }
 
 // The question before a save whether a UTF-16 file needs a mark, without memory.

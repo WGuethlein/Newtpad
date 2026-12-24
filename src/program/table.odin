@@ -5138,7 +5138,7 @@ table_edit_start :: proc(doc: ^Document, r, col, fs, fe: int, val: string) {
 table_edit_begin :: proc(doc: ^Document, at: Table_Pos, fs, fe: int, val: string) {
 	p := at.p
 	doc.table_editing = true
-	doc.table_edit_pad, doc.table_edit_quote, doc.table_edit_sel, doc.table_edit_flushed = 0, false, 0, 0
+	doc.table_edit_pad, doc.table_edit_quote, doc.table_edit_sel, doc.table_edit_typed, doc.table_edit_flushed = 0, false, 0, 0, 0
 	doc.table_edit_below, doc.table_edit_new = at.below, false
 	doc.table_cur.typed = false
 	doc.table_edit_row = -1

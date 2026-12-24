@@ -42,4 +42,5 @@ caret_tell_windows :: proc(rc: ^Render_Ctx) {
 	g_caret_drawn = {}
 	if !caret_takes_typing(rc.app) {c = {}}
 	plat.window_caret_set(rc.window, c)
+	a11y_frame(rc)
 }

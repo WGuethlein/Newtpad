@@ -33,6 +33,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import base "src:base"
 import plat "src:platform"
 
 CLOSED_MAX :: 20
@@ -122,8 +123,8 @@ closed_reopen :: proc(a: ^App) -> (r: Reopen_Result, name: string) {
 	d := app_active(a)
 	if d == nil || d.path != c.path {return .Reopened, name}
 	L := d.pt.length
-	d.cursor = clamp(c.cursor, 0, L)
-	d.anchor = clamp(c.anchor, 0, L)
+	d.cursor = base.whole_land(&d.pt, c.cursor) // as in session_tab_place
+	d.anchor = base.whole_land(&d.pt, c.anchor)
 	d.top = clamp(c.top, 0, L)
 	// Positions first: doc_view_apply re-anchors top to a line start, as in
 	// session_restore.

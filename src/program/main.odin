@@ -414,6 +414,7 @@ main :: proc() {
 	perf_mark("start: theme+fonts+metrics")
 	window.on_resize = on_resize
 	window.resize_user = &rc
+	a11y_start(&rc)
 	// Both callbacks take rc: a DPI change has to update the layout metrics and
 	// re-rasterize glyphs BEFORE the window resizes, because that resize sends a
 	// nested WM_SIZE which repaints through on_resize.

@@ -831,6 +831,8 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 	pos := p
 	col := 0
 	last_break := -1 // offset just after the most recent space/tab that fit
+	walk: base.Whole_Walk
+	whole := p // where the whole character begins that the walk is in
 	for pos < L {
 		n := base.pt_read(&doc.pt, pos, buf[:min(len(buf), L - pos)])
 		if n == 0 {break}
@@ -867,12 +869,16 @@ wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := 
 			// can see this choice -- every other tab fixture sits on a first
 			// visual row, where the two origins are the same number.
 			cw := plat.text_cell_width_at(t, r, col, .Doc)
+			at := pos + i
+			if base.whole_step(&walk, r) {whole = at} else if last_break == at {last_break = at + sz} // a mark on the space
 			if col + cw > c && col > 0 {
-				if last_break > p {return last_break, false}
-				return pos + i, false // char-break an over-long word
+				if last_break > p && last_break <= whole {return last_break, false}
+				// Char-break an over-long word, before a whole character. One that is wider than
+				// the row is cut, or the rest of it would never show.
+				return whole if whole > p else at, false
 			}
 			col += cw
-			if buf[i] == ' ' || buf[i] == '\t' {last_break = pos + i + sz}
+			if buf[i] == ' ' || buf[i] == '\t' {last_break = at + sz}
 			i += sz
 		}
 		if i == 0 {break}
@@ -2822,6 +2828,7 @@ Document :: struct {
 	table_edit_col:    int,
 	table_edit_buf:    [dynamic]u8,
 	table_edit_caret:  int, // byte offset within table_edit_buf
+	table_edit_typed:  int, // Field_State.typed
 	// The value table_edit_buf was opened with. table_edit_commit compares the two
 	// and writes nothing when they match: a click and a click-away is a read, not
 	// an edit.
@@ -3242,6 +3249,7 @@ Document :: struct {
 	// run of typing continues only while both still match.
 	last_edit:    Edit_Kind,
 	last_edit_at: int,
+	typed:        Typed_End, // zero: nothing typed since the caret moved
 	last_run:     Edit_Run, // what the newest step can grow by, while last_edit is not .None
 	last_break:   bool, // ...and whether the last edit of it deleted a line break
 	// Column-edit run identity. A held key over a rectangle issues one batch per
@@ -3251,6 +3259,7 @@ Document :: struct {
 	// is the run the current undo entry belongs to, and 0 means "not a run".
 	block_run:      int,
 	last_block_run: int,
+	block_typed:    Block_Typed, // where the text typed into the rectangle ends (block.odin)
 	// What produced the CURRENT state, and how much of it. Each Snapshot carries
 	// the same for the state it holds, so the description travels with a state as
 	// it moves between the undo and redo stacks — otherwise a state that came
@@ -3810,6 +3819,8 @@ doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: snapshots freed")
 	delete(doc.bookmarks)
 	doc.bookmarks = nil // same freed-but-live header hazard as lex_idx above
+	delete(doc.block_typed.at)
+	doc.block_typed = {}
 	find_fields_free(&doc.find)
 	delete(doc.table_widths)
 	delete(doc.table_align)
@@ -4802,7 +4813,7 @@ count_newlines :: proc(doc: ^Document, pos, count: int) -> (c: int) {
 }
 
 // The status bar's character count over [pos, pos+count), and the newlines in the
-// same pass. One character is one Right-arrow step (base.char_at); one that starts on \r or
+// same pass. One character is one Right-arrow step (base.whole_step); one that starts on \r or
 // \n counts none, which covers LF, CRLF (doc_cursor_right's two-byte step lands on both)
 // and a lone CR. One that starts before the end and runs past it counts, as the arrow
 // press that crosses the end would.
@@ -4810,6 +4821,7 @@ count_newlines :: proc(doc: ^Document, pos, count: int) -> (c: int) {
 count_sel_chars :: proc(doc: ^Document, pos, count: int) -> (chars, newlines: int) {
 	buf: [4096]u8
 	end := min(pos + count, doc.pt.length)
+	walk: base.Whole_Walk
 	for p := pos; p < end; {
 		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), doc.pt.length - p)])
 		if n == 0 {break}
@@ -4817,9 +4829,15 @@ count_sel_chars :: proc(doc: ^Document, pos, count: int) -> (chars, newlines: in
 		for i < n && p + i < end {
 			if n - i < base.CHAR_MAX && i > 0 && p + n < doc.pt.length {break} // read on from here
 			b := buf[i]
+			if walk.plain && b >= 0x20 && b < 0x7F { 	// the ordinary letter
+				chars += 1
+				i += 1
+				continue
+			}
 			if b == '\n' {newlines += 1}
-			if b != '\n' && b != '\r' {chars += 1}
-			i += 1 if b < 0x80 else base.char_at(buf[i:n]).size
+			ch := base.char_at(buf[i:n])
+			if base.whole_step(&walk, ch.r) && b != '\n' && b != '\r' {chars += 1}
+			i += ch.size
 		}
 		p += i
 	}
@@ -6377,8 +6395,8 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	if carried {doc.file_type, doc.type_src = prev_type, prev_src}
 	// Preserve position by byte offset, clamped — the file may have shrunk.
 	L := doc.pt.length
-	doc.cursor = clamp(cursor, 0, L)
-	doc.anchor = clamp(anchor, 0, L)
+	doc.cursor = base.whole_land(&doc.pt, cursor)
+	doc.anchor = base.whole_land(&doc.pt, anchor)
 	doc.top = clamp(top, 0, L)
 	doc.table_cur = cell // it counts only while the caret is where it was
 	// Applied after the position clamps, not before: doc_view_apply re-anchors
@@ -6497,9 +6515,15 @@ set_cursor :: proc(doc: ^Document, pos: int, select: bool) {
 		block_clear(doc)
 	}
 	doc.goal = {}
-	if pos != doc.cursor {doc.last_edit = .None} // the caret moved: a run is over, also when it comes back
+	if pos != doc.cursor {doc.last_edit, doc.typed = .None, {}} // the caret moved: a run is over, also when it comes back
 	doc.cursor = pos
 	if !select {doc.anchor = pos}
+}
+
+// `lo` to `hi`, with the caret at `hi`. Equal: only the caret.
+doc_select_range :: proc(doc: ^Document, lo, hi: int) {
+	set_cursor(doc, lo, false)
+	if hi != lo {set_cursor(doc, hi, true)}
 }
 
 // Replace the selection (possibly empty) with `text` (possibly empty) as ONE
@@ -6558,13 +6582,27 @@ doc_insert_text :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Paste) ->
 	}
 	span, ok := edit_begin(doc, kind, text, run)
 	if !ok {return false}
+	if w := doc.typed; w.rev + 1 == doc.revision && doc.cursor == w.caret && doc.anchor == w.caret {doc.cursor, doc.anchor = w.end, w.end}
 	// With no selection doc_sel_range is (cursor, cursor), so this is a plain
 	// insert at the caret; with one it is a single replace rather than a delete
 	// and an insert at the same offset (bookmarks_shift_replace explains why the
 	// difference is not cosmetic).
 	replace_sel_raw(doc, text, span)
+	if kind != .Replace && !doc.batch {
+		// An accent after the caret has joined what was typed. The caret goes after both, but
+		// what is typed next goes right behind this text: an emoji comes as several characters.
+		doc.typed = {end = doc.cursor, caret = base.whole_land(&doc.pt, doc.cursor), rev = doc.revision}
+		doc.cursor, doc.anchor = doc.typed.caret, doc.typed.caret
+	}
 	doc.last_edit_at = doc.cursor
 	return true
+}
+
+// Where the last typed or pasted text ends, and where the caret stands since: after the whole
+// character there. It holds while `rev` is the document's, so until the next edit.
+Typed_End :: struct {
+	end, caret: int,
+	rev:        u64,
 }
 
 // Replace the selection with `text`, which is allowed to be empty. Find and
@@ -6583,15 +6621,16 @@ doc_replace_sel :: proc(doc: ^Document, text: []u8, kind: Edit_Kind = .Replace) 
 replace_sel_edit :: proc(doc: ^Document, text: []u8, kind: Edit_Kind) -> bool {
 	if len(text) > 0 {return doc_insert_text(doc, text, kind)}
 	if !doc_has_sel(doc) {return true}
-	return del_sel_edit(doc)
+	return del_sel_edit(doc, key = false)
 }
 
-// The selection goes, as a step of its own.
+// The selection goes, as a step of its own. Not a `key`: Replace, which goes on finding from
+// the caret, by code points.
 @(private = "file")
-del_sel_edit :: proc(doc: ^Document) -> bool {
+del_sel_edit :: proc(doc: ^Document, key := true) -> bool {
 	if _, ok := edit_begin(doc, .Delete, nil); !ok {return false}
 	del_sel_raw(doc)
-	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.cursor = base.whole_land(&doc.pt, doc.cursor) if key && !doc.batch else base.pt_char_floor(&doc.pt, doc.cursor)
 	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
 	return true
@@ -6654,14 +6693,15 @@ doc_backspace :: proc(doc: ^Document) {
 		return
 	}
 	if doc.cursor <= 0 {return}
-	// Mirror of doc_delete_fwd: Backspace at a line start must take the whole
-	// CRLF break with it, not just the LF, or a bare CR is left behind.
-	p := doc.cursor - 2 if doc.cursor >= 2 && base.pt_crlf_at(&doc.pt, doc.cursor - 2) else base.pt_char_prev(&doc.pt, doc.cursor)
+	doc.cursor = base.whole_land(&doc.pt, doc.cursor) // Find can leave it inside a character
+	doc.anchor = doc.cursor
+	// An emoji, a flag or a CRLF as a whole, of a letter the last accent (base.whole_back).
+	p := base.whole_back(&doc.pt, doc.cursor)
 	breaks := count_newlines(doc, p, doc.cursor - p)
 	if _, ok := edit_begin(doc, .Delete, nil, .Back, breaks > 0); !ok {return}
 	doc.nl_delta -= breaks
 	pt_edit_delete(doc, p, doc.cursor - p)
-	p = base.pt_char_floor(&doc.pt, p) // two stray bytes that fit together are one character now
+	p = base.whole_land(&doc.pt, p) // what was on both sides can be one character now
 	doc.cursor, doc.anchor = p, p
 	if block_active(doc) {block_clear(doc)}
 	doc.last_edit_at = p
@@ -6672,17 +6712,19 @@ doc_delete_fwd :: proc(doc: ^Document) {
 		del_sel_edit(doc)
 		return
 	}
+	doc.cursor = base.whole_land(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.anchor = doc.cursor
 	if doc.cursor >= doc.pt.length {return}
 	// A CRLF break is one unit: deleting forward from the content end (the CR;
 	// see doc_cursor_end) must take the LF with it, or the buffer still renders
 	// two lines -- the keystroke looks dead -- and the stray LF corrupts an
 	// otherwise-CRLF file on save.
-	n := 2 if base.pt_crlf_at(&doc.pt, doc.cursor) else base.pt_char_next(&doc.pt, doc.cursor) - doc.cursor
+	n := base.whole_next(&doc.pt, doc.cursor) - doc.cursor
 	breaks := count_newlines(doc, doc.cursor, n)
 	if _, ok := edit_begin(doc, .Delete, nil, .Forward, breaks > 0); !ok {return}
 	doc.nl_delta -= breaks
 	pt_edit_delete(doc, doc.cursor, n)
-	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.cursor = base.whole_land(&doc.pt, doc.cursor) // as in doc_backspace
 	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
 }
@@ -7224,31 +7266,21 @@ doc_sort_lines :: proc(doc: ^Document, mode: Sort_Mode) -> Sort_Result {
 doc_cursor_left :: proc(doc: ^Document, select: bool) {
 	if !select && doc_has_sel(doc) {
 		lo, _ := doc_sel_range(doc)
-		set_cursor(doc, lo, false) // collapse to selection start
+		set_cursor(doc, base.whole_floor(&doc.pt, lo), false) // collapse to selection start
 		return
 	}
-	// A CRLF break is one caret step. Without this the caret lands between CR and
-	// LF — the phantom cell at end of line, from the other side.
-	p := doc.cursor
-	if p >= 2 && base.pt_crlf_at(&doc.pt, p - 2) {
-		set_cursor(doc, p - 2, select)
-		return
-	}
-	set_cursor(doc, base.pt_char_prev(&doc.pt, p), select)
+	// One whole character, and a CRLF break is one: the caret never lands between
+	// CR and LF, the phantom cell at end of line, from the other side.
+	set_cursor(doc, base.whole_prev(&doc.pt, doc.cursor), select)
 }
 
 doc_cursor_right :: proc(doc: ^Document, select: bool) {
 	if !select && doc_has_sel(doc) {
 		_, hi := doc_sel_range(doc)
-		set_cursor(doc, hi, false) // collapse to selection end
+		set_cursor(doc, base.whole_land(&doc.pt, hi), false) // collapse to selection end
 		return
 	}
-	p := doc.cursor
-	if base.pt_crlf_at(&doc.pt, p) {
-		set_cursor(doc, p + 2, select)
-		return
-	}
-	set_cursor(doc, base.pt_char_next(&doc.pt, p), select)
+	set_cursor(doc, base.whole_next(&doc.pt, doc.cursor), select)
 }
 
 enc_name :: proc(e: base.Encoding) -> string {return base.encoding_name(e)}
@@ -7555,9 +7587,17 @@ cursor_to_row :: proc(doc: ^Document, t: ^plat.Text, row, col: int, select: bool
 	// The end of a softly wrapped row IS the start of the next one, so a column past a
 	// short row stops one character before it. Otherwise Down skips a row, and Up lands
 	// on the row it left and never gets away.
-	if off > row && eff_row_start(doc, t, off, doc.view_cols) != row {off = base.pt_char_prev(&doc.pt, off)}
+	if off > row && eff_row_start(doc, t, off, doc.view_cols) != row {off = row_last_place(doc, off, row, doc.cursor)}
 	set_cursor(doc, off, select)
 	goal_keep(doc, &doc.goal, col, off)
+}
+
+// The last place on the row at `row`, when the next row begins at `off` or inside the character
+// before it. A character that is longer than a row has no place on it: Down goes on to its end.
+@(private = "file")
+row_last_place :: proc(doc: ^Document, off, row, caret: int) -> int {
+	p := base.whole_prev(&doc.pt, off)
+	return off if row > caret && p <= caret else p
 }
 
 // Page Up (`dir` -1) and Page Down (1): the caret moves by a page of rows, one less than
@@ -7605,7 +7645,15 @@ doc_cursor_down :: proc(doc: ^Document, t: ^plat.Text, select: bool) {
 		set_cursor(doc, doc.pt.length, select)
 		return
 	}
+	was := doc.cursor
 	cursor_to_row(doc, t, nv, col, select)
+	if doc.cursor != was {return}
+	// It stood where a cut row of accents ends, and that is the start of the next row.
+	if nv, more = eff_next_row(doc, t, nv, doc.view_cols); more {
+		cursor_to_row(doc, t, nv, col, select)
+	} else {
+		set_cursor(doc, doc.pt.length, select)
+	}
 }
 
 // --- word boundaries, word nav, click selection, hit-test ---
@@ -7647,9 +7695,9 @@ filter_row_span :: proc(doc: ^Document, ri: int) -> (ls, ve: int) {
 // cursor_to_row's place in the filter list: column `col` of the visual row at `vs`, and
 // never past the end of a softly wrapped one.
 @(private = "file")
-filter_row_offset :: proc(doc: ^Document, t: ^plat.Text, vs, col: int) -> int {
+filter_row_offset :: proc(doc: ^Document, t: ^plat.Text, vs, col, caret: int) -> int {
 	off := line_offset_at_cell(doc, t, vs, filter_vrow_end(doc, t, vs), col)
-	if off > vs && filter_vrow_start(doc, t, off) != vs {off = base.pt_char_prev(&doc.pt, off)}
+	if off > vs && filter_vrow_start(doc, t, off) != vs {off = row_last_place(doc, off, vs, caret)}
 	return off
 }
 
@@ -7686,7 +7734,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		if !select && lo != hi {
 			target = lo // collapse, as doc_cursor_left does
 		} else if c > ls {
-			target = base.pt_char_prev(&doc.pt, c)
+			target = max(ls, base.whole_prev(&doc.pt, c))
 		} else if pr, pok := filter_caret_row(doc, ri - 1, -1); pok {
 			_, target = filter_row_span(doc, pr)
 		}
@@ -7694,7 +7742,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 		if !select && lo != hi {
 			target = hi
 		} else if c < ve {
-			target = base.pt_char_next(&doc.pt, c)
+			target = base.whole_next(&doc.pt, c)
 		} else if nr, nok := filter_caret_row(doc, ri + 1, 1); nok {
 			target, _ = filter_row_span(doc, nr)
 		}
@@ -7741,7 +7789,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 				if pv == vs {
 					target, keep = ls, -1 // the first row: clamp to its start
 				} else {
-					target = filter_row_offset(doc, t, pv, col)
+					target = filter_row_offset(doc, t, pv, col, c)
 				}
 			} else {
 				nv, more := filter_next_row(doc, t, vs)
@@ -7749,7 +7797,7 @@ filter_caret_move :: proc(doc: ^Document, t: ^plat.Text, cmd: Command_Id, select
 					_, target = filter_row_span(doc, last) // the last row: its visible end
 					keep = -1
 				} else {
-					target = filter_row_offset(doc, t, nv, col)
+					target = filter_row_offset(doc, t, nv, col, c)
 				}
 			}
 		} else if up && ri <= first {
@@ -7983,7 +8031,7 @@ doc_delete_word_back :: proc(doc: ^Document) {
 	if _, ok := edit_begin(doc, .Delete, nil); !ok {return}
 	doc.nl_delta -= count_newlines(doc, p, doc.cursor - p)
 	pt_edit_delete(doc, p, doc.cursor - p)
-	set_cursor(doc, p, false)
+	set_cursor(doc, base.whole_land(&doc.pt, p), false)
 	doc.last_edit_at = doc.cursor
 }
 
@@ -8004,7 +8052,7 @@ doc_delete_word_fwd :: proc(doc: ^Document) {
 	if _, ok := edit_begin(doc, .Delete, nil); !ok {return}
 	doc.nl_delta -= count_newlines(doc, doc.cursor, p - doc.cursor)
 	pt_edit_delete(doc, doc.cursor, p - doc.cursor)
-	doc.cursor = base.pt_char_floor(&doc.pt, doc.cursor) // as in doc_backspace
+	doc.cursor = base.whole_land(&doc.pt, doc.cursor) // as in doc_backspace
 	doc.anchor = doc.cursor
 	doc.last_edit_at = doc.cursor
 }
@@ -8078,12 +8126,9 @@ doc_select_all :: proc(doc: ^Document) {
 }
 
 doc_select_word_at :: proc(doc: ^Document, pos: int) {
-	L := doc.pt.length
-	if pos < L && base.char_class(byte_at(doc, pos)) == .Word {
-		s, e := pos, pos
-		for s > 0 && base.char_class(byte_at(doc, s - 1)) == .Word {s -= 1}
-		for e < L && base.char_class(byte_at(doc, e)) == .Word {e += 1}
-		doc.anchor, doc.cursor = s, e
+	pos := base.whole_floor(&doc.pt, pos)
+	if pos < doc.pt.length && base.char_class(byte_at(doc, pos)) == .Word {
+		doc.anchor, doc.cursor = base.pt_run_start(&doc.pt, pos, .Word), base.pt_run_end(&doc.pt, pos, .Word)
 	} else if base.pt_crlf_at(&doc.pt, pos) {
 		// pos is the CR that begins a CRLF break -- doc_pos_at clamps a click past
 		// EOL here, so this is the ordinary "double-click past end of line" case,
@@ -8096,7 +8141,7 @@ doc_select_word_at :: proc(doc: ^Document, pos: int) {
 		doc.cursor = pos
 	} else {
 		doc.anchor = pos
-		doc.cursor = base.pt_char_next(&doc.pt, pos)
+		doc.cursor = base.whole_next(&doc.pt, pos)
 	}
 	// Bypasses set_cursor -- a double-click word-select must drop a stale
 	// rectangle the same way a plain caret move does.
@@ -8130,7 +8175,8 @@ line_cell_col :: proc(doc: ^Document, t: ^plat.Text, ls, off: int) -> int {
 	return plat.text_cells(t, buf[:got], 0, .Doc)
 }
 
-// Inverse: byte offset within line [ls, le] at cell column `col` (rune-rounded).
+// Inverse: byte offset within line [ls, le] at cell column `col`, before the whole character
+// that covers it. Past `le` only when a character goes on over the end of a cut row.
 // Not file-private: this and line_cell_col are a seam — the drawn column and the
 // hit-tested column — and the project rules rule is to test the seam, not the unit, so
 // hscrolltest round-trips the pair on a tabbed line. With tabs the two are no
@@ -8142,7 +8188,7 @@ line_offset_at_cell :: proc(doc: ^Document, t: ^plat.Text, ls, le, col: int) -> 
 	// col0 = 0, matching line_cell_col above exactly -- these two are inverses
 	// and a different origin in either would break the round-trip on any line
 	// containing a tab.
-	return min(ls + plat.text_bytes_for_cells(t, buf[:got], col, 0, .Doc), le)
+	return base.whole_land(&doc.pt, min(ls + plat.text_bytes_for_cells(t, buf[:got], col, 0, .Doc), le))
 }
 
 // Byte offset under a client-space pixel (cell-grid column mapping). The column
@@ -8191,6 +8237,11 @@ row_has_start :: proc(doc: ^Document, at, end, vis_end: int) -> bool {
 
 doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
 	lo, hi := doc_view_sel_range(doc) // the filter's selection over filter rows, never the hidden one
+	return doc_range_rects(doc, t, px, char_w, rows, lo, hi, out)
+}
+
+// The same for any part of the text: a screen reader asks where it is (a11y.odin).
+doc_range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows, lo, hi: int, out: []plat.Quad) -> int {
 	if lo == hi {return 0}
 	col := g_theme[.Selection_Doc]
 	lh := line_height(px)

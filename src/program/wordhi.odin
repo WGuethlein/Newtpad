@@ -155,7 +155,9 @@ word_range_at :: proc(doc: ^Document, pos: int) -> (lo, hi: int, ok: bool) {
 	for s > 0 && is_word(buf[s - 1]) {s -= 1}
 	for e < len(buf) && is_word(buf[e]) {e += 1}
 	if (s == 0 && floor > 0) || (e == len(buf) && ceil < L) {return 0, 0, false}
-	return floor + s, floor + e, true
+	// A run of word bytes can begin with the accent of a sign.
+	lo, hi = base.whole_land(&doc.pt, floor + s), base.whole_land(&doc.pt, floor + e)
+	return lo, hi, lo < hi
 }
 
 // Is `w` a whole word (every byte a word byte)?

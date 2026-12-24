@@ -15,6 +15,7 @@ import "core:fmt"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
+import base "src:base"
 
 TYPED_HELD_MS :: 1000
 
@@ -66,8 +67,7 @@ typed_held_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 		append(&h.text, '\t')
 	case .Backspace:
 		if len(h.text) == 0 {return} // the notice of the refused key stays
-		_, n := utf8.decode_last_rune(h.text[:])
-		resize(&h.text, len(h.text) - n)
+		resize(&h.text, base.whole_back(h.text[:], len(h.text)))
 		typed_held_card(app, doc)
 	}
 }

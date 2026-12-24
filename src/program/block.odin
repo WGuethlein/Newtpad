@@ -328,6 +328,11 @@ block_row_end :: proc(doc: ^Document, line_start: int) -> (row_end: int, truncat
 // exactly at cell_hi is excluded, because there is no partial glyph to
 // protect there.
 block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo, cell_hi: int) -> (byte_lo, byte_hi, pad_cells: int, ok: bool) {
+	// No width is a caret on each row: nothing is in it, so the two answers are one place.
+	// Inside a wide character that is the place before it.
+	if cell_lo == cell_hi {
+		if at, typed := block_typed_at(doc, line_start, cell_lo); typed {return at, at, 0, true}
+	}
 	row_end, truncated := block_row_end(doc, line_start)
 
 	// Both default to line_start, not 0: line_start is an absolute offset
@@ -342,6 +347,8 @@ block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo,
 	p := line_start
 	cell := 0
 	lo_found, hi_found := false, false
+	walk: base.Whole_Walk
+	whole := line_start // where the whole character begins that the walk is in
 
 	outer: for p < row_end {
 		n := base.pt_read(&doc.pt, p, buf[:min(len(buf), row_end - p)])
@@ -360,28 +367,24 @@ block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo,
 			// own origin -- the same origin the draw measures from.
 			w := plat.text_cell_width_at(t, r, cell, .Doc)
 
-			if !lo_found && cell + w > cell_lo {
-				// This rune's span reaches into or past cell_lo, whether it
-				// starts exactly there or straddles in from the left. Either
-				// way the rectangle's left edge is this rune's own start.
-				byte_lo = p + i
-				lo_found = true
+			if base.whole_step(&walk, r) {
+				whole = p + i
+				if cell >= cell_hi {
+					// The first whole character at or past the right edge: outside.
+					// One that straddles the edge ended just before it, so it is
+					// included, with every mark on it.
+					byte_hi = whole
+					hi_found = true
+					if !lo_found {byte_lo = whole}
+					break outer
+				}
 			}
-			if !hi_found {
-				if cell == cell_hi {
-					// No straddle: this rune starts exactly at the right
-					// edge, so it is entirely outside the rectangle.
-					byte_hi = p + i
-					hi_found = true
-					break outer
-				}
-				if cell + w > cell_hi {
-					// Straddles the right edge: included whole, same rule as
-					// the left edge above.
-					byte_hi = p + i + sz
-					hi_found = true
-					break outer
-				}
+			if !lo_found && cell + w > cell_lo {
+				// This character's span reaches into or past cell_lo, whether it
+				// starts exactly there or straddles in from the left. Either
+				// way the rectangle's left edge is its own start.
+				byte_lo = whole
+				lo_found = true
 			}
 			cell += w
 			i += sz
@@ -408,9 +411,9 @@ block_row_range :: proc(doc: ^Document, t: ^plat.Text, line_start: int, cell_lo,
 			return row_end, row_end, cell_lo - cell, true
 		}
 		// The row ran out between cell_lo and cell_hi: clamp to what it has.
-		return byte_lo, row_end, 0, true
+		byte_hi = row_end
 	}
-	return byte_lo, byte_hi, 0, true
+	return byte_lo, byte_hi if cell_hi > cell_lo else byte_lo, 0, true
 }
 
 // Caret's own (line start offset, cell) position, for seeding a fresh
@@ -1151,14 +1154,19 @@ block_cut_delete :: proc(doc: ^Document, t: ^plat.Text) -> bool {
 // short row -- which is most of the point of the feature. Padding applies only
 // when there is text to insert: a delete has no column to reach.
 @(private = "file")
-block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: []u8, new_cell: int, kind: Edit_Kind) -> bool {
+block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: []u8, new_cell: int, kind: Edit_Kind, take := Block_Take.Range) -> bool {
 	if !block_active(doc) {return false}
 	// See block_text's own comment and block_stale_view. block_apply is the
 	// single choke point block_replace and block_delete both funnel through,
 	// so one guard here covers both.
 	if block_stale_view(doc) {return false}
+	heap := context.allocator
 	context.allocator, context.temp_allocator = edit_mem_begin()
 	off_lo, off_hi, _, _ := block_bounds(doc)
+	typed := &doc.block_typed
+	live := edit_lo == edit_hi && block_typed_live(doc, edit_lo)
+	back := 0 // what Backspace takes of the typed text
+	if live && take == .Before {back = min(typed.at[0].y - base.whole_back(&doc.pt, typed.at[0].y), typed.left)}
 
 	// Row starts first, by the cheap vertical walk alone (no cell walk yet), so
 	// the cap refuses before anything more expensive happens. block_step_lines
@@ -1189,8 +1197,18 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	if edit_mem_failed(doc) {return false} // a short list of rows is not the rectangle
 	any_change := false
 	for ls, i in starts {
-		lo, hi, pad, ok := block_row_range(doc, t, ls, edit_lo, edit_hi)
+		lo, hi, pad, ok := block_row_range(doc, t, ls, edit_lo, edit_hi if take != .After || live else edit_lo + 1)
 		if !ok {return false}
+		switch take {
+		case .Range:
+		case .Before:
+			if pad == 0 && lo > ls {lo = lo - back if live else base.whole_prev(&doc.pt, lo)}
+		case .After:
+			if live {
+				row_end, _ := block_row_end(doc, ls)
+				hi = max(lo, min(base.whole_next(&doc.pt, lo), row_end))
+			}
+		}
 		los[i], his[i] = lo, hi
 		pads[i] = pad if len(text) > 0 else 0
 		most_pad = max(most_pad, pads[i])
@@ -1202,6 +1220,16 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 		// nothing is the honest result -- see this proc's own comment for why
 		// no batch may be opened here.
 		return true
+	}
+
+	new_cell := new_cell
+	if take == .Before {
+		// The column where the deleted run began on the top row. Measured forward from the row
+		// start: the width of a tab in the run depends on where it stands. A column inside a
+		// wide character stays as far inside it.
+		new_cell = max(edit_lo - 1, 0)
+		if his[0] > los[0] {new_cell = max(0, line_cell_col(doc, t, starts[0], los[0]) + edit_lo - line_cell_col(doc, t, starts[0], his[0]))}
+		if live && back == typed.left {new_cell = typed.origin}
 	}
 
 	// Net bytes the rows ABOVE the rectangle's last row add or remove. The top
@@ -1245,7 +1273,7 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	// the bottom-up loop's last row happened to leave behind -- when the top
 	// row itself had nothing to edit, the loop never touched doc.cursor for it
 	// at all (the LOW 3 finding, block_cut_delete's own comment).
-	top_caret := los[0] + pads[0] + len(text) if len(text) > 0 else los[0]
+	top_caret := base.whole_land(&doc.pt, los[0] + pads[0] + len(text) if len(text) > 0 else los[0])
 	doc.cursor = top_caret
 	doc.anchor = top_caret
 	if !doc_batch_end_run(doc, edited, doc.block_run) {return false} // rows actually edited, not rows spanned
@@ -1269,7 +1297,32 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 	}
 	doc.block_anchor_cell = new_cell
 	doc.block_cursor_cell = new_cell
+
+	left := (typed.left if live else 0) + len(text) - back
+	if !live {typed.origin = edit_lo}
+	typed.left = 0
+	if left > 0 && (live || len(text) > 0) {
+		if typed.at.allocator.procedure == nil {typed.at.allocator = heap}
+		// Without memory for it the column alone says where the next letter goes.
+		if resize(&typed.at, n) == nil {
+			moved := 0
+			for i in 0 ..< n {
+				put := pads[i] + len(text)
+				typed.at[i] = {starts[i] + moved, los[i] + moved + put}
+				moved += put - (his[i] - los[i])
+			}
+			typed.left, typed.rev, typed.run, typed.cell = left, doc.revision, doc.block_run, new_cell
+		}
+	}
 	return true
+}
+
+// What block_apply takes away on each row: the cells of its range, or for a rectangle with no
+// width the character before or after the caret there.
+Block_Take :: enum u8 {
+	Range,
+	Before,
+	After,
 }
 
 // Type over the rectangle: `text` replaces the rectangle's own cell range on
@@ -1330,8 +1383,8 @@ block_replace :: proc(doc: ^Document, t: ^plat.Text, text: []u8) -> bool {
 // deliberately NOT block_cut_delete (which clears the rectangle, because a Cut
 // ends the gesture the way it does on a linear selection).
 //
-// A ZERO-WIDTH rectangle is N carets: Backspace takes the cell to the left on
-// every row, Delete the cell to the right. Neither ever joins rows. The right
+// A ZERO-WIDTH rectangle is N carets: Backspace takes the character to the left on
+// every row, Delete the one to the right. Neither ever joins rows. The right
 // edge cannot: block_row_range's walk is bounded by the row's own visible end,
 // so a row whose content stops before the deleted cell simply contributes
 // nothing (no newline is reachable, let alone deletable). The left edge is
@@ -1344,49 +1397,42 @@ block_delete :: proc(doc: ^Document, t: ^plat.Text, forward: bool) -> bool {
 	if cell_lo != cell_hi {
 		return block_apply(doc, t, cell_lo, cell_hi, nil, cell_lo, .Delete)
 	}
-	if forward {
-		return block_apply(doc, t, cell_lo, cell_lo + 1, nil, cell_lo, .Delete)
-	}
-	if cell_lo == 0 {
+	if !forward && cell_lo == 0 && !block_typed_live(doc, 0) {
 		return true // nothing to the left on any row; see this proc's comment
 	}
-	// The column Backspace leaves the rectangle in is THE COLUMN THE DELETED
-	// RUN STARTS AT -- not a flat cell_lo-1, which assumes every deleted cell
-	// is exactly one cell wide. It usually is (an ASCII row), but
-	// block_row_range's own whole-rune-inclusion rule (this file's central
-	// invariant: a straddled rune is never split) pulls a wider rune in whole
-	// the moment cell_lo-1 lands inside its span -- a tab or a CJK character --
-	// so the byte range deleted can span more than one cell even though the
-	// EDIT range requested is always exactly [cell_lo-1, cell_lo). LOW 1's
-	// probe: "\tabc\n" with the rectangle at cell 4 deletes the whole leading
-	// tab (byte 0, the tab's own start, to byte 1), and the caret lands at
-	// column 0 -- cell_lo-1 would report column 3, a column that does not exist
-	// on the row, and the next keystroke would pad three stray spaces onto
-	// every row to reach it.
-	//
-	// Measured FORWARD from the row start, not as cell_lo minus the deleted
-	// run's own width. The subtraction was equivalent while a tab was a fixed
-	// four cells; under true tab stops it is circular -- text_cells needs the
-	// run's starting column to measure a tab inside it, and that starting
-	// column is precisely the answer being computed. Handing it a 0 origin
-	// instead is the bug that shape produces: on "ab\tcd" with the rectangle at
-	// cell 4 the tab occupies columns 2-3 (width 2), a 0 origin measures it as
-	// 4, and the caret jumps to the row start on every row. line_cell_col has
-	// no such loop, and it is the same proc caret_line_start_cell above already
-	// uses to turn an offset on a row into a column, so the two cannot diverge.
-	//
-	// Resolved via the rectangle's own TOP row (off_lo) -- the same row
-	// top_caret is computed from elsewhere in this file, because that row's
-	// start can never shift out from under this read -- through the same
-	// block_row_range the edit itself calls a moment later inside
-	// block_apply. This is one extra single-row resolve, not a second
-	// cell-to-byte model: if this pre-read cannot resolve the row (ok=false),
-	// block_apply's own identical resolve moments later will refuse the same
-	// way and the whole edit aborts, so the fallback below is never observed
-	// standing in for a value that mattered.
-	new_cell := cell_lo - 1
-	if lo, hi, _, ok := block_row_range(doc, t, off_lo, cell_lo - 1, cell_lo); ok && hi > lo {
-		new_cell = line_cell_col(doc, t, off_lo, lo)
+	// The column that Backspace leaves the rectangle in is worked out from the deleted
+	// run (block_apply): it can be wider than one cell.
+	return block_apply(doc, t, cell_lo, cell_lo, nil, cell_lo, .Delete, .After if forward else .Before)
+}
+
+// Where the text typed into a rectangle ends on each row. A column names no place inside a
+// wide character: typing goes before that character there, and the next letter has to go behind
+// the first one, also when the character is a tab, which gets narrower. Backspace takes back
+// what was typed, the same on every row. Good for one rectangle, one text and one column, and
+// for as long as something typed is left.
+Block_Typed :: struct {
+	at:           [dynamic][2]int, // {line start, the end of the typed text}, from the top row down
+	left:         int, // bytes of typed text before each place
+	rev:          u64, // Document.revision
+	run:          int, // Document.block_run
+	cell, origin: int, // the rectangle's column now, and where the typing began
+}
+
+@(private = "file")
+block_typed_live :: proc(doc: ^Document, cell: int) -> bool {
+	w := &doc.block_typed
+	return doc.block && w.left > 0 && w.rev == doc.revision && w.run == doc.block_run && w.cell == cell
+}
+
+@(private = "file")
+block_typed_at :: proc(doc: ^Document, line_start, cell: int) -> (at: int, ok: bool) {
+	if !block_typed_live(doc, cell) {return}
+	rows := doc.block_typed.at[:]
+	lo, hi := 0, len(rows)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if rows[mid].x < line_start {lo = mid + 1} else {hi = mid}
 	}
-	return block_apply(doc, t, cell_lo - 1, cell_lo, nil, new_cell, .Delete)
+	if lo == len(rows) || rows[lo].x != line_start {return}
+	return rows[lo].y, true
 }

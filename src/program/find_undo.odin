@@ -192,7 +192,7 @@ fh_step :: proc(doc: ^Document, redo: bool) {
 	buf, st := fh_field(doc, s.field)
 	clear(buf)
 	append(buf, s.text)
-	st^ = {s.caret, s.anchor, len(buf)}
+	st^ = {caret = s.caret, anchor = s.anchor, known = len(buf)}
 	delete(s.text)
 	h.run = .None
 	if s.field == 1 {doc.find.replace_mode = true} // the field that changed is on the screen

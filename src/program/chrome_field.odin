@@ -6,7 +6,7 @@
 // Backspace took the last rune, and the "caret" was drawn at `len(query) * cw`.
 // With proportional chrome text that x is wrong for every string that is not
 // all one advance, and a field you cannot click into is half a field. Each field
-// now has a caret and an anchor (byte offsets on rune boundaries; anchor ==
+// now has a caret and an anchor (byte offsets where a whole character begins; anchor ==
 // caret means no selection). The geometry is ui.field_layout over the string's
 // glyph x-stops (plat.text_x_stops), so the drawn caret, the selection and a
 // click all read one set of numbers.
@@ -46,32 +46,17 @@ g_field_drag: Field_Drag
 Field_State :: struct {
 	caret, anchor: int,
 	known:         int, // len(buf) as the field ops last left it
+	typed:         int, // the end of the text just put in, when the caret had to go after more (Typed_End)
 }
 
 // Adopt an outside write: a buffer whose length the field ops did not produce
-// gets its caret at the end, and the offsets are clamped to rune boundaries.
+// gets its caret at the end, and no offset stays inside a whole character.
 field_sync :: proc(st: ^Field_State, buf: []u8) {
 	if st.known != len(buf) {
-		st.caret, st.anchor, st.known = len(buf), len(buf), len(buf)
+		st.caret, st.anchor, st.known, st.typed = len(buf), len(buf), len(buf), 0
 	}
-	st.caret = rune_floor(buf, clamp(st.caret, 0, len(buf)))
-	st.anchor = rune_floor(buf, clamp(st.anchor, 0, len(buf)))
-}
-
-@(private = "file")
-rune_floor :: proc(buf: []u8, i: int) -> int {
-	return base.char_floor(buf, i)
-}
-
-@(private = "file")
-rune_prev :: proc(buf: []u8, i: int) -> int {
-	return i - base.char_before(buf[:i])
-}
-
-@(private = "file")
-rune_next :: proc(buf: []u8, i: int) -> int {
-	if i >= len(buf) {return len(buf)}
-	return i + base.char_at(buf[i:]).size
+	st.caret = base.whole_floor(buf, st.caret)
+	st.anchor = base.whole_floor(buf, st.anchor)
 }
 
 field_sel :: proc(st: Field_State) -> (lo, hi: int) {
@@ -84,41 +69,50 @@ field_cut_sel :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	lo, hi := field_sel(st^)
 	if hi <= lo {return false}
 	remove_range(buf, lo, hi)
-	st.caret, st.anchor = lo, lo
+	st.caret = base.whole_land(buf[:], lo)
+	st.anchor = st.caret
 	return true
 }
 
 // Insert `s` at the caret, replacing the selection.
 field_insert :: proc(st: ^Field_State, buf: ^[dynamic]u8, s: string) {
 	field_sync(st, buf[:])
-	field_cut_sel(st, buf)
-	inject_at(buf, st.caret, ..transmute([]u8)s)
-	st.caret += len(s)
+	at, _ := field_sel(st^)
+	if hi := max(st.caret, st.anchor); hi > at {
+		remove_range(buf, at, hi)
+	} else if q := st.typed; q > 0 && q < at && base.char_floor(buf[:], q) == q && base.whole_land(buf[:], q) == at {
+		at = q // right behind the text before it, as doc_insert_text does
+	}
+	inject_at(buf, at, ..transmute([]u8)s)
+	st.typed = at + len(s)
+	st.caret = base.whole_land(buf[:], st.typed)
 	st.anchor = st.caret
 	st.known = len(buf)
 }
 
-// Backspace: the selection, else the rune before the caret. True when the
+// Backspace: the selection, else what base.whole_back says. True when the
 // buffer changed.
 field_backspace :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	field_sync(st, buf[:])
-	defer st.known = len(buf)
+	defer st.known, st.typed = len(buf), 0
 	if field_cut_sel(st, buf) {return true}
 	if st.caret <= 0 {return false}
-	p := rune_prev(buf[:], st.caret)
+	p := base.whole_back(buf[:], st.caret)
 	remove_range(buf, p, st.caret)
-	st.caret, st.anchor = p, p
+	st.caret = base.whole_land(buf[:], p)
+	st.anchor = st.caret
 	return true
 }
 
-// Delete: the selection, else the rune after the caret.
+// Delete: the selection, else the whole character after the caret.
 field_delete :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	field_sync(st, buf[:])
-	defer st.known = len(buf)
+	defer st.known, st.typed = len(buf), 0
 	if field_cut_sel(st, buf) {return true}
 	if st.caret >= len(buf) {return false}
-	nx := rune_next(buf[:], st.caret)
-	remove_range(buf, st.caret, nx)
+	remove_range(buf, st.caret, base.whole_next(buf[:], st.caret))
+	st.caret = base.whole_land(buf[:], st.caret)
+	st.anchor = st.caret
 	return true
 }
 
@@ -134,12 +128,13 @@ Field_Move :: enum u8 {
 // Windows edit control does.
 field_move :: proc(st: ^Field_State, buf: []u8, mv: Field_Move, extend: bool) {
 	field_sync(st, buf)
+	st.typed = 0
 	lo, hi := field_sel(st^)
 	switch mv {
 	case .Left:
-		st.caret = lo if (!extend && hi > lo) else rune_prev(buf, st.caret)
+		st.caret = lo if (!extend && hi > lo) else base.whole_prev(buf, st.caret)
 	case .Right:
-		st.caret = hi if (!extend && hi > lo) else rune_next(buf, st.caret)
+		st.caret = hi if (!extend && hi > lo) else base.whole_next(buf, st.caret)
 	case .Home:
 		st.caret = 0
 	case .End:
@@ -158,7 +153,8 @@ field_select_all :: proc(st: ^Field_State, buf: []u8) {
 // A field's geometry: the box, the stops of the string it shows, and where its
 // caret is. `buf` is drawn at `px` in the chrome face; `pad` is the inset either
 // side. Stops come from the same glyph walk the draw uses (plat.text_x_stops),
-// byte offsets alongside so a stop index converts back to a caret.
+// byte offsets alongside so a stop index converts back to a caret. A stop is where a whole
+// character begins: a click cannot land inside one.
 Chrome_Field :: struct {
 	using f: ui.Field,
 	offs:    []int, // offs[k] = byte offset of stop k (len(stops) == len(offs))
@@ -174,13 +170,18 @@ chrome_field_layout :: proc(t: ^plat.Text, buf: []u8, st: Field_State, x, y, w, 
 	offs := make([]int, n + 1, context.temp_allocator)
 	plat.text_x_stops(t, s, px, .UI, stops)
 	{
-		k := 0
+		k, kept := 0, 0
+		walk: base.Whole_Walk
 		it := base.char_iter(s)
-		for _, off in base.char_next(&it) {
-			offs[k] = off
+		for r, off in base.char_next(&it) {
+			if base.whole_step(&walk, r) {
+				offs[kept], stops[kept] = off, stops[k]
+				kept += 1
+			}
 			k += 1
 		}
-		offs[n] = len(s)
+		offs[kept], stops[kept] = len(s), stops[n]
+		offs, stops = offs[:kept + 1], stops[:kept + 1]
 	}
 	cf.offs = offs
 	k_of :: proc(offs: []int, b: int) -> int {

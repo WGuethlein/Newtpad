@@ -2428,8 +2428,9 @@ session_line_stamp :: proc(l: ^Session_Line) -> plat.File_Stamp {
 session_tab_place :: proc(d: ^Document, l: ^Session_Line, form, from_backup: bool) {
 	recorded := session_line_stamp(l)
 	L := d.pt.length
-	d.cursor = clamp(l.cursor, 0, L)
-	d.anchor = clamp(l.anchor, 0, L)
+	// The file can have changed since: the caret goes after a character that it is inside of.
+	d.cursor = base.whole_land(&d.pt, l.cursor)
+	d.anchor = base.whole_land(&d.pt, l.anchor)
 	d.top = clamp(l.top, 0, L)
 	// After the position clamps, not before: doc_view_apply re-anchors
 	// doc.top to a line start when a line-scrolled view is on.

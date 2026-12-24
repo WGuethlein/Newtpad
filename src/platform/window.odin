@@ -27,6 +27,8 @@ foreign user32_extra {
 	MsgWaitForMultipleObjectsEx :: proc(nCount: win.DWORD, pHandles: ^win.HANDLE, dwMilliseconds: win.DWORD, dwWakeMask: win.DWORD, dwFlags: win.DWORD) -> win.DWORD ---
 }
 QS_ALLINPUT :: 0x04FF
+@(private = "file")
+WM_GETOBJECT :: 0x003D
 
 FLASHWINFO :: struct {
 	cbSize:    win.UINT,
@@ -47,16 +49,24 @@ END_SESSION_REASON: cstring16 : "Newtpad has unsaved changes that are not backed
 // keeps the app off a CPU core when idle — instead of spinning at vsync it sleeps
 // here, waking the instant an event lands. The caller spins (skips this) only
 // while it genuinely needs continuous frames (a drag auto-scrolling).
+//
+// A screen reader's question is answered here and does not end the wait (uia_serve).
 window_wait_message :: proc(w: ^Window, timeout_ms: u32) {
-	// Driven: also wake for the driver's pipe and its parent process, so a
-	// command lands at once whatever the idle timeout is (drive.odin).
-	when NEWTPAD_TESTS {
-		if g_drive.on && g_drive.wait_n > 0 {
-			MsgWaitForMultipleObjectsEx(u32(g_drive.wait_n), &g_drive.wait[0], timeout_ms, QS_ALLINPUT, 0)
-			return
+	until := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
+	left := timeout_ms
+	for {
+		n: u32
+		h: ^win.HANDLE
+		// Driven: also wake for the driver's pipe and its parent process, so a
+		// command lands at once whatever the idle timeout is (drive.odin).
+		when NEWTPAD_TESTS {
+			if g_drive.on && g_drive.wait_n > 0 {n, h = u32(g_drive.wait_n), &g_drive.wait[0]}
 		}
+		if MsgWaitForMultipleObjectsEx(n, h, left, QS_ALLINPUT, 0) != n {return} // the time is over, or a handle
+		if !uia_serve(w, until) {return}
+		left = u32(max(0, time.duration_milliseconds(time.tick_diff(time.tick_now(), until))))
+		if left == 0 {return}
 	}
-	MsgWaitForMultipleObjectsEx(0, nil, timeout_ms, QS_ALLINPUT, 0)
 }
 @(default_calling_convention = "system")
 foreign dwmapi {
@@ -909,6 +919,7 @@ window_show :: proc(w: ^Window) {
 // enough -- the pixels are what the user is waiting on.
 window_hide :: proc(w: ^Window) {
 	if w.hwnd == nil {return}
+	uia_close(w) // the teardown frees what a screen reader asks for
 	win.ShowWindow(w.hwnd, win.SW_HIDE)
 }
 
@@ -1198,6 +1209,12 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
 	}
 
+	if msg == WM_GETOBJECT {
+		if r, taken := uia_get_object(w, wparam, lparam); taken {return r}
+		return win.DefWindowProcW(hwnd, msg, wparam, lparam)
+	}
+	uia_note_message()
+
 	// Driven: real input never lands. Only what drive_send injects does.
 	when NEWTPAD_TESTS {
 		if msg == WM_DRIVE_POST_END {
@@ -1226,7 +1243,10 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		}
 	case win.WM_CLOSE, win.WM_DESTROY:
 		w.should_close = true
-		if msg == win.WM_DESTROY {w.destroyed = true}
+		if msg == win.WM_DESTROY {
+			w.destroyed = true
+			uia_close(w)
+		}
 		return 0
 	case win.WM_COPYDATA:
 		// Another instance handing us a file to open. The payload is only valid

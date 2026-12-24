@@ -1271,7 +1271,8 @@ when NEWTPAD_TESTS {
 	}
 
 	// Two stray bytes that fit together are one character when what was between them goes:
-	// the caret is then before it, never inside.
+	// the caret is then after it, never inside, and never before it: there the next Delete would
+	// take what was in front of the caret.
 	@(private = "file")
 	ts_join_part :: proc(bad: ^int) {
 		fmt.println("-- E: two stray bytes become one character --")
@@ -1294,7 +1295,7 @@ when NEWTPAD_TESTS {
 			at := d.cursor
 			doc_backspace(d)
 			after := string(b[:base.pt_read(&d.pt, 0, b[:min(8, d.pt.length)])])
-			ts_chk(bad, at == 1 && after == "\u00e92\n", fmt.tprintf("%s: the caret is at %d (want 1), and one more Backspace takes the 1 (%q)", how, at, after))
+			ts_chk(bad, at == 3 && after == "12\n", fmt.tprintf("%s: the caret is at %d (want 3), and one more Backspace takes that character (%q)", how, at, after))
 			_ = got
 			doc_close(d)
 			free(d)

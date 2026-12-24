@@ -1432,17 +1432,21 @@ text_cells :: proc(t: ^Text, s: []u8, col0: int, set := Font_Set.Doc) -> int {
 	return col - col0
 }
 
-// Bytes of `s` that fill up to `target` cells, rounded to a rune boundary. Maps a
+// Bytes of `s` that fill up to `target` cells, rounded down to where a whole character
+// begins (chars.whole_step): a family is drawn as its people side by side, and a click on
+// any of them is a click on the family. Maps a
 // click's cell column back to a byte offset (inverse of text_cells). `target` is
 // relative to the start of `s`; `col0` is where `s` starts on its row, and must
 // be the same value the matching text_cells call was given or the two stop being
 // inverses on any line containing a tab.
 text_bytes_for_cells :: proc(t: ^Text, s: []u8, target: int, col0: int, set := Font_Set.Doc) -> int {
-	col := col0
+	col, whole := col0, 0
+	walk: chars.Whole_Walk
 	it := chars.char_iter(string(s))
 	for r, off in chars.char_next(&it) {
+		if chars.whole_step(&walk, r) {whole = off}
 		cw := text_cell_width_at(t, r, col, set)
-		if col + cw > col0 + target {return off} // target lands within this character's cells
+		if col + cw > col0 + target {return whole} // target lands within this character's cells
 		col += cw
 	}
 	return len(s)

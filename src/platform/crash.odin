@@ -241,6 +241,9 @@ crash_set_silent :: proc(v: bool) {g_crash.silent = v}
 @(private = "file")
 g_crash: Crash_State
 
+// A crash is being handled: the documents may be broken, and nobody else reads them.
+crash_started :: proc "contextless" () -> bool {return intrinsics.atomic_load(&g_crash.owner) != 0}
+
 // --- the report's appender: no heap, no fmt ---------------------------------
 //
 // The report is written by hand into a fixed buffer. fmt was the last thing in

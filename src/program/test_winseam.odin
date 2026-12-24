@@ -121,4 +121,28 @@ when NEWTPAD_TESTS {
 		ws_chk(&bad, has(), "active again: the next frame makes it again")
 		return bad
 	}
+
+	// `readerclosetest`: from window_hide on, before the teardown frees a tab, a screen reader's
+	// question is not answered, and what it still holds is refused. In this process, because the
+	// loop has ended by then and no call of another one would come in time to show it.
+	reader_close_test_run :: proc() -> int {
+		bad := 0
+		w := plat.window_create("Newtpad readerclosetest", 640, 480) // never shown
+		@(static) asked: int
+		plat.uia_host_set(w, {nodes = proc(user: rawptr) -> []plat.Uia_Node {
+			asked += 1
+			return nil
+		}})
+		ask :: proc(w: ^plat.Window) -> int {
+			ROOT_OBJECT :: -25
+			return int(win.SendMessageW(w.hwnd, 0x003D, 0, ROOT_OBJECT))
+		}
+		ws_chk(&bad, ask(w) != 0, "a window that is open answers a screen reader")
+		ws_chk(&bad, plat.uia_test_ask() && asked > 0, "...and an object it holds asks the program")
+		plat.window_hide(w)
+		asked = 0
+		ws_chk(&bad, ask(w) == 0, "window_hide: no answer any more")
+		ws_chk(&bad, !plat.uia_test_ask() && asked == 0, "...and an object it holds does not ask the program")
+		return bad
+	}
 }

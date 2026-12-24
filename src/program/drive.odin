@@ -2600,6 +2600,11 @@ when NEWTPAD_TESTS {
 
 		if .Jobs in secs {
 			fmt.sbprintf(b, ",\"jobs\":{{\"session_dirty\":%v,\"update_running\":%v", f.session_dirty, update_running(&app.update))
+			// A screen reader (platform/uia.odin): did one ask, what does it hold, and which
+			// part was it told to have the keyboard. Windows passes that event on only for the
+			// window in front, so a hidden one shows it here.
+			on, live, calls, focused, fkey, longest := plat.uia_counts()
+			fmt.sbprintf(b, ",\"reader\":{{\"on\":%v,\"live\":%d,\"calls\":%d,\"focus_events\":%d,\"focus\":\"%v\",\"longest_ms\":%.1f}}", on, live, calls, focused, fkey.kind, time.duration_milliseconds(longest))
 			if doc != nil {
 				fmt.sbprintf(b, ",\"index_done\":%v,\"index_progress\":%v,\"lex_index_done\":%v,\"search_running\":%v", doc_index_done(doc), doc_index_progress(doc), lex_index_done(doc), search_running(doc))
 			}

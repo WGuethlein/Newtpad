@@ -33,6 +33,7 @@ frame_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 		if !more {break}
 		frame_event(app, window, text, fd, line_h, px, char_w, ev)
 	}
+	a11y_apply(app, window, text, fd.rows, fd.drawn)
 	return app_active(app)
 }
 

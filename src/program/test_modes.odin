@@ -61328,6 +61328,10 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			require_scratch_session("caretfocustest")
 			return mode_done("caretfocustest", caret_focus_test_run())
 		}
+		if os.args[1] == "readerclosetest" {
+			require_scratch_session("readerclosetest")
+			return mode_done("readerclosetest", reader_close_test_run())
+		}
 		// The temp file of a save is always a new one; symbols come from the exe's folder.
 		if os.args[1] == "tempnametest" {
 			require_scratch_session("tempnametest")

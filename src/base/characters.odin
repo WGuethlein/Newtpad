@@ -6,16 +6,15 @@
 //   - half a surrogate pair of a UTF-16 file, kept as three bytes (encoding.odin), or
 //   - one byte that is part of neither.
 //
-// THE ONE RULE for everything that steps through text: the arrows, Delete and Backspace,
-// a click, a column, a wrapped row, the count of a selection, a search, a re-encoded
-// save, and the drawing. Never the length that the first byte promises: after a stray
+// THE ONE RULE for everything that reads text: a search, a re-encoded save, the drawing, and
+// whole.odin, which joins these to what the eye sees as one character. The caret, the
+// selection and the keys that delete ask that file and not this one. Never the length that the first byte promises: after a stray
 // byte that takes good characters along.
 //
 // A lead byte is never inside another character. So where the characters begin does not
 // depend on where a walk starts, and a step back is as sure as a step forward.
 //
-// A CR LF is two characters here. The callers for which a line break is one caret step
-// say so themselves (pt_crlf_at).
+// A CR LF is two characters here, and one in whole.odin.
 package base
 
 import "core:unicode/utf8"
@@ -89,22 +88,6 @@ char_count :: proc(s: string) -> (n: int) {
 	it := char_iter(s)
 	for _ in char_next(&it) {n += 1}
 	return
-}
-
-// The place after the character at `pos`, and the place before the one that ends there.
-pt_char_next :: proc(pt: ^Piece_Table, pos: int) -> int {
-	if pos >= pt.length {return pt.length}
-	b: [CHAR_MAX]u8
-	n := pt_read(pt, pos, b[:min(len(b), pt.length - pos)])
-	return pos + (char_at(b[:n]).size if n > 0 else 1)
-}
-
-pt_char_prev :: proc(pt: ^Piece_Table, pos: int) -> int {
-	p := min(pos, pt.length)
-	if p <= 0 {return 0}
-	b: [CHAR_MAX]u8
-	n := min(len(b), p)
-	return p - max(char_before(b[:pt_read(pt, p - n, b[:n])]), 1)
 }
 
 // `pos`, or the start of the character that `pos` is inside of.

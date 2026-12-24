@@ -583,12 +583,12 @@ table_accept :: proc(app: ^App, doc: ^Document, go: Table_Go, rows: int) {
 
 @(private = "file")
 field_state :: proc(doc: ^Document) -> Field_State {
-	return {caret = doc.table_edit_caret, anchor = doc.table_edit_caret + doc.table_edit_sel, known = len(doc.table_edit_buf)}
+	return {caret = doc.table_edit_caret, anchor = doc.table_edit_caret + doc.table_edit_sel, known = len(doc.table_edit_buf), typed = doc.table_edit_typed}
 }
 
 @(private = "file")
 field_store :: proc(doc: ^Document, st: Field_State) {
-	doc.table_edit_caret, doc.table_edit_sel = st.caret, st.anchor - st.caret
+	doc.table_edit_caret, doc.table_edit_sel, doc.table_edit_typed = st.caret, st.anchor - st.caret, st.typed
 }
 
 table_edit_insert :: proc(doc: ^Document, s: string) {
@@ -1050,6 +1050,8 @@ table_edit_box :: proc(doc: ^Document, t: ^plat.Text, px, char_w, width: f32, ro
 		fit := max(1, int((b.w - TABLE_CELL_PAD_X * 2) / char_w))
 		if caret := plat.text_cells(t, buf[:doc.table_edit_caret], 0, .Doc); caret > fit { // at the end of the text it stands in the padding
 			b.off = plat.text_bytes_for_cells(t, buf, caret - fit, 0, .Doc)
+			// The box begins inside a wide character: after it, so that the caret shows.
+			if plat.text_cells(t, buf[b.off:doc.table_edit_caret], 0, .Doc) > fit {b.off = base.whole_next(buf, b.off)}
 		}
 		b.end = b.off + plat.text_bytes_for_cells(t, buf[b.off:], fit, 0, .Doc)
 		b.ok = b.w > 0
