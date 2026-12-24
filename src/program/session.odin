@@ -31,9 +31,8 @@
 // saved position to lose.
 package main
 
-import "core:fmt"
-import "core:os"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -234,16 +233,17 @@ handover_read :: proc(path: string, allocator := context.allocator) -> (h: Hando
 }
 
 // The bytes of a handover file, read back (handover_read; handover_rescue).
+@(optimization_mode = "favor_size")
 handover_parse :: proc(raw: []u8, allocator := context.allocator) -> (h: Handover, ok: bool) {
 	// Two newlines, then the rest is bytes. Found by scanning rather than by
 	// splitting the whole thing into lines: the payload is arbitrary data and may
 	// contain any number of newlines, so it must never be treated as lines.
-	nl1 := strings.index_byte(string(raw), '\n')
+	nl1 := base.find_byte(string(raw), '\n')
 	if nl1 < 0 {return {}, false}
 	ver := string(raw[:nl1])
 	if ver != HANDOVER_VERSION && ver != HANDOVER_VERSION_1 {return {}, false}
 	rest := raw[nl1 + 1:]
-	nl2 := strings.index_byte(string(rest), '\n')
+	nl2 := base.find_byte(string(rest), '\n')
 	if nl2 < 0 {return {}, false}
 	meta := strings.split_n(string(rest[:nl2]), " ", 7, context.temp_allocator)
 	if len(meta) < 6 {return {}, false}
@@ -256,7 +256,7 @@ handover_parse :: proc(raw: []u8, allocator := context.allocator) -> (h: Handove
 	h.path = strings.clone(meta[6], allocator) if len(meta) == 7 else ""
 	payload := rest[nl2 + 1:]
 	if ver == HANDOVER_VERSION {
-		nl3 := strings.index_byte(string(payload), '\n')
+		nl3 := base.find_byte(string(payload), '\n')
 		if nl3 < 0 {return {}, false}
 		f := strings.split(string(payload[:nl3]), " ", context.temp_allocator)
 		if len(f) != 8 {return {}, false}
@@ -349,7 +349,8 @@ handover_to_recovered :: proc(h: ^Handover) -> bool {
 	return ok
 }
 
-pjoin :: proc(elems: []string) -> string {
+@(optimization_mode = "favor_size")
+pjoin :: #force_no_inline proc(elems: []string) -> string {
 	s, _ := filepath.join(elems, context.temp_allocator)
 	return s
 }
@@ -385,6 +386,7 @@ session_dir_override: string
 // is the root, which it does not own, and main.odin's owns_store is false), and
 // says so. It never writes a store whose lock it does not hold: a store without
 // its lock held reads as a dead window's, and the next start adopts it, LIVE.
+@(optimization_mode = "favor_size")
 session_use_window_store :: proc() -> bool {
 	base_dir, ok := session_root()
 	if !ok {return false}
@@ -573,6 +575,7 @@ window_store_pick :: proc(windows, stem: string) -> string {
 // The number of stores that this window owes a save for.
 // `damaged` learns that the list of tabs of one of them was damaged. `since`: only the stores whose
 // session.txt was written after it.
+@(optimization_mode = "favor_size")
 session_adopt_orphans :: proc(a: ^App, crash: ^Emerg_Adopt = nil, marks: []Store_Mark = nil, damaged: ^Session_Damage = nil, since := u64(0)) -> int {
 	root, ok := session_root()
 	if !ok {return 0}
@@ -749,6 +752,7 @@ NUMBER_BASE_UNKNOWN :: 1_000_000
 @(private = "file")
 g_store: Store_State
 
+@(optimization_mode = "favor_size")
 session_store_reset :: proc(dir: string) {
 	delete(g_store.dir)
 	for p in g_store.pinned {delete(p.name)}
@@ -764,6 +768,7 @@ session_store_reset :: proc(dir: string) {
 }
 
 // `dir`\session.txt's sequence and stamp, and whether it exists.
+@(optimization_mode = "favor_size")
 session_txt_base :: proc(dir: string) -> (seq: u64, stamp: plat.File_Stamp, exists: bool) {
 	sp := pjoin({dir, "session.txt"})
 	if ex, _ := plat.path_exists(sp); !ex {return}
@@ -797,7 +802,8 @@ session_store_base :: proc "contextless" () -> (seq: u64, stamp: plat.File_Stamp
 // A lookup that fails for a moment (no memory for it) is not another store: what is
 // known stays. A reset would forget the reserved and pinned backups, and the next save's
 // sweep would then delete them.
-session_store :: proc() -> ^Store_State {
+@(optimization_mode = "favor_size")
+session_store :: #force_no_inline proc() -> ^Store_State {
 	if dir, ok := session_dir(); ok && dir != g_store.dir {session_store_reset(dir)}
 	return &g_store
 }
@@ -813,6 +819,7 @@ int_in :: proc(xs: []int, v: int) -> bool {
 }
 
 // The lowest backup number a new document may take (see the block comment).
+@(optimization_mode = "favor_size")
 backup_number_new :: proc(a: ^App) -> int {
 	st := session_store()
 	if st.named_unknown && !st.named_retried {
@@ -834,6 +841,7 @@ backup_number_new :: proc(a: ^App) -> int {
 // The person threw a text away, or it is in its file: its backup goes now, and not with the
 // next session.txt, which may never be written. A session.txt that still names it brings
 // back the file of the tab, or nothing.
+@(optimization_mode = "favor_size")
 backup_drop :: proc(slot: int) {
 	st := session_store()
 	n := slot - 1
@@ -851,6 +859,7 @@ session_named_texts :: proc(t: ^Session_Txt) -> (named: [dynamic]Lost_Backup) {
 
 // The backup numbers `dir`\session.txt names, and whether it could be read as a
 // session (session_restore's header rule and field layout). Temp-allocated.
+@(optimization_mode = "favor_size")
 session_named_numbers :: proc(dir: string) -> (nums: [dynamic]int, ok: bool) {
 	nums = make([dynamic]int, 0, 16, context.temp_allocator)
 	data, rok := plat.file_read_all(pjoin({dir, "session.txt"}), context.temp_allocator)
@@ -874,6 +883,7 @@ g_read_sleeps: int // how many 50 ms waits ran, for orphanbackuptest
 
 // A backup read that a scanner's brief open does not defeat, within the start's
 // budget. A file that is not there is not waited for.
+@(optimization_mode = "favor_size")
 session_read_backup :: proc(path: string) -> ([]u8, bool) {
 	if b, ok := plat.file_read_all(path, context.allocator); ok {return b, true}
 	for g_read_budget_ms >= 50 {
@@ -887,7 +897,8 @@ session_read_backup :: proc(path: string) -> ([]u8, bool) {
 }
 
 // <root>\recovered, created when `create`. temp-allocated.
-recovered_dir :: proc(create := true) -> (string, bool) {
+@(optimization_mode = "favor_size")
+recovered_dir :: #force_no_inline proc(create := true) -> (string, bool) {
 	root, ok := session_root()
 	if !ok {return "", false}
 	dir := pjoin({root, RECOVERED_DIR})
@@ -897,6 +908,7 @@ recovered_dir :: proc(create := true) -> (string, bool) {
 
 // The number in a backup's file name ("backup-12" -> 12). False for anything
 // else, a temp file ("backup-3.newtpad~") included.
+@(optimization_mode = "favor_size")
 backup_index_of :: proc(name: string) -> (int, bool) {
 	if !strings.has_prefix(name, "backup-") {return 0, false}
 	digits := name[len("backup-"):]
@@ -910,6 +922,7 @@ backup_index_of :: proc(name: string) -> (int, bool) {
 // its extension kept, so the move cannot fail on the name.
 RECOVERED_NAME_MAX :: 100
 
+@(optimization_mode = "favor_size")
 recovered_safe_name :: proc(name: string) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	for r in name {
@@ -921,7 +934,7 @@ recovered_safe_name :: proc(name: string) -> string {
 	// The last dot's tail, kept as typed: a name, not a file type (filetype.odin
 	// owns those).
 	ext := ""
-	if dot := strings.last_index_byte(s, '.'); dot > 0 && strings.rune_count(s[dot:]) <= 20 {ext = s[dot:]}
+	if dot := base.find_last_byte(s, '.'); dot > 0 && strings.rune_count(s[dot:]) <= 20 {ext = s[dot:]}
 	keep := RECOVERED_NAME_MAX - strings.rune_count(ext)
 	stem := s[:len(s) - len(ext)]
 	n, cut := 0, len(stem)
@@ -936,6 +949,7 @@ recovered_safe_name :: proc(name: string) -> string {
 // "<yyyy-mm-dd hhmmss> <number> <name>.txt"; a name that exists gets " (2)",
 // " (3)" and so on. A rename, never a read: it works on a file another program
 // holds with share-delete.
+@(optimization_mode = "favor_size")
 recovered_move :: proc(src: string, index: int, name: string) -> bool {
 	dst := recovered_free_path(index, name) or_return
 	return plat.file_move(src, dst)
@@ -944,6 +958,7 @@ recovered_move :: proc(src: string, index: int, name: string) -> bool {
 // A free path in the Recovered folder of recovered_move's shape. `pid` other than 0
 // goes into the number field: every window's process can write there when a session
 // ends, in the same second and with the same backup number, and "free" is only a look.
+@(optimization_mode = "favor_size")
 recovered_free_path :: proc(index: int, name: string, pid := u32(0)) -> (string, bool) {
 	dir, ok := recovered_dir()
 	if !ok {return "", false}
@@ -983,6 +998,7 @@ g_handover_rescue_age_s: f64 = 10
 //
 // `marks`: what other stores have taken over already. `a`: a text that one of its tabs has is
 // no second one, and its file goes with the next save.
+@(optimization_mode = "favor_size")
 handover_rescue :: proc(dir: string, min_age_s: f64, a: ^App = nil, marks: []Store_Mark = nil) -> (moved, kept: int) {
 	names, ok := plat.dir_entries(dir, context.temp_allocator)
 	if !ok {return}
@@ -1028,6 +1044,7 @@ handover_rescue :: proc(dir: string, min_age_s: f64, a: ^App = nil, marks: []Sto
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 all_digits :: proc(s: string) -> bool {
 	if s == "" {return false}
 	for c in s {if c < '0' || c > '9' {return false}}
@@ -1037,6 +1054,7 @@ all_digits :: proc(s: string) -> bool {
 // The tab name in a file name of recovered_move's shape, and whether it has
 // that shape: only such files are opened at a start, and so only
 // such files are ever deleted. A file the user put or saved there is left alone.
+@(optimization_mode = "favor_size")
 recovered_shape :: proc(file: string) -> (name: string, ok: bool) {
 	if !strings.has_suffix(file, ".txt") {return "", false}
 	stem := file[:len(file) - len(".txt")]
@@ -1046,7 +1064,7 @@ recovered_shape :: proc(file: string) -> (name: string, ok: bool) {
 	if len(d) != 10 || d[4] != '-' || d[7] != '-' || !all_digits(d[:4]) || !all_digits(d[5:7]) || !all_digits(d[8:]) {return "", false}
 	// The number, or "<number>-<k>" for a name that was taken.
 	num := parts[2]
-	if i := strings.index_byte(num, '-'); i > 0 {
+	if i := base.find_byte(num, '-'); i > 0 {
 		if !all_digits(num[:i]) || !all_digits(num[i + 1:]) {return "", false}
 	} else if !all_digits(num) {return "", false}
 	if len(parts[1]) != 6 || !all_digits(parts[1]) {return "", false}
@@ -1057,6 +1075,7 @@ recovered_shape :: proc(file: string) -> (name: string, ok: bool) {
 // the Recovered folder: the lost ones, and any file the session does not name.
 // Returns the ones that could not be moved (held without share-delete), in
 // `allocator`. Nothing is deleted here.
+@(optimization_mode = "favor_size")
 session_rescue_backups :: proc(store: string, held: []int, lost: []Lost_Backup, allocator := context.temp_allocator) -> [dynamic]Pinned_Backup {
 	pinned := make([dynamic]Pinned_Backup, 0, 4, allocator)
 	bdir := pjoin({store, "backups"})
@@ -1085,6 +1104,7 @@ session_rescue_backups :: proc(store: string, held: []int, lost: []Lost_Backup, 
 // each autosave and before the exit save. A pinned file that is gone (another
 // program deleted it) is unpinned too. Numbers follow documents, so a released
 // pin moves no other tab's file.
+@(optimization_mode = "favor_size")
 session_retry_pinned :: proc() {
 	st := session_store()
 	if len(st.pinned) == 0 {return}
@@ -1162,6 +1182,7 @@ recovered_open :: proc(a: ^App, halves: []Half_Start = nil, busy: []string = nil
 // The file `p` of the Recovered folder, of the stamp `st`, as an unsaved tab. `form`: what
 // its text is in the file it was made for, so that saved over that file it is the same
 // file again.
+@(optimization_mode = "favor_size")
 recovered_tab_add :: proc(a: ^App, p, name: string, st: plat.File_Stamp, form: Save_Form) -> (slot: int, ok: bool) {
 	content := session_read_backup(p) or_return
 	d := new(Document)
@@ -1189,6 +1210,7 @@ recovered_tab_add :: proc(a: ^App, p, name: string, st: plat.File_Stamp, form: S
 // file ID where both sides carry one (a short 8.3 name, another drive letter, a
 // link). No I/O: a document's ID is the one its open or save already took, or for a tab
 // that is not read yet, one open for all such questions.
+@(optimization_mode = "favor_size")
 recovered_in_use :: proc(a: ^App, p: string, st: plat.File_Stamp) -> bool {
 	for o in a.docs {
 		if o == nil || o.path == "" {continue}
@@ -1208,6 +1230,7 @@ recovered_in_use :: proc(a: ^App, p: string, st: plat.File_Stamp) -> bool {
 //
 // The copy of a file that is still damaged stays, whoever lets go of it
 // (half_saved.odin); `tab` is what is left of the text then.
+@(optimization_mode = "favor_size")
 recovered_release :: proc(a: ^App, d: ^Document, tab := Half_Tab.Let_Go) {
 	if d.recovered_file == "" {return}
 	now := plat.file_stamp_id(d.recovered_file)
@@ -1389,7 +1412,8 @@ when NEWTPAD_TESTS {
 
 // The store this process actually uses -- the per-window one when it has been
 // claimed, the shared one otherwise.
-session_dir :: proc() -> (dir: string, ok: bool) {
+@(optimization_mode = "favor_size")
+session_dir :: #force_no_inline proc() -> (dir: string, ok: bool) {
 	if session_dir_override != "" {return session_dir_override, true}
 	return session_root()
 }
@@ -1397,7 +1421,8 @@ session_dir :: proc() -> (dir: string, ok: bool) {
 // The shared store, ignoring any per-window override. Split out because
 // session_use_window_store and session_adopt_orphans both need the ROOT while
 // session_dir may already be answering with a window's own subdirectory.
-session_root :: proc() -> (dir: string, ok: bool) {
+@(optimization_mode = "favor_size")
+session_root :: #force_no_inline proc() -> (dir: string, ok: bool) {
 	return store_folder("APPDATA", "")
 }
 
@@ -1408,6 +1433,7 @@ session_root :: proc() -> (dir: string, ok: bool) {
 // given its own folder and cannot read the variable now (no memory for it) has NO
 // folder: falling back to the default one would save its session over the user's.
 @(private = "file")
+@(optimization_mode = "favor_size")
 store_folder :: proc(env, sub: string) -> (dir: string, ok: bool) {
 	over, state := plat.env_read("NEWTPAD_SESSION_DIR")
 	switch state {
@@ -1432,6 +1458,7 @@ store_folder :: proc(env, sub: string) -> (dir: string, ok: bool) {
 
 // "" without memory for it, or with no folder: a part of this path would name a file
 // somewhere else.
+@(optimization_mode = "favor_size")
 backup_path :: proc(backups: string, i: int) -> string {
 	if backups == "" {return ""}
 	name: [32]u8
@@ -1461,6 +1488,7 @@ recovered_sweep_tmp :: proc() {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sweep_half_written :: proc(dir: string) {
 	names, _ := plat.dir_entries(dir, context.temp_allocator)
 	now := plat.file_time_now()
@@ -1517,13 +1545,14 @@ spool_dir :: proc() -> (dir: string, ok: bool) {
 // leave spool-<pid>-1.tmp behind, the next run with the same pid then failed
 // every pin with Pin_Fail.Spool until the startup sweep ran. So the name also
 // carries the wall clock, and a name that exists is skipped.
+@(optimization_mode = "favor_size")
 spool_path_new :: proc() -> (path: string, ok: bool) {
 	@(static) seq: int
 	dir := spool_dir() or_return
 	stamp := u64(time.time_to_unix_nano(time.now()))
 	for _ in 0 ..< 16 {
 		seq += 1
-		path = fmt.tprintf("%s%cspool-%d-%d-%x.tmp", dir, filepath.SEPARATOR, os.get_pid(), seq, stamp)
+		path = fmt.tprintf("%s%cspool-%d-%d-%x.tmp", dir, filepath.SEPARATOR, plat.process_id(), seq, stamp)
 		if exists, _ := plat.path_exists(path); !exists {return path, true}
 	}
 	return "", false
@@ -1599,6 +1628,7 @@ session_stamp_of :: proc "contextless" (d: ^Document) -> (mtime: u64, size: i64)
 	return d.disk_stamp.mtime, d.disk_stamp.size
 }
 
+@(optimization_mode = "favor_size")
 session_line_of :: proc(d: ^Document, backup: int) -> Session_Line {
 	mtime, size := session_stamp_of(d)
 	return Session_Line {
@@ -1638,6 +1668,7 @@ session_line_cap :: proc(l: ^Session_Line) -> int {
 // NOT load-bearing (strings.split_n emits an empty part for a doubled
 // separator); it is there so a human reading session.txt sees a field rather
 // than a gap.
+@(optimization_mode = "favor_size")
 session_line_encode :: proc(l: ^Session_Line, out: []u8) -> int {
 	n := 0
 	put :: proc(out: []u8, n: ^int, s: string) {
@@ -1714,6 +1745,7 @@ Session_Out :: struct {
 // shows the tabs in the order of the file. `active` counts lines. `marks`: store_owed_lines.
 //
 // The third line and the last one are about the check sum (session_sum_line).
+@(optimization_mode = "favor_size")
 session_txt_make :: proc(lines: []Session_Out, active: int, seq: u64, allocator := context.temp_allocator, marks := "") -> string {
 	mixed := false
 	for l, i in lines {if l.unsaved && i >= SESSION_TABS_OLD {mixed = true}}
@@ -1892,7 +1924,7 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 					// Older edits beat none, and the sweep below used to delete the
 					// only copy.
 					if d.backup_good {backup_idx = n}
-					backup_not_done(d, now if now != {} else time.tick_now())
+					backup_not_done(d, now if now != {} else base.tick())
 					append(&tried, d)
 				}
 			}
@@ -2098,6 +2130,7 @@ backup_write :: proc(path: string, content: []u8) -> bool {
 // from the temp allocator, as the rest of session_save does. A same-size rewrite
 // by another program is not caught; nothing but Newtpad writes this folder.
 @(private = "file")
+@(optimization_mode = "favor_size")
 backup_file_kept :: proc(path: string, size: i64) -> bool {
 	ex, dir := plat.path_exists(path)
 	if !ex || dir {return false}
@@ -2177,6 +2210,7 @@ close_has_text :: proc(d: ^Document) -> bool {
 // of exactly this revision (`committed` is that file's list, also after a write of
 // it that failed).
 @(private = "file")
+@(optimization_mode = "favor_size")
 session_risk :: proc(a: ^App, d: ^Document, owns: bool) -> Close_Risk {
 	if !close_has_text(d) || recovered_holds(d) {return .None}
 	if !owns {return .No_Store}
@@ -2273,6 +2307,7 @@ backup_renumber :: proc(a: ^App, d: ^Document) -> bool {
 // `d`'s text as a file in the Recovered folder. The tab is held by that file from
 // then on, as a tab that a start reopened from there is, until it is edited, saved
 // or closed: one set of rules for both (recovered_holds, recovered_release).
+@(optimization_mode = "favor_size")
 recovered_keep :: proc(a: ^App, d: ^Document) -> bool {
 	if d.pt.length > backup_max {return false} // recovered_open would not open it
 	content := base.pt_collect(&d.pt, context.temp_allocator)
@@ -2300,6 +2335,7 @@ recovered_keep :: proc(a: ^App, d: ^Document) -> bool {
 
 // Whether `d`'s text is safe in its Recovered file: not edited since it was read or
 // written there, and the file still what it was then.
+@(optimization_mode = "favor_size")
 recovered_holds :: proc(d: ^Document) -> bool {
 	if d.recovered_file == "" || d.revision != d.recovered_rev {return false}
 	now := plat.file_stamp(d.recovered_file)
@@ -2415,6 +2451,7 @@ session_restore_stamp :: proc(path: string, recorded: plat.File_Stamp) -> (s: pl
 //
 // Every number is range-checked where a wrong one could be an invalid enum: every switch
 // on it would fall through. The positions are clamped to the text when it is there.
+@(optimization_mode = "favor_size")
 session_line_decode :: proc(line: string, ver: int) -> (l: Session_Line, form, ok: bool) {
 	nf := 7 // the path is last and may have spaces, so the split count is the field count
 	switch {
@@ -2471,6 +2508,7 @@ session_line_stamp :: proc(l: ^Session_Line) -> plat.File_Stamp {
 
 // Put a restored tab, whose text is there, where its session line says: position, view,
 // bookmarks, and what the line knows about its file.
+@(optimization_mode = "favor_size")
 session_tab_place :: proc(d: ^Document, l: ^Session_Line, form, from_backup: bool) {
 	recorded := session_line_stamp(l)
 	L := d.pt.length

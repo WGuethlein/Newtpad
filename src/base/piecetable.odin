@@ -139,7 +139,8 @@ pt_ready :: proc(pt: ^Piece_Table, nodes := NODES_PER_EDIT) -> bool {
 }
 
 @(private = "file")
-give_back :: proc(pt: ^Piece_Table, n: ^Node) {
+@(optimization_mode = "favor_size")
+give_back :: #force_no_inline proc(pt: ^Piece_Table, n: ^Node) {
 	n^ = {right = pt.spare}
 	pt.spare = n
 	pt.spare_n += 1

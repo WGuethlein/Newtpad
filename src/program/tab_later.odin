@@ -33,6 +33,7 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 Later_State :: enum i32 {
@@ -141,6 +142,7 @@ later_take :: proc(j: ^Later_Job) -> bool {
 // Read the file of a job that the caller has taken. The type of the document is the main
 // thread's to decide (doc_type_resolve reads its tables), after the hand-over.
 @(private = "file")
+@(optimization_mode = "favor_size")
 later_read :: proc(j: ^Later_Job) {
 	j.doc = new(Document)
 	if j.doc == nil {j.why = {err = .No_Memory}} else {j.ok = doc_open_into(j.doc, j.path, nil, &j.why, typed = false)}
@@ -148,6 +150,7 @@ later_read :: proc(j: ^Later_Job) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 later_worker :: proc(data: rawptr) {
 	lane := (^Later_Lane)(data)
 	l := lane.l
@@ -204,7 +207,7 @@ tabs_later_frame :: proc(a: ^App) {
 		l.lane[i] = {l, remote, false}
 		th = thread.create_and_start_with_data(&l.lane[i], later_worker)
 	}
-	t0 := time.tick_now()
+	t0 := base.tick()
 	for i := 0; i < len(l.jobs); {
 		j := l.jobs[i]
 		if intrinsics.atomic_load(&j.state) != .Read {
@@ -228,6 +231,7 @@ tabs_later_frame :: proc(a: ^App) {
 // three names and the number of the others (open_fails_say). While memory is short nobody
 // reads, and what is known is said.
 @(private = "file")
+@(optimization_mode = "favor_size")
 later_said :: proc(a: ^App) {
 	l := &a.later
 	if len(l.failed) == 0 {return}
@@ -271,6 +275,7 @@ tabs_later_wait_ms :: proc(a: ^App) -> (ms: int, ok: bool) {
 
 // The text of the tab in `slot`, now. True at once for a tab that has it. False: the file
 // did not open, and the tab is gone. `asked`: a person went to it, and is told now.
+@(optimization_mode = "favor_size")
 tab_load_now :: proc(a: ^App, slot: int, asked := false) -> bool {
 	d := a.docs[slot]
 	if d == nil {return false}
@@ -293,6 +298,7 @@ tabs_load_all :: proc(a: ^App) {
 // A file was read: its document takes the tab's place, with the tab's own number (`gen`)
 // and place in it. The address of the tab's Document stays.
 @(private = "file")
+@(optimization_mode = "favor_size")
 tab_later_land :: proc(a: ^App, slot: int, asked := false) -> bool {
 	d := a.docs[slot]
 	j := d.later
@@ -332,6 +338,7 @@ tab_later_let_go :: proc(d: ^Document) {
 
 // Not while a worker has it.
 @(private = "file")
+@(optimization_mode = "favor_size")
 later_free :: proc(l: ^Later_Tabs, j: ^Later_Job) {
 	sync.mutex_lock(&l.mu)
 	for x, i in l.jobs {if x == j {ordered_remove(&l.jobs, i);break}}
@@ -345,6 +352,7 @@ later_free :: proc(l: ^Later_Tabs, j: ^Later_Job) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 later_join :: proc(l: ^Later_Tabs) {
 	for &th in l.th {
 		if th == nil {continue}

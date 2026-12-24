@@ -158,7 +158,7 @@ chrome_metrics :: proc(t: ^plat.Text, h, pad, gap, baseline: f32, label := ui.Te
 // the UI design: baseline = row_y + round((row_h - (ascent + descent)) / 2 + ascent),
 // ascent and descent from text_vmetrics at the scaled pixel size. Returned
 // RELATIVE to the row's top, so it can be a ui.Metrics.baseline.
-chrome_baseline_off :: proc(t: ^plat.Text, row_h, px: f32, set := plat.Font_Set.UI) -> f32 {
+chrome_baseline_off :: #force_no_inline proc(t: ^plat.Text, row_h, px: f32, set := plat.Font_Set.UI) -> f32 {
 	if t == nil {return row_h * 0.5 + px * 0.35}
 	a, d, _ := plat.text_vmetrics(t, px, set)
 	v := (row_h - (a + d)) * 0.5 + a
@@ -166,7 +166,7 @@ chrome_baseline_off :: proc(t: ^plat.Text, row_h, px: f32, set := plat.Font_Set.
 }
 
 // The same, as an absolute y for a row whose top is `row_y`.
-chrome_baseline :: proc(t: ^plat.Text, row_y, row_h, px: f32, set := plat.Font_Set.UI) -> f32 {
+chrome_baseline :: #force_no_inline proc(t: ^plat.Text, row_y, row_h, px: f32, set := plat.Font_Set.UI) -> f32 {
 	return row_y + chrome_baseline_off(t, row_h, px, set)
 }
 

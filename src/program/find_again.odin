@@ -7,7 +7,8 @@
 // card stays up, which shows that a search runs, until the step is taken.
 package main
 
-import "core:fmt"
+import base "src:base"
+import fmt "src:say"
 import "core:time"
 
 // The longest that a key press may wait for the scan.
@@ -41,7 +42,7 @@ find_again :: proc(app: ^App, doc: ^Document, forward: bool) {
 	find_open_seeded(doc, f.replace_mode, "", false, no_jump = true)
 	find_aim(doc, 1 if forward else -1, hi if forward else lo, reveal = true)
 	app.again = {true, doc.gen, find_query_key(doc)}
-	for t0 := time.tick_now(); app.again.on && time.tick_since(t0) < FIND_AGAIN_WAIT; {
+	for t0 := base.tick(); app.again.on && time.tick_since(t0) < FIND_AGAIN_WAIT; {
 		find_again_settle(app, doc)
 		if !app.again.on {break}
 		time.sleep(time.Millisecond)

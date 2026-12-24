@@ -172,6 +172,7 @@ table_row_inside :: proc(doc: ^Document, p: int) -> (inside, known: bool) {
 // --- the end of it --------------------------------------------------------------------
 
 // The sort goes. The filter, when there is one, keeps its rows, in the order of the file.
+@(optimization_mode = "favor_size")
 table_sort_clear :: proc(doc: ^Document) {
 	if doc == nil {return}
 	table_run_drop(doc, sort = true)
@@ -214,6 +215,7 @@ table_sort_free :: proc(doc: ^Document) {
 table_filter_free :: proc(doc: ^Document) {
 	filter_free(&doc.table_filter)
 }
+@(optimization_mode = "favor_size")
 filter_free :: proc(f: ^Table_Filter) {
 	base.value_free(&f.values)
 	base.big_free(&f.ids)
@@ -281,6 +283,7 @@ table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
 }
 
 // A click on a name: up, down, and the order of the file again.
+@(optimization_mode = "favor_size")
 table_sort_cycle :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
@@ -298,6 +301,7 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 
 // One more column, behind the others. A column that is a key already gets this direction and
 // keeps its place: taken out and added again it would silently count last.
+@(optimization_mode = "favor_size")
 table_sort_add :: proc(doc: ^Document, col: int, desc: bool) {
 	if doc == nil || col < 0 {return}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
@@ -312,6 +316,7 @@ table_sort_add :: proc(doc: ^Document, col: int, desc: bool) {
 	sort_ask(doc, keys[:n])
 }
 
+@(optimization_mode = "favor_size")
 table_sort_drop :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
@@ -323,6 +328,7 @@ table_sort_drop :: proc(doc: ^Document, col: int) {
 }
 
 // Ctrl+click: this column joins, turns round, and leaves; the others stay.
+@(optimization_mode = "favor_size")
 table_sort_toggle :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
 	if doc.table_editing {table_edit_commit(doc, resort = false)}
@@ -459,6 +465,7 @@ list_less :: proc(a, b: string, numeric: rawptr) -> bool {
 	return len(a) < len(b) if len(a) != len(b) else a < b
 }
 
+@(optimization_mode = "favor_size")
 table_value_find :: proc(f: ^Table_Filter, s: string) -> (i: int, ok: bool) {
 	// In a list of numbers another kind of text has no place that could be found.
 	if f.numeric && s != "" && !table_is_number(s) {return}
@@ -598,6 +605,7 @@ rows_move :: proc(doc: ^Document, rows: []int, fresh: int) -> bool {
 }
 
 // The row that begins at `off` goes to where its values belong in the live sort.
+@(optimization_mode = "favor_size")
 table_resort :: proc(doc: ^Document, off: int) {
 	if !table_sorted(doc) {return}
 	j := base.rows_find(&doc.table_sort.starts, off)
@@ -675,6 +683,7 @@ Table_View :: struct {
 	making: bool,
 }
 
+@(optimization_mode = "favor_size")
 table_view_hold :: proc(doc: ^Document) -> (v: Table_View) {
 	v.wanted, v.making = table_run_take(doc)
 	v.sort, v.filter = doc.table_sort, doc.table_filter
@@ -683,6 +692,7 @@ table_view_hold :: proc(doc: ^Document) -> (v: Table_View) {
 }
 
 // The text is the one it was: the view too, and what was being made is made.
+@(optimization_mode = "favor_size")
 table_view_back :: proc(doc: ^Document, v: ^Table_View) {
 	table_view_reset(doc)
 	doc.table_sort, doc.table_filter = v.sort, v.filter
@@ -798,6 +808,7 @@ row_true :: proc(doc: ^Document, v: ^Table_View, j: int) -> bool {
 // The same sort and filter over a text that is another one: columns, directions, check marks
 // and values mean the same there, and the rows are looked for again. A value the column has not any
 // more has no check mark, and a new one has one. `v` is used up.
+@(optimization_mode = "favor_size")
 table_view_put :: proc(doc: ^Document, v: ^Table_View) -> Table_Undo_Result {
 	spec, waits := v.wanted, !v.making // the wait was used up by the run that this one follows
 	if !v.making {spec = {}}

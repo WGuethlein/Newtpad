@@ -76,7 +76,8 @@ palette_row_h :: proc(k: Palette_Row_Kind, m: Palette_Metrics) -> f32 {
 }
 
 // Rows that fit in `h` from `from` -- and with a Message row, its own height.
-palette_rows_fitting :: proc(rows: []Palette_Row_Kind, from: int, h: f32, m: Palette_Metrics) -> (count: int) {
+@(optimization_mode = "favor_size")
+palette_rows_fitting :: #force_no_inline proc(rows: []Palette_Row_Kind, from: int, h: f32, m: Palette_Metrics) -> (count: int) {
 	used := f32(0)
 	for i := max(0, from); i < len(rows); i += 1 {
 		ih := palette_row_h(rows[i], m)
@@ -88,7 +89,8 @@ palette_rows_fitting :: proc(rows: []Palette_Row_Kind, from: int, h: f32, m: Pal
 }
 
 // The largest `top` after which every remaining row fits.
-palette_scroll_last :: proc(rows: []Palette_Row_Kind, h: f32, m: Palette_Metrics) -> int {
+@(optimization_mode = "favor_size")
+palette_scroll_last :: #force_no_inline proc(rows: []Palette_Row_Kind, h: f32, m: Palette_Metrics) -> int {
 	last := 0
 	for last < len(rows) {
 		if palette_rows_fitting(rows, last, h, m) >= len(rows) - last {break}

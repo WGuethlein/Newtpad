@@ -17,6 +17,7 @@
 package platform
 
 import win "core:sys/windows"
+import say "src:say"
 
 // The command line of this process, one UTF-8 string per argument, allocated
 // with `allocator` (the caller keeps them for the process's life).
@@ -60,4 +61,23 @@ command_line_quote :: proc(exe: string, args: []string) -> string {
 // The ANSI code page, for the test's report of why `os.args` cannot hold the line.
 ansi_code_page :: proc() -> u32 {
 	return u32(win.GetACP())
+}
+
+// What `println` and the others print (src/say): UTF-16 for a real console, whose code
+// page need not be UTF-8, and the bytes as they are for a file or a pipe.
+@(init, private = "file")
+console_init :: proc "contextless" () {say.console_write = console_write}
+
+@(private = "file")
+console_write :: proc(to_stderr: bool, text: []u8) {
+	h := win.GetStdHandle(win.STD_ERROR_HANDLE if to_stderr else win.STD_OUTPUT_HANDLE)
+	if h == nil || h == win.INVALID_HANDLE_VALUE || len(text) == 0 {return}
+	mode, n: win.DWORD
+	if win.GetConsoleMode(h, &mode) {
+		if w := win.utf8_to_utf16(string(text), context.temp_allocator); len(w) > 0 {win.WriteConsoleW(h, raw_data(w), win.DWORD(len(w)), &n, nil)}
+		return
+	}
+	for left := text; len(left) > 0; left = left[n:] {
+		if !win.WriteFile(h, raw_data(left), win.DWORD(min(len(left), 1 << 20)), &n, nil) || n == 0 {return}
+	}
 }

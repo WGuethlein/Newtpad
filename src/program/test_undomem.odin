@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `undomemtest`: what typing and its undo history cost in memory
 // and time, through the document code a key press runs. The numbers are printed; the
 // ceilings are far above them and far below the cost of one tree node for each

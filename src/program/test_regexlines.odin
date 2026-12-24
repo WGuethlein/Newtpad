@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `regexlinestest`: a regex search of one
 // line never depends on the line before it, a match is made of whole characters, and
 // Replace writes exactly the text it should.

@@ -29,8 +29,8 @@
 // Recent Files list (palette_open_recent) rather than a 30-row submenu.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:strconv"
 import "core:strings"
 import base "src:base"
@@ -108,6 +108,7 @@ Reopen_Result :: enum u8 {
 
 // Pop the newest entry and reopen it, putting the caret, selection, scroll and
 // view back. A file that is already open is just brought to the front.
+@(optimization_mode = "favor_size")
 closed_reopen :: proc(a: ^App) -> (r: Reopen_Result, name: string) {
 	if len(a.closed) == 0 {return .Empty, ""}
 	c := pop(&a.closed)
@@ -143,6 +144,7 @@ closed_file :: proc() -> (string, bool) {
 }
 
 // Write the stack, oldest first (so the last line is the next Ctrl+Shift+T).
+@(optimization_mode = "favor_size")
 closed_save :: proc(a: ^App) -> bool {
 	f, ok := closed_file()
 	if !ok {return false}
@@ -213,6 +215,7 @@ Recent_Store :: struct {
 @(private = "file")
 g_recent: Recent_Store
 
+@(optimization_mode = "favor_size")
 recent_file :: proc() -> (string, bool) {
 	when NEWTPAD_TESTS {
 		if headless_store_refused() {return "", false}
@@ -223,6 +226,7 @@ recent_file :: proc() -> (string, bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 recent_free :: proc(list: ^[dynamic]string) {
 	for p in list {delete(p)}
 	clear(list)
@@ -231,6 +235,7 @@ recent_free :: proc(list: ^[dynamic]string) {
 // Parse the file into `out` (heap). newer=true: a format this build does not
 // know, which a write must leave alone.
 @(private = "file")
+@(optimization_mode = "favor_size")
 recent_read :: proc(path: string, out: ^[dynamic]string) -> (newer: bool) {
 	data, rok := plat.file_read_all(path, context.temp_allocator)
 	if !rok {return false}
@@ -267,6 +272,7 @@ recent_sync :: proc() {
 }
 
 // The list, most recent first. Valid until the next recent_* call.
+@(optimization_mode = "favor_size")
 recent_list :: proc() -> []string {
 	recent_sync()
 	return g_recent.paths[:]
@@ -283,6 +289,7 @@ recent_reset :: proc() {
 // first so another window's entries survive. False when the store could not be
 // written; the in-memory copy takes the change either way.
 @(private = "file")
+@(optimization_mode = "favor_size")
 recent_update :: proc(path: string, add: bool) -> bool {
 	if path == "" {return true}
 	f, ok := recent_file()
@@ -321,6 +328,7 @@ recent_remove :: proc(path: string) -> bool {return recent_update(path, false)}
 // A Recent Files pick. Existence is asked again here rather than trusted from the
 // snapshot: a file dimmed when the list opened may be back, and one that was
 // there may have gone. A gone file leaves the list, and says so.
+@(optimization_mode = "favor_size")
 recent_open :: proc(app: ^App, path: string, missing_then: bool) {
 	if ex, _ := plat.path_exists(path); !ex {
 		recent_remove(path)

@@ -84,9 +84,10 @@ is_sep :: proc(b: u8) -> bool {return b == '\\' || b == '/'}
 
 // One server name, as written in a path, to its normal form in `out`. ok=false
 // for anything that is not plainly a name (fail closed): see the design the design.
+@(optimization_mode = "favor_size")
 server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 	h := raw
-	if at := strings.index_byte(h, '@'); at >= 0 {
+	if at := base.find_byte(h, '@'); at >= 0 {
 		suf := h[at + 1:]
 		h = h[:at]
 		// `@SSL`, `@8080`, `@SSL@8443`: WebDAV's transport, the same machine.
@@ -148,6 +149,7 @@ server_normalize :: proc(raw: string, out: []u8) -> (host: string, ok: bool) {
 // network path such a component can walk out of the share and onto ANOTHER
 // server after the check: `\\intranet\s\..\..\attacker\s\x` canonicalizes to
 // `\\attacker\s\x` (PathCchCanonicalizeEx, explorer.exe). Refused whole.
+@(optimization_mode = "favor_size")
 has_fold_component :: proc(s: string) -> bool {
 	i := 0
 	for i <= len(s) {
@@ -157,7 +159,7 @@ has_fold_component :: proc(s: string) -> bool {
 		if len(c) > 0 {
 			only := true
 			for k in 0 ..< len(c) {if c[k] != '.' && c[k] != ' ' {only = false}}
-			if only && strings.index_byte(c, '.') >= 0 {return true}
+			if only && base.find_byte(c, '.') >= 0 {return true}
 		}
 		i = j + 1
 	}
@@ -166,6 +168,7 @@ has_fold_component :: proc(s: string) -> bool {
 
 // The UNC tail after `\\` (or `\\?\UNC\`): host, then a share, then anything.
 @(private = "file")
+@(optimization_mode = "favor_size")
 unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
 	i := 0
 	for i < len(rest) && !is_sep(rest[i]) {i += 1}
@@ -178,13 +181,14 @@ unc_server :: proc(rest: string, out: []u8) -> (host: string, ok: bool) {
 	share := tail[:j]
 	if len(share) == 0 {return}
 	if strings.equal_fold(share, "pipe") || strings.equal_fold(share, "mailslot") || strings.equal_fold(share, "IPC$") {return}
-	if strings.index_byte(tail, ':') >= 0 {return} // a stream, or a drive-looking share
+	if base.find_byte(tail, ':') >= 0 {return} // a stream, or a drive-looking share
 	if path_has_dos_device(tail) {return}
 	return server_normalize(raw, out)
 }
 
 // What a path names: a refused shape, a local volume, or a server (in `out`).
 // Never touches the path.
+@(optimization_mode = "favor_size")
 path_classify :: proc(path: string, out: []u8) -> (cls: Path_Class, host: string) {
 	p := path
 	if len(p) >= 4 && is_sep(p[0]) && is_sep(p[1]) && (p[2] == '?' || p[2] == '.') && is_sep(p[3]) {
@@ -273,6 +277,7 @@ when NEWTPAD_TESTS {
 
 // The drive's type and server (a network drive only), cached DRIVE_CACHE_TTL.
 @(private)
+@(optimization_mode = "favor_size")
 drive_cached :: proc(letter: u8, out: []u8) -> (kind: u32, server: string) {
 	up := letter
 	if up >= 'a' && up <= 'z' {up -= 32}
@@ -283,7 +288,7 @@ drive_cached :: proc(letter: u8, out: []u8) -> (kind: u32, server: string) {
 	e := &g_drives.e[i]
 	if !e.known || time.tick_since(e.at) > DRIVE_CACHE_TTL {
 		e^ = {}
-		e.at = time.tick_now()
+		e.at = base.tick()
 		target := ""
 		faked := false
 		when NEWTPAD_TESTS {
@@ -360,6 +365,7 @@ when NEWTPAD_TESTS {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 zone_worker :: proc(_: ^thread.Thread) {
 	context.allocator = runtime.heap_allocator()
 	sm: ^Ism
@@ -397,13 +403,13 @@ zone_worker :: proc(_: ^thread.Thread) {
 			url := base.zone_lookup_url(host)
 			if sm != nil && url != "" {
 				z: u32 = ZONE_INTERNET
-				t0 := time.tick_now()
+				t0 := base.tick()
 				sync.atomic_add(&g_zone.real, 1)
 				if win.SUCCEEDED(sm.vt.MapUrlToZone(sm, win.utf8_to_wstring(url, context.temp_allocator), &z, MUTZ_NOSAVEDFILECHECK)) && z <= ZONE_RESTRICTED {
 					zone = int(z)
 				}
 				if d := time.tick_since(t0); d > ZONE_SLOW {
-					base.log_warn("zone lookup for %s took %v", host, d)
+					base.log_warn("zone lookup for %s took %d ms", host, int(d / time.Millisecond))
 				}
 			}
 		}
@@ -415,8 +421,9 @@ zone_worker :: proc(_: ^thread.Thread) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 zone_queue :: proc(e: ^Zone_Entry) {
-	e.asked = time.tick_now()
+	e.asked = base.tick()
 	if e.asked == {} {e.asked._nsec = 1}
 	sync.mutex_lock(&g_zone.mu)
 	if g_zone.jobs.allocator.procedure == nil {
@@ -433,6 +440,7 @@ zone_queue :: proc(e: ^Zone_Entry) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 zone_find :: proc(host: string) -> int {
 	for &e, i in g_zone.entries {if e.host == host {return i}}
 	return -1
@@ -446,6 +454,7 @@ Trust_State :: enum u8 {
 
 // Is this server allowed by its zone? Main thread. Never blocks: an unknown host
 // is queued and answers Pending until the worker's answer is merged.
+@(optimization_mode = "favor_size")
 trust_zone_state :: proc(host: string) -> Trust_State {
 	if host == "" {return .Refused}
 	if i := zone_find(host); i >= 0 {
@@ -471,7 +480,7 @@ trust_zone_state :: proc(host: string) -> Trust_State {
 		unordered_remove(&g_zone.entries, old)
 	}
 	if g_zone.entries.allocator.procedure == nil {g_zone.entries.allocator = runtime.heap_allocator()}
-	append(&g_zone.entries, Zone_Entry{host = strings.clone(host, runtime.heap_allocator()), zone = -1, at = time.tick_now()})
+	append(&g_zone.entries, Zone_Entry{host = strings.clone(host, runtime.heap_allocator()), zone = -1, at = base.tick()})
 	zone_queue(&g_zone.entries[len(g_zone.entries) - 1])
 	return .Pending
 }
@@ -480,7 +489,7 @@ trust_zone_state :: proc(host: string) -> Trust_State {
 // asked, and a lookup takes tens of microseconds, design the design). Merges what lands.
 // Returns whether trust_gen moved.
 trust_zone_wait :: proc(host: string, max: time.Duration) -> (changed: bool) {
-	t0 := time.tick_now()
+	t0 := base.tick()
 	for trust_zone_state(host) == .Pending && time.tick_since(t0) < max {
 		time.sleep(2 * time.Millisecond)
 		if trust_zone_merge() {changed = true}
@@ -490,6 +499,7 @@ trust_zone_wait :: proc(host: string, max: time.Duration) -> (changed: bool) {
 
 // THE MERGE: once per frame, main thread. Returns true when an answer changed
 // whether some server is allowed (the caller refreshes pictures and links).
+@(optimization_mode = "favor_size")
 trust_zone_merge :: proc() -> (changed: bool) {
 	sync.mutex_lock(&g_zone.mu)
 	res := g_zone.results
@@ -504,7 +514,7 @@ trust_zone_merge :: proc() -> (changed: bool) {
 		e := &g_zone.entries[i]
 		was := e.zone >= 0 && zone_allows(e.zone)
 		first := e.zone < 0 // Pending until now: whoever waited must look again
-		e.zone, e.at, e.asked, e.stale = r.zone, time.tick_now(), {}, false
+		e.zone, e.at, e.asked, e.stale = r.zone, base.tick(), {}, false
 		if zone_allows(r.zone) != was || first {changed = true}
 	}
 	if changed {g_zone.gen += 1}
@@ -560,12 +570,14 @@ trust_safe_set :: proc(hosts: []string) {
 	g_safe.gen += 1
 }
 
+@(optimization_mode = "favor_size")
 trust_safe_has :: proc(host: string) -> bool {
 	for h in g_safe.hosts {if h == host {return true}}
 	return false
 }
 
 // Is this server allowed: on the safe list, or in Local intranet / Trusted sites?
+@(optimization_mode = "favor_size")
 trust_server_state :: proc(host: string) -> Trust_State {
 	if host == "" {return .Refused}
 	if trust_safe_has(host) {return .Allowed}
@@ -575,6 +587,7 @@ trust_server_state :: proc(host: string) -> Trust_State {
 trust_server_allowed :: proc(host: string) -> bool {return trust_server_state(host) == .Allowed}
 
 // Is this letter a network drive (whatever its server)? Cached as path_classify is.
+@(optimization_mode = "favor_size")
 drive_is_remote :: proc(letter: u8) -> bool {
 	buf: [SERVER_BUF]u8
 	t, _ := drive_cached(letter, buf[:])
@@ -639,6 +652,7 @@ Auto_Read :: enum u8 {
 // click. Zones only skip the QUESTION on a Ctrl+click (link_net_route).
 // Device paths and every refused shape stay refused whatever the list says.
 // Never touches the path, and never waits: the answer is known at once.
+@(optimization_mode = "favor_size")
 path_auto_read :: proc(path: string) -> Auto_Read {
 	buf: [SERVER_BUF]u8
 	cls, host := path_classify(path, buf[:])

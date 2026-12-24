@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- find_card_layout and find_bar_layout
 // without a window: the card sits where the design puts it, and in both shapes every control
 // is inside the box and none overlaps another, each control's center hits as that

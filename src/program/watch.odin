@@ -15,7 +15,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -158,6 +158,7 @@ watch_turn :: proc(n: int, leads: bool, next: ^int, out: ^[dynamic]int) {
 // file being there again is -- also the same file with the same stamp, which a
 // compare with the tab's own disk_stamp would never report, so the tab would call
 // it gone for good (doc_take_disk_report).
+@(optimization_mode = "favor_size")
 watch_stamp_of :: proc(d: ^Document) -> plat.File_Stamp {
 	return d.disk_stamp if !d.disk_gone else {}
 }
@@ -230,6 +231,7 @@ watch_report_take :: proc(a: ^App, d: ^Document, c: Watch_Entry, t: ^plat.Text) 
 WATCH_GONE_AGAIN_MS :: 200
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 watch_worker :: proc(data: rawptr) {
 	w := (^Watcher)(data)
 	local: [dynamic]Watch_Entry

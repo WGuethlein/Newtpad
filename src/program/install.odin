@@ -15,7 +15,7 @@
 // owner's associations, Apps list, PATH, Start menu or installed exe.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:thread"
 import base "src:base"
@@ -49,6 +49,7 @@ when NEWTPAD_TESTS {
 
 // Where the install goes. ok=false: unknown -- and, in a test build, always,
 // unless installtest set its own (temp) paths.
+@(optimization_mode = "favor_size")
 install_paths :: proc() -> (p: Install_Paths, ok: bool) {
 	when NEWTPAD_TESTS {
 		if !g_install_test_on {return {}, false}
@@ -74,7 +75,8 @@ install_paths_from :: proc(local, progs, roam, tmp: string) -> (p: Install_Paths
 // `dir\name`, or "" when one of them is missing or there is no memory for it: a
 // path that is cut short can name something else.
 @(private = "file")
-install_at :: proc(dir, name: string) -> string {
+@(optimization_mode = "favor_size")
+install_at :: #force_no_inline proc(dir, name: string) -> string {
 	if dir == "" || name == "" {return ""}
 	s, err := strings.concatenate({dir, "\\", name}, context.temp_allocator)
 	return "" if err != nil else s
@@ -84,6 +86,7 @@ install_at :: proc(dir, name: string) -> string {
 // changed. Every folder is known and a full path. And a test build works on the
 // test's own folders only, whatever the test says: never on those of the person at
 // this PC.
+@(optimization_mode = "favor_size")
 install_may :: proc(p: Install_Paths) -> bool {
 	if !plat.install_allowed() {return false}
 	for s in ([]string{p.dir, p.exe, p.start_menu, p.data}) {
@@ -115,7 +118,7 @@ when NEWTPAD_TESTS {
 		scratch, state := plat.env_read("NEWTPAD_SESSION_DIR")
 		if state == .Set && below(s, scratch) {return true}
 		exe := plat.exe_path()
-		cut := strings.last_index_byte(exe, '\\')
+		cut := base.find_last_byte(exe, '\\')
 		return cut > 0 && strings.equal_fold(s, fmt.tprintf("%s\\if-trash-%d", exe[:cut], plat.process_id()))
 	}
 }
@@ -140,6 +143,7 @@ Reg_Op :: struct {
 
 // Every registry write the install makes, for this exe path and version.
 // Temp-allocated. The retired install.ps1 registration and newtpad.iss wrote the same keys.
+@(optimization_mode = "favor_size")
 install_plan :: proc(p: Install_Paths, version: string) -> []Reg_Op {
 	ops := make([dynamic]Reg_Op, 0, 96, context.temp_allocator)
 	q := fmt.tprintf("\"%s\"", p.exe)
@@ -172,6 +176,7 @@ install_plan :: proc(p: Install_Paths, version: string) -> []Reg_Op {
 
 // Write the plan. False at the first value Windows refuses.
 @(private = "file")
+@(optimization_mode = "favor_size")
 install_plan_write :: proc(p: Install_Paths, version: string) -> bool {
 	for op in install_plan(p, version) {
 		w: bool
@@ -222,6 +227,7 @@ install_entry_refresh :: proc() {
 // The version that is installed, "" for none: the installed exe's own, because
 // that is what an install would replace. The Apps entry answers only when the exe
 // is there and has no version to read. Temp-allocated.
+@(optimization_mode = "favor_size")
 install_installed_version :: proc(p: Install_Paths) -> string {
 	if e, is_dir := plat.path_exists(p.exe); !e || is_dir {return ""}
 	if v, ok := plat.exe_file_version(p.exe); ok {return fmt.tprintf("%d.%d.%d", v[0], v[1], v[2])}
@@ -232,6 +238,7 @@ install_installed_version :: proc(p: Install_Paths) -> string {
 // --- PATH (pure) -----------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 path_entry_same :: proc(a, b: string) -> bool {
 	return strings.equal_fold(strings.trim_right(strings.trim_space(a), `\`), strings.trim_right(strings.trim_space(b), `\`))
 }
@@ -317,8 +324,9 @@ INSTALL_TRASH_PREFIX :: "newtpad-uninstall-"
 // two were here Newtpad could not be removed at all on such a PC. The second is
 // where Windows keeps temporary files by default, on the drive of the install; that
 // is where %TEMP% points on most PCs, and then it is in the list once.
+@(optimization_mode = "favor_size")
 install_trash_dirs :: proc(p: Install_Paths) -> [3]string {
-	cut := strings.last_index_byte(p.dir, '\\')
+	cut := base.find_last_byte(p.dir, '\\')
 	if cut < 0 {return {p.trash, "", ""}}
 	local := p.dir[:cut]
 	second := install_at(local, "Temp")
@@ -404,7 +412,7 @@ install_remove :: proc(p: Install_Paths, running: string, delete_data: bool) -> 
 			// empty. A key with anything else in it stays.
 			k := op.owner
 			for {
-				cut := strings.last_index_byte(k, '\\')
+				cut := base.find_last_byte(k, '\\')
 				if cut < 0 {break}
 				k = k[:cut]
 				if k == INSTALL_CLASSES || !plat.reg_delete_if_empty(k) {break}
@@ -456,6 +464,7 @@ install_offer_due :: proc(from_install_dir, declined: bool, installed, running: 
 
 // Is the installed version newer than this one? Pure. An entry that cannot be
 // read is not "newer": installing over it is the safe side.
+@(optimization_mode = "favor_size")
 install_would_downgrade :: proc(installed, running: string) -> bool {
 	if installed == "" {return false}
 	ia, ib, ic, iok := version_parse(installed)
@@ -500,6 +509,7 @@ install_offer_at_start :: proc(app: ^App) {
 
 // "Install" (the notice, About, the palette). The quick checks here; the work
 // on the update worker (install_job_run), its answer in install_poll.
+@(optimization_mode = "favor_size")
 install_run :: proc(app: ^App) {
 	p, ok := install_paths()
 	if !ok {
@@ -524,6 +534,7 @@ install_run :: proc(app: ^App) {
 }
 
 // The install itself, on the update worker. Literals only cross back.
+@(optimization_mode = "favor_size")
 install_job_run :: proc() -> (ok: bool, why: string, warn: string) {
 	p, pok := install_paths()
 	if !pok {return false, "Newtpad could not find where to install", ""}
@@ -548,6 +559,7 @@ install_poll :: proc(app: ^App) {
 }
 
 // "Don't ask again".
+@(optimization_mode = "favor_size")
 install_decline :: proc(app: ^App) {
 	st := update_state_load()
 	st.install_declined = true
@@ -565,6 +577,7 @@ install_decline :: proc(app: ^App) {
 INSTALL_EXIT_PATH_SKIPPED :: 5
 INSTALL_EXIT_NEWER :: 4
 
+@(optimization_mode = "favor_size")
 install_cli_main :: proc() -> int {
 	when NEWTPAD_TESTS {
 		fmt.eprintln("newtpad: --install is not available in a test build")
@@ -594,6 +607,7 @@ install_cli_main :: proc() -> int {
 
 // `newtpad.exe --uninstall`, from Settings > Apps. Runs before the instance
 // claim, with no window: message boxes only. Returns the exit code.
+@(optimization_mode = "favor_size")
 uninstall_main :: proc() -> int {
 	when NEWTPAD_TESTS {
 		fmt.eprintln("newtpad: --uninstall is not available in a test build")

@@ -33,7 +33,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -155,13 +155,15 @@ when NEWTPAD_TESTS {
 	}
 }
 
-save_run_of :: proc(d: ^Document) -> ^Save_Run {
+@(optimization_mode = "favor_size")
+save_run_of :: #force_no_inline proc(d: ^Document) -> ^Save_Run {
 	for r in g_saves {if r.doc == d && d != nil {return r}}
 	return nil
 }
 
 // Does a worker of this file read a view of the text?
-save_run_reads :: proc(d: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+save_run_reads :: #force_no_inline proc(d: ^Document) -> bool {
 	for list in ([][dynamic]^Save_Run{g_backups, g_saves_gone}) {
 		for r in list {if r.doc == d && d != nil {return true}}
 	}
@@ -218,6 +220,7 @@ save_run_unstick :: proc(r: ^Save_Run) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_read :: proc(src: rawptr, at: int, dst: []u8) -> int {
 	r := (^Save_Run)(src)
 	when NEWTPAD_TESTS {
@@ -237,6 +240,7 @@ save_run_read :: proc(src: rawptr, at: int, dst: []u8) -> int {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_put :: proc(sink: rawptr, text, bytes: []u8) -> bool {
 	r := (^Save_Run)(sink)
 	if !save_run_io(r, true) {return false}
@@ -256,7 +260,7 @@ save_run_put_now :: proc(r: ^Save_Run, bytes: []u8) -> bool {
 	p := &r.push
 	p.since += len(bytes)
 	if p.since < p.step {return true}
-	t := time.tick_now()
+	t := base.tick()
 	if !plat.atomic_write_push(&r.aw) {return false}
 	// About five times a second, at the speed that this disk has.
 	ms := time.duration_milliseconds(time.tick_since(t))
@@ -277,6 +281,7 @@ doc_unread :: proc(d: ^Document) -> bool {
 
 // Begin the save of `doc` as `path`, once every question about it is answered
 // (save_request). `ran` false: nothing was begun, and the caller saves on this thread.
+@(optimization_mode = "favor_size")
 save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Target, w: ^plat.Window, own: bool, expect: plat.Commit_Expect, over: Save_Over, after: Save_After, skip_damaged, skip_lossy: bool) -> (res: Save_Result, ran: bool) {
 	if g_save_wait_ms == 0 || app == nil || doc_unread(doc) || t.in_place || doc.src_damaged || doc.recovered || base.pt_faulted(&doc.pt) || doc_save_nothing(doc, path) {return}
 	if doc.fsrc != nil && (own || save_run_history(doc)) {doc_pin_ask(doc)}
@@ -294,7 +299,7 @@ save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Tar
 	r.pin = save_run_pin_runs(r)
 	r.source = save_source_begin(doc)
 	r.push.step = 8 * SAVE_PUSH_MIN
-	r.started = time.tick_now()
+	r.started = base.tick()
 	r.bufs = save_bufs_make(r.what.form.enc)
 	view_ok, aw_ok: bool
 	r.view, view_ok = base.pt_view(&doc.pt)
@@ -321,6 +326,7 @@ save_run_start :: proc(app: ^App, doc: ^Document, path: string, t: plat.Save_Tar
 // The worker starts, once the save is in its list: one that nobody knows of would go on
 // reading a text that is gone.
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_go :: proc(r: ^Save_Run, list: ^[dynamic]^Save_Run) -> bool {
 	// (Room for it among the ones that were let go of: that must not fail later.)
 	r.tmp, r.tmp_is = strings.clone(r.aw.tmp), plat.atomic_write_stamp(&r.aw)
@@ -346,6 +352,7 @@ save_run_pin_runs :: proc(r: ^Save_Run) -> bool {
 // Can it land, or has it ended otherwise? A text with something typed in it needs the safe
 // copy after a Save as too: nobody watches the old file from then on.
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_ready :: proc(r: ^Save_Run) -> bool {
 	if !intrinsics.atomic_load(&r.done) {return false}
 	if r.out.err != .None {return true}
@@ -362,6 +369,7 @@ save_run_history :: proc(d: ^Document) -> bool {return d.modified || len(d.undo)
 
 // The worker has ended, and the save lands or does not. THE ONE PLACE that replaces the file.
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_Result) {
 	save_run_join(r)
 	defer save_run_free(r)
@@ -459,6 +467,7 @@ save_run_finish :: proc(app: ^App, r: ^Save_Run, w: ^plat.Window) -> (res: Save_
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_drop :: proc(r: ^Save_Run) {
 	if !r.taken {plat.atomic_write_abort(&r.aw)}
 	r.taken = true
@@ -466,6 +475,7 @@ save_run_drop :: proc(r: ^Save_Run) {
 
 // Only of a worker that has said `done`: it has nothing left to wait for.
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_join :: proc(r: ^Save_Run) {
 	thread.join(r.th)
 	thread.destroy(r.th)
@@ -481,6 +491,7 @@ save_run_join :: proc(r: ^Save_Run) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_run_free :: proc(r: ^Save_Run) {
 	save_note_done(r)
 	base.pt_view_destroy(&r.view)
@@ -534,7 +545,8 @@ save_run_cancel :: proc(app: ^App, d: ^Document) {
 
 // This save, or backup, never lands. Its worker ends by itself (save_runs_reap).
 @(private = "file")
-save_run_let_go :: proc(r: ^Save_Run) {
+@(optimization_mode = "favor_size")
+save_run_let_go :: #force_no_inline proc(r: ^Save_Run) {
 	intrinsics.atomic_store(&r.cancel, true)
 	for list in ([]^[dynamic]^Save_Run{&g_saves, &g_backups}) {
 		for o, i in list {if o == r {ordered_remove(list, i);break}}
@@ -545,6 +557,7 @@ save_run_let_go :: proc(r: ^Save_Run) {
 
 // Take away what has ended.
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_runs_reap :: proc() {
 	for i := len(g_saves_gone) - 1; i >= 0; i -= 1 {
 		r := g_saves_gone[i]
@@ -572,7 +585,7 @@ SAVE_LET_GO_MS :: 50 // nearly every worker ends in a few milliseconds
 // ...and right before the memory of the text goes: a worker that has not ended keeps it, and
 // the file it reads. The document has none of them any more then.
 save_run_keep :: proc(d: ^Document) {
-	t := time.tick_now()
+	t := base.tick()
 	for save_run_reads(d) && time.duration_milliseconds(time.tick_since(t)) < SAVE_LET_GO_MS {
 		save_runs_reap()
 		if save_run_reads(d) {time.sleep(time.Millisecond)}
@@ -615,6 +628,7 @@ UNFINISHED_DIR :: "unfinished"
 g_note_n: int
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_note_write :: proc(r: ^Save_Run) {
 	if !plat.file_stamp_has_id(r.tmp_is) {return}
 	root, ok := session_root()
@@ -630,6 +644,7 @@ save_note_write :: proc(r: ^Save_Run) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_note_done :: proc(r: ^Save_Run) {
 	if r.note == "" {return}
 	plat.file_delete(r.note)
@@ -638,6 +653,7 @@ save_note_done :: proc(r: ^Save_Run) {
 }
 
 // Once in a start, on a thread of its own: the file can be on a server that is away.
+@(optimization_mode = "favor_size")
 save_notes_sweep :: proc() {
 	root, ok := session_root()
 	if !ok {return}
@@ -752,7 +768,7 @@ backup_runs_frame :: proc(app: ^App) -> (ended: bool) {
 				r.taken = true
 				ok = plat.atomic_write_commit(&r.aw) == .None
 			}
-			if ok {backup_done(d, r.what.revision, r.sum.written)} else {backup_not_done(d, time.tick_now())}
+			if ok {backup_done(d, r.what.revision, r.sum.written)} else {backup_not_done(d, base.tick())}
 		}
 		save_run_drop(r)
 		save_run_free(r)
@@ -785,6 +801,7 @@ save_run_meets :: proc(app: ^App, doc: ^Document, path, real: string, after: Sav
 
 // A command that would need another text, or another file, than the one being saved. True,
 // with a note: not now.
+@(optimization_mode = "favor_size")
 save_run_busy :: proc(app: ^App, doc: ^Document) -> bool {
 	r := save_run_of(doc)
 	if r == nil {return false}

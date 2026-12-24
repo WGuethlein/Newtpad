@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `halfsavedtest` (save and open paths, review 1): a write into the
 // file that stopped in the middle, and everything a person can do after it. The file on
 // disk is damaged then, and one whole text of it stays in the Recovered folder until a

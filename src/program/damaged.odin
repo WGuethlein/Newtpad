@@ -3,9 +3,10 @@
 // so these are notes, not warnings.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 
 // A paste whose text had `n` halves of a pair.
+@(optimization_mode = "favor_size")
 paste_replaced_text :: proc(n: int) -> string {
 	if n == 1 {return "1 character in the copied text was damaged. It was pasted as \uFFFD."}
 	return fmt.tprintf("%d characters in the copied text were damaged. They were pasted as \uFFFD.", n)

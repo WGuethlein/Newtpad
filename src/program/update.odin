@@ -23,7 +23,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:strconv"
 import "core:strings"
 import "core:thread"
@@ -148,6 +148,7 @@ VERSION_DIGITS_MAX :: 9
 // "v0.19.0" / "0.19.0" -> (0, 19, 0). ok=false on anything else: a missing or
 // extra component, a non-numeric component, an empty component, trailing text,
 // or a component too long to hold. Callers must treat !ok as "could not check".
+@(optimization_mode = "favor_size")
 version_parse :: proc(s: string) -> (major, minor, patch: int, ok: bool) {
 	t := s
 	// The leading `v` is optional because GitHub tags carry it and the constant
@@ -310,6 +311,7 @@ update_decide :: proc(
 // --- the worker -------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_worker :: proc(data: rawptr) {
 	u := (^Update_Check)(data)
 	// Set last, always, on every path: `update_poll` will not join until it is
@@ -403,6 +405,7 @@ update_reap :: proc(u: ^Update_Check) -> bool {
 
 // Start a worker for `job`. False (and nothing started) when one is running.
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_spawn :: proc(app: ^App, job: Update_Job, quiet: bool, register := false) -> bool {
 	u := &app.update
 	if update_running(u) {return false}
@@ -444,6 +447,7 @@ update_spawn_install :: proc(app: ^App) -> bool {
 // Start a check. One worker at a time: a second invocation while one is running
 // says so rather than spawning another. `quiet` (the daily check) says
 // nothing unless there is a newer version.
+@(optimization_mode = "favor_size")
 update_start :: proc(app: ^App, quiet := false) {
 	if update_running(&app.update) {
 		if !quiet {app_note_program(app, "Already checking for updates..." if app.update.job == .Check else update_busy_text(&app.update))}
@@ -472,6 +476,7 @@ update_busy_text :: proc(u: ^Update_Check) -> string {
 }
 
 // "Update": download, verify and swap in the version a check found.
+@(optimization_mode = "favor_size")
 update_apply_start :: proc(app: ^App) {
 	u := &app.update
 	if u.stage == .Ready {
@@ -522,6 +527,7 @@ UPDATE_PAGE_ACT := []Notice_Action{{"Open download page", .None, UPDATE_RELEASES
 // the release's signed date when it is known. With a key only the date matters:
 // a key that covers the release means that nothing changes. It reads alone, too:
 // About shows it beside the button that names the version. Temp-allocated.
+@(optimization_mode = "favor_size")
 update_terms_text :: proc(app: ^App, v, date: [3]int) -> string {
 	if app.license.have {
 		if date == {} || base.license_covers(app.license.lic.until, date) {return ""}
@@ -536,6 +542,7 @@ update_terms_text :: proc(app: ^App, v, date: [3]int) -> string {
 
 // "Newtpad 1.0.0 is available. ...", the offer.
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_offer_text :: proc(app: ^App) -> string {
 	u := &app.update
 	v := u.avail
@@ -546,6 +553,7 @@ update_offer_text :: proc(app: ^App) -> string {
 // A notice with two actions, never a question: it only informs, and nothing that
 // only informs is modal. It hides after a few seconds and About keeps the state.
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_offer_post :: proc(app: ^App) {
 	notice_post(app, update_offer_text(app), .Info, .Update_Available, {{"Update", .Update_Install, ""}, {"Not now", .None, ""}})
 }
@@ -626,8 +634,8 @@ update_poll_apply :: proc(app: ^App) {
 			// A rename, and only when nothing is there: another copy of Newtpad may
 			// have put the new version in place since, and a copy would put the old one
 			// over it.
-			cut := strings.last_index_byte(target, '\\') + 1
-			then = fmt.tprintf(" Before you close Newtpad, open %s. If there is no %s in it, rename %s to %s.", target[:max(cut - 1, 0)], target[cut:], kept[strings.last_index_byte(kept, '\\') + 1:], target[cut:])
+			cut := base.find_last_byte(target, '\\') + 1
+			then = fmt.tprintf(" Before you close Newtpad, open %s. If there is no %s in it, rename %s to %s.", target[:max(cut - 1, 0)], target[cut:], kept[base.find_last_byte(kept, '\\') + 1:], target[cut:])
 		case u.replaced == .No_Exe:
 			then = " Download Newtpad again before you close it."
 		case kept != "":
@@ -663,6 +671,7 @@ update_poll_apply :: proc(app: ^App) {
 
 // The Updates row in About: its description, its button's label ("": no
 // button), and the command the button runs.
+@(optimization_mode = "favor_size")
 update_about :: proc(app: ^App) -> (note: string, label: string, cmd: Command_Id) {
 	u := &app.update
 	v := u.avail
@@ -708,12 +717,14 @@ Update_Persist :: struct {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_state_path :: proc() -> (string, bool) {
 	dir, ok := session_root()
 	if !ok {return "", false}
 	return fmt.tprintf("%s%cupdate-state.txt", dir, '\\'), true
 }
 
+@(optimization_mode = "favor_size")
 update_state_load :: proc() -> (p: Update_Persist) {
 	path, ok := update_state_path()
 	if !ok {return}
@@ -732,6 +743,7 @@ update_state_load :: proc() -> (p: Update_Persist) {
 	return
 }
 
+@(optimization_mode = "favor_size")
 update_state_save :: proc(p: Update_Persist) -> bool {
 	path, ok := update_state_path()
 	if !ok {return false}

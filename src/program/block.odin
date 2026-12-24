@@ -123,7 +123,8 @@ block_press_clear :: proc(doc: ^Document) {
 // cleared the block, .Toggle_Preview did not, and these four operations
 // guarded only on doc.filter.
 @(private = "file")
-block_stale_view :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+block_stale_view :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc.filter || doc_wraps(doc)
 }
 
@@ -174,7 +175,8 @@ block_collapse_linear :: proc(doc: ^Document) {
 // names carry that so no caller can read them as an index and quietly hand
 // them to something that wants one; comparing offsets is the same min/max it
 // always was, only the coordinate's meaning changed.
-block_bounds :: proc(doc: ^Document) -> (off_lo, off_hi, cell_lo, cell_hi: int) {
+@(optimization_mode = "favor_size")
+block_bounds :: #force_no_inline proc(doc: ^Document) -> (off_lo, off_hi, cell_lo, cell_hi: int) {
 	off_lo = min(doc.block_anchor_line_start, doc.block_cursor_line_start)
 	off_hi = max(doc.block_anchor_line_start, doc.block_cursor_line_start)
 	cell_lo = min(doc.block_anchor_cell, doc.block_cursor_cell)
@@ -236,7 +238,8 @@ block_line_start_at :: proc(doc: ^Document, off: int) -> (line_start: int, ok: b
 // past the last row, or up past the first, simply stops there and reports
 // success, exactly as an arrow key at the edge of the buffer does nothing.
 @(private = "file")
-block_step_lines :: proc(doc: ^Document, from, d: int) -> (start: int, ok: bool) {
+@(optimization_mode = "favor_size")
+block_step_lines :: #force_no_inline proc(doc: ^Document, from, d: int) -> (start: int, ok: bool) {
 	p := from
 	for _ in 0 ..< abs(d) {
 		if d > 0 {

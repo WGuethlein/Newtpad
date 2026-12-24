@@ -9,8 +9,7 @@
 // leakage in the core design.
 package main
 
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -145,7 +144,7 @@ Settings :: struct {
 	// "Dark", "Light", or a custom *.theme file's stem (see theme_resolve).
 	// Stored as-is on load, the same as font_family above -- NOT validated
 	// against theme_available_names. That was tried and reverted: available
-	// names come from a directory read (themes_dir()/os.read_all_directory_by_path)
+	// names come from a directory read (themes_dir()/plat.folder_entries)
 	// that degrades to just the two built-ins on any failure, transient or
 	// not (a OneDrive/enterprise-roaming lock on the Roaming %APPDATA% tree,
 	// a momentary AV hold), so validating here meant a passing custom theme
@@ -189,6 +188,7 @@ Font_Scan :: struct {
 g_font_scan: Font_Scan
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 font_scan_worker :: proc() {
 	g_font_scan.results = plat.font_scan(context.allocator)
 	intrinsics.atomic_store(&g_font_scan.done, true)
@@ -322,6 +322,7 @@ settings_default :: proc() -> Settings {
 	}
 }
 
+@(optimization_mode = "favor_size")
 settings_path :: proc() -> (string, bool) {
 	// The root, not this process's store: settings are shared by every window,
 	// a torn-off one or another Windows session's.
@@ -356,6 +357,7 @@ tab_width_normalize :: proc(n: int) -> int {
 // Hand-parsed `key value` lines, the same shape session.txt already uses.
 // Unknown keys are ignored rather than fatal, so an older build reading a newer
 // file degrades instead of failing.
+@(optimization_mode = "favor_size")
 settings_load :: proc() -> Settings {
 	path, ok := settings_path()
 	if !ok {return settings_default()}
@@ -388,6 +390,7 @@ settings_restore_next :: proc() -> (restore, known: bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 settings_parse :: proc(data: string) -> Settings {
 	s := settings_default()
 	// The file exists, so this is not a new install: Follow Windows is the
@@ -567,6 +570,7 @@ settings_serialize :: proc(s: Settings, allocator := context.temp_allocator) -> 
 	return strings.clone(body, allocator)
 }
 
+@(optimization_mode = "favor_size")
 settings_save :: proc(s: Settings) -> bool {
 	path, ok := settings_path()
 	if !ok {
@@ -608,6 +612,7 @@ cell_caches_invalidate :: proc(app: ^App) {
 }
 
 // Apply a setting change that affects live state.
+@(optimization_mode = "favor_size")
 settings_apply :: proc(rc: ^Render_Ctx) {
 	s := rc.app.settings
 	// Zoom multiplies the preferred size; the DPI scale is applied on top of the
@@ -630,6 +635,7 @@ settings_apply :: proc(rc: ^Render_Ctx) {
 }
 
 // Step the zoom. dir 0 resets to 100%.
+@(optimization_mode = "favor_size")
 zoom_adjust :: proc(rc: ^Render_Ctx, dir: int) {
 	s := &rc.app.settings
 	if dir == 0 {

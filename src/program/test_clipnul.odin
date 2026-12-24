@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `clipnultest` (data safety 1, A6): Copy and Cut carry every
 // character of a selection that holds NUL characters.
 //

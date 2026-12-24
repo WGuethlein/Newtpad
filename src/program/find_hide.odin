@@ -19,7 +19,7 @@
 // a new search, and the list stays where it is.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -175,7 +175,8 @@ hide_row_open :: proc(doc: ^Document, at := -1) {
 	find_give_field_keys(doc, 1)
 }
 
-hide_row_close :: proc(doc: ^Document) {
+@(optimization_mode = "favor_size")
+hide_row_close :: #force_no_inline proc(doc: ^Document) {
 	h := &doc.find.hide
 	if !h.row {return}
 	h.row, h.at = false, -1
@@ -228,7 +229,7 @@ hide_label :: proc(text: string) -> string {return fmt.tprintf("Without \"%s\"",
 
 // A text as a label shows it: a tab is a space there.
 hide_shown :: proc(text: string) -> string {
-	if strings.index_byte(text, '\t') < 0 {return text}
+	if base.find_byte(text, '\t') < 0 {return text}
 	s, _ := strings.replace_all(text, "\t", " ", context.temp_allocator)
 	return s
 }

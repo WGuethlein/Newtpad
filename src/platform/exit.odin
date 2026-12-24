@@ -23,6 +23,7 @@ import base "src:base"
 // no @(fini) -- on purpose: that is the phase that hung (above). The kernel
 // closes every handle and frees every page, the same as for any ended process.
 // Only call it when all user data is on disk.
+@(optimization_mode = "favor_size")
 process_exit_hard :: proc "contextless" (code: u32) {
 	// exittest.py's control: with the hard exit off, the after-main hang below
 	// must keep the process alive, or the test proves nothing.
@@ -50,6 +51,7 @@ restart_armed: bool // atomic: the main thread and the teardown watchdog can bot
 // does not fit, or in a driven process (the driver must never start a product
 // process) -- but for a test that asks for it, which gets the driven process again,
 // with its own command line. Main thread.
+@(optimization_mode = "favor_size")
 exit_restart_arm :: proc(exe: string) -> bool {
 	cmd := ""
 	when NEWTPAD_TESTS {

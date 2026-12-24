@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `formatlimittest`: Format Document when a limit stops it.
 //
 // The limits' own tests are in base (format_mem_test.odin). This is the command:

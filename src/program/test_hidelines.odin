@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `hidelinestest`: the filter's hidden texts (find_hide.odin).
 //
 //   1. The list, the counts, the line numbers and the matches against a plain walk of random

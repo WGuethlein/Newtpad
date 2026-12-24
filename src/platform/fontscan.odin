@@ -19,8 +19,8 @@
 package platform
 
 import "core:mem"
-import "core:os"
-import "core:path/filepath"
+import filepath "src:pathname"
+import "core:slice"
 import "core:strings"
 import base "src:base"
 import win "core:sys/windows"
@@ -117,15 +117,19 @@ font_scan :: proc(allocator := context.allocator) -> []Scanned_Family {
 
 	scan_dir :: proc(factory: ^IFactory, dir: string, found: ^map[string]Scanned_Family, allocator: mem.Allocator) {
 		if dir == "" {return}
-		// The path list outlives the per-file temp reset below, so it CANNOT live in
-		// temp memory itself.
-		fis, err := filepath.glob(strings.concatenate({dir, "*"}, context.temp_allocator), context.allocator)
-		if err != nil {return}
+		// The folder's name and the list outlive the per-file temp reset below, so they
+		// CANNOT live in temp memory. By name: of two files with one family and style, the
+		// first counts.
+		dir := strings.clone(dir)
+		defer delete(dir)
+		entries, ok := folder_entries(dir, context.allocator)
+		if !ok {return}
 		defer {
-			for f in fis {delete(f)}
-			delete(fis)
+			for e in entries {delete(e.name)}
+			delete(entries)
 		}
-		for path in fis {
+		slice.sort_by(entries, proc(a, b: Folder_Entry) -> bool {return a.name < b.name})
+		for entry in entries {
 			// PER FILE, not per scan. Every font on the machine is read whole to get
 			// its name, and %SystemRoot%\Fonts is 431 MB across 671 files on the
 			// machine this was written on. Without this the worker's temp arena grows
@@ -135,10 +139,11 @@ font_scan :: proc(allocator := context.allocator) -> []Scanned_Family {
 			// the project rules pairs the heap with one free_all per FRAME; a worker has no
 			// frame, so the loop iteration is the unit.
 			defer free_all(context.temp_allocator)
+			path := strings.concatenate({dir, entry.name}, context.temp_allocator)
 			ext := strings.to_lower(filepath.ext(path), context.temp_allocator)
 			if ext != ".ttf" && ext != ".otf" && ext != ".ttc" {continue}
-			data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-			if rerr != nil {continue}
+			data, read := file_read_all(path, context.temp_allocator)
+			if !read {continue}
 
 			n_faces := base.sfnt_face_count(data)
 			for fi in 0 ..< n_faces {

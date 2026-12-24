@@ -46,7 +46,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -201,6 +201,7 @@ rules_install :: proc(r: Color_Rules) {
 	g_rules = r
 }
 
+@(optimization_mode = "favor_size")
 rules_reset :: proc() {
 	rules_destroy(&g_rules)
 }
@@ -273,7 +274,7 @@ rules_parse :: proc(src: string, allocator := context.allocator) -> Color_Rules 
 		// second syntax for one problem and this file has no other need of one.
 		if line == "" || line[0] == '#' {continue}
 
-		eq := strings.last_index_byte(line, '=')
+		eq := base.find_last_byte(line, '=')
 		if eq < 0 {
 			r.rejects[.Malformed] += 1
 			base.log_warn("rules.txt:%d: no '=' in %q -- expected `pattern = Role_Name`", line_no + 1, line)
@@ -424,6 +425,7 @@ rules_row_spans_of :: proc(r: ^Color_Rules, row: []u8, out: []plat.Text_Span) ->
 // %APPDATA%\Newtpad\rules.txt -- sibling of settings.txt, keys.txt and
 // session.txt under the same session_dir(), so NEWTPAD_SESSION_DIR redirects
 // this too and the headless modes never touch the real store.
+@(optimization_mode = "favor_size")
 rules_path :: proc() -> (string, bool) {
 	dir, ok := session_root()
 	if !ok {
@@ -439,6 +441,7 @@ rules_path :: proc() -> (string, bool) {
 // Returns the counts so the caller can say something: at startup nothing but the
 // log is wanted, but on the reload-after-save path the user is standing there
 // having just written a rule. Same split keymap_load has.
+@(optimization_mode = "favor_size")
 rules_load :: proc() -> (active: int, refused: int) {
 	path, ok := rules_path()
 	if !ok {return}
@@ -471,6 +474,7 @@ rules_load :: proc() -> (active: int, refused: int) {
 // the same shape keys.txt uses: everywhere else a bad line is a log entry, which
 // is the right weight for a file read at startup, but this is the try-it loop
 // and the user is about to look at a row that did not change color.
+@(optimization_mode = "favor_size")
 rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	rp, ok := rules_path()
 	if !ok || path == "" {
@@ -500,7 +504,7 @@ rules_reload_if_active :: proc(app: ^App, path: string) -> bool {
 // written to disk or parsed and dropped by both callers.
 rules_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
-	w :: proc(b: ^strings.Builder, s: string) {strings.write_string(b, s)}
+	w :: #force_no_inline proc(b: ^strings.Builder, s: string) {strings.write_string(b, s)}
 	w(&b, "# Newtpad color rules. Restart is not needed -- saving this file re-reads it.\n")
 	w(&b, "#\n")
 	w(&b, "# One rule per line:\n")

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- the Settings sheet's tests.
 //
 // Two halves:

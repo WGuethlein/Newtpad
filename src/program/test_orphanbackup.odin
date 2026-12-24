@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `orphanbackuptest`: an
 // unsaved text whose backup cannot be restored at a start is never deleted. It
 // is moved to the Recovered folder and comes back as a "Recovered - <name>" tab.

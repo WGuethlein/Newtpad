@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `newtpad installfaketest`: the installer, the uninstaller and
 // the start's refresh of the Apps entry, against a registry in memory
 // (platform/reg_fake.odin) and folders under the scratch store.

@@ -110,12 +110,13 @@ Find_Card :: struct {
 fw :: proc(v: f32) -> f32 {return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))}
 
 @(private)
-fr :: proc(x, y, w, h: f32) -> Rect {return {fw(x), fw(y), fw(w), fw(h)}}
+fr :: #force_no_inline proc(x, y, w, h: f32) -> Rect {return {fw(x), fw(y), fw(w), fw(h)}}
 
 // Inside the search field, in either shape: the icon, the text's area and the count.
 // The query keeps at least text_min to type into. A field too narrow for the icon, the
 // count and that drops the icon first, then shrinks the count (the draw ellipsizes
 // it), then drops the count: what you type wins.
+@(optimization_mode = "favor_size")
 field_inner :: proc(C: ^Find_Card, count_w: f32, m: Find_Card_Metrics) {
 	f := C.field
 	fend := f.x + f.w - m.field_pad
@@ -141,6 +142,7 @@ field_inner :: proc(C: ^Find_Card, count_w: f32, m: Find_Card_Metrics) {
 	C.text = fr(tl, f.y, max(0, tr - tl), f.h)
 }
 
+@(optimization_mode = "favor_size")
 r_field_inner :: proc(C: ^Find_Card, m: Find_Card_Metrics) {
 	g := C.r_field
 	C.r_icon = fr(g.x + m.field_pad, g.y + (g.h - m.icon) * 0.5, m.icon, m.icon)
@@ -158,6 +160,7 @@ fold_width :: proc(in_: Find_Card_In, m: Find_Card_Metrics) -> f32 {return m.chi
 
 // The chips from x on, or, folded, one chip that names how many are on and opens the
 // Options menu. Returns the right edge.
+@(optimization_mode = "favor_size")
 chips_place :: proc(C: ^Find_Card, in_: Find_Card_In, m: Find_Card_Metrics, x, y: f32, fold: bool) -> f32 {
 	if in_.n_chips <= 0 {return x}
 	if fold {
@@ -274,6 +277,7 @@ Find_Hit :: struct {
 	index: int, // the chip
 }
 
+@(optimization_mode = "favor_size")
 find_card_hit :: proc(C: Find_Card, x, y: f32) -> Find_Hit {
 	if !C.shown || !rect_hit(C.card, x, y) {return {}}
 	if rect_hit(C.prev, x, y) {return {.Prev, 0}}
@@ -317,6 +321,7 @@ Find_Stop :: struct {
 	rect: Rect,
 }
 
+@(optimization_mode = "favor_size")
 find_card_stops :: proc(C: Find_Card, out: ^[FIND_STOP_MAX]Find_Stop) -> (n: int) {
 	if !C.shown {return}
 	add :: proc(out: ^[FIND_STOP_MAX]Find_Stop, n: ^int, k: Find_Hit_Kind, r: Rect, index := 0) {

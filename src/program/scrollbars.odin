@@ -67,7 +67,8 @@ vbar_make :: proc(doc: ^Document, edge, winh, size, frac: f32, editor: bool) -> 
 
 // The length of the line of row `ri`, for the part of a row.
 @(private = "file")
-filter_bar_line :: proc(doc: ^Document, ri: int) -> f64 {
+@(optimization_mode = "favor_size")
+filter_bar_line :: #force_no_inline proc(doc: ^Document, ri: int) -> f64 {
 	r, ok := filter_row_at(doc, ri)
 	if !ok || r.kind == .Gap || !doc_wraps(doc) {return 1}
 	return f64(base.pt_line_end_cap(&doc.pt, r.line_start, RENDER_LINE_CAP) - r.line_start + 1)

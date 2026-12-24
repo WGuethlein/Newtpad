@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `firstminutestest` (plan row 5, 2026-12-23): the names of texts with no
 // file, the messages of a tab, the cards that belong to a tab, and the colors laid over
 // syntax. What meets only in main()'s loop is tools/drive/firstminutestest.py.

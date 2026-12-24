@@ -28,6 +28,7 @@ US_SPELLING_PAIRS :: [?][2]string {
 // to case; each replaced letter keeps the case it had (`Grey` -> `Gray`,
 // `GREY` -> `GRAY`). changed=false, and `s` itself, when there was nothing to
 // replace. Temp-allocated.
+@(optimization_mode = "favor_size")
 us_spelling :: proc(s: string) -> (out: string, changed: bool) {
 	pairs := US_SPELLING_PAIRS
 	b: strings.Builder

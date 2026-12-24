@@ -14,7 +14,7 @@
 package base
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:slice"
 import "core:strings"
 
@@ -72,7 +72,8 @@ fields_breaks :: proc(s: ^Field_Split, line_len: int) -> (ok: bool) {
 
 // The capture trimmed of blanks and ONE enclosing pair of <>, [], (), "" or
 // '' -- the lookup key of an `@level` field, so `<debug>` finds `debug`.
-field_level_key :: proc(b: []u8) -> []u8 {
+@(optimization_mode = "favor_size")
+field_level_key :: #force_no_inline proc(b: []u8) -> []u8 {
 	s := b
 	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {s = s[1:]}
 	for len(s) > 0 && (s[len(s) - 1] == ' ' || s[len(s) - 1] == '\t' || s[len(s) - 1] == '\r') {s = s[:len(s) - 1]}

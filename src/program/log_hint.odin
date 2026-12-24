@@ -11,7 +11,7 @@
 // say in the footer that it waits.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 
 // LARGE is 5,000 lines. A wheel moves three lines at a notch, so that is 1,700 notches from
 // the top to the end: nobody finds a line that way.

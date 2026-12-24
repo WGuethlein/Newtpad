@@ -58,6 +58,7 @@ dll_search_system_only :: proc "contextless" () {
 // loaded from there: right before the first Open or Save dialog, because shell extensions
 // come with it. After that COM finds them by their bare name. A name that is not in System32,
 // or does not load, is passed over without a word: then that extension is missing, as it was.
+@(optimization_mode = "favor_size")
 dialog_dlls_load :: proc() {
 	@(static) done: bool
 	if done {return}
@@ -119,6 +120,7 @@ dialog_classes :: proc() -> []Dialog_Class {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 class_read :: proc(data: rawptr) {
 	r := (^Class_Reader)(data)
 	context.allocator = mem.dynamic_arena_allocator(&r.pool)

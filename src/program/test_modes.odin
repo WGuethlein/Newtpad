@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program — headless verification entry points. The environment can't
 // inject GUI keyboard/focus, so features are exercised through these argv modes
 // (`newtpad <file> <mode> ...`) and checked against printed output. Kept out of
@@ -27,14 +28,11 @@ import plat "src:platform"
 import rd "src:renderer"
 import ui "src:ui"
 
-// The headless harness is `package main`, so without a gate every test mode
-// ships inside the customer's exe -- the single largest contributor to release
-// size (6t). Debug keeps it, release drops it, and `build.bat release tests`
-// puts it back for the measurements that must run against an -o:speed build
-// (6y's held-key column-edit cost is one).
-NEWTPAD_TESTS :: #config(NEWTPAD_TESTS, ODIN_DEBUG)
-
 when NEWTPAD_TESTS {
+
+	// main's command line for everything in the harness, which reads os.args.
+	harness_args :: proc(args: []string) {os.args = args}
+	harness_args_left :: proc() -> []string {return os.args}
 
 	// The one place a headless mode ends. Prints the verdict and -- the whole
 	// point of it -- makes a failure visible to a script by exiting non-zero.
@@ -62327,12 +62325,5 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return false // not a recognized mode; fall through to the GUI
 		}
 		return true
-	}
-} else {
-	// main.odin calls this unconditionally; with the harness gated out it must
-	// still exist and must always decline, so argv falls through to the normal
-	// "open this path" handling.
-	test_mode_dispatch :: proc() -> (handled: bool) {
-		return false
 	}
 }

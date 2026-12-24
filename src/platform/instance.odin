@@ -8,9 +8,8 @@
 // exits — the file lands as a new tab in the window the user already has.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:hash"
-import "core:os"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -46,7 +45,7 @@ MUTEX_NAME :: "Local\\NewtpadSingleInstance"
 // Unset, which is every normal start, the name is unchanged.
 @(private)
 store_scoped :: proc(name: string) -> string {
-	dir := os.get_env("NEWTPAD_SESSION_DIR", context.temp_allocator)
+	dir := env_text("NEWTPAD_SESSION_DIR")
 	if dir == "" {return name}
 	abs := strings.to_lower(path_absolute(dir), context.temp_allocator)
 	return fmt.tprintf("%s.%x", name, hash.fnv64a(transmute([]u8)strings.trim_right(abs, `\/`)))

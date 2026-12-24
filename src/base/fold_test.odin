@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Tests of the case folding. fold_pairs.txt is what Python's str.casefold says of every single
 // letter that it changes to one other letter (Unicode 15.1): "from to", in hex.
 package base

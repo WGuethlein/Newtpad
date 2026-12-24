@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `safestarttest`: a start that comes after starts that crashed
 // (start_watch.odin), and one whose small files are damaged (settings.txt, keys.txt,
 // closed.txt, recent.txt and the others). A damaged session.txt is in test_storeorder.odin;

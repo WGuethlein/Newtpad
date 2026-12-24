@@ -15,7 +15,7 @@
 // table_write.odin writes cells. The open field commits through table_edit_commit.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -62,6 +62,7 @@ table_col_count :: proc(doc: ^Document) -> int {
 
 // The row that byte `off` is in.
 @(private = "file")
+@(optimization_mode = "favor_size")
 row_of :: proc(doc: ^Document, off: int) -> int {
 	p, _ := base.pt_line_start_cap(&doc.pt, clamp(off, 0, doc.pt.length), RENDER_LINE_CAP)
 	// The empty line after the last line break is no row.
@@ -73,6 +74,7 @@ row_of :: proc(doc: ^Document, off: int) -> int {
 
 // The field that byte `at` of the shown line is in, and the number of fields.
 @(private = "file")
+@(optimization_mode = "favor_size")
 field_of :: proc(line: string, delim: u8, at: int) -> (col, n: int) {
 	pos := 0
 	col = -1
@@ -96,6 +98,7 @@ field_start :: proc(line: string, delim: u8, col: int) -> int {
 
 // THE CURRENT CELL. Not ok when there is none: an empty text, or a filter that hides
 // every row.
+@(optimization_mode = "favor_size")
 table_cur :: proc(doc: ^Document) -> (c: Table_Pos, ok: bool) {
 	if doc == nil || !doc.table || doc.kind != .Text {return}
 	at := min(doc.cursor, doc.anchor)
@@ -142,6 +145,7 @@ table_cur :: proc(doc: ^Document) -> (c: Table_Pos, ok: bool) {
 }
 
 // Make (p, col) the current cell. The view is not asked to follow; see table_go.
+@(optimization_mode = "favor_size")
 table_cur_put :: proc(doc: ^Document, c: Table_Pos) {
 	if block_active(doc) {block_clear(doc)}
 	c := c
@@ -183,6 +187,7 @@ table_extra_rows :: proc(doc: ^Document) -> int {
 // --- rows ------------------------------------------------------------------------
 
 // `n` rows on from row `p`, in the order of the view, stopping at its ends.
+@(optimization_mode = "favor_size")
 table_step :: proc(doc: ^Document, p, n: int) -> (q, moved: int) {
 	q = p
 	if table_indexed(doc) {
@@ -208,12 +213,14 @@ table_step :: proc(doc: ^Document, p, n: int) -> (q, moved: int) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 row_first :: proc(doc: ^Document) -> (p: int, ok: bool) {
 	if table_indexed(doc) {return table_sort_row_at(doc, 0)}
 	return table_first_data_row(doc)
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 row_last :: proc(doc: ^Document) -> (p: int, ok: bool) {
 	if table_indexed(doc) {return table_sort_row_at(doc, table_sort_rows(doc) - 1)}
 	first := table_first_data_row(doc) or_return
@@ -222,6 +229,7 @@ row_last :: proc(doc: ^Document) -> (p: int, ok: bool) {
 
 // Is row `a` above row `b` in the view?
 @(private = "file")
+@(optimization_mode = "favor_size")
 row_above :: proc(doc: ^Document, a, b: int) -> bool {
 	if !table_indexed(doc) {return a < b}
 	pa, _ := table_sort_pos(doc, a)
@@ -230,6 +238,7 @@ row_above :: proc(doc: ^Document, a, b: int) -> bool {
 }
 
 // Scroll no further than it takes to have row `p` on screen. The visible row it is in.
+@(optimization_mode = "favor_size")
 table_show_row :: proc(doc: ^Document, p, rows: int) -> (slot: int) {
 	top, ok := table_row_start(doc, 0)
 	if !ok {return -1}
@@ -264,6 +273,7 @@ table_show_row :: proc(doc: ^Document, p, rows: int) -> (slot: int) {
 
 // The visible row that `c` is in, or -1. THE producer for the frame, the box of an open
 // cell and the press.
+@(optimization_mode = "favor_size")
 table_slot :: proc(doc: ^Document, c: Table_Pos, rows: int) -> int {
 	if c.head {return -1}
 	p, more := table_row_start(doc, 0)
@@ -276,6 +286,7 @@ table_slot :: proc(doc: ^Document, c: Table_Pos, rows: int) -> int {
 }
 
 // table_show_row for any cell. The visible row it is in, or -1.
+@(optimization_mode = "favor_size")
 table_show :: proc(doc: ^Document, c: Table_Pos, rows: int) -> int {
 	if c.head {return -1}
 	if !c.below {return table_show_row(doc, c.p, rows)}
@@ -285,6 +296,7 @@ table_show :: proc(doc: ^Document, c: Table_Pos, rows: int) -> int {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 show_col :: proc(doc: ^Document, col: int, char_w, width: f32) {
 	x, w := f32(0), f32(0)
 	for cells, c in doc.table_widths {
@@ -308,6 +320,7 @@ Table_Block :: struct {
 }
 
 // The cells that Copy, Cut, Paste and Delete act on: the current one at least.
+@(optimization_mode = "favor_size")
 table_block :: proc(doc: ^Document) -> (b: Table_Block, ok: bool) {
 	c := table_cur(doc) or_return
 	if c.head || c.below {return}
@@ -325,6 +338,7 @@ table_block_set :: proc(doc: ^Document, far_p, far_col: int) {
 	cur.block, cur.far_p, cur.far_col, cur.epoch = true, far_p, far_col, doc.offset_epoch
 }
 
+@(optimization_mode = "favor_size")
 table_block_has :: proc(doc: ^Document, b: Table_Block, p, col: int) -> bool {
 	return col >= b.c0 && col <= b.c1 && !row_above(doc, p, b.p0) && !row_above(doc, b.p1, p)
 }
@@ -350,6 +364,7 @@ Table_Go :: enum u8 {
 
 // Where `go` leads from `c`.
 @(private = "file")
+@(optimization_mode = "favor_size")
 go_target :: proc(doc: ^Document, c: Table_Pos, go: Table_Go, rows: int) -> (t: Table_Pos) {
 	t = c
 	last_col := table_col_count(doc) - 1
@@ -433,6 +448,7 @@ go_target :: proc(doc: ^Document, c: Table_Pos, go: Table_Go, rows: int) -> (t: 
 
 // Move the current cell and bring it on screen. `extend` (Shift) keeps the other corner
 // of the block; a block has no header in it.
+@(optimization_mode = "favor_size")
 table_go :: proc(doc: ^Document, t: ^plat.Text, go: Table_Go, rows: int, extend := false) {
 	c, ok := table_cur(doc)
 	if !ok {
@@ -493,12 +509,14 @@ Open_How :: enum u8 {
 
 // The user is told once for a row of keys, not once for each.
 @(private = "file")
+@(optimization_mode = "favor_size")
 note_once :: proc(app: ^App, msg: string) {
 	if app == nil || msg == "" {return}
 	if app_notice_active(app) && app.notice == msg {return}
 	app_note(app, msg)
 }
 
+@(optimization_mode = "favor_size")
 table_head_note :: proc(app: ^App) {
 	chord := command_chord(.Toggle_Table)
 	note_once(app, fmt.tprintf("The column names cannot be changed in the table. Press %s to edit the text.", chord) if chord != "" else "The column names cannot be changed in the table. Turn off Table view to edit the text.")
@@ -517,6 +535,7 @@ table_field_at_pos :: proc(doc: ^Document, c: Table_Pos) -> (f: Table_Field) {
 }
 
 // Open the current cell. False, and the user is told, when it cannot be edited.
+@(optimization_mode = "favor_size")
 table_open :: proc(app: ^App, doc: ^Document, how: Open_How, rows: int) -> bool {
 	if doc.table_editing {return true}
 	how := how
@@ -543,6 +562,7 @@ table_open :: proc(app: ^App, doc: ^Document, how: Open_How, rows: int) -> bool 
 }
 
 // Enter, Tab, or an arrow in a cell that typing opened: take the value and go on.
+@(optimization_mode = "favor_size")
 table_accept :: proc(app: ^App, doc: ^Document, go: Table_Go, rows: int) {
 	c := Table_Pos{p = doc.table_edit_line, col = doc.table_edit_col, below = doc.table_edit_below}
 	to := go_target(doc, c, go, rows) // read before the commit can move the row
@@ -615,6 +635,7 @@ table_edit_rune :: proc(doc: ^Document, rn: rune) {
 	table_edit_insert(doc, string(bytes[:n]))
 }
 
+@(optimization_mode = "favor_size")
 table_edit_backspace :: proc(doc: ^Document) {
 	st := field_state(doc)
 	field_backspace(&st, &doc.table_edit_buf)
@@ -627,6 +648,7 @@ table_edit_delete :: proc(doc: ^Document) {
 	field_store(doc, st)
 }
 
+@(optimization_mode = "favor_size")
 table_edit_caret_go :: proc(doc: ^Document, mv: Field_Move, extend := false) {
 	st := field_state(doc)
 	field_move(&st, doc.table_edit_buf[:], mv, extend)
@@ -916,6 +938,7 @@ table_press :: proc(app: ^App, doc: ^Document, t: ^plat.Text, w: ^plat.Window, p
 }
 
 // A right press on cell (p, col): it becomes the current one, unless it is in the block.
+@(optimization_mode = "favor_size")
 table_press_menu :: proc(doc: ^Document, p, col: int) {
 	if b, ok := table_block(doc); ok && b.many && table_block_has(doc, b, p, col) {return}
 	table_cur_put(doc, {p = p, col = col})
@@ -1009,6 +1032,7 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 
 // Table view is about to be turned on or off (.Toggle_Table): is the place the user is at
 // on the screen? Then it is afterwards too. A place they scrolled away from stays away.
+@(optimization_mode = "favor_size")
 table_cur_on_screen :: proc(doc: ^Document, rows: int) -> bool {
 	c, ok := table_cur(doc)
 	if !ok {return false}
@@ -1022,6 +1046,7 @@ table_cur_on_screen :: proc(doc: ^Document, rows: int) -> bool {
 }
 
 // The same in the text, by whole lines: near enough for this question.
+@(optimization_mode = "favor_size")
 text_caret_on_screen :: proc(doc: ^Document, rows: int) -> bool {
 	p := doc.top
 	for _ in 0 ..< rows {
@@ -1044,6 +1069,7 @@ Table_Edit_Box :: struct {
 	ok:         bool,
 }
 
+@(optimization_mode = "favor_size")
 table_edit_box :: proc(doc: ^Document, t: ^plat.Text, px, char_w, width: f32, rows: int) -> (b: Table_Edit_Box) {
 	if !doc.table_editing || char_w <= 0 {return}
 	// Asked now and not remembered: the view scrolls under an open cell.

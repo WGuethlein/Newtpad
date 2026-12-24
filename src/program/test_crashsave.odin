@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `crashsavetest`:
 // the crash filter saves the user's work in a broken process -- with our own
 // log lock held, the sink's lock held, the process heap locked, the temp arena

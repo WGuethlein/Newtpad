@@ -1,3 +1,4 @@
+#+build-project-name !product
 package ui
 
 import "core:testing"

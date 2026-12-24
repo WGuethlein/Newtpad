@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src`
 //
 // The point of this file is not that the arithmetic is hard. It is that this

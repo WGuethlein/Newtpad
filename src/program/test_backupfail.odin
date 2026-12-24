@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `backupfailtest`: a backup
 // that cannot be written is said (footer, one card), keeps the last good backup,
 // and is retried.

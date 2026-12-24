@@ -21,12 +21,13 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 
 FIND_ALL_WORKERS :: 2
 
 // Text tabs open in this window. The scope is offered only past one.
-find_text_tabs :: proc(app: ^App) -> int {
+@(optimization_mode = "favor_size")
+find_text_tabs :: #force_no_inline proc(app: ^App) -> int {
 	n := 0
 	for d in app.docs {if d != nil && d.kind == .Text {n += 1}}
 	return n
@@ -35,7 +36,8 @@ find_text_tabs :: proc(app: ^App) -> int {
 // THE ONE ANSWER to "is the scope chip drawn, and is it on", handed by the
 // caller to every procedure that places row 0 of the bar (find_controls), so the
 // draw, the click, the hover and the driver's layout cannot disagree.
-find_scope :: proc(app: ^App) -> Find_Scope {
+@(optimization_mode = "favor_size")
+find_scope :: #force_no_inline proc(app: ^App) -> Find_Scope {
 	if app == nil {return {}}
 	offered := find_text_tabs(app) > 1
 	return {offered = offered, on = offered && app.find_all}
@@ -44,6 +46,7 @@ find_scope :: proc(app: ^App) -> Find_Scope {
 // Alt+A, the chip, the palette, View > Find: All Tabs. Refused with a note when
 // there is only one tab (the chip is not drawn then, and a hidden mode is the
 // thing the chips exist to prevent).
+@(optimization_mode = "favor_size")
 find_all_toggle :: proc(app: ^App) -> bool {
 	if !find_scope(app).offered {
 		app_note(app, "Find in all tabs needs a second tab.")
@@ -114,6 +117,7 @@ find_all_running :: proc(app: ^App) -> bool {
 
 // Is all that can be counted now counted? A tab whose file is not read while memory is short
 // has no end that a person could wait for, nor has one in a careful start. `unread`: how many of those there are.
+@(optimization_mode = "favor_size")
 find_all_counted :: proc(app: ^App) -> (counted: bool, unread: int) {
 	src := app_active(app)
 	short := later_paused()
@@ -132,6 +136,7 @@ find_all_counted :: proc(app: ^App) -> (counted: bool, unread: int) {
 
 // Matches in one tab for the active query: the active tab's own search, or the
 // tab's count. `partial` while either is still running, or when no count for this query exists yet.
+@(optimization_mode = "favor_size")
 find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partial: bool) {
 	if d == app_active(app) {
 		f := &d.find
@@ -153,6 +158,7 @@ Find_All_Total :: struct {
 	unread:  bool, // a tab's file could not be read to its end: a floor too, for good
 }
 
+@(optimization_mode = "favor_size")
 find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 	src := app_active(app)
 	if src == nil {return}
@@ -204,6 +210,7 @@ find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) 
 //
 // Forward, only from a SETTLED search: an edge that is merely the end of what
 // has been published so far is not the end of the tab.
+@(optimization_mode = "favor_size")
 find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
 	if doc == nil || !doc.find.active || len(doc.find.query) == 0 {return}
 	at, from_caret := find_step_from_caret(doc, forward)
@@ -219,6 +226,7 @@ find_step :: proc(app: ^App, doc: ^Document, forward: bool) {
 
 // A step that had to wait for its match came to the end of this tab: on to the next one, or
 // with none, round in this one. Returns whether another tab is in front now.
+@(optimization_mode = "favor_size")
 find_hop :: proc(app: ^App, doc: ^Document) -> (moved: bool) {
 	dir := doc.find.hop
 	if dir == 0 {return false}
@@ -228,6 +236,7 @@ find_hop :: proc(app: ^App, doc: ^Document) -> (moved: bool) {
 	return false
 }
 
+@(optimization_mode = "favor_size")
 find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool) {
 	if src != app_active(app) || !find_scope(app).on || len(src.find.query) == 0 {return false}
 	f := &src.find
@@ -267,6 +276,7 @@ find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool)
 // Give `dst` the find bar `src` has: the query, the replacement and the three
 // toggles, open, searching. Its own search is reused when it is already for
 // this query; otherwise it restarts with the auto-select spent.
+@(optimization_mode = "favor_size")
 find_all_adopt :: proc(dst, src: ^Document) {
 	if dst == src {return}
 	same := dst.find.active && !dst.find.dirty && find_query_key(dst) == find_query_key(src)

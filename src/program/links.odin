@@ -31,7 +31,7 @@
 // targets (a worker feeding link_cache) would make "it exists" true again.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -97,6 +97,7 @@ link_is_delim_for_test :: proc(b: u8) -> bool {return is_delim(b)}
 // Trailing bytes that are almost always sentence punctuation rather than part
 // of the target. `see http://example.com/x.` must not include the period.
 @(private = "file")
+@(optimization_mode = "favor_size")
 trim_trailing :: proc(s: string) -> string {
 	out := s
 	for len(out) > 0 {
@@ -154,6 +155,7 @@ text_exts_cache: []string
 
 // Also the built-in installer's "Open with" list (install.odin), as it is
 // install.ps1's: one list, three readers.
+@(optimization_mode = "favor_size")
 text_exts_list :: proc() -> []string {
 	if text_exts_cache == nil {
 		out := make([dynamic]string, 0, 40) // process-lifetime; slices into static data
@@ -167,6 +169,7 @@ text_exts_list :: proc() -> []string {
 	return text_exts_cache
 }
 
+@(optimization_mode = "favor_size")
 link_is_text_ext :: proc(path: string) -> bool {
 	for ext in text_exts_list() {
 		if len(path) >= len(ext) && strings.equal_fold(path[len(path) - len(ext):], ext) {
@@ -211,6 +214,7 @@ has_uri_scheme :: proc(s: string) -> bool {
 // anything link_resolve declines, so the two guards agree by construction
 // rather than by coincidence.
 @(private = "file")
+@(optimization_mode = "favor_size")
 looks_like_path :: proc(s: string) -> bool {
 	if len(s) < 3 {return false}
 	if has_uri_scheme(s) {return false} // ms-msdt:/id and friends: never a path
@@ -231,12 +235,13 @@ looks_like_path :: proc(s: string) -> bool {
 // letter followed by a colon at the very start is a drive, so parsing only ever
 // looks at colons after the third byte, and only accepts all-digit runs.
 @(private = "file")
+@(optimization_mode = "favor_size")
 split_line_ref :: proc(s: string) -> (target_len, line, col: int) {
 	target_len = len(s)
 	// Walk back over :digits groups, at most twice (line then column).
 	rest := s
 	for _ in 0 ..< 2 {
-		ci := strings.last_index_byte(rest, ':')
+		ci := base.find_last_byte(rest, ':')
 		if ci < 2 {break} // < 2 keeps the drive-letter colon out of reach
 		digits := rest[ci + 1:]
 		if len(digits) == 0 {break}
@@ -266,6 +271,7 @@ split_line_ref :: proc(s: string) -> (target_len, line, col: int) {
 // same syntax -- and needs the (text, Link) pair link_resolve and link_follow
 // take. Building that pair by hand at either site would put a second copy of
 // "what a :line:col suffix means" and "which schemes are openable" in the tree.
+@(optimization_mode = "favor_size")
 link_whole :: proc(target: string) -> (l: Link, ok: bool) {
 	if len(target) == 0 {return {}, false}
 	if plat.url_is_openable(target) {
@@ -417,7 +423,7 @@ links_scan :: proc(text: string, allocator := context.temp_allocator) -> []Link 
 					continue
 				}
 			}
-			if rb := strings.index_byte(text[i:], ']'); rb > 0 && i + rb + 1 < len(text) && text[i + rb + 1] == '(' {
+			if rb := base.find_byte(text[i:], ']'); rb > 0 && i + rb + 1 < len(text) && text[i + rb + 1] == '(' {
 				us := i + rb + 2 // start of the target, just past "]("
 				j := us
 				for j < len(text) && text[j] != ')' && !is_delim(text[j]) {j += 1}
@@ -449,7 +455,7 @@ links_scan :: proc(text: string, allocator := context.temp_allocator) -> []Link 
 			// `(`, `!`, `**` right before a Markdown link are not the start of a path
 			// that would swallow it.
 			k := i
-			for k < len(text) && strings.index_byte("(!*_~", text[k]) >= 0 {k += 1}
+			for k < len(text) && base.find_byte("(!*_~", text[k]) >= 0 {k += 1}
 			if k > i && k < len(text) && text[k] == '[' {
 				if m, mok := base.md_link_read(text, k); mok && m.strict && !m.escaped {
 					i = k
@@ -567,6 +573,7 @@ link_cache: Link_Cache
 // answers, and two with different anchors reset. A pointer comparison would
 // instead be reading a field of a document that no longer exists.
 @(private = "file")
+@(optimization_mode = "favor_size")
 link_cache_sync :: proc(doc: ^Document) {
 	if link_cache.doc == rawptr(doc) &&
 	   link_cache.revision == doc.revision &&
@@ -593,6 +600,7 @@ link_cache_sync :: proc(doc: ^Document) {
 // colon index >= 2 on every path, so every Link links_scan emits has target_len
 // >= 2. A check that cannot fire is a check nobody maintains.
 @(private = "file")
+@(optimization_mode = "favor_size")
 link_gate :: proc(doc: ^Document, text: string, l: Link) -> bool {
 	raw := text[l.start:l.start + l.target_len]
 	if about_tab_target(doc, raw) {return true} // a text of the exe's, not a file to look for
@@ -775,6 +783,7 @@ links_layout :: proc(doc: ^Document, t: ^plat.Text, rows: int, allocator := cont
 // The link under a client-space point, or nil. Uses the same cell grid the
 // underline is drawn on, through the same col_at_x/row_at_y everything else
 // hit-tests with.
+@(optimization_mode = "favor_size")
 links_hit :: proc(hits: []Link_Hit, px, char_w, mx, my: f32) -> (Link_Hit, bool) {
 	r := row_at_y(px, my)
 	for h in hits {
@@ -806,6 +815,7 @@ links_at :: proc(links: []Link, off: int) -> (Link, bool) {
 // The caret is doc_view_point's: in the filter view that is the FILTER caret, so
 // Open Link acts on the line the user is looking at, never on the hidden
 // document caret's line (which could launch a link nobody can see).
+@(optimization_mode = "favor_size")
 link_at_cursor :: proc(doc: ^Document, allocator := context.temp_allocator) -> (line: string, l: Link, ok: bool) {
 	if doc == nil {return "", {}, false}
 	at, aok := doc_view_point(doc)
@@ -854,6 +864,7 @@ when NEWTPAD_TESTS {
 // plat.path_auto_readable, the stricter question: a decoration is
 // not a user action, so a device path or a DOS device name is refused too.
 @(private = "file")
+@(optimization_mode = "favor_size")
 link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 	if !plat.path_auto_readable(abs) {return false, false}
 	when NEWTPAD_TESTS {
@@ -891,7 +902,8 @@ link_stat :: proc(abs: string) -> (exists, is_dir: bool) {
 // file can have (base.link_path_ok) is no target. The server question
 // (link_net_route) and the shell both get the string this returns, so the one
 // is never asked about another text than the other is given.
-link_target_path :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool) {
+@(optimization_mode = "favor_size")
+link_target_path :: #force_no_inline proc(doc: ^Document, raw: string) -> (abs: string, ok: bool) {
 	abs, ok = link_target_join(doc, raw)
 	if ok && !base.link_path_ok(abs) {return "", false}
 	return
@@ -899,6 +911,7 @@ link_target_path :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool)
 
 // Why this link is never handed to Windows, whatever is on the disk, or "" when
 // no rule on its text stops it. The sentence its click shows (link_follow).
+@(optimization_mode = "favor_size")
 link_refusal :: proc(doc: ^Document, text: string, l: Link) -> string {
 	raw := text[l.start:l.start + l.target_len]
 	if l.kind == .URL {
@@ -914,6 +927,7 @@ link_refusal :: proc(doc: ^Document, text: string, l: Link) -> string {
 // link_target_path's construction, before the character rule. For that procedure
 // and link_refusal only.
 @(private = "file")
+@(optimization_mode = "favor_size")
 link_target_join :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool) {
 	if is_smb_url(raw) {
 		body, _ := strings.replace_all(raw[6:], "/", "\\", context.temp_allocator)
@@ -939,6 +953,7 @@ link_target_join :: proc(doc: ^Document, raw: string) -> (abs: string, ok: bool)
 	return strings.concatenate({dir, "\\", rel}, context.temp_allocator), true
 }
 
+@(optimization_mode = "favor_size")
 link_resolve :: proc(doc: ^Document, text: string, l: Link) -> (t: Link_Target, ok: bool) {
 	raw := text[l.start:l.start + l.target_len]
 	if l.kind == .URL {
@@ -1045,6 +1060,7 @@ link_bare_reveal_target :: proc(doc: ^Document, text: string, l: Link) -> (abs: 
 //      checks stop one, and neither counts on the other or on how the link was
 //      found: link_target_path gives no path for such a target, and
 //      plat.shell_reveal refuses one from any caller.
+@(optimization_mode = "favor_size")
 link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, text: string, l: Link) {
 	// A target its own text rules out, first: a short notice, never silence.
 	if why := link_refusal(doc, text, l); why != "" {
@@ -1075,6 +1091,7 @@ link_follow :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window, doc: ^Document, t
 
 // Act on a resolved link. Text-ish files become tabs; a directory (or any other
 // non-text target) is revealed in Explorer, so nothing we did executed it.
+@(optimization_mode = "favor_size")
 link_activate :: proc(app: ^App, txt: ^plat.Text, t: Link_Target) -> bool {
 	if t.is_url {
 		return plat.shell_open_url(t.url)

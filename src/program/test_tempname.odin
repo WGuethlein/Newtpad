@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `tempnametest`: two names Newtpad picks by itself.
 //
 //   1. the temp file a save writes into: always a new one, never a file that is

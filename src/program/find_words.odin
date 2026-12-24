@@ -10,7 +10,7 @@
 // A count is grouped in threes and right for one, here and in the footer.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 
 // 1234567 -> "1,234,567". Temp-allocated. For counts; a line number or a column is
@@ -28,7 +28,8 @@ count_text :: proc(n: int) -> string {
 }
 
 // "1 line", "1,234 lines".
-count_noun :: proc(n: int, one, many: string) -> string {
+@(optimization_mode = "favor_size")
+count_noun :: #force_no_inline proc(n: int, one, many: string) -> string {
 	return fmt.tprintf("%s %s", count_text(n), one if n == 1 else many)
 }
 
@@ -37,6 +38,7 @@ count_lines :: proc(n: int) -> string {return count_noun(n, "line", "lines")}
 // The count in the field: "3 of 160", or "160 matches" when no match is the current
 // one -- never "0 of 160". `more`: the number is not final (the search still runs, or
 // there was no memory for more).
+@(optimization_mode = "favor_size")
 find_count_words :: proc(current, total: int, more: bool) -> string {
 	plus := "+" if more else ""
 	if current >= 0 {return fmt.tprintf("%s of %s%s", count_text(current + 1), count_text(total), plus)}
@@ -103,6 +105,7 @@ filter_lines_more :: proc(doc: ^Document) -> bool {
 // The one line of text of a list with no lines, "" when there are lines or no filter.
 // It keeps apart what an empty screen cannot: nothing found YET, nothing there, and a
 // regex that does not say yet what to look for.
+@(optimization_mode = "favor_size")
 filter_empty_text :: proc(doc: ^Document) -> string {
 	if !doc_filtering(doc) || find_line_count(doc) > 0 {return ""}
 	switch {

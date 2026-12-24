@@ -10,16 +10,16 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
-import "core:os"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:sync"
 import "core:time"
 import base "src:base"
 import plat "src:platform"
 
 @(private = "file")
-djoin :: proc(a, b: string) -> string {
+@(optimization_mode = "favor_size")
+djoin :: #force_no_inline proc(a, b: string) -> string {
 	s, _ := filepath.join({a, b}, context.temp_allocator)
 	return s
 }
@@ -55,7 +55,7 @@ diag_init :: proc() {
 	base.log_init(level)
 	// See diag_preview_press. Read once, so the frame loop's check is a bool
 	// rather than an environment lookup per click.
-	if v, has := os.lookup_env("NEWTPAD_PREVIEW_DIAG", context.temp_allocator); has && v != "0" {
+	if v, state := plat.env_read("NEWTPAD_PREVIEW_DIAG"); state == .Set && v != "0" {
 		DIAG_PREVIEW = true
 	}
 
@@ -141,6 +141,7 @@ when NEWTPAD_TESTS {
 // on debug builds. Thread-safe. Formats into a stack buffer -- no heap on the
 // path a worker thread hits constantly.
 @(private = "file")
+@(optimization_mode = "favor_size")
 diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 	buf: [base.LOG_LINE_MAX + 48]u8
 	line := fmt.bprintf(buf[:], "[%9.1f] %s %s\n", t_ms, base.log_level_name(level), msg)
@@ -163,6 +164,7 @@ diag_sink :: proc(level: base.Log_Level, seq: u64, t_ms: f64, msg: string) {
 // emergency_write takes no lock and allocates nothing; the next start converts
 // the journal into backups and session.txt (emergency_adopt).
 @(private = "file")
+@(optimization_mode = "favor_size")
 diag_on_fatal :: proc() {
 	start_crashed()
 	if g_diag.primary && g_diag.app != nil {
@@ -179,6 +181,7 @@ diag_on_fatal :: proc() {
 // The answer comes from the journal itself, read back: the records that hold no
 // text are exactly the tabs whose changes were not saved, whatever the reason was.
 @(private = "file")
+@(optimization_mode = "favor_size")
 diag_crash_work :: proc(w: ^plat.Crash_Work) {
 	a := g_diag.app
 	if a == nil {
@@ -335,6 +338,7 @@ diag_context :: proc "contextless" () -> runtime.Context {
 // an assertion inside the logger, the allocator or the temp arena must not need
 // any of them to be reported. The log line follows with log_try, which drops
 // the line rather than wait on a lock this thread may already hold.
+@(optimization_mode = "favor_size")
 diag_assert_fail :: proc(prefix, message: string, loc: runtime.Source_Code_Location) -> ! {
 	plat.crash_note(prefix, reset = true)
 	plat.crash_note(": ")
@@ -375,6 +379,7 @@ diag_cmd_retained :: proc(cmd: Command_Id) -> bool {
 // Tab lifecycle at INFO (CRASH-04): which slot, whether it was the active one,
 // how many are open -- and never a path (CRASH-06). A retained "tab close slot=2
 // active=true" would have settled issue #1 from the .txt alone.
+@(optimization_mode = "favor_size")
 diag_tab :: proc(what: string, slot: int, active: bool, open: int) {
 	base.log_info("tab %s slot=%d active=%v open=%d", what, slot, active, open)
 }
@@ -427,6 +432,7 @@ diag_open :: proc(path: string, size: int, ok: bool) {
 }
 
 // Flush the log on a clean exit too, so a normal shutdown's tail is on disk.
+@(optimization_mode = "favor_size")
 diag_shutdown :: proc() {
 	base.log_info("Newtpad exiting")
 	sync.mutex_lock(&g_diag.mu)

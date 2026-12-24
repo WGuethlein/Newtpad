@@ -20,7 +20,7 @@
 // costs one capped backward scan and a refusal, never a hang.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -149,6 +149,7 @@ line_write :: proc(doc: ^Document, region_lo, region_hi: int, out: []u8, edits: 
 // Sublime's Ctrl+Shift+D). The separator is the region's own terminator, or the
 // document's when the region is the unterminated last line -- so a file with no
 // final newline still has none.
+@(optimization_mode = "favor_size")
 doc_duplicate_lines :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
 	context.allocator, context.temp_allocator = edit_mem_begin()
@@ -180,6 +181,7 @@ doc_duplicate_lines :: proc(doc: ^Document) -> Line_Result {
 // The region's lines and their terminator go. On the unterminated last line the
 // terminator BEFORE it goes instead, so the file keeps its "no final newline".
 // The caret lands at the start of the line that took the deleted lines' place.
+@(optimization_mode = "favor_size")
 doc_delete_lines :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
 	lo, hi, term, res := line_cmd_region(doc)
@@ -295,6 +297,7 @@ doc_line_comment_token :: proc(doc: ^Document) -> string {
 // `token` and one space -- unless every non-blank line is already commented at
 // its own indent, in which case the token (and one space after it) comes off
 // each. Blank lines are never touched. VS Code's rule, both halves.
+@(optimization_mode = "favor_size")
 doc_toggle_line_comment :: proc(doc: ^Document) -> Line_Result {
 	if doc == nil || doc.kind != .Text {return .Unchanged}
 	context.allocator, context.temp_allocator = edit_mem_begin()

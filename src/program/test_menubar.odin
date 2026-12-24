@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `menubartest` (Hearth, the owed items; the UI design, the design):
 // a list panel's scrollbar, DRAWN against CLICKABLE, in real frames.
 //

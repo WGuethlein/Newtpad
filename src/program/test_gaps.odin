@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `gapstest`: rules that a one-line slip can break with nothing
 // else in the suite noticing. Each part compares a whole result with one that was
 // worked out another way, never with a flag:

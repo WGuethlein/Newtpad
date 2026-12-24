@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- the graphics device at start-up and in software.
 //
 // `gfxwarptest`: the device ladder's two rungs draw the same frame. A real

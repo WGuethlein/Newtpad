@@ -19,7 +19,7 @@
 // hover that pauses the timer and the driver read notice_layout_for.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import rd "src:renderer"
@@ -154,6 +154,7 @@ notice_is_once :: proc(id: Notice_Id) -> bool {
 
 // Show a notice now, or queue it behind an Error or a one-time note that is
 // showing.
+@(optimization_mode = "favor_size")
 notice_post :: proc(a: ^App, msg: string, kind: Notice_Kind, id := Notice_Id.None, acts: []Notice_Action = nil, gen: u64 = 0) {
 	if a == nil {return}
 	// The same Error again while it still shows or waits (a link clicked five times)
@@ -240,6 +241,7 @@ notice_wait_front :: proc(a: ^App) -> (i: int) {
 
 // The notice that shows goes to the front of the queue.
 @(private = "file")
+@(optimization_mode = "favor_size")
 notice_park :: proc(a: ^App) {
 	wt := Notice_Waiting{text = a.notice, kind = a.notice_kind, id = a.notice_id, gen = a.notice_gen, tab = a.notice_tab, acts = a.notice_acts, n = a.notice_n_acts}
 	a.notice = "" // the queue owns the text now
@@ -247,6 +249,7 @@ notice_park :: proc(a: ^App) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 notice_show :: proc(a: ^App, msg: string, kind: Notice_Kind, id: Notice_Id, acts: []Notice_Action, gen: u64) {
 	delete(a.notice)
 	a.notice = strings.clone(msg) // caller's msg is often temp-allocated
@@ -276,11 +279,13 @@ notice_pending :: proc(a: ^App, id: Notice_Id) -> bool {
 }
 
 // An Error notice with actions.
-notice_error :: proc(a: ^App, msg: string, id: Notice_Id, acts: []Notice_Action = nil, gen: u64 = 0) {
+@(optimization_mode = "favor_size")
+notice_error :: #force_no_inline proc(a: ^App, msg: string, id: Notice_Id, acts: []Notice_Action = nil, gen: u64 = 0) {
 	notice_post(a, msg, .Error, id, acts, gen)
 }
 
 // The card is gone (closed, acted on, expired): the next waiting notice of this tab shows.
+@(optimization_mode = "favor_size")
 notice_next :: proc(a: ^App) {
 	delete(a.notice)
 	a.notice = ""
@@ -321,11 +326,13 @@ notice_tab_settle :: proc(a: ^App) {
 }
 
 // Is there a card on the screen?
-notice_shows :: proc(a: ^App) -> bool {return app_notice_active(a) || app_error_active(a)}
+@(optimization_mode = "favor_size")
+notice_shows :: #force_no_inline proc(a: ^App) -> bool {return app_notice_active(a) || app_error_active(a)}
 
 // Drop the Error this id names for this document, if it is the one showing or
 // waiting: what it reported has been put right (a save that failed and then
 // succeeded).
+@(optimization_mode = "favor_size")
 notice_clear_for :: proc(a: ^App, id: Notice_Id, gen: u64) {
 	if a == nil {return}
 	for i := len(a.notice_wait) - 1; i >= 0; i -= 1 {
@@ -399,13 +406,15 @@ notice_tick :: proc(a: ^App, hovered: bool) {
 
 // The card, laid out: the one producer the draw, the press, the hover and the
 // driver read.
-notice_layout_for :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Layout {
+@(optimization_mode = "favor_size")
+notice_layout_for :: #force_no_inline proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Layout {
 	L := notice_layout_whole(a, text, W, H)
 	if !a.note_more && L.card.y < CONTENT_TOP + TOP_INSET + tab_note_keep(app_active(a), false) {return {}} // it waits for room (notice_waits_for_room)
 	return L
 }
 
 // ...as it is with room or without.
+@(optimization_mode = "favor_size")
 notice_layout_whole :: proc(a: ^App, text: ^plat.Text, W, H: f32) -> ui.Notice_Layout {
 	if a.notice == "" || !notice_shows(a) {return {}}
 	in_ := ui.Notice_In {
@@ -450,6 +459,7 @@ Notice_Measure :: struct {
 	split: int,
 }
 
+@(optimization_mode = "favor_size")
 notice_measure :: proc(ctx: rawptr, s: string, size: ui.Text_Size) -> f32 {
 	m := (^Notice_Measure)(ctx)
 	off := int(uintptr(raw_data(s))) - int(uintptr(raw_data(m.full)))
@@ -458,6 +468,7 @@ notice_measure :: proc(ctx: rawptr, s: string, size: ui.Text_Size) -> f32 {
 	return chrome_text_w(m.t, s[:k], UI_PX, .UI_Semibold) + chrome_text_w(m.t, s[k:], UI_PX)
 }
 
+@(optimization_mode = "favor_size")
 notice_metrics :: proc() -> ui.Notice_Metrics {
 	return {
 		w_max = sx(420), side = sx(16), above = sx(16), pad_t = sx(12), pad_r = sx(8), pad_b = sx(12),
@@ -487,6 +498,7 @@ notice_press :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: C
 
 // The card's action `k`, from a click and from Enter alike: the card goes, and the command
 // for its tab comes back (.None when there is nothing left to run).
+@(optimization_mode = "favor_size")
 notice_run :: proc(a: ^App, k: int) -> (cmd: Command_Id) {
 	if k < 0 || k >= a.notice_n_acts {return .None}
 	act := a.notice_acts[k]
@@ -547,6 +559,7 @@ notice_pointer :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (k: p
 
 // The keyboard's stops here, from the two layouts: the card's buttons and its close, then
 // the buttons of the tab's rows from the top.
+@(optimization_mode = "favor_size")
 notice_focus_stops :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> []Focus_Stop {
 	out := make([dynamic]Focus_Stop, 0, 8, context.temp_allocator)
 	R := sx(4)
@@ -592,6 +605,7 @@ notice_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, a: ^App, window: ^plat.
 
 // The words of a card or of a tab's message row, on the lines their layout broke them into:
 // the first sentence semibold Text_Primary when there are two, the rest Text_Secondary. The faces are the ones the layout measured with (notice_measure).
+@(optimization_mode = "favor_size")
 notice_text_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, s: string, lines: []ui.Question_Line, cut: bool, box: ui.Rect) {
 	split := notice_split(s)
 	lh := box.h / f32(max(len(lines), 1))
@@ -620,6 +634,7 @@ notice_text_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, s: string, lines: 
 }
 
 // A button of a card or of a message row: a link, underlined under the pointer.
+@(optimization_mode = "favor_size")
 notice_act_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, label: string, r: ui.Rect, hot: bool) {
 	lw := chrome_text_w(text, label, UI_PX)
 	lx := r.x + (r.w - lw) * 0.5

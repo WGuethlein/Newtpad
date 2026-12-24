@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `newtpad updatewaytest`: the way through an update as a user
 // meets it. A failed update names the next step; the folder and the signature are
 // tested before the exe is downloaded; a version with other terms says so first;

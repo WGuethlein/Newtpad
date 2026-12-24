@@ -50,6 +50,7 @@ CLIP_EXACT_FORMAT :: "Newtpad UTF-8 Text"
 // the text before the first NUL on the clipboard while Cut deleted all of it. `stray`: bytes that are no character and have no UTF-16
 // form; each is U+FFFD there. Not ok over 2 GB, which MultiByteToWideChar cannot take, or
 // without memory.
+@(optimization_mode = "favor_size")
 clipboard_payload :: proc(s: string, allocator := context.temp_allocator) -> (units: []u16, nuls: int, ok: bool, stray: int) {
 	if len(s) == 0 {
 		units = make([]u16, 1, allocator)
@@ -129,6 +130,7 @@ clipboard_text_from_block :: proc(block: []u16, allocator := context.allocator) 
 // is the same text as the CF_UNICODETEXT block beside it; else that text. The
 // second check is why a private block that outlived its copy (a program that set
 // text without emptying the clipboard) cannot paste stale text.
+@(optimization_mode = "favor_size")
 clipboard_read_blocks :: proc(text_block: []u16, exact_block: []u8, allocator := context.allocator) -> Clip_Read {
 	if len(exact_block) >= 8 {
 		n: u64
@@ -208,6 +210,7 @@ when NEWTPAD_TESTS {
 // The same, and how many NULs other programs will see as NUL_SHOWN_AS and how many bytes
 // that are no character as U+FFFD, so Copy and Cut can say so; `why` says what went wrong
 // when not ok.
+@(optimization_mode = "favor_size")
 clipboard_set_text_nuls :: proc(owner: win.HWND, s: string) -> (ok: bool, nuls: int, why: Clip_Set_Fail, stray: int) {
 	// EVERYTHING THAT CAN FAIL HAPPENS BEFORE THE CLIPBOARD IS OPENED.
 	//
@@ -295,6 +298,7 @@ clipboard_set_text_nuls :: proc(owner: win.HWND, s: string) -> (ok: bool, nuls: 
 
 // A movable global block holding `b`, or nil.
 @(private = "file")
+@(optimization_mode = "favor_size")
 clipboard_global_copy :: proc(b: []u8) -> win.HGLOBAL {
 	h := win.HGLOBAL(win.GlobalAlloc(win.GMEM_MOVEABLE, uint(max(len(b), 1))))
 	if h == nil {return nil}
@@ -310,6 +314,7 @@ clipboard_global_copy :: proc(b: []u8) -> win.HGLOBAL {
 
 // A clipboard block as a slice bounded by its real size, locked until unlocked.
 @(private = "file")
+@(optimization_mode = "favor_size")
 clipboard_global_view :: proc(h: win.HANDLE) -> (b: []u8, ok: bool) {
 	if h == nil {return nil, false}
 	p := win.GlobalLock(win.HGLOBAL(h))
@@ -330,6 +335,7 @@ utf8_damaged :: proc(s: string) -> bool {
 }
 
 // The same, and what went wrong, for a paste that says so.
+@(optimization_mode = "favor_size")
 clipboard_read :: proc(owner: win.HWND, allocator := context.allocator) -> (r: Clip_Read) {
 	// Driven: paste from the virtual clipboard's blocks, through the same
 	// decision the real path makes; an empty one is an empty clipboard.

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `sysmenutest` (owner's hand checks H03 and H04, 2026-12-13):
 // the title row's behavior that Windows, not the program, carries out, tested
 // at the seam on a REAL hidden window with real messages through wnd_proc.

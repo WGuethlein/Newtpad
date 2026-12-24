@@ -1,3 +1,4 @@
+#+build-project-name !product
 // UTF-8 or Windows-1252: real text in several languages, short and long, whole and
 // damaged. The fixtures are written as UTF-8 here and turned into the other encoding by
 // the test, so that a person can read them.

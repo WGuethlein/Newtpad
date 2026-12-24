@@ -9,7 +9,7 @@
 // not a working renderer is a message box, a log line and exit code 4.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:time"
 import base "src:base"
 import plat "src:platform"
@@ -306,7 +306,7 @@ when NEWTPAD_TESTS {
 // caches are not device objects and stay), the shapes pipeline, the preview's
 // image pipeline and textures (decoded again when next drawn).
 device_recover :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, quads: ^plat.Quad_Pipeline, action: Gfx_Loss_Action) -> bool {
-	t0 := time.tick_now()
+	t0 := base.tick()
 	reason := plat.gfx_lost_reason(gfx) // before the device is released
 	when NEWTPAD_TESTS {
 		if g_test_no_recover {
@@ -315,11 +315,11 @@ device_recover :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, quads: ^plat
 		}
 	}
 	if action == .Give_Up {
-		base.log_error("gfx: device lost (%s), %d times in %v; giving up", reason, GFX_LOSS_LIMIT, GFX_LOSS_WINDOW)
+		base.log_error("gfx: device lost (%s), %d times in %ds; giving up", reason, GFX_LOSS_LIMIT, int(GFX_LOSS_WINDOW / time.Second))
 		return false
 	}
 	if action == .Recover_Software {
-		base.log_warn("gfx: device lost %d times in %v; drawing in software", GFX_LOSS_LIMIT, GFX_LOSS_WINDOW)
+		base.log_warn("gfx: device lost %d times in %ds; drawing in software", GFX_LOSS_LIMIT, int(GFX_LOSS_WINDOW / time.Second))
 		plat.gfx_force_software(true)
 	}
 	md_images_device_lost()

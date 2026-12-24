@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- headless checks for the project notes: the line editing commands
 // (linecmdtest), the selected-word highlight and Select Next (wordhitest), and
 // Reopen Closed Tab + Recent Files (reopentest). The dispatch arms live in

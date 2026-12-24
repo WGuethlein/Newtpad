@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `imagelimittest`: which pictures the previews decode.
 //
 //   1. the size rule as a table (plat.image_bytes), sides first;

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- small faults that a person sees, one mode each.
 //
 //   seenmarkstest  every find match, highlighted word, selected row, bookmark and log

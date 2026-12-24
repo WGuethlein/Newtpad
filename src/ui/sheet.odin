@@ -177,6 +177,7 @@ Sheet_Layout :: struct {
 sr :: proc(v: f32) -> f32 {return f32(int(v + 0.5)) if v >= 0 else -f32(int(-v + 0.5))}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 srect :: proc(x, y, w, h: f32) -> Rect {return {sr(x), sr(y), sr(w), sr(h)}}
 
 // The width a part wants before it is placed (`avail` for a full-width one).
@@ -258,6 +259,7 @@ settings_sheet_layout :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics) -> (
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sheet_layout_pass :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics, list_cut: int) -> (L: Sheet_Layout) {
 	W, H := in_.win.w, in_.win.h
 	if W <= 0 || H <= 0 {return}
@@ -469,6 +471,7 @@ sheet_layout_pass :: proc(in_: Sheet_In, m: Sheet_Metrics, mm: Metrics, list_cut
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sheet_place_part :: proc(p: ^Sheet_Part, pin: Sheet_Part_In, x, y, w, h: f32, m: Sheet_Metrics, mm: Metrics) {
 	p.kind = pin.kind
 	p.r = srect(x, y, w, h)
@@ -515,6 +518,7 @@ Sheet_Hit :: struct {
 	cell:  int,
 }
 
+@(optimization_mode = "favor_size")
 sheet_hit :: proc(L: Sheet_Layout, x, y: f32) -> (h: Sheet_Hit) {
 	h.index, h.row, h.part, h.cell = -1, -1, -1, -1
 	if !L.shown || !rect_hit(L.sheet, x, y) {return}

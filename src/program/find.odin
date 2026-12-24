@@ -8,7 +8,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import "core:strings"
 import "core:thread"
@@ -189,6 +189,7 @@ FIND_SEED_MAX :: 255
 //
 // Only a selection the person made: not while the keyboard is in the field (the text
 // there is what they are working on), and not the match Find itself selected.
+@(optimization_mode = "favor_size")
 find_seed :: proc(doc: ^Document) -> (string, bool) {
 	if find_field_has_keys(doc) || find_sel_is_own(doc) {return "", false}
 	return doc_view_sel_text(doc, FIND_SEED_MAX)
@@ -262,6 +263,7 @@ Find_Env :: struct {
 	danger: bool, // no matches, or the pattern does not compile
 }
 
+@(optimization_mode = "favor_size")
 find_env :: proc(app: ^App, doc: ^Document) -> (e: Find_Env) {
 	e.scope = find_scope(app)
 	e.split = app.settings.split_frac if app != nil else 0.5
@@ -515,6 +517,7 @@ find_field :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, r
 	return find_field_of(doc, text, V, row)
 }
 
+@(optimization_mode = "favor_size")
 find_field_of :: proc(doc: ^Document, text: ^plat.Text, V: Find_Card_View, row: int) -> Chrome_Field {
 	r := V.text if row == 0 else V.r_text
 	b, s := find_row_field(doc, row)
@@ -540,6 +543,7 @@ find_field_at :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env
 // A press (or, while dragging, a move) at mx in find field `row`: focus that
 // field and put the caret at the nearest glyph stop. `extend` keeps the anchor
 // (Shift+click, and every frame of a drag after the press).
+@(optimization_mode = "favor_size")
 find_field_press :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env, row: int, mx: f32, extend: bool) {
 	if doc == nil || !doc.find.active || row < 0 || row > 1 {return}
 	find_give_field_keys(doc, row) // a click in the field gives it the keyboard back
@@ -654,7 +658,8 @@ find_toggle_word :: proc(doc: ^Document) {doc.find.whole_word = !doc.find.whole_
 
 // What a row of the surface edits: 0 the search text; 1 the replacement, or, while its row is
 // open, a hidden text.
-find_row_field :: proc(doc: ^Document, row: int) -> (buf: ^[dynamic]u8, st: ^Field_State) {
+@(optimization_mode = "favor_size")
+find_row_field :: #force_no_inline proc(doc: ^Document, row: int) -> (buf: ^[dynamic]u8, st: ^Field_State) {
 	f := &doc.find
 	if row == 0 {return &f.query, &f.fstate[0]}
 	if f.hide.row {return &f.hide.buf, &f.fstate[2]}
@@ -680,7 +685,8 @@ find_input_rune :: proc(doc: ^Document, r: rune) {
 }
 
 @(private = "file")
-active_state :: proc(doc: ^Document) -> ^Field_State {
+@(optimization_mode = "favor_size")
+active_state :: #force_no_inline proc(doc: ^Document) -> ^Field_State {
 	_, st := find_row_field(doc, doc.find.field)
 	return st
 }
@@ -1494,7 +1500,8 @@ find_aimed :: proc(doc: ^Document, dir, at, scanned: int, done: bool) -> (i: int
 // round to the first match (find_ended), and in the filter the list keeps its place.
 //
 // `tabs`: past the last match comes the next tab (Find.hop), and not this tab's first one.
-find_aim :: proc(doc: ^Document, dir, at: int, reveal := false, stop := false, tabs := false) {
+@(optimization_mode = "favor_size")
+find_aim :: #force_no_inline proc(doc: ^Document, dir, at: int, reveal := false, stop := false, tabs := false) {
 	f := &doc.find
 	f.aim, f.aim_at, f.aim_reveal, f.aim_stop, f.aim_tabs, f.ended, f.hop = dir, at, reveal, stop, tabs, false, 0
 	f.aim_cursor, f.aim_anchor = doc.cursor, doc.anchor
@@ -1536,6 +1543,7 @@ find_aim_try :: proc(doc: ^Document, dir, at, scanned: int, done: bool) {
 // the first match at or after `at`. In the filter the list goes back to the place that
 // filter_return holds, or, when its line is gone, to the line after it. `at` < 0: no
 // match becomes the current one. `one`: where the only match that changed was, or -1.
+@(optimization_mode = "favor_size")
 find_search_again :: proc(doc: ^Document, at: int, one := -1) {
 	if one < 0 || !find_search_from(doc, one) {find_recompute_core(doc, true)}
 	if doc.filter {filter_return_apply(doc)}
@@ -2387,12 +2395,12 @@ when NEWTPAD_TESTS {
 @(private = "file")
 replace_stop_begin :: proc() {
 	g_replace_stopped = false
-	g_replace_look = time.tick_add(time.tick_now(), 250 * time.Millisecond)
+	g_replace_look = time.tick_add(base.tick(), 250 * time.Millisecond)
 }
 
 replace_stop_asked :: proc() -> bool {
 	when NEWTPAD_TESTS {if g_test_replace_stop {g_replace_stopped = true}}
-	now := time.tick_now()
+	now := base.tick()
 	if !g_replace_stopped && time.tick_diff(g_replace_look, now) >= 0 {
 		g_replace_look = time.tick_add(now, 50 * time.Millisecond)
 		g_replace_stopped = plat.window_esc_take()
@@ -2447,6 +2455,7 @@ SUBST_WINDOW :: 64 << 10
 // `stay`: in the filter, leave the list where it is and only ask for the line to be
 // brought on the screen (the frame's ensure-visible).
 @(private = "file")
+@(optimization_mode = "favor_size")
 find_select_current :: proc(doc: ^Document, stay := false) {
 	f := &doc.find
 	m, n, mok := find_current_match(doc)
@@ -2549,6 +2558,7 @@ find_from :: proc(doc: ^Document) -> int {
 //
 // `faulted`: the `$` expansion's read was refused (a file source whose file
 // changed on disk). Nothing was changed; the caller says so.
+@(optimization_mode = "favor_size")
 find_replace_current :: proc(doc: ^Document) -> (faulted: bool) {
 	if block_active(doc) {block_clear(doc)}
 	f := &doc.find
@@ -2979,7 +2989,8 @@ filter_searching :: proc(doc: ^Document) -> bool {
 // (`.Filter_Open` already does this on the way in, for the same reason.)
 // `restore`: come back to the place an Enter jump left (filter_return_apply).
 // `.Filter_Open` passes false and restores itself, after its find_open.
-find_set_filter :: proc(doc: ^Document, on: bool, restore := true) {
+@(optimization_mode = "favor_size")
+find_set_filter :: #force_no_inline proc(doc: ^Document, on: bool, restore := true) {
 	was := doc.filter
 	doc.filter = on
 	if on {doc.find.headroom = 0} // the bar is a row of its own and covers no line
@@ -3067,6 +3078,7 @@ offset_shift :: proc(p: ^int, at, n, d: int) {
 // from find_set_filter(on) and Filter_Open, and retried by find_merge while
 // `pending` -- the list is rebuilt by a search, and on a file over
 // SEARCH_SYNC_MAX the top line is published by the worker frames later.
+@(optimization_mode = "favor_size")
 filter_return_apply :: proc(doc: ^Document) {
 	r := &doc.filter_return
 	if !r.valid || !doc.filter {return}
@@ -3167,6 +3179,7 @@ filter_end :: proc(doc: ^Document) {
 
 // The place in the list, for Ctrl+L to come back to: a jump, and the end of the
 // filter (filter_end), save it.
+@(optimization_mode = "favor_size")
 filter_return_save :: proc(doc: ^Document) {
 	if !filter_list_takes_keys(doc) {return} // nothing listed: no place to come back to
 	live := filter_sel_live(doc)
@@ -3199,6 +3212,7 @@ filter_return_save :: proc(doc: ^Document) {
 // partial list and deliberately add no second indicator of their own, so this
 // string is the only thing on screen saying the set is a prefix -- which makes
 // it something a test can hold the marks against instead of a comment.
+@(optimization_mode = "favor_size")
 find_status_info :: proc(doc: ^Document) -> string {
 	f := &doc.find
 	switch {
@@ -3254,6 +3268,7 @@ FIND_NO_MEMORY :: "Not enough memory"
 //
 // "" for a regex that compiles: the same question, asked before a search starts
 // (find_query_changed).
+@(optimization_mode = "favor_size")
 find_pattern_reason :: proc(doc: ^Document) -> string {
 	_, fault := pattern_compile(doc.find.query[:], doc.find.case_sens, context.temp_allocator)
 	return pattern_fault_text(doc.find.query[:], fault)

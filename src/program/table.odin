@@ -11,7 +11,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import "core:slice"
 import "core:strconv"
@@ -582,6 +582,7 @@ table_col_pos_name :: proc(c: int, allocator := context.temp_allocator) -> strin
 // load-bearing rather than an optimization: table_header_fields builds its labels by
 // calling THIS, so consulting it back would be unbounded recursion. The headerless
 // branch is the base case.
+@(optimization_mode = "favor_size")
 table_col_label :: proc(doc: ^Document, c: int, allocator := context.temp_allocator) -> string {
 	if doc != nil && !doc.table_headerless {
 		head := table_header_fields(doc, allocator)
@@ -729,6 +730,7 @@ table_detect_headerless :: proc(doc: ^Document) -> bool {
 // done here because two of the three callers are opening the view, where there is
 // no sort to clear, and a clear buried in a resolver is the kind of side effect
 // the one that matters -- the menu toggle -- should state at its own call site.
+@(optimization_mode = "favor_size")
 table_headerless_resolve :: proc(doc: ^Document, family: Table_Header_Mode) {
 	if doc == nil {return}
 	// THE FAMILY DEFAULT IS ADOPTED, not merely consulted: a document with no
@@ -1952,6 +1954,7 @@ Table_Header_Hit :: enum {
 // Right-click does NOT consult has_chev (main.odin routes it through
 // table_header_cell_at, which reads `body` alone), so a suppressed chevron never
 // makes the menu unreachable.
+@(optimization_mode = "favor_size")
 table_header_layout :: proc(
 	doc: ^Document,
 	char_w, width, px: f32,
@@ -2266,6 +2269,7 @@ table_is_date :: proc(s: string) -> bool {
 // four delimiters the first non-empty line has most of (tab, comma, semicolon,
 // pipe win ties in that order). No path is read: the case-sensitive `.tsv` suffix
 // test this used to start with gave a `.TSV` commas.
+@(optimization_mode = "favor_size")
 table_choose_delim :: proc(doc: ^Document) -> u8 {
 	if d := doc_type_info(doc).delim; d != 0 {return d}
 	if doc.type_sniff.delim != 0 {return doc.type_sniff.delim}
@@ -3080,7 +3084,8 @@ Table_Cell_Refusal :: enum u8 {
 
 // What the click path shows for a refusal. One place, so the wording and the
 // enum cannot drift; "" for .None.
-table_cell_refusal_note :: proc(why: Table_Cell_Refusal) -> string {
+@(optimization_mode = "favor_size")
+table_cell_refusal_note :: #force_no_inline proc(why: Table_Cell_Refusal) -> string {
 	switch why {
 	case .None:
 	case .Open_Field:
@@ -3302,7 +3307,7 @@ table_row_whole :: proc(doc: ^Document, p: int, wait: time.Duration = 0) -> Tabl
 	// parse of the row alone can tell (see Table_Quote_Scan). Asked of the carried
 	// state, and refused unless the answer is KNOWN and "no".
 	if inside, known := table_row_inside(doc, p); known {return .Continuation if inside else .None}
-	t0 := time.tick_now()
+	t0 := base.tick()
 	inq, qv := table_quote_at(doc, p)
 	for qv == .Pending && time.tick_since(t0) < wait {inq, qv = table_quote_at(doc, p)}
 	switch qv {
@@ -3650,6 +3655,7 @@ table_edit_ser :: proc(doc: ^Document, delim: u8, temp: mem.Allocator) -> string
 	return ser
 }
 
+@(optimization_mode = "favor_size")
 table_edit_commit :: proc(doc: ^Document, resort := true) -> Table_Commit {
 	if !doc.table_editing {return .Same}
 	doc.table_editing = false
@@ -3956,6 +3962,7 @@ Table_Undo_Result :: struct {
 table_undo_kept :: proc(r: Table_Undo_Result) -> bool {return r.sort == .Kept && r.filter == .Kept}
 
 // The notice for a table_undo that dropped something; "" when nothing was.
+@(optimization_mode = "favor_size")
 table_undo_note :: proc(r: Table_Undo_Result, done := "Undone.") -> string {
 	why :: proc(d: Table_Undo_Drop) -> string {
 		s := table_drop_why(d)
@@ -3978,6 +3985,7 @@ table_undo_note :: proc(r: Table_Undo_Result, done := "Undone.") -> string {
 	return s if done == "" else fmt.tprintf("%s %s", done, s)
 }
 
+@(optimization_mode = "favor_size")
 table_undo :: proc(doc: ^Document, redo: bool) -> (res: Table_Undo_Result) {
 	if doc == nil {return}
 	if len(doc.redo if redo else doc.undo) == 0 {return} // and what is being made goes on
@@ -4129,7 +4137,7 @@ table_selftest :: proc() -> (bad: int) {
 				if csv_field_into(line, ',', i, key[:]) != w.vals[i] {ok = false;break}
 			}
 			if csv_field_into(line, ',', len(w.vals), key[:]) != "" {ok = false}
-			fmt.printfln("  views  %-22q %v %s", line, w.vals, "OK" if ok else fmt.tprintf("FAIL a view disagrees with the fixture (fields %v, %d spans)", vals, len(spans)))
+			fmt.printfln("  views  %-22q [%s] %s", line, strings.join(w.vals, " | ", context.temp_allocator), "OK" if ok else fmt.tprintf("FAIL a view disagrees with the fixture (fields [%s], %d spans)", strings.join(vals, " | ", context.temp_allocator), len(spans)))
 			if !ok {bad += 1;continue}
 			for i in 0 ..< len(spans) {
 				f := spans[i]
@@ -4143,7 +4151,7 @@ table_selftest :: proc() -> (bad: int) {
 					if j != i && after[j] != vals[j] {same = false}
 				}
 				if !same || after[i] != vals[i] {
-					fmt.printfln("  FAIL splice %q [%d] -> %q changed another field (%v -> %v)", line, i, spliced, vals, after)
+					fmt.printfln("  FAIL splice %q [%d] -> %q changed another field ([%s] -> [%s])", line, i, spliced, strings.join(vals, " | ", context.temp_allocator), strings.join(after, " | ", context.temp_allocator))
 					bad += 1
 				}
 			}

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- settings_sheet_layout without a
 // window: the sheet fits every window down to the 360 x 240 floor, the nav is a
 // column at 640 and up and segments below, every shown control lies wholly inside

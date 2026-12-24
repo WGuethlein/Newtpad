@@ -25,6 +25,7 @@ Crash_File :: struct {
 
 // The report a file belongs to (its name without the extension) and when the
 // crash was, in Unix seconds. `dated`: the name itself says when.
+@(optimization_mode = "favor_size")
 crash_file_parse :: proc(name: string) -> (stem: string, when_: i64, dated, ok: bool) {
 	if len(name) < 5 {return}
 	ext := name[len(name) - 4:]

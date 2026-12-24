@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `filterbartest` (filter bar design, 2026-12-23): the parts of Find
 // and of the filter bar that have one right answer without a person at the keyboard.
 //

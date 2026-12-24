@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `tooltiptest`:
 //
 //   1. the target: with the pointer on each control that has a tooltip, the

@@ -17,7 +17,7 @@
 // inline code span, and md_table_ensure aligning a table's columns across rows.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:unicode/utf8"
 import base "src:base"
@@ -268,15 +268,15 @@ md_selftest :: proc() -> (bad: int) {
 		})
 		keys := make([dynamic]string, 0, 8, context.temp_allocator)
 		for p in props {append(&keys, p.key)}
-		chk(&bad, len(props) == 7, fmt.tprintf("front matter -> 7 rows, comments and a nested line are not rows (%v)", keys[:]))
+		chk(&bad, len(props) == 7, fmt.tprintf("front matter -> 7 rows, comments and a nested line are not rows (%s)", strings.join(keys[:], " | ", context.temp_allocator)))
 		if len(props) == 7 {
-			chk(&bad, !props[0].list && len(props[0].vals) == 1 && props[0].vals[0] == "My note", fmt.tprintf("a plain scalar, trailing comment dropped (%v)", props[0].vals[:]))
-			chk(&bad, props[1].list && len(props[1].vals) == 2 && props[1].vals[0] == "First alias" && props[1].vals[1] == "Sec'ond", fmt.tprintf("an inline list, quotes removed (%v)", props[1].vals[:]))
-			chk(&bad, props[2].list && len(props[2].vals) == 2 && props[2].vals[1] == "Alan Turing", fmt.tprintf("a block list under its key (%v)", props[2].vals[:]))
-			chk(&bad, props[3].tags && props[3].list && len(props[3].vals) == 2 && props[3].vals[0] == "project" && props[3].vals[1] == "idea", fmt.tprintf("a tags string is tags, without the # (%v)", props[3].vals[:]))
+			chk(&bad, !props[0].list && len(props[0].vals) == 1 && props[0].vals[0] == "My note", fmt.tprintf("a plain scalar, trailing comment dropped (%s)", strings.join(props[0].vals[:], " | ", context.temp_allocator)))
+			chk(&bad, props[1].list && len(props[1].vals) == 2 && props[1].vals[0] == "First alias" && props[1].vals[1] == "Sec'ond", fmt.tprintf("an inline list, quotes removed (%s)", strings.join(props[1].vals[:], " | ", context.temp_allocator)))
+			chk(&bad, props[2].list && len(props[2].vals) == 2 && props[2].vals[1] == "Alan Turing", fmt.tprintf("a block list under its key (%s)", strings.join(props[2].vals[:], " | ", context.temp_allocator)))
+			chk(&bad, props[3].tags && props[3].list && len(props[3].vals) == 2 && props[3].vals[0] == "project" && props[3].vals[1] == "idea", fmt.tprintf("a tags string is tags, without the # (%s)", strings.join(props[3].vals[:], " | ", context.temp_allocator)))
 			chk(&bad, props[4].key == "empty" && len(props[4].vals) == 0, "an empty value is a row with no value")
 			chk(&bad, props[5].key == "nested" && len(props[5].vals) == 0, "a mapping's own key is a row; its nested line is not")
-			chk(&bad, props[6].vals[0] == "a: quoted value", fmt.tprintf("a quoted value keeps its colon (%v)", props[6].vals[:]))
+			chk(&bad, props[6].vals[0] == "a: quoted value", fmt.tprintf("a quoted value keeps its colon (%s)", strings.join(props[6].vals[:], " | ", context.temp_allocator)))
 		}
 		chk(&bad, len(md_fm_parse([]string{"# only a comment"})) == 0, "front matter of only comments -> no rows (drawn as nothing)")
 		// md_front_matter_end decides where the panel's block ends, so it is
@@ -1632,6 +1632,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 // case that forgot one would silently assert against stale numbers. Md_Para_Cache
 // keyed on its own budget from the start (md_para_run); this is that fix, one
 // cache later.
+@(optimization_mode = "favor_size")
 md_table_ensure :: proc(doc: ^Document, t: ^plat.Text, p: int) -> ^Md_Table_Cache {
 	for &c in doc.md_table {
 		if !c.valid || c.revision != doc.revision {continue}
@@ -2131,6 +2132,7 @@ md_scale :: #force_inline proc(s, k: f32) -> f32 {return max(1, f32(int(s * k + 
 // and never per draw call.
 //
 // `t` is needed only for the `ch` measure, which is a property of the body face.
+@(optimization_mode = "favor_size")
 md_metrics :: proc(t: ^plat.Text, s: f32) -> (m: Md_Metrics) {
 	m.s = s
 	// THE SCALE IS OBSIDIAN'S, and that is decision C7 rather than a tweak: the
@@ -2439,7 +2441,7 @@ md_inline :: proc(s: string, plain_links := false, allocator := context.temp_all
 			i += 1
 		case c == '[':
 			// The shadow's [label](nwt:N)
-			rb := strings.index_byte(s[i:], ']')
+			rb := base.find_byte(s[i:], ']')
 			if rb > 0 && i + rb + 1 < n && s[i + rb + 1] == '(' {
 				us := i + rb + 2
 				j := us
@@ -2550,11 +2552,11 @@ md_html_comment_end :: proc(s: string, i: int) -> (end: int, ok: bool) {
 // after the `>`. Obsidian draws it as the bare URL, linked.
 @(private = "file")
 md_autolink :: proc(s: string, i: int) -> (url: string, end: int, ok: bool) {
-	k := strings.index_byte(s[i + 1:], '>')
+	k := base.find_byte(s[i + 1:], '>')
 	if k <= 0 {return}
 	u := s[i + 1:i + 1 + k]
 	if strings.index_any(u, " <\t\n") >= 0 {return}
-	c := strings.index_byte(u, ':')
+	c := base.find_byte(u, ':')
 	if c < 2 {return}
 	for ch in u[:c] {
 		if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '+' || ch == '.' || ch == '-') {return}
@@ -2572,8 +2574,8 @@ md_html_tag :: proc(s: string, i: int) -> (name: string, closing: bool, end: int
 	for j < len(s) && (s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || (j > ns && s[j] >= '0' && s[j] <= '9')) {j += 1}
 	if j == ns {return}
 	if j < len(s) && !(s[j] == '>' || s[j] == ' ' || s[j] == '/' || s[j] == '\t') {return}
-	k := strings.index_byte(s[j:], '>')
-	if k < 0 || strings.index_byte(s[j:j + k], '\n') >= 0 {return}
+	k := base.find_byte(s[j:], '>')
+	if k < 0 || base.find_byte(s[j:j + k], '\n') >= 0 {return}
 	return strings.to_lower(s[ns:j], context.temp_allocator), closing, j + k + 1, true
 }
 
@@ -2626,7 +2628,7 @@ md_html_toggle :: proc(name: string, closing: bool, bold, ital, strike: ^bool, h
 md_math_close :: proc(s: string, from: int) -> int {
 	j := from
 	for j < len(s) {
-		k := strings.index_byte(s[j:], '$')
+		k := base.find_byte(s[j:], '$')
 		if k < 0 {return -1}
 		at := j + k
 		if s[at - 1] == '\\' {j = at + 1;continue}
@@ -2649,11 +2651,12 @@ md_url_external :: proc(url: string) -> bool {
 // Resolved through file_type_for_ext and FILE_TYPES, so the fence and the file
 // extension share ONE table: adding a lexer for `.rs` makes
 // ```rust work for free, and the two can never disagree.
+@(optimization_mode = "favor_size")
 md_fence_lexer :: proc(fence_line: string) -> Lexer_Proc {
 	tag := strings.trim_space(strings.trim_left(strings.trim_left(fence_line, "`"), "~"))
 	if tag == "" {return nil}
 	// Only the first word: ```js title="x" is a real thing people write.
-	if sp := strings.index_byte(tag, ' '); sp > 0 {tag = tag[:sp]}
+	if sp := base.find_byte(tag, ' '); sp > 0 {tag = tag[:sp]}
 	// A language definition's `fence` names first (```python, ```dockerfile, a
 	// user's own): same producer as the file rows, so a fence and a file agree.
 	if lx := langs_fence_lexer(tag); lx != nil {return lx}
@@ -3852,6 +3855,7 @@ md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, v
 	return base.lex_markdown, "```", base.lex_markdown_resync_valid, false
 }
 
+@(optimization_mode = "favor_size")
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
 	if doc.html_out != nil {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
@@ -5426,7 +5430,7 @@ md_pane_lift :: proc() -> f32 {
 	return max(0, TEXT_MARGIN_Y - f32(int(MD_PANE_TOP_96 * UI_SCALE + 0.5)))
 }
 
-md_pane_box :: proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, ytop, ybot: f32, ok: bool) {
+md_pane_box :: #force_no_inline proc(doc: ^Document, winw, winh, split_frac: f32) -> (x0, x1, ytop, ybot: f32, ok: bool) {
 	if doc == nil || doc.kind != .Text {return}
 	switch doc.md_mode {
 	case .Off:
@@ -5540,6 +5544,7 @@ md_column_card :: proc(seg: ui.Segmented) -> (track, card: ui.Rect) {
 // indistinguishable, which is a control that cannot be used without trying it.
 md_column_glyphs := [4]string{"█", "▌", "▮", "▐"}
 
+@(optimization_mode = "favor_size")
 md_column_control :: proc(m: ^Md_Metrics, text: ^plat.Text, x0, x1, ytop: f32, out: []ui.Button) -> ui.Segmented {
 	// The glyphs are measured (centered on their real advance) in the DOCUMENT face:
 	// Segoe UI has no Block Elements, and these four are pictures, not words. They
@@ -6367,6 +6372,7 @@ md_column_control_shown :: proc(doc: ^Document, winw, winh, split_frac, mx, my: 
 // Draw it. Appearance only -- every coordinate comes from md_column_control, the
 // same call the click reads, so what is painted and what is clickable cannot
 // disagree (the project rules one-layout rule).
+@(optimization_mode = "favor_size")
 md_column_control_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) {
 	if !md_column_control_shown(doc, winw, winh, split_frac, mx, my) {return}
 	x0, x1, ytop, _, ok := md_pane_box(doc, winw, winh, split_frac)
@@ -6446,6 +6452,7 @@ markdown_links :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px: f32
 // its pane box from md_pane_box, which is also what the draw takes. Three
 // consumers, one producer, one pane box -- so none of them can end up hit-
 // testing a rectangle the draw placed somewhere else.
+@(optimization_mode = "favor_size")
 md_preview_links :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac: f32, allocator := context.temp_allocator) -> []Md_Link_Hit {
 	x0, x1, ytop, ybot, ok := md_pane_box(doc, winw, winh, split_frac)
 	if !ok {return nil}
@@ -6927,6 +6934,7 @@ md_preview_pos_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, 
 	return {}, false
 }
 
+@(optimization_mode = "favor_size")
 md_preview_link_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (Md_Link_Hit, bool) {
 	x0, x1, ytop, ybot, ok := md_pane_box(doc, winw, winh, split_frac)
 	if !ok {return {}, false}
@@ -8297,7 +8305,7 @@ md_hit_roundtrip_for_test :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Docume
 			if !pr.ok || !md_pos_eq(pr.pos, want) {
 				bad += 1
 				if first == "" {
-					first = fmt.tprintf("%v block %d glyph %q at x=%.1f -> %v (want %v)", b.kind, b.start, g.r, g.x, pr.pos, want)
+					first = fmt.tprintf("%v block %d glyph %q at x=%.1f -> %d/%d/%d (want %d/%d/%d)", b.kind, b.start, g.r, g.x, pr.pos.block, pr.pos.span, pr.pos.off, want.block, want.span, want.off)
 				}
 			}
 		}

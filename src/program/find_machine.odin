@@ -65,6 +65,17 @@ window_rune :: proc(t: ^Text_Window, i: int) -> (r: rune, n: int) {
 	return c.r, c.size
 }
 
+// window_rune for the machine's inner loop: a plain ASCII character in the middle of the
+// window, which is nearly every one, takes no call. Anything else asks window_rune.
+@(private = "file")
+window_char :: #force_inline proc(t: ^Text_Window, i: int) -> (r: rune, n: int) #no_bounds_check {
+	if i > t.lo && i + utf8.UTF_MAX <= t.hi {
+		b := t.buf[i - t.lo]
+		if b < utf8.RUNE_SELF && b != '\n' && b != '\r' {return rune(b), 1}
+	}
+	return window_rune(t, i)
+}
+
 // Is `i` inside a character: after its first byte and before its end?
 window_inside_rune :: proc(t: ^Text_Window, i: int) -> bool {
 	if i <= 0 || i >= t.pt.length || utf8.rune_start(window_byte(t, i)) {return false}
@@ -279,7 +290,7 @@ machine_find :: proc(m: ^Machine, line, from, until: int) -> Machine_Found #no_b
 	m.resume = from
 	i := from
 	matched := false
-	r, n := window_rune(t, i)
+	r, n := window_char(t, i)
 	for {
 		if now.n == 0 {
 			if matched {return .Match}
@@ -301,7 +312,7 @@ machine_find :: proc(m: ^Machine, line, from, until: int) -> Machine_Found #no_b
 					window_fill(t, i)
 					if t.fault {break}
 				}
-				r, n = window_rune(t, i)
+				r, n = window_char(t, i)
 			}
 			if n > 0 && i >= until {
 				m.stop = .Until
@@ -324,7 +335,7 @@ machine_find :: proc(m: ^Machine, line, from, until: int) -> Machine_Found #no_b
 		// One character: every thread takes it or ends.
 		r2: rune
 		n2 := 0
-		if n > 0 {r2, n2 = window_rune(t, i + n)}
+		if n > 0 {r2, n2 = window_char(t, i + n)}
 		edge := word_rune(r) != (n2 > 0 && word_rune(r2))
 		next.n = 0
 		machine_list(m)
@@ -372,7 +383,7 @@ machine_groups :: proc(m: ^Machine, a, b: int, line_start: bool) -> (ok: bool) #
 	now.n = 0
 	machine_list(m)
 	for &x in m.cap {x = -1}
-	r, n := window_rune(t, a)
+	r, n := window_char(t, a)
 	left := !line_start && word_rune(rune(window_byte(t, a - 1)))
 	machine_add(m, now, 0, a, line_start, n == 0, left != (n > 0 && word_rune(r)), true)
 	steps := 0
@@ -391,7 +402,7 @@ machine_groups :: proc(m: ^Machine, a, b: int, line_start: bool) -> (ok: bool) #
 			return false
 		}
 		if n == 0 {return false}
-		r2, n2 := window_rune(t, i + n)
+		r2, n2 := window_char(t, i + n)
 		edge := word_rune(r) != (n2 > 0 && word_rune(r2))
 		next.n = 0
 		machine_list(m)

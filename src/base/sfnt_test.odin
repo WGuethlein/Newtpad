@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/base -collection:src=src`
 //
 // Two halves, deliberately. The synthetic fonts pin the PARSER against bytes

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: base -- the language-definition fuzzer, shared by `odin test src\base`
 // (a small seeded run) and the program's `langfuzztest` mode (the 10,000-
 // definition run). Grammar-aware: it writes definitions that mostly PARSE, so

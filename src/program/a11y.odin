@@ -15,8 +15,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -77,7 +76,7 @@ A11y_Seen :: struct {
 a11y_start :: proc(rc: ^Render_Ctx) {
 	g_a11y.rc = rc
 	when NEWTPAD_TESTS { // a disk so slow that the time of a call is over after the first read
-		if ms, ok := strconv.parse_int(os.get_env("NEWTPAD_TEST_READER_MS", context.temp_allocator)); ok {plat.uia_budget = time.Duration(ms) * time.Millisecond}
+		if ms, ok := strconv.parse_int(plat.env_text("NEWTPAD_TEST_READER_MS")); ok {plat.uia_budget = time.Duration(ms) * time.Millisecond}
 	}
 	plat.uia_host_set(rc.window, {
 		nodes = a11y_nodes,
@@ -125,6 +124,7 @@ look_end :: proc(d: ^Document, had: bool) -> (clean: bool) {
 // A field as a small document of its own, with its text, caret and selection: what reads a
 // text for a client reads this one the same way. It lives as long as the call.
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_field :: proc(id: u64) -> ^Document {
 	a11y_look()
 	c := control_by_id(id)
@@ -164,6 +164,7 @@ a11y_modal :: proc(app: ^App) -> bool {return question_active(app) || sheet_is_o
 //
 // In a menu and in the palette the keys go on to a row, so the row has the keyboard and not
 // the panel, and not the palette's field, whose letters a reader says by itself.
+@(optimization_mode = "favor_size")
 a11y_focus_name :: proc(rc: ^Render_Ctx) -> (name, or: string) {
 	app, t := rc.app, rc.text
 	W, H := f32(rc.window.width), f32(rc.window.height)
@@ -236,6 +237,7 @@ a11y_focus_name :: proc(rc: ^Render_Ctx) -> (name, or: string) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_by_id :: proc(id: u64) -> ^Control {
 	for &c in g_a11y.list {if c.role != .None && control_id(&c) == id {return &c}}
 	return nil
@@ -251,6 +253,7 @@ a11y_name_of :: proc(key: plat.Uia_Key) -> string {
 
 // What is on the screen. Made once after a frame, however many questions there are.
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_look :: proc() {
 	a := &g_a11y
 	if a.fresh {return}
@@ -329,6 +332,7 @@ a11y_nodes :: proc(user: rawptr) -> []plat.Uia_Node {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_focus :: proc(user: rawptr, key: plat.Uia_Key) -> bool {
 	if key.kind == .Control {
 		// A field gets the keyboard by a click in it. The others have it when keys bring it there.
@@ -344,6 +348,7 @@ a11y_focus :: proc(user: rawptr, key: plat.Uia_Key) -> bool {
 // Does a click on the control do what it says? With a menu open a click beside it only closes
 // the menu, but for the menus' titles and for what opened the menu.
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_answers :: proc(app: ^App, c: ^Control) -> bool {
 	if c.passive || c.dim || !c.enabled {return false}
 	return !menu_dropdown_active(app) || c.on.thing == .Menu_Row || .Opened in c.is || strings.has_prefix(c.name, "menubar.") || c.name == "titlebar.menu"
@@ -352,6 +357,7 @@ control_answers :: proc(app: ^App, c: ^Control) -> bool {
 // A client presses. What the control acts on is compared here with what is on the screen, and
 // again in the frame that does it (a11y_apply): only the very same control gets the click.
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_press :: proc(user: rawptr, id: u64) -> plat.Uia_Press {
 	app := g_a11y.rc.app
 	a11y_look()
@@ -383,6 +389,7 @@ control_within :: proc(c: ^Control, name: string) -> bool {
 // Where a click reaches the control: a point of it that no other one lies over. The list is
 // in the order in which a click finds them.
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_point :: proc(c: ^Control) -> (x, y: i32, ok: bool) {
 	for part in ([3]f32{0.5, 0.25, 0.75}) {
 		px, py := c.x + c.w * part, c.y + c.h * 0.5
@@ -396,6 +403,7 @@ control_point :: proc(c: ^Control) -> (x, y: i32, ok: bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_text :: proc(user: rawptr, id: u64) -> (t: plat.Uia_Text, ok: bool) {
 	rc := g_a11y.rc
 	d := a11y_doc(id)
@@ -415,6 +423,7 @@ a11y_text :: proc(user: rawptr, id: u64) -> (t: plat.Uia_Text, ok: bool) {
 
 // The selection and the caret of the view. A rectangle has no such range: its caret.
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_selection :: proc(d: ^Document) -> (lo, hi, caret: int) {
 	caret, _ = doc_view_point(d)
 	lo, hi = doc_view_sel_range(d)
@@ -427,12 +436,14 @@ a11y_selection :: proc(d: ^Document) -> (lo, hi, caret: int) {
 // `pos`, or the start of the character around it: the whole characters of the arrows
 // (base/whole.odin), so that a client and the caret count the same ones.
 @(private = "file")
+@(optimization_mode = "favor_size")
 char_start :: proc(d: ^Document, pos: int) -> int {return base.whole_floor(&d.pt, pos)}
 
 @(private = "file")
 char_end :: proc(d: ^Document, pos: int) -> int {return base.whole_next(&d.pt, pos)}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_fix :: proc(user: rawptr, id: u64, lo, hi: int) -> (int, int, bool) {
 	d := a11y_doc(id)
 	if d == nil {return 0, 0, false}
@@ -461,6 +472,7 @@ Long :: struct {
 // The piece around `pos` when it may be a long one. `start` with `known` is where the word or
 // line starts, looked for over first + seg bytes. False: `pos` is in its first piece.
 @(private = "file")
+@(optimization_mode = "favor_size")
 long_piece :: proc(d: ^Document, l: Long, pos, start: int, known: bool) -> (lo, hi: int, long: bool) {
 	if known && (start + l.first >= d.pt.length || pos < char_start(d, start + l.first)) {return}
 	lo = char_start(d, pos / l.seg * l.seg)
@@ -472,6 +484,7 @@ long_piece :: proc(d: ^Document, l: Long, pos, start: int, known: bool) -> (lo, 
 
 // `hi` past the end of a first piece that is too long.
 @(private = "file")
+@(optimization_mode = "favor_size")
 long_cut :: proc(d: ^Document, l: Long, start, hi: int) -> int {
 	return hi if hi <= start + l.first else char_start(d, start + l.first)
 }
@@ -518,6 +531,7 @@ unit_line :: proc(d: ^Document, pos: int) -> (lo, hi: int) {
 
 // A row on the screen. With wrap off it is the line.
 @(private = "file")
+@(optimization_mode = "favor_size")
 unit_row :: proc(d: ^Document, pos: int) -> (lo, hi: int) {
 	t := g_a11y.rc.text
 	l := LONG_ROW
@@ -538,6 +552,7 @@ page_rows :: proc(d: ^Document) -> int {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 unit_at :: proc(d: ^Document, pos: int, unit: plat.Uia_Unit) -> (lo, hi: int) {
 	switch unit {
 	case .Character:
@@ -562,6 +577,7 @@ unit_at :: proc(d: ^Document, pos: int, unit: plat.Uia_Unit) -> (lo, hi: int) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_unit :: proc(user: rawptr, id: u64, pos: int, unit: plat.Uia_Unit) -> (lo, hi: int, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil {return}
@@ -590,6 +606,7 @@ unit_step :: proc(d: ^Document, pos: int, unit: plat.Uia_Unit, forward: bool) ->
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_step :: proc(user: rawptr, id: u64, pos: int, unit: plat.Uia_Unit, n: int) -> (to, moved: int, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil {return}
@@ -608,6 +625,7 @@ a11y_step :: proc(user: rawptr, id: u64, pos: int, unit: plat.Uia_Unit, n: int) 
 // --- the text -----------------------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_read :: proc(user: rawptr, id: u64, lo, hi: int) -> (out: []u8, whole, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil {return}
@@ -629,6 +647,7 @@ a11y_read :: proc(user: rawptr, id: u64, lo, hi: int) -> (out: []u8, whole, ok: 
 @(private = "file") PART :: 64 * 1024
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_find :: proc(user: rawptr, id: u64, lo, hi: int, what: []u8, back, fold: bool) -> (at, n: int, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil || len(what) == 0 {return}
@@ -676,6 +695,7 @@ drawn_rows :: proc(d: ^Document) -> int {return doc_drawn_rows(d, f32(g_a11y.rc.
 a11y_text_drawn :: proc(d: ^Document) -> bool {return !d.table && d.md_mode != .Preview}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_rects :: proc(user: rawptr, id: u64, lo, hi: int) -> (out: [][4]f32, ok: bool) {
 	rc := g_a11y.rc
 	d := a11y_doc(id)
@@ -699,6 +719,7 @@ a11y_rects :: proc(user: rawptr, id: u64, lo, hi: int) -> (out: [][4]f32, ok: bo
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_at :: proc(user: rawptr, id: u64, x, y: i32) -> (int, bool) {
 	rc := g_a11y.rc
 	d := a11y_doc(id)
@@ -711,6 +732,7 @@ a11y_at :: proc(user: rawptr, id: u64, x, y: i32) -> (int, bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_shown :: proc(user: rawptr, id: u64) -> (out: [][2]int, ok: bool) {
 	d := a11y_doc(id)
 	if d == nil {return}
@@ -736,11 +758,13 @@ a11y_shown :: proc(user: rawptr, id: u64) -> (out: [][2]int, ok: bool) {
 // --- what a client asks to change: never the text ------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_may_move :: proc(d: ^Document) -> bool {
 	return d != nil && d.gen & CONTROL_ID == 0 && !a11y_modal(g_a11y.rc.app) && a11y_text_drawn(d) && !doc_filtering(d)
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_select :: proc(user: rawptr, id: u64, lo, hi: int) -> bool {
 	if !a11y_may_move(a11y_doc(id)) {return false}
 	g_a11y.sel = {id, lo, hi}
@@ -748,6 +772,7 @@ a11y_select :: proc(user: rawptr, id: u64, lo, hi: int) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 a11y_reveal :: proc(user: rawptr, id: u64, pos: int, top: bool) -> bool {
 	if !a11y_may_move(a11y_doc(id)) {return false}
 	g_a11y.show, g_a11y.show_top = {id, pos, pos}, top
@@ -835,6 +860,7 @@ a11y_shape :: proc(rc: ^Render_Ctx, d: ^Document) -> u64 {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 keep :: proc(to: ^string, s: string) -> (changed: bool) {
 	if to^ == s {return false}
 	delete(to^)

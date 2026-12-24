@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- field_layout and the icon rasterizer.
 package ui
 

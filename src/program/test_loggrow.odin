@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `loggrowtest`: a log that is followed does not stay in memory. The source
 // of its document gets longer with the file (doc_grow, plat.file_source_grow), and a log that
 // was small is read in blocks once it is large. Rotation, a cut file, a rewrite in place, an

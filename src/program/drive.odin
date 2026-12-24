@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- the live driver: `newtpad drive --pipe <ns> ...`. DEBUG ONLY:
 // the whole file is inside `when NEWTPAD_TESTS`, so a release exe has none of it
 // (main.odin's release arm refuses `drive` with exit code 3 instead).

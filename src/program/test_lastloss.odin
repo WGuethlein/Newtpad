@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `lastlosstest`: small ways to lose a text, or to be told something
 // about it that is not so. One part for each. The dispatch arm is in test_modes.odin.
 package main

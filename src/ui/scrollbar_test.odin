@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- scrollbar_layout and split_layout
 // without a window.
 package ui

@@ -94,6 +94,7 @@ pc_is_punct :: proc(c: u8) -> bool {
 
 // The named class for `\x`, added to `s`. ok=false when `x` names none.
 @(private = "file")
+@(optimization_mode = "favor_size")
 pc_named_class :: proc(s: ^[4]u64, x: u8) -> (negated: bool, ok: bool) {
 	t: [4]u64
 	switch x {
@@ -132,7 +133,8 @@ Pat_Compiler :: struct {
 }
 
 @(private = "file")
-pc_new :: proc(c: ^Pat_Compiler, kind: Pat_Kind) -> i8 {
+@(optimization_mode = "favor_size")
+pc_new :: #force_no_inline proc(c: ^Pat_Compiler, kind: Pat_Kind) -> i8 {
 	if c.err != "" {return -1}
 	if int(c.prog.n) >= PAT_MAX_NODES {
 		c.err = "pattern is too complex (more than 128 parts)"
@@ -208,6 +210,7 @@ pc_alt :: proc(c: ^Pat_Compiler, depth: int) -> i8 {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 pc_seq :: proc(c: ^Pat_Compiler, depth: int) -> i8 {
 	seq := pc_new(c, .Seq)
 	if seq < 0 {return -1}

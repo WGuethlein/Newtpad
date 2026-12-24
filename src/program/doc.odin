@@ -8,7 +8,7 @@ package main
 
 import "base:intrinsics"
 import "base:runtime"
-import "core:fmt"
+import fmt "src:say"
 import "core:math"
 import "core:slice"
 import "core:strings"
@@ -593,7 +593,8 @@ doc_can_json :: proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text
 }
 
-doc_can_table :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+doc_can_table :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text && (doc.table || doc_is_tabular(doc))
 }
 doc_can_markdown :: proc(doc: ^Document) -> bool {
@@ -733,7 +734,8 @@ doc_wraps :: proc(doc: ^Document) -> bool {
 // guard, so adding a second read-only view meant finding every one of them, and
 // nobody did. Consumed by the typed-character loop (main.odin) and the
 // mutating-command guard plus the Replace All arm (commands.odin).
-doc_read_only_view :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+doc_read_only_view :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text && (doc.table || doc.md_mode == .Preview || about_tab(doc))
 }
 
@@ -1381,6 +1383,7 @@ filter_context_set :: proc(doc: ^Document, t: ^plat.Text, on: bool, anchor_off, 
 // The toggle's anchor: the filter caret when it is live and on screen (a
 // right-click or a key has just put it there), else the top row. `anchor` >= 0
 // names a row instead (the context menu's pressed row).
+@(optimization_mode = "favor_size")
 filter_context_toggle :: proc(doc: ^Document, t: ^plat.Text, rows: int, anchor := -1) {
 	if doc == nil {return}
 	off, srow := -1, -1
@@ -1659,6 +1662,7 @@ Filter_Group :: struct {
 	ok:                         bool,
 }
 
+@(optimization_mode = "favor_size")
 filter_ctx_group :: proc(doc: ^Document, i: int) -> (g: Filter_Group) {
 	N := doc.filter_ctx.n
 	after := 0
@@ -1956,7 +1960,8 @@ goal_keep :: proc(doc: ^Document, g: ^Goal_Col, col, caret: int) {
 
 // The filter view is a live, selectable list: filtering, with the find bar up,
 // in a view whose text pass draws (not the grid, not full Preview).
-filter_list_owns :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+filter_list_owns :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text && doc_filtering(doc) && doc.find.active && !doc_read_only_view(doc)
 }
 
@@ -1970,19 +1975,22 @@ find_list_has_keys :: proc(doc: ^Document) -> bool {
 }
 
 // The list owns the view AND shows a line, so a press or a key can put a caret in it.
-filter_list_takes_keys :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+filter_list_takes_keys :: #force_no_inline proc(doc: ^Document) -> bool {
 	return filter_list_owns(doc) && find_line_count(doc) > 0
 }
 
 // The selection exists, is current (no search restart since it was written), and
 // the list is up to show it.
-filter_sel_live :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+filter_sel_live :: #force_no_inline proc(doc: ^Document) -> bool {
 	return filter_list_owns(doc) && doc.fsel.on && doc.fsel.gen == doc.filter_gen
 }
 
 // [lo, hi) of the live selection. `all` resolves at USE time, from the first
 // listed row to the end of the document, so rows appended after Ctrl+A are in it.
-filter_sel_range :: proc(doc: ^Document) -> (lo, hi: int, ok: bool) {
+@(optimization_mode = "favor_size")
+filter_sel_range :: #force_no_inline proc(doc: ^Document) -> (lo, hi: int, ok: bool) {
 	if !filter_sel_live(doc) {return}
 	if doc.fsel.all {
 		r, rok := filter_row_at(doc, 0)
@@ -1995,7 +2003,7 @@ filter_sel_range :: proc(doc: ^Document) -> (lo, hi: int, ok: bool) {
 // THE one writer of the filter caret. `extend` keeps the anchor (a stale or absent
 // selection has no anchor worth keeping, so it starts fresh). Clears `all`, and
 // clears the preview selection: one live selection per window (2026-08-02 rule).
-filter_sel_set :: proc(doc: ^Document, off: int, extend: bool) {
+filter_sel_set :: #force_no_inline proc(doc: ^Document, off: int, extend: bool) {
 	if doc == nil {return}
 	off := clamp(off, 0, doc.pt.length)
 	live := filter_sel_live(doc)
@@ -2020,7 +2028,8 @@ filter_sel_clear :: proc(doc: ^Document) {
 // The selection the view SHOWS: the filter's while the list owns the view, the
 // document's otherwise. doc_selection_rects reads this, never doc_sel_range, so the
 // hidden document selection is not drawn over filter rows.
-doc_view_sel_range :: proc(doc: ^Document) -> (lo, hi: int) {
+@(optimization_mode = "favor_size")
+doc_view_sel_range :: #force_no_inline proc(doc: ^Document) -> (lo, hi: int) {
 	if filter_list_owns(doc) {
 		l, h, ok := filter_sel_range(doc)
 		if !ok {return 0, 0}
@@ -3787,6 +3796,7 @@ doc_index_start :: proc(doc: ^Document) {
 	doc.idx.th = thread.create_and_start_with_data(&doc.idx, index_worker)
 }
 
+@(optimization_mode = "favor_size")
 doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: enter")
 	tab_later_let_go(doc)
@@ -4158,6 +4168,7 @@ when NEWTPAD_TESTS {
 	}
 }
 
+@(optimization_mode = "favor_size")
 doc_source_fresh :: proc(d: ^Document) -> (r: Source_Fresh) {
 	if d == nil || d.modified || doc_text_here(d) {return .Ready}
 	when NEWTPAD_TESTS {defer g_edit_asked = {d, d.revision}}
@@ -4176,7 +4187,7 @@ doc_source_fresh :: proc(d: ^Document) -> (r: Source_Fresh) {
 		if doc_hashes_pending(d) {return .Ready}
 		// All of it, if that is quick: the edit makes the tab a changed one, and those take
 		// no new lines any more.
-		for t := time.tick_now(); doc_absorb_append(d, now); {
+		for t := base.tick(); doc_absorb_append(d, now); {
 			if !d.grows || time.duration_milliseconds(time.tick_since(t)) > 30 {return .Ready}
 		}
 	case .Gone:
@@ -4320,7 +4331,7 @@ doc_pin_retry :: proc(d: ^Document, why: plat.Pin_Fail) {
 	if !d.modified || d.src_damaged {return}
 	if d.pin_failed_at == {} {
 		// First sight of this failure: the interval starts now.
-		d.pin_failed_at = time.tick_now()
+		d.pin_failed_at = base.tick()
 		d.pin_failed_rev = d.revision
 		return
 	}
@@ -4532,6 +4543,7 @@ doc_save_err :: proc(doc: ^Document, path: string) -> plat.Write_Error {
 // `t.real` (plat.save_target), which is another file when `path` is a link, and the
 // stamp the tab keeps is that file's -- what the watcher and the next start read
 // through the link.
+@(optimization_mode = "favor_size")
 doc_save_to :: proc(doc: ^Document, path: string, t: plat.Save_Target, app: ^App = nil, expect := plat.Commit_Expect{}) -> (out: Save_Outcome) {
 	if t.err != .None {return {err = t.err, code = t.code}}
 	if doc_unread(doc) {return {err = .Incomplete}}
@@ -4595,6 +4607,7 @@ doc_save_form :: proc(doc: ^Document) {
 
 // After the write, with whatever it came to: the reason in the words that a person can use,
 // and the file that a commit left behind (.Kept).
+@(optimization_mode = "favor_size")
 doc_save_failed :: proc(doc: ^Document, path: string, t: plat.Save_Target, out: ^Save_Outcome) {
 	if out.err == .Create_Temp {out.err = plat.write_begin_error(t.real, out.code)}
 	if out.err == .Write || (out.err == .Flush && plat.write_error_of(out.code, .Flush) == .Disk_Full) {out.err = plat.write_error_of(out.code, out.err)}
@@ -4613,6 +4626,7 @@ doc_save_failed :: proc(doc: ^Document, path: string, t: plat.Save_Target, out: 
 // THE FILE HOLDS THE TEXT `what`: everything that follows from it, in one step. `newpath` is
 // the tab's from now on. The tab's own text can be a newer one (save_run.odin): then it is
 // unsaved, and nothing of what was made since is touched.
+@(optimization_mode = "favor_size")
 doc_save_landed :: proc(doc: ^Document, app: ^App, newpath: string, t: plat.Save_Target, what: Save_Text, sum: Save_Sum, half: Half_Saved, reread: bool) {
 	same := save_text_same(doc, what)
 	doc.form_unknown = false // the file is the tab's own now
@@ -5821,7 +5835,8 @@ history_trim_text :: proc(doc: ^Document) {
 // Less than 2 GB free, and less than a quarter of the PC's memory: 15 GB free on a PC
 // with 64 is plenty, and so is 1 GB on one with 2.
 MEMORY_SHORT :: 2 * 1024 * 1024 * 1024
-memory_short :: proc() -> bool {
+@(optimization_mode = "favor_size")
+memory_short :: #force_no_inline proc() -> bool {
 	free, total := plat.memory_free()
 	return free < min(total / 4, MEMORY_SHORT)
 }
@@ -5874,6 +5889,7 @@ batch_refuse :: proc(doc: ^Document) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 batch_roll_back :: proc(doc: ^Document) {
 	b := doc.batch_before
 	if b.pushed || b.run {
@@ -5899,7 +5915,8 @@ batch_roll_back :: proc(doc: ^Document) {
 }
 
 @(private = "file")
-batch_done :: proc(doc: ^Document) {
+@(optimization_mode = "favor_size")
+batch_done :: #force_no_inline proc(doc: ^Document) {
 	redo_drop(doc, &doc.batch_before.redo)
 	delete(doc.batch_before.redo)
 	doc.batch_before = {}
@@ -5923,7 +5940,8 @@ doc_batch_begin :: proc(doc: ^Document, kind: Edit_Kind) -> bool {
 
 // `count` labels the resulting state in the history list ("Replace x37"). False when an
 // edit of the batch was refused: the document is as it was before the batch.
-doc_batch_end :: proc(doc: ^Document, count: int) -> bool {
+@(optimization_mode = "favor_size")
+doc_batch_end :: #force_no_inline proc(doc: ^Document, count: int) -> bool {
 	if !doc.batch {return true}
 	if doc.batch_failed {
 		batch_roll_back(doc)
@@ -6024,6 +6042,7 @@ doc_redo :: proc(doc: ^Document) {history_walk(doc, false, 1)}
 //     `modified` describes that same text until the last line, where it is judged
 //     for the new one; the filter reads both.
 @(private = "file")
+@(optimization_mode = "favor_size")
 history_walk :: proc(doc: ^Document, back: bool, n: int) {
 	from, to := &doc.undo, &doc.redo
 	if !back {from, to = to, from}
@@ -6120,6 +6139,7 @@ doc_set_encoding :: proc(doc: ^Document, enc: base.Encoding) {
 // line count, its stamp and what was found in it all speak of that one. Every call
 // asks all of the above again, so a file that is cut or replaced between two of them
 // is found out as at any other time.
+@(optimization_mode = "favor_size")
 doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 	// Only for documents whose bytes correspond 1:1 with file bytes. A BOM
 	// shifts every offset by 3 and UTF-16 is transcoded, so "file grew by N"
@@ -6303,6 +6323,7 @@ doc_reload :: proc(doc: ^Document) -> bool {
 // nil is an ordinary reload. Undo states describe a document that no longer
 // exists, so they go; keeping them would let Ctrl+Z resurrect a file that was
 // never on disk.
+@(optimization_mode = "favor_size")
 doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bool {
 	if doc.path == "" {return false}
 	fresh := new(Document)
@@ -6453,7 +6474,8 @@ doc_sel_range :: proc(doc: ^Document) -> (lo, hi: int) {
 doc_has_sel :: proc(doc: ^Document) -> bool {return doc.anchor != doc.cursor}
 
 @(private = "file")
-set_cursor :: proc(doc: ^Document, pos: int, select: bool) {
+@(optimization_mode = "favor_size")
+set_cursor :: #force_no_inline proc(doc: ^Document, pos: int, select: bool) {
 	// A caret move ends a live column rectangle, extending or not: only one of the
 	// two selections is drawn, so the other must not exist. With Shift the new
 	// selection begins at the caret, which was the rectangle's moving corner.

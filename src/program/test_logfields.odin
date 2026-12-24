@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `logfieldstest` (plan row 6): log lines under field wrap, and the hint.
 //
 //   1. THE SEAM. In every shape, at every width, the long last part goes on under its own

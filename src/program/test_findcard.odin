@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `findcardtest`: the find card and the
 // matching-lines band, through their one producers and through real frames.
 //

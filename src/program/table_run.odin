@@ -27,7 +27,7 @@ package main
 
 import "base:intrinsics"
 import "core:bytes"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -499,6 +499,7 @@ run_filter :: proc(r: ^Table_Run) -> Table_Undo_Drop {
 
 // Make what `spec` asks for, now or beside the window. `spec` is used up. The answer is for a
 // caller that speaks itself; `.Kept` means that it was made, or is being made.
+@(optimization_mode = "favor_size")
 table_run_ask :: proc(doc: ^Document, spec: Table_Spec, wait := true) -> Table_Undo_Result {
 	spec := spec
 	if old := run_of(doc); old != nil {
@@ -625,6 +626,7 @@ run_drop :: proc(r: ^Table_Run) {
 // --- the landing ----------------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 run_finish :: proc(r: ^Table_Run, late := false) -> (res: Table_Undo_Result) {
 	run_end(r)
 	defer run_free(r)
@@ -936,6 +938,7 @@ table_run_stop :: proc(d: ^Document) {
 
 // That half is not wanted any more, and the other one is made. `text`: the user did not say
 // so, another text did.
+@(optimization_mode = "favor_size")
 table_run_drop :: proc(d: ^Document, sort := false, filter := false, text := false) {
 	r := run_of(d)
 	if r == nil || !(sort && r.spec.sort || filter && r.spec.filter) {return}

@@ -26,7 +26,7 @@
 package base
 
 import "base:runtime"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -337,17 +337,20 @@ Parser :: struct {
 }
 
 @(private = "file")
-p_err :: proc(p: ^Parser, line: int, format: string, args: ..any) {
+@(optimization_mode = "favor_size")
+p_err :: #force_no_inline proc(p: ^Parser, line: int, format: string, args: ..any) {
 	append(p.errs, Lang_Error{line, fmt.aprintf(format, ..args, allocator = context.temp_allocator)})
 }
 
 @(private = "file")
-p_warn :: proc(p: ^Parser, line: int, format: string, args: ..any) {
+@(optimization_mode = "favor_size")
+p_warn :: #force_no_inline proc(p: ^Parser, line: int, format: string, args: ..any) {
 	append(p.warns, Lang_Error{line, fmt.aprintf(format, ..args, allocator = context.temp_allocator)})
 }
 
 @(private = "file")
-p_own :: proc(d: ^Lang_Def, s: string) -> string {
+@(optimization_mode = "favor_size")
+p_own :: #force_no_inline proc(d: ^Lang_Def, s: string) -> string {
 	c := strings.clone(s, d.alloc)
 	append(&d.strs, c)
 	return c
@@ -360,6 +363,7 @@ p_ws :: proc(p: ^Parser) {
 
 // Whitespace, newlines and comments: what may sit between array elements.
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_ws_nl :: proc(p: ^Parser) {
 	for p.i < len(p.src) {
 		c := p.src[p.i]
@@ -377,6 +381,7 @@ p_ws_nl :: proc(p: ^Parser) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_skip_line :: proc(p: ^Parser) {
 	for p.i < len(p.src) && p.src[p.i] != '\n' {p.i += 1}
 }
@@ -399,6 +404,7 @@ p_end_of_line :: proc(p: ^Parser) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_string :: proc(p: ^Parser) -> (s: string, literal: bool, ok: bool) {
 	q := p.src[p.i]
 	p.i += 1
@@ -613,6 +619,7 @@ p_header :: proc(p: ^Parser) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 want :: proc(p: ^Parser, line: int, key: string, v: Val, k: Val_Kind) -> bool {
 	if v.kind == k {return true}
 	what := [Val_Kind]string {
@@ -683,6 +690,7 @@ p_unknown_key :: proc(p: ^Parser, line: int, key: string) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_list :: proc(p: ^Parser, line: int, key: string, v: Val, cap_n, item_max: int) -> (out: []string, ok: bool) {
 	if !want(p, line, key, v, .Arr) {return}
 	if len(v.arr) > cap_n {
@@ -1085,6 +1093,7 @@ lang_compile_fields :: proc(p: ^Parser) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_case :: proc(p: ^Parser, line: int, v: Val, ci: ^bool) -> bool {
 	if !want(p, line, "case", v, .Str) {return false}
 	switch v.s {
@@ -1101,6 +1110,7 @@ p_case :: proc(p: ^Parser, line: int, v: Val, ci: ^bool) -> bool {
 
 // A role name -> its index in Lang_Roles.fg.
 @(private = "file")
+@(optimization_mode = "favor_size")
 p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 	if len(name) > 0 && name[0] == '#' {
 		p_err(p, line, "roles, not colors: write a role name such as Syn_String, not %s (the theme decides the color)", name)
@@ -1118,6 +1128,7 @@ p_role :: proc(p: ^Parser, line: int, name: string) -> (u8, bool) {
 	return LANG_ROLE_NONE, false
 }
 
+@(optimization_mode = "favor_size")
 lang_role_index :: proc(roles: Lang_Roles, name: string) -> (u8, bool) {
 	for f, k in roles.fg {
 		if strings.equal_fold(f, name) {return u8(k), true}
@@ -1223,6 +1234,7 @@ lang_parse :: proc(src: string, roles: Lang_Roles, allocator := context.allocato
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_errs_sort :: proc(e: []Lang_Error) {
 	// Insertion sort: a handful of entries, stable by line.
 	for i in 1 ..< len(e) {
@@ -1250,6 +1262,7 @@ lang_def_bytes :: proc(d: ^Lang_Def) -> int {
 	return n
 }
 
+@(optimization_mode = "favor_size")
 lang_destroy :: proc(d: ^Lang_Def) {
 	a := d.alloc
 	if a.procedure == nil {
@@ -1276,7 +1289,8 @@ lang_destroy :: proc(d: ^Lang_Def) {
 }
 
 @(private = "file")
-lang_hash :: proc(s: string, fold: bool) -> u32 {
+@(optimization_mode = "favor_size")
+lang_hash :: #force_no_inline proc(s: string, fold: bool) -> u32 {
 	h := u32(2166136261)
 	for i in 0 ..< len(s) {
 		c := s[i]
@@ -1287,6 +1301,7 @@ lang_hash :: proc(s: string, fold: bool) -> u32 {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 kw_table_insert :: proc(d: ^Lang_Def, tab: []u16, idx: int, fold: bool) {
 	mask := u32(len(tab) - 1)
 	w := d.kw_words[idx]
@@ -1586,7 +1601,7 @@ lang_compile :: proc(p: ^Parser) {
 		ds.line = s.line
 		ds.expect = make([]Lang_Expect, len(s.expect), a)
 		for e, j in s.expect {
-			eq := strings.last_index_byte(e, '=')
+			eq := find_last_byte(e, '=')
 			if eq <= 0 || eq == len(e) - 1 {
 				p_err(p, s.expect_line, "expect entries are \"text=Role\"")
 				break

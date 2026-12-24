@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- two places where Newtpad meets other programs' code.
 //
 //   `dialogdlltest`: COM classes registered with a bare DLL name load again before the Open

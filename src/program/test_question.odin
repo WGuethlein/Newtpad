@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `questiontest`: the in-app
 // question dialog and the notice card.
 //

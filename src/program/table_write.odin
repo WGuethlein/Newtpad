@@ -7,7 +7,7 @@
 // written, and they are one undo step: a block is written whole or not at all.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -75,6 +75,7 @@ table_write :: proc(app: ^App, doc: ^Document, to: Table_Pos, fill: Table_Fill) 
 }
 
 // The same, for a caller that has asked whether the edit may begin.
+@(optimization_mode = "favor_size")
 table_write_cells :: proc(doc: ^Document, to: Table_Pos, fill: Table_Fill) -> (res: Table_Write, why: Table_Cell_Refusal, added: int, kept: Table_Undo_Result) {
 	p, col := to.p, to.col
 	_, temp := edit_mem_begin()
@@ -203,6 +204,7 @@ table_write_cells :: proc(doc: ^Document, to: Table_Pos, fill: Table_Fill) -> (r
 // cells as the header, quotes where the last row has them, and the line break of the
 // file; and the file ends with one afterwards if it did before, or was empty. `lead`: the
 // bytes before the first of them.
+@(optimization_mode = "favor_size")
 new_rows :: proc(doc: ^Document, col: int, fill: Table_Fill, from: int, delim: u8) -> (text: string, lead: int, why: Table_Cell_Refusal) {
 	end := doc.pt.length
 	ends := end == 0 || table_byte_at(doc, end - 1) == '\n'
@@ -382,6 +384,7 @@ table_block_text :: proc(doc: ^Document, b: Table_Block, limit := FILTER_COPY_MA
 	return strings.to_string(sb), true, .None
 }
 
+@(optimization_mode = "favor_size")
 table_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, cut: bool) {
 	b, ok := table_block(doc)
 	if !ok {
@@ -516,6 +519,7 @@ Table_Lost :: struct {
 @(private = "file")
 g_table_lost: Table_Lost
 
+@(optimization_mode = "favor_size")
 table_lose :: proc(doc: ^Document, text: []u8) {
 	l := &g_table_lost
 	delete(l.text)

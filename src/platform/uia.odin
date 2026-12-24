@@ -283,6 +283,7 @@ uia_load :: proc() -> bool {
 // WM_GETOBJECT. Not taken: Windows' own answer, which has the system caret (caret.odin).
 // Never inlined: wnd_proc runs for every message of the window.
 @(private)
+@(optimization_mode = "favor_size")
 uia_get_object :: #force_no_inline proc "contextless" (w: ^Window, wp: win.WPARAM, lp: win.LPARAM) -> (r: win.LRESULT, taken: bool) {
 	if i32(uintptr(lp)) != ROOT_OBJECT || g.w != w || g.closed || crash_started() {return}
 	context = g.ctx
@@ -323,7 +324,7 @@ uia_serve :: proc(w: ^Window, until: time.Tick) -> bool {
 		if !more {return true}
 		if !uia_com_window(msg.hwnd) {return false}
 		if win.PeekMessageW(&msg, msg.hwnd, msg.message, msg.message, win.PM_REMOVE) {win.DispatchMessageW(&msg)}
-		if time.tick_diff(time.tick_now(), until) <= 0 {return false}
+		if time.tick_diff(base.tick(), until) <= 0 {return false}
 	}
 }
 
@@ -341,7 +342,7 @@ uia_com_window :: proc(h: win.HWND) -> bool {
 }
 
 // Is the time of this call over? For the program's loops.
-uia_time_up :: proc() -> bool {return time.tick_diff(time.tick_now(), g.until) <= 0}
+uia_time_up :: proc() -> bool {return time.tick_diff(base.tick(), g.until) <= 0}
 
 // For tests: what is alive, how many calls there were, and where the keyboard was told to be.
 uia_counts :: proc() -> (on: bool, live, calls, focused: int, focus: Uia_Key, longest: time.Duration) {
@@ -462,6 +463,7 @@ uia_tell_text :: proc(key: Uia_Key, text, selection: bool) {
 	sync.sema_post(&t.wake)
 }
 
+@(optimization_mode = "favor_size")
 uia_tell_name :: proc(key: Uia_Key, name: string) {
 	t := &g.teller
 	if !teller_ready(.Text, key) {return}
@@ -495,6 +497,7 @@ uia_tell_state :: proc(now: Uia_State) {
 }
 
 // A text that is spoken though the keyboard is not there. `urgent`: before what waits.
+@(optimization_mode = "favor_size")
 uia_say :: proc(text: string, urgent: bool) {
 	t := &g.teller
 	if g.f.raise_say == nil || !teller_ready(.Window, {}) {return}
@@ -521,13 +524,14 @@ uia_say_later :: proc(text: string) {
 	sync.lock(&t.lock)
 	delete(t.later, h)
 	t.later = strings.clone(text, h) if text != "" else ""
-	t.due = time.tick_add(time.tick_now(), UIA_PAUSE)
+	t.due = time.tick_add(base.tick(), UIA_PAUSE)
 	sync.unlock(&t.lock)
 	sync.sema_post(&t.wake)
 }
 
 // The thread runs, and has an object for `key` in this slot.
 @(private = "file")
+@(optimization_mode = "favor_size")
 teller_ready :: proc(slot: Slot, key: Uia_Key) -> bool {
 	t := &g.teller
 	if t.failed {return false}
@@ -570,6 +574,7 @@ teller_ready :: proc(slot: Slot, key: Uia_Key) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 teller_run :: proc(data: rawptr) {
 	t := (^Teller)(data)
 	win.CoInitializeEx(nil, .MULTITHREADED)
@@ -609,7 +614,7 @@ teller_run :: proc(data: rawptr) {
 		later := ""
 		wait = -1
 		if t.later != "" {
-			wait = time.tick_diff(time.tick_now(), t.due)
+			wait = time.tick_diff(base.tick(), t.due)
 			if wait <= 0 {later, t.later, wait = t.later, "", -1}
 		}
 		sync.unlock(&t.lock)
@@ -677,6 +682,7 @@ Obj :: struct {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 obj_new :: proc(kind: Obj_Kind, key: Uia_Key, lo := 0, hi := 0) -> ^Obj {
 	o := new(Obj, runtime.heap_allocator())
 	if o == nil {return nil}
@@ -695,6 +701,7 @@ obj_new :: proc(kind: Obj_Kind, key: Uia_Key, lo := 0, hi := 0) -> ^Obj {
 // given again: Windows asks each object that is new to it some 25 questions, and with a new one
 // for every answer the event of a caret came 38 ms after the letter and not 7.
 @(private = "file")
+@(optimization_mode = "favor_size")
 element :: proc(key: Uia_Key) -> ^Obj {
 	if win.GetCurrentThreadId() != g.thread {return obj_new(.Element, key)}
 	o := g.kept[key.kind]
@@ -709,7 +716,8 @@ element :: proc(key: Uia_Key) -> ^Obj {
 }
 
 @(private = "file")
-obj_release :: proc "contextless" (o: ^Obj) -> u32 {
+@(optimization_mode = "favor_size")
+obj_release :: #force_no_inline proc "contextless" (o: ^Obj) -> u32 {
 	left := intrinsics.atomic_sub(&o.refs, 1) - 1
 	if left == 0 {
 		context = runtime.default_context()
@@ -748,6 +756,7 @@ Unknown :: struct {
 UNKNOWN := Unknown{face_qi, face_add, face_release}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 face_qi :: proc "system" (f: ^Face, iid: ^win.GUID, out: ^rawptr) -> win.HRESULT {
 	if out == nil {return E_POINTER}
 	out^ = nil
@@ -789,6 +798,7 @@ face_release :: proc "system" (f: ^Face) -> u32 {return obj_release(f.of)}
 // loop. In the loop of a Windows dialog or menu, in the middle of a command, a person cannot
 // reach the window, and what is asked for must not be done when the dialog is over.
 @(private = "file")
+@(optimization_mode = "favor_size")
 uia_may_act :: proc "contextless" () -> bool {return g.w.taking && bool(win.IsWindowEnabled(g.w.hwnd)) && !in_windows_loop()}
 
 @(private = "file")
@@ -806,6 +816,7 @@ in_windows_loop :: proc "contextless" () -> bool {
 // The first line of every call that asks the program. Its memory is the call's own: a call can
 // come while a frame is still at work (a Windows dialog in the middle of a command).
 @(private = "file", deferred_out = call_end)
+@(optimization_mode = "favor_size")
 call :: proc "contextless" (o: ^Obj) -> (ctx: runtime.Context, hr: win.HRESULT) {
 	if win.GetCurrentThreadId() != g.thread {return runtime.default_context(), RPC_E_WRONG_THREAD}
 	if g.closed || crash_started() {return runtime.default_context(), NOT_AVAILABLE}
@@ -813,7 +824,7 @@ call :: proc "contextless" (o: ^Obj) -> (ctx: runtime.Context, hr: win.HRESULT) 
 	context = ctx
 	g.calls += 1
 	if g.depth == 0 {
-		g.began = time.tick_now()
+		g.began = base.tick()
 		g.until = time.tick_add(g.began, uia_budget)
 		if g.arena.curr_block == nil && runtime.arena_init(&g.arena, 64 * 1024, runtime.heap_allocator()) != nil {return ctx, E_OUTOFMEMORY}
 	}
@@ -823,6 +834,7 @@ call :: proc "contextless" (o: ^Obj) -> (ctx: runtime.Context, hr: win.HRESULT) 
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 call_end :: proc "contextless" (ctx: runtime.Context, hr: win.HRESULT) {
 	if hr != S_OK {return}
 	context = ctx
@@ -835,6 +847,7 @@ call_end :: proc "contextless" (ctx: runtime.Context, hr: win.HRESULT) {
 
 // A range's text and its two places, on whole characters.
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_now :: proc(o: ^Obj) -> bool {
 	lo, hi, ok := g.host.fix(g.host.user, o.key.id, o.lo, o.hi)
 	if ok {o.lo, o.hi = lo, hi}
@@ -850,12 +863,14 @@ our_range :: proc "contextless" (p: rawptr) -> (o: ^Obj) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 node_of :: proc(key: Uia_Key) -> (n: Uia_Node, ok: bool) {
 	for x in g.host.nodes(g.host.user) {if x.key == key {return x, true}}
 	return
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 bstr_of :: proc(text: []u8, most: int) -> rawptr {
 	u, _ := make([dynamic]u16, 0, min(len(text), most), context.temp_allocator)
 	at := 0
@@ -887,7 +902,8 @@ array_of :: proc(vt: u16, items: []$T) -> rawptr {
 }
 
 @(private = "file")
-give_range :: proc(key: Uia_Key, lo, hi: int, out: ^rawptr) -> win.HRESULT {
+@(optimization_mode = "favor_size")
+give_range :: #force_no_inline proc(key: Uia_Key, lo, hi: int, out: ^rawptr) -> win.HRESULT {
 	o := obj_new(.Range, key, lo, hi)
 	if o == nil {return E_OUTOFMEMORY}
 	out^ = &o.face[0]
@@ -895,6 +911,7 @@ give_range :: proc(key: Uia_Key, lo, hi: int, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 give_ranges :: proc(key: Uia_Key, rs: [][2]int, out: ^rawptr) -> win.HRESULT {
 	items := make([]rawptr, len(rs), context.temp_allocator)
 	if len(items) != len(rs) {return E_OUTOFMEMORY}
@@ -948,6 +965,7 @@ simple_options :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
 @(private = "file") PATTERN_TEXT2 :: 10024
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 simple_pattern :: proc "system" (f: ^Face, id: i32, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	if f.of.key.kind == .Window {return S_OK}
@@ -1004,6 +1022,7 @@ simple_pattern :: proc "system" (f: ^Face, id: i32, out: ^rawptr) -> win.HRESULT
 @(private = "file") P_EXPAND :: 30070
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 simple_property :: proc "system" (f: ^Face, id: i32, out: ^Variant) -> win.HRESULT {
 	out^ = {}
 	ctx, hr := call(f.of)
@@ -1121,6 +1140,7 @@ Fragment :: struct {
 fragment_table := Fragment{UNKNOWN, fragment_navigate, fragment_runtime_id, fragment_bounds, fragment_embedded, fragment_set_focus, fragment_root}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fragment_navigate :: proc "system" (f: ^Face, dir: i32, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1151,6 +1171,7 @@ fragment_navigate :: proc "system" (f: ^Face, dir: i32, out: ^rawptr) -> win.HRE
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fragment_runtime_id :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	k := f.of.key
@@ -1162,6 +1183,7 @@ fragment_runtime_id :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fragment_bounds :: proc "system" (f: ^Face, out: ^[4]f64) -> win.HRESULT {
 	out^ = {}
 	if f.of.key.kind == .Window {return S_OK}
@@ -1181,6 +1203,7 @@ fragment_embedded :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fragment_set_focus :: proc "system" (f: ^Face) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
@@ -1194,6 +1217,7 @@ fragment_set_focus :: proc "system" (f: ^Face) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fragment_root :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	context = g.ctx
 	return give_element({kind = .Window}, 2, out)
@@ -1209,6 +1233,7 @@ Root :: struct {
 root_table := Root{UNKNOWN, root_from_point, root_focus}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 root_from_point :: proc "system" (f: ^Face, x, y: f64, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1222,6 +1247,7 @@ root_from_point :: proc "system" (f: ^Face, x, y: f64, out: ^rawptr) -> win.HRES
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 root_focus :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1249,6 +1275,7 @@ Text_Table :: struct {
 text_table := Text_Table{UNKNOWN, text_selection, text_visible, text_from_child, text_from_point, text_whole, text_selects, text_from_child, text_caret}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 text_selection :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1260,6 +1287,7 @@ text_selection :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 text_visible :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1277,6 +1305,7 @@ text_from_child :: proc "system" (f: ^Face, child: rawptr, out: ^rawptr) -> win.
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 text_from_point :: proc "system" (f: ^Face, p: [2]f64, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1290,6 +1319,7 @@ text_from_point :: proc "system" (f: ^Face, p: [2]f64, out: ^rawptr) -> win.HRES
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 text_whole :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1307,6 +1337,7 @@ text_selects :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 text_caret :: proc "system" (f: ^Face, active: ^win.BOOL, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1337,6 +1368,7 @@ value_table := Value_Table{UNKNOWN, value_set, value_get, value_read_only}
 value_set :: proc "system" (f: ^Face, val: win.LPCWSTR) -> win.HRESULT {return INVALID_OPERATION}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 value_get :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1354,6 +1386,7 @@ value_get :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 value_read_only :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
 	out^ = true
 	ctx, hr := call(f.of)
@@ -1372,6 +1405,7 @@ value_read_only :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 give_text :: proc(id: u64, lo, hi, most: int, out: ^rawptr) -> win.HRESULT {
 	n := UIA_TEXT_MAX if most < 0 else min(most, UIA_TEXT_MAX)
 	// A unit is at most three bytes. One character more, so the last one is never cut in two.
@@ -1399,6 +1433,7 @@ give_text :: proc(id: u64, lo, hi, most: int, out: ^rawptr) -> win.HRESULT {
 // asked for gets none.
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 press :: proc "contextless" (f: ^Face, unless := Uia_Flags{}, only := Uia_Flags{}) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
@@ -1441,6 +1476,7 @@ Toggle_Table :: struct {
 toggle_table := Toggle_Table{UNKNOWN, control_press, control_on}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_has :: proc "contextless" (f: ^Face, flag: Uia_Flag) -> (on: bool, hr: win.HRESULT) {
 	ctx, h := call(f.of)
 	if h != S_OK {return false, h}
@@ -1451,6 +1487,7 @@ control_has :: proc "contextless" (f: ^Face, flag: Uia_Flag) -> (on: bool, hr: w
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_on :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
 	on, hr := control_has(f, .On)
 	out^ = 1 if on else 0
@@ -1472,6 +1509,7 @@ control_expand :: proc "system" (f: ^Face) -> win.HRESULT {return press(f, unles
 @(private = "file")
 control_collapse :: proc "system" (f: ^Face) -> win.HRESULT {return press(f, only = {.Opened})}
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_opened :: proc "system" (f: ^Face, out: ^i32) -> win.HRESULT {
 	on, hr := control_has(f, .Opened)
 	out^ = 1 if on else 0
@@ -1491,6 +1529,7 @@ Choice_Table :: struct {
 choice_table := Choice_Table{UNKNOWN, control_choose, range_select_other, range_select_other, control_chosen, control_container}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_choose :: proc "system" (f: ^Face) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
@@ -1501,12 +1540,14 @@ control_choose :: proc "system" (f: ^Face) -> win.HRESULT {
 	return press(f, unless = {} if n.role == .List_Item else {.Chosen})
 }
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_chosen :: proc "system" (f: ^Face, out: ^win.BOOL) -> win.HRESULT {
 	on, hr := control_has(f, .Chosen)
 	out^ = win.BOOL(on)
 	return hr
 }
 @(private = "file")
+@(optimization_mode = "favor_size")
 control_container :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1528,6 +1569,7 @@ Choices_Table :: struct {
 choices_table := Choices_Table{UNKNOWN, choices_selection, choices_no, choices_no}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 choices_selection :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1598,6 +1640,7 @@ range_table := Range_Table {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_clone :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	context = g.ctx
@@ -1605,6 +1648,7 @@ range_clone :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_compare :: proc "system" (f: ^Face, other: rawptr, out: ^win.BOOL) -> win.HRESULT {
 	out^ = false
 	o := our_range(other)
@@ -1616,6 +1660,7 @@ range_compare :: proc "system" (f: ^Face, other: rawptr, out: ^win.BOOL) -> win.
 
 // -1, 0 or 1: how far apart they are does not fit in 32 bits.
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_compare_ends :: proc "system" (f: ^Face, end: i32, other: rawptr, other_end: i32, out: ^i32) -> win.HRESULT {
 	out^ = 0
 	o := our_range(other)
@@ -1629,6 +1674,7 @@ range_compare_ends :: proc "system" (f: ^Face, end: i32, other: rawptr, other_en
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_expand :: proc "system" (f: ^Face, unit: i32) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
@@ -1648,6 +1694,7 @@ range_find_attribute :: proc "system" (f: ^Face, id: i32, val: Variant, back: wi
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_find_text :: proc "system" (f: ^Face, text: [^]u16, back, fold: win.BOOL, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1665,6 +1712,7 @@ range_find_text :: proc "system" (f: ^Face, text: [^]u16, back, fold: win.BOOL, 
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_attribute :: proc "system" (f: ^Face, id: i32, out: ^Variant) -> win.HRESULT {
 	out^ = {}
 	ctx, hr := call(f.of)
@@ -1690,6 +1738,7 @@ range_attribute :: proc "system" (f: ^Face, id: i32, out: ^Variant) -> win.HRESU
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_rects :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1709,6 +1758,7 @@ range_rects :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_element :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	context = g.ctx
@@ -1716,6 +1766,7 @@ range_element :: proc "system" (f: ^Face, out: ^rawptr) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_text :: proc "system" (f: ^Face, most: i32, out: ^rawptr) -> win.HRESULT {
 	out^ = nil
 	ctx, hr := call(f.of)
@@ -1730,6 +1781,7 @@ range_text :: proc "system" (f: ^Face, most: i32, out: ^rawptr) -> win.HRESULT {
 // empty. Neither moves to the end of the text: there is no unit there, and a reader that goes
 // line by line would read the last line twice.
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_move :: proc "system" (f: ^Face, unit, n: i32, out: ^i32) -> win.HRESULT {
 	out^ = 0
 	ctx, hr := call(f.of)
@@ -1772,6 +1824,7 @@ range_move :: proc "system" (f: ^Face, unit, n: i32, out: ^i32) -> win.HRESULT {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_move_end :: proc "system" (f: ^Face, end, unit, n: i32, out: ^i32) -> win.HRESULT {
 	out^ = 0
 	ctx, hr := call(f.of)
@@ -1800,6 +1853,7 @@ range_put_end :: proc "contextless" (o: ^Obj, end: bool, to: int) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_move_end_to :: proc "system" (f: ^Face, end: i32, other: rawptr, other_end: i32) -> win.HRESULT {
 	o := our_range(other)
 	if o == nil {return E_INVALIDARG}
@@ -1810,6 +1864,7 @@ range_move_end_to :: proc "system" (f: ^Face, end: i32, other: rawptr, other_end
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_select :: proc "system" (f: ^Face) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}
@@ -1825,6 +1880,7 @@ range_select :: proc "system" (f: ^Face) -> win.HRESULT {
 range_select_other :: proc "system" (f: ^Face) -> win.HRESULT {return INVALID_OPERATION}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 range_scroll :: proc "system" (f: ^Face, top: win.BOOL) -> win.HRESULT {
 	ctx, hr := call(f.of)
 	if hr != S_OK {return hr}

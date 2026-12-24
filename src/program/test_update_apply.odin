@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- updateapplytest, the updater's trust path end to end.
 //
 // THE RULE: no traffic leaves this machine. The API's answer comes from

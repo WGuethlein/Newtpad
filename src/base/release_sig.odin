@@ -108,6 +108,7 @@ hex_val :: proc(c: u8) -> int {
 }
 
 // Lowercase hex of exactly len(out)*2 characters into out.
+@(optimization_mode = "favor_size")
 release_hex_decode :: proc(s: string, out: []u8) -> bool {
 	if len(s) != len(out) * 2 {return false}
 	for i in 0 ..< len(out) {
@@ -130,6 +131,7 @@ release_hex_encode :: proc(b: []u8, allocator := context.temp_allocator) -> stri
 
 // A decimal of 1..max_digits digits, no sign, no leading zero (except "0").
 @(private = "file")
+@(optimization_mode = "favor_size")
 dec_parse :: proc(s: string, max_digits: int) -> (n: int, ok: bool) {
 	if len(s) == 0 || len(s) > max_digits {return 0, false}
 	if len(s) > 1 && s[0] == '0' {return 0, false}
@@ -143,6 +145,7 @@ dec_parse :: proc(s: string, max_digits: int) -> (n: int, ok: bool) {
 
 // "0.138.0" -> {0, 138, 0}. Digits only, no "v", exactly three parts, each at
 // most 9 digits (leading zeros allowed, as version_parse in program allows them).
+@(optimization_mode = "favor_size")
 release_version_parse :: proc(s: string) -> (v: [3]int, ok: bool) {
 	at := 0
 	for i in 0 ..< 3 {
@@ -169,6 +172,7 @@ release_version_newer :: proc(a, b: [3]int) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 date_parse :: proc(s: string) -> (d: [3]int, ok: bool) {
 	if len(s) != 10 || s[4] != '-' || s[7] != '-' {return {}, false}
 	y, yok := dec_parse(s[0:4], 4)
@@ -226,7 +230,7 @@ release_manifest_parse :: proc(file: []u8) -> (m: Release_Manifest, ok: bool) {
 	lines: [6]string
 	rest := s
 	for k in 0 ..< 6 {
-		nl := strings.index_byte(rest, '\n')
+		nl := find_byte(rest, '\n')
 		if nl < 0 {return}
 		lines[k] = rest[:nl]
 		rest = rest[nl + 1:]
@@ -250,6 +254,7 @@ release_manifest_parse :: proc(file: []u8) -> (m: Release_Manifest, ok: bool) {
 	return m, true
 }
 
+@(optimization_mode = "favor_size")
 release_sha256 :: proc(data: []u8) -> (sum: [32]u8) {
 	ctx: sha2.Context_256
 	sha2.init_256(&ctx)
@@ -262,6 +267,7 @@ release_sha256 :: proc(data: []u8) -> (sum: [32]u8) {
 // version the API announced, `running` this build's. See the file header for
 // the order; it matters (a replayed old release must fail on its version before
 // anything compares hashes, so the reason is the true one).
+@(optimization_mode = "favor_size")
 release_check :: proc(
 	keys: Release_Keys,
 	keys_ok: bool,
@@ -284,6 +290,7 @@ release_check :: proc(
 
 // Steps 1 to 5: everything the signature file says by itself. .Ok here is not a
 // verdict on any exe.
+@(optimization_mode = "favor_size")
 release_check_sig :: proc(keys: Release_Keys, keys_ok: bool, sig_file: []u8, expected, running: [3]int) -> (verdict: Release_Verdict, m: Release_Manifest) {
 	if !keys_ok || keys.n < 1 {return .No_Key, {}}
 	pks: [RELEASE_KEYS_MAX]ed25519.Public_Key

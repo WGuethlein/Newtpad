@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `savedstatetest`: a tab is
 // marked clean only when its text is the text Newtpad last read from or wrote to
 // its file, undo never removes lines another program appended, and a tab whose

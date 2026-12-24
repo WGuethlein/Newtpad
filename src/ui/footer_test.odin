@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- footer_layout and picker_layout
 // without a window: rest cells never move when hover cells appear, cells drop
 // from the left end at narrow widths and never leave a hole, the hit rect is the

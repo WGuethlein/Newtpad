@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- the last part of `longpathtest`: a settings folder whose path is longer
 // than Windows' old limit of 260 characters. keys.txt, rules.txt, the log and the timing
 // file are made, read and rolled there.

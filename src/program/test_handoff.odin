@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `handofftest`: what Newtpad hands to Windows' shell.
 //
 // NOTHING IS OPENED. shell_execute's calls are recorded (plat.shell_last) and

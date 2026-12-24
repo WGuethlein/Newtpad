@@ -292,6 +292,7 @@ segmented_layout :: proc(right, y, size, gap: f32, labels: []string, m: Metrics,
 // cells, is `segmented_hit_strip` below -- the two answer different questions and
 // the preview needs both: the strip decides whether the control is hovered (and
 // so drawn at all), a cell decides what a click does.
+@(optimization_mode = "favor_size")
 segmented_cell_at :: proc(cells: []Button, n: int, mx, my: f32) -> int {
 	for i in 0 ..< min(n, len(cells)) {
 		if button_hit(cells[i], mx, my) {return i}
@@ -382,6 +383,7 @@ seg_text_layout :: proc(x, y: f32, labels: []string, m: Seg_Metrics, mm: Metrics
 
 // Which cell is at (x, y), or -1 (the 2 px gaps and the track's padding are no
 // cell's).
+@(optimization_mode = "favor_size")
 seg_text_hit :: proc(g: Seg_Geo, x, y: f32) -> int {
 	for i in 0 ..< g.n {if rect_hit(g.cells[i], x, y) {return i}}
 	return -1

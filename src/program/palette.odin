@@ -8,8 +8,8 @@
 // of choices for one pinned document -- today, its file type.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -165,6 +165,7 @@ is_sep_ascii :: proc(b: u8) -> bool {
 }
 
 // Commands that make sense to run from the palette (not movement/typing/internal).
+@(optimization_mode = "favor_size")
 command_in_palette :: proc(cmd: Command_Id) -> bool {
 	// Movement, typing and pure plumbing are noise in a command list. The find
 	// *toggles* are deliberately NOT excluded any more: hiding them meant regex
@@ -224,6 +225,7 @@ palette_open :: proc(app: ^App) {
 
 // Open the palette as a list of choices for the ACTIVE document. A no-op with no
 // text document in front -- there is nothing to choose a type for.
+@(optimization_mode = "favor_size")
 palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
 	d := app_active(app)
 	if d == nil || d.kind != .Text || kind == .None {return}
@@ -252,6 +254,7 @@ palette_open_pick :: proc(app: ^App, kind: Pick_Kind) {
 // Open the palette as the Recent Files list. With nothing recorded it says so
 // instead of opening an empty list. One existence check per entry (at most
 // RECENT_MAX) per opening, never per frame.
+@(optimization_mode = "favor_size")
 palette_open_recent :: proc(app: ^App) -> bool {
 	list := recent_list()
 	if len(list) == 0 {return false}
@@ -270,6 +273,7 @@ palette_open_recent :: proc(app: ^App) -> bool {
 	return true
 }
 
+@(optimization_mode = "favor_size")
 palette_recent_free :: proc(p: ^Palette) {
 	for s in p.recent {delete(s)}
 	delete(p.recent)
@@ -278,7 +282,8 @@ palette_recent_free :: proc(p: ^Palette) {
 	p.recent_missing = nil
 }
 
-palette_close :: proc(app: ^App) {
+@(optimization_mode = "favor_size")
+palette_close :: #force_no_inline proc(app: ^App) {
 	app.palette.active = false
 	app.palette.fly = false
 	app.palette.ptr_ok, app.palette.ptr_moved = false, false
@@ -336,6 +341,7 @@ pick_type_score :: proc(pat: string, t: File_Type) -> (best: int, ok: bool) {
 	return
 }
 
+@(optimization_mode = "favor_size")
 palette_input_rune :: proc(app: ^App, r: rune) {
 	bytes, n := utf8.encode_rune(r)
 	// At the caret, replacing any selection (chrome_field.odin). It appended.
@@ -382,6 +388,7 @@ by_score :: proc(a, b: Palette_Result) -> bool {
 	return a.used > b.used
 }
 
+@(optimization_mode = "favor_size")
 palette_recompute :: proc(app: ^App) {
 	p := &app.palette
 	clear(&p.results)
@@ -587,6 +594,7 @@ palette_resolve_top :: proc(top, sel, n, max_rows: int) -> int {
 	return clamp(t, 0, n - max_rows)
 }
 
+@(optimization_mode = "favor_size")
 palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.Palette_Metrics {
 	mm := menu_metrics()
 	if app != nil && app.palette.fly {
@@ -607,12 +615,14 @@ palette_metrics :: proc(app: ^App = nil, width: f32 = 0, height: f32 = 0) -> ui.
 	}
 }
 
+@(optimization_mode = "favor_size")
 palette_kinds :: proc(p: ^Palette) -> []ui.Palette_Row_Kind {
 	k := make([]ui.Palette_Row_Kind, len(p.disp), context.temp_allocator)
 	for d, i in p.disp {k[i] = d.kind}
 	return k
 }
 
+@(optimization_mode = "favor_size")
 palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
 	p := &app.palette
 	m := palette_metrics(app, width, height)
@@ -630,6 +640,7 @@ palette_layout :: proc(app: ^App, width, height: f32) -> Palette_Layout {
 // Bring the selected result's row (and its heading) into view. Input phase only:
 // palette_move, palette_recompute and palette_open_pick call it; the list's
 // height is the one palette_hover measured on the last frame.
+@(optimization_mode = "favor_size")
 palette_settle :: proc(app: ^App) {
 	p := &app.palette
 	row := -1
@@ -725,6 +736,7 @@ palette_icon_x :: proc(l: Palette_Layout) -> f32 {return l.P.input.x + sx(16)}
 // The palette's query field: after the search icon, up to the right-hand count.
 // The ONE geometry the draw, the click and the drag read (chrome_field.odin).
 // Text at the palette query size, 15.
+@(optimization_mode = "favor_size")
 palette_query_field :: proc(app: ^App, t: ^plat.Text, width, height: f32) -> Chrome_Field {
 	p := &app.palette
 	l := palette_layout(app, width, height)
@@ -738,6 +750,7 @@ palette_query_field :: proc(app: ^App, t: ^plat.Text, width, height: f32) -> Chr
 
 // The input row's right-hand text: "N of M" once something is typed, and Go to
 // line's range ("Lines 1 to 340"), or "".
+@(optimization_mode = "favor_size")
 palette_count_text :: proc(app: ^App) -> string {
 	p := &app.palette
 	if p.mode == .Goto {
@@ -752,6 +765,7 @@ palette_count_text :: proc(app: ^App) -> string {
 
 // A press (or a drag move) in the query field at mx: the caret to the nearest
 // glyph stop; `extend` keeps the anchor.
+@(optimization_mode = "favor_size")
 palette_field_press :: proc(app: ^App, t: ^plat.Text, width, height, mx: f32, extend: bool) {
 	if !app.palette.active {return}
 	cf := palette_query_field(app, t, width, height)
@@ -844,6 +858,7 @@ palette_field_name :: proc(p: ^Palette) -> string {
 }
 
 // The hint row's text for the current mode.
+@(optimization_mode = "favor_size")
 palette_hint_text :: proc(app: ^App) -> string {
 	p := &app.palette
 	switch p.mode {
@@ -904,6 +919,7 @@ Palette_Words :: struct {
 	has_icon:         bool,
 }
 
+@(optimization_mode = "favor_size")
 palette_row_words :: proc(app: ^App, res: Palette_Result) -> (W: Palette_Words) {
 	p := &app.palette
 	q := string(p.query[:])
@@ -959,6 +975,7 @@ palette_row_words :: proc(app: ^App, res: Palette_Result) -> (W: Palette_Words) 
 }
 
 // A message row's text: what it says when nothing matches has the typed words in it.
+@(optimization_mode = "favor_size")
 palette_message :: proc(p: ^Palette, text: string) -> string {
 	q := string(p.query[:])
 	if text == PAL_NOTHING {return fmt.tprintf("Nothing matches \"%s\".", q[1:] if p.mode == .Commands else q)}
@@ -1008,7 +1025,7 @@ palette_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, width, heig
 	// THE HINT ROW: 12 px Text_Muted, padding 8 16.
 	if P.hint.h > 0 {
 		hs := palette_hint_text(app)
-		if nl := strings.index_byte(hs, '\n'); nl >= 0 {
+		if nl := base.find_byte(hs, '\n'); nl >= 0 {
 			// The flyout's two-line note: each line in half the row.
 			hh := P.hint.h * 0.5
 			for line, k in ([2]string{hs[:nl], hs[nl + 1:]}) {
@@ -1110,6 +1127,7 @@ palette_note_used :: proc(p: ^Palette, cmd: Command_Id) {
 }
 
 // Run the selected result (or the goto target), then close.
+@(optimization_mode = "favor_size")
 palette_execute :: proc(app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	p := &app.palette
 	app.focus = {} // a result run from the palette leaves the title row's focus

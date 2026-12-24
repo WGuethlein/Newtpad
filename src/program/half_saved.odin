@@ -26,8 +26,8 @@
 // copy. Every window's process writes there, so nothing is kept in memory.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -89,7 +89,8 @@ Half_Look :: struct {
 }
 
 @(private = "file")
-half_dir :: proc(create := false) -> (string, bool) {
+@(optimization_mode = "favor_size")
+half_dir :: #force_no_inline proc(create := false) -> (string, bool) {
 	root, ok := session_root()
 	if !ok {return "", false}
 	dir := pjoin({root, HALF_SAVED_DIR})
@@ -98,6 +99,7 @@ half_dir :: proc(create := false) -> (string, bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_copy_path :: proc(h: Half_Saved) -> string {
 	dir, _ := recovered_dir(false)
 	return pjoin({dir, h.name})
@@ -124,6 +126,7 @@ half_put :: proc(h: Half_Saved) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_read :: proc(dir, name: string) -> (h: Half_Saved, ok: bool) {
 	b := plat.file_read_all(pjoin({dir, name}), context.temp_allocator) or_return
 	num :: proc(s: ^string) -> (v: u128) {
@@ -192,6 +195,7 @@ half_read :: proc(dir, name: string) -> (h: Half_Saved, ok: bool) {
 // Every record whose copy is there. A copy that the person removed takes its record with
 // it. Nearly always the folder does not exist, and this is one refused call.
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_all :: proc() -> [dynamic]Half_Saved {
 	out := make([dynamic]Half_Saved, 0, 4, context.temp_allocator)
 	dir, ok := half_dir()
@@ -211,6 +215,7 @@ half_all :: proc() -> [dynamic]Half_Saved {
 
 // The \\?\ in front of a name that Windows gave is no part of what a person knows.
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_plain :: proc(p: string) -> string {
 	if strings.has_prefix(p, `\\?\UNC\`) {return strings.concatenate({`\\`, p[8:]}, context.temp_allocator)}
 	return p[4:] if strings.has_prefix(p, `\\?\`) else p
@@ -219,6 +224,7 @@ half_plain :: proc(p: string) -> string {
 // By identity, or by name: a file with two names is one file. When another file has the
 // name now, or none, the name stands for the damaged one only if that is nowhere else.
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_is_of :: proc(h: Half_Saved, path: string, st: plat.File_Stamp) -> bool {
 	ids := plat.file_stamp_has_id(h.was) && plat.file_stamp_has_id(st)
 	if ids && plat.file_stamp_same_file(h.was, st) {return true}
@@ -229,6 +235,7 @@ half_is_of :: proc(h: Half_Saved, path: string, st: plat.File_Stamp) -> bool {
 }
 
 // The record of the file that a save writes, before it writes. `h.name` is "" without one.
+@(optimization_mode = "favor_size")
 half_saved_of :: proc(t: plat.Save_Target) -> (h: Half_Saved) {
 	all := half_all()
 	if len(all) == 0 {return}
@@ -345,6 +352,7 @@ half_old :: proc(h: ^Half_Saved, pieces: []Half_Piece, buf: []u8) -> bool {
 // The copy at `copy_path` is on disk, and the write into the file comes next. `old` is
 // the record that this file had: its text is older, and goes. False: no record could be
 // written, and nothing may be written into the file.
+@(optimization_mode = "favor_size")
 half_saved_begin :: proc(old: Half_Saved, t: plat.Save_Target, copy_path: string, sum: Save_Sum, form: Save_Form, text_hash: u64, pieces: []Half_Piece, buf: []u8) -> (h: Half_Saved, ok: bool) {
 	h = {
 		name      = filepath.base(copy_path),
@@ -405,6 +413,7 @@ half_file_hash :: proc(path: string) -> (size: i64, hash: u64) {
 
 // The copy and its record go. The copy only while it is what Newtpad wrote, and no tab
 // has it open as its file.
+@(optimization_mode = "favor_size")
 half_saved_drop :: proc(a: ^App, h: Half_Saved) {
 	if h.name == "" {return}
 	p := half_copy_path(h)
@@ -427,6 +436,7 @@ half_behind :: proc(d: ^Document) -> (h: Half_Saved, ok: bool) {
 }
 
 // ...while the copy is needed, and what the file is.
+@(optimization_mode = "favor_size")
 half_saved_for :: proc(d: ^Document) -> (h: Half_Saved, look: Half_Look, ok: bool) {
 	h = half_behind(d) or_return
 	look = half_look(h)
@@ -456,6 +466,7 @@ half_saved_holds :: proc(recovered_file: string, tab: Half_Tab) -> bool {
 
 // The person closes the tab, or reads its file again: whatever backup had the whole text
 // goes with it.
+@(optimization_mode = "favor_size")
 half_saved_let_go :: proc(d: ^Document) {
 	if h, ok := half_behind(d); ok && h.tab == .Backup {
 		h := h
@@ -530,6 +541,7 @@ half_saved_starts :: proc(a: ^App) -> (list: [dynamic]Half_Start, busy: [dynamic
 
 // The process that wrote a copy, from its name: "<date> <time> <n>-<pid><kkk> <name>.txt".
 @(private = "file")
+@(optimization_mode = "favor_size")
 half_writer :: proc(name: string) -> u32 {
 	parts := strings.split_n(name, " ", 4, context.temp_allocator)
 	if len(parts) < 4 {return 0}
@@ -543,6 +555,7 @@ HALF_DELETE_LABEL :: "Delete the copy…"
 
 // One card for each: where the text is can be another place for every one of them. The
 // card is about the record, not about a tab: its number is `at` (half_saved_press).
+@(optimization_mode = "favor_size")
 half_saved_say :: proc(a: ^App, list: []Half_Start) {
 	for e in list {
 		acts := []Notice_Action{{HALF_OPEN_LABEL, .None, ""}, {HALF_DELETE_LABEL, .None, ""}}
@@ -573,6 +586,7 @@ half_saved_text :: proc(e: Half_Start) -> string {
 // A file that is opened while it is damaged says so: the person can have closed its tab a
 // minute ago. The same after that close, and after its text was read again: the card has
 // the way back, and the way to be rid of the copy.
+@(optimization_mode = "favor_size")
 half_saved_open_say :: proc(a: ^App, d: ^Document) {
 	if h, look, ok := half_saved_for(d); ok {half_saved_say(a, {{h = h, look = look, large = h.copied.size > i64(backup_max)}})}
 }

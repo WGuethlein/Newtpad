@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `storeordertest`: nothing that holds a text goes before what replaces it
 // is on the disk.
 //

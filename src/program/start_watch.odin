@@ -31,8 +31,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -90,6 +89,7 @@ start_mode_after :: proc "contextless" (failed: int) -> Start_Mode {
 
 // No allocation, no lock, no fmt: the crash handler calls it.
 @(private = "file")
+@(optimization_mode = "favor_size")
 start_put :: proc "contextless" (n: int) -> bool {
 	if g_start.h == nil {return false}
 	b: [32]u8
@@ -118,8 +118,8 @@ start_file :: proc() -> (path: string, ok: bool) {
 start_begin :: proc(main_store: bool) -> bool {
 	if !main_store {return false}
 	when NEWTPAD_TESTS {
-		g_start_crash = os.get_env("NEWTPAD_TEST_START_CRASH", context.allocator)
-		if g_driver.on && os.get_env("NEWTPAD_TEST_COUNT_STARTS", context.temp_allocator) == "" {return true}
+		g_start_crash = plat.env_text("NEWTPAD_TEST_START_CRASH", context.allocator)
+		if g_driver.on && plat.env_text("NEWTPAD_TEST_COUNT_STARTS") == "" {return true}
 	}
 	path, ok := start_file()
 	if !ok {return true}
@@ -224,6 +224,7 @@ start_press :: proc(a: ^App, id: Notice_Id, label: string) {
 
 // Write `failed` also when the file was let go of already, and count crashes again.
 @(private = "file")
+@(optimization_mode = "favor_size")
 start_put_again :: proc() -> bool {
 	if g_start.h == nil {
 		path := start_file() or_return

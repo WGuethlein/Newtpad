@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `replacemanytest`: Replace All as one new text (replace_many.odin).
 //
 //   1. It is what the same edits one after the other are: the text, the caret, the bookmarks,

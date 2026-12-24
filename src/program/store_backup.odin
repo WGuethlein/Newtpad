@@ -10,7 +10,7 @@
 // What counts is where the file really is, not how its path is spelled.
 package main
 
-import "core:path/filepath"
+import filepath "src:pathname"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -22,6 +22,7 @@ store_backup_named :: proc(path: string) -> bool {
 	return isb
 }
 
+@(optimization_mode = "favor_size")
 store_backup_is :: proc(path: string) -> bool {
 	real, ok := plat.file_final_path(path)
 	if !ok {real = plat.path_identity(path)}

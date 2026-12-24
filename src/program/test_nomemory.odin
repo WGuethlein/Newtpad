@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `nomemorytest`: an edit happens completely, or not at all, when
 // Windows gives no memory.
 //

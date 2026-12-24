@@ -84,6 +84,7 @@ Crash_Work :: struct {
 
 // Name one tab whose newest changes were not saved. A long name is cut between
 // two characters.
+@(optimization_mode = "favor_size")
 crash_lost_add :: proc "contextless" (w: ^Crash_Work, name: string, why: Crash_Lost_Why) {
 	if why == .Old_Backup {w.n_backup += 1}
 	if w.n_lost < CRASH_LOST_SHOWN {
@@ -203,6 +204,7 @@ crash_rva :: proc "contextless" (addr: uintptr) -> (rva: uintptr, ok: bool) {
 // written as the literal "%USERPROFILE%", into `out` (allocation-free). The
 // report's log lines carry paths -- the crash directory, a session directory --
 // and the account name in them is the user's, not ours to publish.
+@(optimization_mode = "favor_size")
 crash_redact :: proc "contextless" (s: string, out: []u8) -> string {
 	home := string(g_crash.home[:g_crash.home_len])
 	REPL := "%USERPROFILE%"
@@ -257,7 +259,8 @@ Crash_Buf :: struct {
 	full: bool, // something did not fit
 }
 
-crash_buf_str :: proc "contextless" (c: ^Crash_Buf, s: string) {
+@(optimization_mode = "favor_size")
+crash_buf_str :: #force_no_inline proc "contextless" (c: ^Crash_Buf, s: string) {
 	for i in 0 ..< len(s) {
 		if c.n >= len(c.b) {c.full = true;return}
 		c.b[c.n] = s[i]
@@ -265,13 +268,15 @@ crash_buf_str :: proc "contextless" (c: ^Crash_Buf, s: string) {
 	}
 }
 
-crash_buf_byte :: proc "contextless" (c: ^Crash_Buf, x: u8) {
+@(optimization_mode = "favor_size")
+crash_buf_byte :: #force_no_inline proc "contextless" (c: ^Crash_Buf, x: u8) {
 	if c.n >= len(c.b) {c.full = true;return}
 	c.b[c.n] = x
 	c.n += 1
 }
 
 // `v` in decimal, at least `width` wide, padded on the left with spaces.
+@(optimization_mode = "favor_size")
 crash_buf_dec :: proc "contextless" (c: ^Crash_Buf, v: i64, width := 0) {
 	tmp: [24]u8
 	n := 0
@@ -290,6 +295,7 @@ crash_buf_dec :: proc "contextless" (c: ^Crash_Buf, v: i64, width := 0) {
 
 // `v` in lowercase hex, at least `width` digits, padded with zeros (fmt's %x
 // and %0Nx).
+@(optimization_mode = "favor_size")
 crash_buf_hex :: proc "contextless" (c: ^Crash_Buf, v: u64, width := 0) {
 	DIG := "0123456789abcdef"
 	tmp: [16]u8
@@ -328,12 +334,14 @@ crash_buf_f1 :: proc "contextless" (c: ^Crash_Buf, v: f64, width: int) {
 	for i := n - 1; i >= 0; i -= 1 {crash_buf_byte(c, tmp[i])}
 }
 
-crash_buf_string :: proc "contextless" (c: ^Crash_Buf) -> string {return string(c.b[:c.n])}
+@(optimization_mode = "favor_size")
+crash_buf_string :: #force_no_inline proc "contextless" (c: ^Crash_Buf) -> string {return string(c.b[:c.n])}
 
 // Append an ASCII or UTF-8 string to a UTF-16 buffer (ASCII only is widened
 // exactly; the texts here are ours and ASCII).
 @(private = "file")
-wbuf_ascii :: proc "contextless" (b: []u16, n: ^int, s: string) {
+@(optimization_mode = "favor_size")
+wbuf_ascii :: #force_no_inline proc "contextless" (b: []u16, n: ^int, s: string) {
 	for i in 0 ..< len(s) {
 		if n^ >= len(b) - 1 {return}
 		b[n^] = u16(s[i])
@@ -559,6 +567,7 @@ crash_issue_url :: proc "contextless" (code: u32, addr: uintptr, out: []u8) -> s
 // Called by diag_assert_fail before it traps: a byte copy into fixed storage,
 // no lock and no allocation, so an assertion inside the logger or the
 // allocator still reaches the report. Parts are appended; `reset` starts over.
+@(optimization_mode = "favor_size")
 crash_note :: proc "contextless" (part: string, reset := false) {
 	if reset {g_crash.note_len = 0}
 	for i in 0 ..< len(part) {
@@ -568,6 +577,7 @@ crash_note :: proc "contextless" (part: string, reset := false) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 crash_note_int :: proc "contextless" (v: int) {
 	tmp: [24]u8
 	c := Crash_Buf{b = tmp[:]}
@@ -648,6 +658,7 @@ crash_filter :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 // allocates; it answers for nothing but an error of the crashed thread while the
 // filter saves.
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_save_fault :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 	if !g_crash.saving || win.GetCurrentThreadId() != win.DWORD(g_crash.owner) || info == nil || info.ExceptionRecord == nil {return win.EXCEPTION_CONTINUE_SEARCH}
 	if u32(info.ExceptionRecord.ExceptionCode) >> 30 != 3 {return win.EXCEPTION_CONTINUE_SEARCH}
@@ -659,6 +670,7 @@ crash_save_fault :: proc "system" (info: ^win.EXCEPTION_POINTERS) -> win.LONG {
 
 // 4. The dump, the report and the message, on the helper, time-boxed.
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_report_and_tell :: proc "contextless" () {
 	if g_crash.helper == nil {return}
 	win.SetEvent(g_crash.go)
@@ -713,6 +725,7 @@ crash_helper_has_window :: proc "contextless" () -> bool {
 
 // The helper thread: parked from arm time on `go`, it runs once, after a fault.
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_helper :: proc "system" (_: rawptr) -> win.DWORD {
 	win.WaitForSingleObject(g_crash.go, win.INFINITE)
 	context = runtime.default_context()
@@ -742,6 +755,7 @@ crash_helper_run :: proc() {
 // The message, after the report. Again, without the tabs, when the first try
 // faulted (crash_filter).
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_helper_tell :: proc() {
 	code, addr, named := g_crash.code, g_crash.addr, g_crash.named
 	when NEWTPAD_TESTS {if g_crash.box_dump {crash_box_dump(named)}}
@@ -863,6 +877,7 @@ crash_open_pair :: proc "contextless" () -> (txt, dmp: win.HANDLE, ok: bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_buf_dec_zero :: proc "contextless" (c: ^Crash_Buf, v, width: int) {
 	tmp: [24]u8
 	t := Crash_Buf{b = tmp[:]}
@@ -924,6 +939,7 @@ crash_dump_callback :: proc "system" (_: win.PVOID, input: ^win.MINIDUMP_CALLBAC
 // The .txt report, written over `h` from its start. `symbols` adds dbghelp's
 // names to the addresses (see crash_helper_run for why that is a second pass).
 @(private = "file")
+@(optimization_mode = "favor_size")
 crash_write_report :: proc(h: win.HANDLE, code: u32, addr: uintptr, info: ^win.EXCEPTION_POINTERS, symbols: bool) {
 	// Fixed backing store: no heap allocation, so a corrupt heap can't stop the
 	// report. Big enough for the header + the whole log ring at LOG_LINE_MAX.
@@ -1099,6 +1115,7 @@ crash_sym_dir :: proc "contextless" (out: []u16) -> int {
 // Resolve an address to `name +offset`, writing the name into `out` (which must
 // outlive the returned string -- callers pass a stack buffer used immediately).
 @(private = "file")
+@(optimization_mode = "favor_size")
 symbolize :: proc(addr: uintptr, out: []u8) -> (name: string, offset: u64, ok: bool) {
 	if addr == 0 {return}
 	sym_init()
@@ -1118,7 +1135,8 @@ symbolize :: proc(addr: uintptr, out: []u8) -> (name: string, offset: u64, ok: b
 // The name of an exception code, from a fixed set of A-Z_ literals (the issue
 // URL depends on that). CRASH-10 added the bounds and float codes and the
 // delay-load failure.
-exception_name :: proc "contextless" (code: u32) -> string {
+@(optimization_mode = "favor_size")
+exception_name :: #force_no_inline proc "contextless" (code: u32) -> string {
 	switch code {
 	case 0xC0000005:
 		return "ACCESS_VIOLATION"
@@ -1182,6 +1200,7 @@ crash_box_work :: proc(msg: []u16, n: ^int) {
 // heap and no lock, as the crash box needs it. CRASH_WORK_MAX bytes always do.
 CRASH_WORK_MAX :: 1024
 
+@(optimization_mode = "favor_size")
 crash_work_text :: proc "contextless" (w: ^Crash_Work, out: []u8) -> string {
 	c := Crash_Buf{b = out}
 	// A torn-off window has a store of its own, and a start reads such stores only

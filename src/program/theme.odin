@@ -20,9 +20,8 @@
 // exactly that, role by role.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:math"
-import "core:os"
 import base "src:base"
 import plat "src:platform"
 import "core:strconv"
@@ -426,6 +425,7 @@ theme_mute :: proc(c, bg: [4]f32, k: f32) -> [4]f32 {
 // What did NOT change, on purpose: every Syn_* role, Link and Bookmark,
 // and the preview's own roles (Md_*), which keep their v0.117.0 values so the
 // rendered Markdown document does not move.
+@(optimization_mode = "favor_size")
 theme_dark :: proc() -> Theme {
 	return Theme {
 		.Bg_Base         = hx(0x1C1B1A), // editor: document, footer, preview page
@@ -519,6 +519,7 @@ theme_dark :: proc() -> Theme {
 
 // Direction D "Hearth", light. Same rules as theme_dark. Bg_Raised is LIGHTER
 // than Bg_Base: "raised" means nearer the light in a light theme.
+@(optimization_mode = "favor_size")
 theme_light :: proc() -> Theme {
 	return Theme {
 		.Bg_Base         = hx(0xFCFBF8), // editor
@@ -614,14 +615,16 @@ theme_is_light :: proc(t: ^Theme) -> bool {
 }
 
 // WCAG relative luminance of an sRGB color (alpha ignored).
-theme_luminance :: proc(c: [4]f32) -> f32 {
-	lin :: proc(v: f32) -> f32 {
+@(optimization_mode = "favor_size")
+theme_luminance :: #force_no_inline proc(c: [4]f32) -> f32 {
+	lin :: #force_no_inline proc(v: f32) -> f32 {
 		return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)
 	}
 	return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
 }
 
 // WCAG contrast of two colors.
+@(optimization_mode = "favor_size")
 theme_contrast :: proc(a, b: [4]f32) -> f32 {
 	x, y := theme_luminance(a), theme_luminance(b)
 	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
@@ -703,6 +706,7 @@ THEME_HEARTH_ROLES :: bit_set[Color_Role] {
 //
 // Asked for each selected token of each row, so the last answers are kept: a theme has some
 // thirty colors, and an answer is good while the fill and the text color stay.
+@(optimization_mode = "favor_size")
 theme_on_selection :: proc(c: [4]f32) -> [4]f32 {
 	if !theme_selection_keeps() {return g_theme[.On_Selection]}
 	bg, to := g_theme[.Selection_Doc], g_theme[.On_Selection]
@@ -730,6 +734,7 @@ SELECTION_TEXT_MIN :: 4.5
 theme_selection_keeps :: proc() -> bool {return g_theme[.On_Selection] == g_theme[.Text_Primary]}
 
 // One derived role's value from the roles it reads.
+@(optimization_mode = "favor_size")
 theme_derive_role :: proc(t: ^Theme, r: Color_Role) {
 	light := theme_is_light(t)
 	#partial switch r {
@@ -798,6 +803,7 @@ theme_derive_role :: proc(t: ^Theme, r: Color_Role) {
 
 // Derive, in table order, every role in `roles` -- unconditionally. For a
 // built-in that states its neutrals and leaves D's roles to them (Obsidian).
+@(optimization_mode = "favor_size")
 theme_derive_all :: proc(t: ^Theme, roles: bit_set[Color_Role]) {
 	for d in THEME_DERIVATIONS {
 		if d.role in roles {theme_derive_role(t, d.role)}
@@ -831,6 +837,7 @@ theme_derive_follow :: proc(t: ^Theme, set: bit_set[Color_Role]) -> (derived: bi
 // as that allows, and the value in brackets is Obsidian's (seencallouttest).
 // So are the texts of the window itself (footer, placeholders, hints, shortcuts, "Saved"):
 // 4.5 to 1 where they stand, 3 to 1 for what is switched off (seentexttest).
+@(optimization_mode = "favor_size")
 theme_obsidian_dark :: proc() -> Theme {
 	h :: theme_rgb
 	t := Theme {
@@ -925,6 +932,7 @@ theme_obsidian_dark :: proc() -> Theme {
 
 // Obsidian's default light theme (1.12.7). Same sources and rules as
 // theme_obsidian_dark, from ref/light-r700 and the theme-light variables.
+@(optimization_mode = "favor_size")
 theme_obsidian_light :: proc() -> Theme {
 	h :: theme_rgb
 	t := Theme {
@@ -1050,6 +1058,7 @@ THEME_BUILTINS := [4]Theme_Builtin {
 
 // These two had the name of another program until v0.143.7. A settings file and a theme file
 // from before keep working: the old name and the old base are read as the new ones.
+@(optimization_mode = "favor_size")
 theme_name_now :: proc(name: string) -> string {
 	switch name {
 	case "Obsidian Dark":
@@ -1078,12 +1087,14 @@ THEME_FOLLOW_WINDOWS :: "Follow Windows"
 g_system_light: bool
 
 // The built-in a name stands for: Follow Windows is Light or Dark by g_system_light.
-theme_follow_name :: proc(name: string) -> string {
+@(optimization_mode = "favor_size")
+theme_follow_name :: #force_no_inline proc(name: string) -> string {
 	if name != THEME_FOLLOW_WINDOWS {return name}
 	return "Light" if g_system_light else "Dark"
 }
 
-theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
+@(optimization_mode = "favor_size")
+theme_builtin :: #force_no_inline proc(name: string) -> (b: Theme_Builtin, ok: bool) {
 	n := theme_follow_name(name)
 	for x in THEME_BUILTINS {
 		if x.name == n {return x, true}
@@ -1121,10 +1132,11 @@ theme_builtin :: proc(name: string) -> (b: Theme_Builtin, ok: bool) {
 // read of settings.txt was mkdir'ing a themes/ folder for every user who has
 // never placed a custom theme -- harmless, but a read path with a write
 // side effect nobody asked for. Both callers here are reads
-// (os.read_all_directory_by_path in theme_available_names,
-// os.read_entire_file via theme_load_file in theme_resolve) and both already
+// (plat.folder_entries in theme_available_names,
+// plat.file_read_all via theme_load_file in theme_resolve) and both already
 // degrade correctly when the directory doesn't exist. See themes_dir_ensure
 // for the one place that genuinely needs the directory to be there.
+@(optimization_mode = "favor_size")
 themes_dir :: proc() -> (string, bool) {
 	dir, ok := session_root()
 	if !ok {
@@ -1136,6 +1148,7 @@ themes_dir :: proc() -> (string, bool) {
 // themes_dir(), guaranteed to exist on disk. Call this only at the point
 // that actually needs to WRITE a theme file there -- never from a read path
 // (see themes_dir's comment for why that distinction matters).
+@(optimization_mode = "favor_size")
 themes_dir_ensure :: proc() -> (string, bool) {
 	dir, ok := themes_dir()
 	if !ok {
@@ -1384,6 +1397,7 @@ theme_load_file :: proc(path: string, base: Theme) -> Theme {
 // tail may reorder between calls if files are added/removed -- only the two
 // built-ins are stable. temp-allocated by default; pass a longer-lived
 // allocator if the result must outlive the current frame/call.
+@(optimization_mode = "favor_size")
 theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 	names := make([dynamic]string, allocator)
 	append(&names, THEME_FOLLOW_WINDOWS) // the default for a new install comes first
@@ -1392,12 +1406,12 @@ theme_available_names :: proc(allocator := context.temp_allocator) -> []string {
 	if !ok {
 		return names[:]
 	}
-	infos, err := os.read_all_directory_by_path(dir, allocator)
-	if err != nil {
+	infos, read := plat.folder_entries(dir, allocator)
+	if !read {
 		return names[:]
 	}
 	for info in infos {
-		if info.type != .Regular {continue}
+		if !info.plain {continue}
 		if !strings.has_suffix(info.name, ".theme") {continue}
 		stem := strings.trim_suffix(info.name, ".theme")
 		// A file named Dark.theme or Light.theme can never load -- theme_resolve
@@ -1595,6 +1609,7 @@ theme_edit_current :: proc(app: ^App) -> bool {
 // the compare normalizes both. A built-in theme has no file at all, which
 // theme_active_file_path reports as ok=false -- without that early out, every
 // save on Dark would fall through to a string compare against nothing.
+@(optimization_mode = "favor_size")
 theme_reapply_if_active :: proc(app: ^App, path: string) -> bool {
 	theme_path, ok := theme_active_file_path(app.settings.theme_name)
 	if !ok || path == "" {
@@ -1688,7 +1703,8 @@ HC_NIGHT_SKY :: plat.Sys_Colors {
 // Text on a hovered or selected row (Bg_Hover / Selection_List): as drawn, except
 // in high contrast, where the row is COLOR_HIGHLIGHT and its text must be
 // COLOR_HIGHLIGHTTEXT -- WindowText on Highlight can be 1.9:1.
-on_hover :: proc(hl: bool, c: [4]f32) -> [4]f32 {
+@(optimization_mode = "favor_size")
+on_hover :: #force_no_inline proc(hl: bool, c: [4]f32) -> [4]f32 {
 	return g_theme[.On_Accent] if hl && g_high_contrast else c
 }
 

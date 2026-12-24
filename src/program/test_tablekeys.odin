@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program, tests -- `newtpad tablekeystest`: the table by keyboard and mouse,
 // through the frame's own event procedure and its update phase.
 //

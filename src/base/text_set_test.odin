@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Tests of Text_Set, against looking for each text in turn.
 package base
 

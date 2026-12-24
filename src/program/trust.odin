@@ -8,9 +8,10 @@
 // a network path from document text to the shell (link_follow's network branch).
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 // The safe list's size. Settings ▸ Advanced shows one row per server, and the
@@ -24,6 +25,7 @@ TRUST_CLICK_WAIT :: 250 * time.Millisecond
 // The settings' `trusted_servers`, each entry through plat.server_normalize:
 // case folded, punycode, canonical IPv4, duplicates and non-names dropped, at most
 // TRUSTED_SERVERS_MAX. Heap-allocated (it lives in Settings).
+@(optimization_mode = "favor_size")
 trusted_normalize :: proc(s: string) -> string {
 	out := make([dynamic]string, 0, TRUSTED_SERVERS_MAX, context.temp_allocator)
 	rest := s
@@ -40,6 +42,7 @@ trusted_normalize :: proc(s: string) -> string {
 }
 
 // The list, split. Temp-allocated.
+@(optimization_mode = "favor_size")
 trusted_list :: proc(s: string) -> []string {
 	if s == "" {return nil}
 	return strings.split(s, ",", context.temp_allocator)
@@ -48,11 +51,13 @@ trusted_list :: proc(s: string) -> []string {
 // Push the settings' list to the platform. Every frame (trust_frame), so every
 // writer -- the question, Settings, settings.txt edited by hand and reloaded --
 // is seen without a call at each site; a no-op when nothing changed.
+@(optimization_mode = "favor_size")
 trusted_sync :: proc(app: ^App) {
 	plat.trust_safe_set(trusted_list(app.settings.trusted_servers))
 }
 
 // Add a server (normal form) to the list and save. full: the list is at its size.
+@(optimization_mode = "favor_size")
 trusted_add :: proc(app: ^App, host: string) -> (added, full: bool) {
 	l := trusted_list(app.settings.trusted_servers)
 	for h in l {if h == host {return false, false}}
@@ -109,7 +114,7 @@ when NEWTPAD_TESTS {
 	// What trust_frame does for the pictures, until every zone question is
 	// answered (or 2 s): a test without a frame loop calls it before it settles.
 	trust_settle_for_test :: proc() {
-		t0 := time.tick_now()
+		t0 := base.tick()
 		for plat.trust_zone_pending() > 0 && time.tick_since(t0) < 2 * time.Second {
 			if plat.trust_zone_merge() {md_images_trust_changed()}
 			time.sleep(1 * time.Millisecond)
@@ -143,6 +148,7 @@ net_link_host :: proc(app: ^App) -> string {return string(app.net_link.host[:app
 // (link_follow's SECURITY NOTE). Explorer resolves it in its own process, so a
 // dead share never blocks this thread. Opening a text file on a share in a tab
 // would read it here, on the UI thread: owed.
+@(optimization_mode = "favor_size")
 link_net_open :: proc(app: ^App, abs: string) {
 	if !plat.shell_reveal(abs) {
 		notice_error(app, fmt.tprintf("Could not open %s.", abs), .Link_Failed)

@@ -2,9 +2,10 @@
 // Split) under the pointer: a Ctrl+click, and the tooltip that says where one goes.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:hash"
 import "core:strings"
+import base "src:base"
 import plat "src:platform"
 import ui "src:ui"
 
@@ -93,12 +94,13 @@ link_tip_text :: proc(doc: ^Document, h: ^Md_Link_Hit) -> string {
 // before an `@` ("https://bank.example@other.example"), or one so long that its end,
 // the part that counts, can be cut off with the rest.
 LINK_TIP_SITE_MAX :: 48
+@(optimization_mode = "favor_size")
 link_tip_site :: proc(url: string) -> string {
 	i := strings.index(url, "://")
 	if i < 0 {return ""}
 	auth := url[i + 3:]
 	if e := strings.index_any(auth, "/?#"); e >= 0 {auth = auth[:e]}
-	site := auth[strings.last_index_byte(auth, '@') + 1:]
+	site := auth[base.find_last_byte(auth, '@') + 1:]
 	if len(site) == len(auth) && len(site) <= LINK_TIP_SITE_MAX {return ""}
 	// Only ASCII is left in it (url_for_shell).
 	if len(site) > LINK_TIP_SITE_MAX {return fmt.tprintf("…%s", site[len(site) - LINK_TIP_SITE_MAX:])}

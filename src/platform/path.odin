@@ -32,7 +32,7 @@
 // own trap. If it ever bites, this comment is the place it was weighed.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -203,6 +203,7 @@ wide_path :: proc(path: string, allocator := context.temp_allocator) -> win.wstr
 //
 // Case is left as given -- folding it is the caller's comparison, not identity.
 // Temp-allocated. Falls back to the stripped input when nothing resolves.
+@(optimization_mode = "favor_size")
 path_identity :: proc(path: string) -> string {
 	p := path
 	if len(p) >= 8 && path_is_extended(p) && strings.equal_fold(p[4:8], `UNC\`) {
@@ -285,7 +286,8 @@ when NEWTPAD_TESTS {
 	disk_step :: proc(path: string) {if disk_step_hook != nil {disk_step_hook(path)}}
 }
 
-file_delete :: proc(path: string) -> bool {
+@(optimization_mode = "favor_size")
+file_delete :: #force_no_inline proc(path: string) -> bool {
 	ok := bool(win.DeleteFileW(wide_path(path)))
 	when NEWTPAD_TESTS {if ok {disk_step(path)}}
 	return ok
@@ -293,6 +295,7 @@ file_delete :: proc(path: string) -> bool {
 
 // The PC's local clock now: year, month, day, hour, minute, second. The UTC
 // time if the conversion fails. Names a rescued backup in the Recovered folder.
+@(optimization_mode = "favor_size")
 local_clock :: proc() -> [6]int {
 	ft: win.FILETIME
 	win.GetSystemTimeAsFileTime(&ft)
@@ -321,6 +324,7 @@ when NEWTPAD_TESTS {
 // The names (not paths) directly inside `path`, excluding "." and "..". Used by
 // the torn-off-window store sweep, which has to enumerate a directory whose
 // contents nothing else knows about.
+@(optimization_mode = "favor_size")
 dir_entries :: proc(path: string, allocator := context.temp_allocator) -> ([]string, bool) {
 	fd: win.WIN32_FIND_DATAW
 	pat := wide_path(fmt.tprintf("%s\\*", path))
@@ -394,6 +398,7 @@ process_alive :: proc(pid: u32) -> bool {
 // When the running process `pid` started (FILETIME units), or ok = false when no
 // such process runs (or this user cannot ask it). With the pid it names exactly
 // one process: a reused pid has a later start.
+@(optimization_mode = "favor_size")
 process_start_time :: proc(pid: u32) -> (t: u64, ok: bool) {
 	SYNCHRONIZE :: 0x00100000
 	PROCESS_QUERY_LIMITED_INFORMATION :: 0x1000
@@ -544,6 +549,7 @@ journal_rewind :: proc "contextless" (h: rawptr) -> bool {
 }
 
 // Write all of `b` at the file position. No allocation, no lock.
+@(optimization_mode = "favor_size")
 journal_write :: proc "contextless" (h: rawptr, b: []u8) -> bool {
 	off := 0
 	for off < len(b) {
@@ -638,6 +644,7 @@ Dir_File :: struct {
 	mtime: u64, // FILETIME
 }
 
+@(optimization_mode = "favor_size")
 dir_files :: proc(path, pattern: string, through_link := false, allocator := context.temp_allocator) -> ([]Dir_File, bool) {
 	attr := win.GetFileAttributesW(wide_path(path))
 	if attr == win.INVALID_FILE_ATTRIBUTES || attr & win.FILE_ATTRIBUTE_DIRECTORY == 0 {return nil, false}
@@ -659,6 +666,40 @@ dir_files :: proc(path, pattern: string, through_link := false, allocator := con
 	return out[:], true
 }
 
+// What a folder holds, without "." and "..", in the order Windows gives it. `plain` is
+// a file that is no link to another one; a file that OneDrive keeps in the cloud is
+// plain too. The folders of the program are read through this, not through core:os: that
+// package opened every file on the way, had no long paths, and its error type alone
+// put the names of all Windows errors into the exe.
+Folder_Entry :: struct {
+	name:  string,
+	plain: bool,
+}
+
+@(optimization_mode = "favor_size")
+folder_entries :: proc(path: string, allocator := context.temp_allocator) -> ([]Folder_Entry, bool) {
+	full := strings.concatenate({strings.trim_right(path, "\\/"), "\\*"}, context.temp_allocator)
+	fd: win.WIN32_FIND_DATAW
+	h := win.FindFirstFileW(wide_path(full), &fd)
+	if h == win.INVALID_HANDLE_VALUE {return nil, false}
+	defer win.FindClose(h)
+	out := make([dynamic]Folder_Entry, allocator)
+	for {
+		link := fd.dwFileAttributes & win.FILE_ATTRIBUTE_REPARSE_POINT != 0 && (fd.dwReserved0 == win.IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == win.IO_REPARSE_TAG_MOUNT_POINT)
+		if name, err := win.wstring_to_utf8(win.wstring(&fd.cFileName[0]), -1, allocator); err == nil && name != "" && name != "." && name != ".." {
+			append(&out, Folder_Entry{name, !link && fd.dwFileAttributes & win.FILE_ATTRIBUTE_DIRECTORY == 0})
+		}
+		if !win.FindNextFileW(h, &fd) {break}
+	}
+	return out[:], true
+}
+
+// An environment variable, "" when there is none.
+env_text :: proc(name: string, allocator := context.temp_allocator) -> string {
+	v, _ := env_read(name, allocator)
+	return v
+}
+
 // An environment variable, with "not set" and "could not be read" kept apart. The
 // caller that has a fallback needs to know which one it is. An empty value counts as
 // not set, as Windows' own tools treat it. Reads into the stack; only the result is
@@ -669,6 +710,7 @@ Env_State :: enum u8 {
 	Failed, // set, but too long, not valid text, or no memory for the copy
 }
 
+@(optimization_mode = "favor_size")
 env_read :: proc(name: string, allocator := context.temp_allocator) -> (value: string, state: Env_State) {
 	wname: [64]u16
 	if len(name) >= len(wname) {return "", .Failed}

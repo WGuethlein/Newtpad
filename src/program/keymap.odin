@@ -54,7 +54,7 @@
 // someone whose keymap is broken cannot read documentation from inside the app.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -278,6 +278,7 @@ keymap_reset :: proc() {
 // Shift is matched exactly: a `ctrl+k` line answers Ctrl+K, a `ctrl+shift+k`
 // line Ctrl+Shift+K. Whether Ctrl+Shift+K may then fall back to the `ctrl+k`
 // line is lookup_binding's decision (commands.odin), not this one's.
+@(optimization_mode = "favor_size")
 keymap_lookup :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> (Command_Id, bool) {
 	if ctx != .Editor || len(g_keymap.entries) == 0 {
 		return .None, false
@@ -326,7 +327,7 @@ command_from_name :: proc(s: string) -> (Command_Id, bool) {
 // is every well-formed line.
 @(private = "file")
 chord_squeeze :: proc(s: string, allocator := context.temp_allocator) -> string {
-	if strings.index_byte(s, ' ') < 0 && strings.index_byte(s, '\t') < 0 {return s}
+	if base.find_byte(s, ' ') < 0 && base.find_byte(s, '\t') < 0 {return s}
 	b := strings.builder_make(allocator)
 	space :: proc(c: byte) -> bool {return c == ' ' || c == '\t'}
 	for i in 0 ..< len(s) {
@@ -358,7 +359,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 		line := strings.trim_space(raw_line)
 		if line == "" || line[0] == '#' {continue}
 
-		eq := strings.index_byte(line, '=')
+		eq := base.find_byte(line, '=')
 		if eq < 0 {
 			km.rejects[.Malformed] += 1
 			base.log_warn("keys.txt:%d: no '=' in %q -- expected `chord = Command`", line_no + 1, line)
@@ -470,6 +471,7 @@ keymap_reject_total :: proc(km: Keymap) -> (n: int) {
 // %APPDATA%\Newtpad\keys.txt -- sibling of settings.txt and session.txt under
 // the same session_dir(), so NEWTPAD_SESSION_DIR redirects this too and the
 // headless modes never touch the real store.
+@(optimization_mode = "favor_size")
 keymap_path :: proc() -> (string, bool) {
 	dir, ok := session_root()
 	if !ok {
@@ -525,6 +527,7 @@ keymap_load :: proc() -> (bound: int, refused: int) {
 // the status bar is the same channel a failed theme write and a skipped folder
 // use ([BRACKETED CAPS], four seconds); the log still has the per-line reason,
 // which is why the note points at it rather than trying to quote one.
+@(optimization_mode = "favor_size")
 keymap_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	kp, ok := keymap_path()
 	if !ok || path == "" {
@@ -570,7 +573,7 @@ keymap_chord_text :: proc(b: Binding, allocator := context.temp_allocator) -> st
 // is a leak waiting for the third caller.
 keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
-	w :: proc(b: ^strings.Builder, s: string) {strings.write_string(b, s)}
+	w :: #force_no_inline proc(b: ^strings.Builder, s: string) {strings.write_string(b, s)}
 	w(&b, "# Newtpad keybindings. Restart is not needed -- saving this file re-reads it.\n")
 	w(&b, "#\n")
 	w(&b, "# One binding per line:\n")
@@ -658,6 +661,7 @@ keymap_seed_text :: proc(allocator := context.temp_allocator) -> string {
 // An existing file is never overwritten: the user's bindings are the thing this
 // command exists to let them edit. Saving it re-reads it (keymap_reload_if_active
 // via save_checked), so a binding can be tried without restarting.
+@(optimization_mode = "favor_size")
 keymap_edit_current :: proc(app: ^App) -> bool {
 	path, ok := keymap_path()
 	if !ok {

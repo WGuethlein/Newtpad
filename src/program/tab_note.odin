@@ -19,7 +19,7 @@
 // tab_notes decides WHICH messages there are; ui.tab_note_layout places them.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import rd "src:renderer"
 import plat "src:platform"
 import ui "src:ui"
@@ -56,7 +56,8 @@ Tab_Note :: struct {
 
 // What each message says and offers. The words are for a person who has never heard of a
 // cache, a spool or an index.
-tab_note_of :: proc(d: ^Document, k: Tab_Note_Kind, a: ^App = nil) -> (N: Tab_Note) {
+@(optimization_mode = "favor_size")
+tab_note_of :: #force_no_inline proc(d: ^Document, k: Tab_Note_Kind, a: ^App = nil) -> (N: Tab_Note) {
 	N.kind = k
 	set :: proc(N: ^Tab_Note, text: string, acts: ..Notice_Action) {
 		N.text = text
@@ -143,6 +144,7 @@ tab_note_backup :: proc(d: ^Document) -> Tab_Note_Kind {
 }
 
 // THE ONE LIST: the messages that are true of this tab now, the gravest first.
+@(optimization_mode = "favor_size")
 tab_notes :: proc(d: ^Document, text: ^plat.Text) -> (list: [ui.TAB_NOTE_ROWS_MAX]Tab_Note_Kind, n: int) {
 	if d == nil || d.kind != .Text {return}
 	add :: proc(list: ^[ui.TAB_NOTE_ROWS_MAX]Tab_Note_Kind, n: ^int, k: Tab_Note_Kind) {
@@ -157,6 +159,7 @@ tab_notes :: proc(d: ^Document, text: ^plat.Text) -> (list: [ui.TAB_NOTE_ROWS_MA
 }
 
 // Is the card that shows now the news of the same thing, about this tab?
+@(optimization_mode = "favor_size")
 tab_note_on_card :: proc(a: ^App, d: ^Document, k: Tab_Note_Kind) -> bool {
 	if a == nil || a.notice == "" || !notice_shows(a) {return false}
 	mine := a.notice_gen == d.gen
@@ -182,7 +185,8 @@ Tab_Note_View :: struct {
 
 // What the messages leave of the text, from its top: two lines. Of a table: its header and
 // two rows, and below them, for the rows of messages, its own band.
-tab_note_keep :: proc(d: ^Document, band: bool) -> f32 {
+@(optimization_mode = "favor_size")
+tab_note_keep :: #force_no_inline proc(d: ^Document, band: bool) -> f32 {
 	px := sx(BASE_PX)
 	if d == nil || !d.table || d.kind != .Text {return 2 * line_height(px)}
 	return table_header_h(px) + 2 * table_row_h(px) + (table_bottom_band_h(px) if band else 0)
@@ -200,6 +204,7 @@ tab_note_metrics :: proc() -> ui.Tab_Note_Metrics {
 
 // The rows, laid out: the one producer the content box, the draw, the press, the pointer,
 // the focus and the driver read.
+@(optimization_mode = "favor_size")
 tab_note_view :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> (V: Tab_Note_View) {
 	if a == nil || text == nil {return}
 	list, n := tab_notes(d, text)
@@ -260,6 +265,7 @@ tab_note_short :: proc(k: Tab_Note_Kind) -> string {
 }
 
 // Is there a message for the rows, with room or without?
+@(optimization_mode = "favor_size")
 tab_note_any :: proc(a: ^App, d: ^Document) -> bool {
 	list, n := tab_notes(d, nil)
 	for k in list[:n] {if !tab_note_on_card(a, d, k) {return true}}
@@ -340,6 +346,7 @@ when NEWTPAD_TESTS {
 }
 
 // The button under a point, and what it does. The press and the keyboard both end here.
+@(optimization_mode = "favor_size")
 tab_note_run :: proc(a: ^App, d: ^Document, act: Notice_Action) -> Command_Id {
 	if act.label == SAVE_CANCEL_LABEL {
 		if save_run_shows(d) {save_run_cancel(a, d)} else if eol_run_shows(d) {eol_run_cancel(a, d)} else {table_run_cancel(a, d)}

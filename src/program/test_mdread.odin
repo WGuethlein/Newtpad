@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `mdreadtest`: two things a person sees in Read view (found by the owner in
 // daily use, 2026-12-23).
 //

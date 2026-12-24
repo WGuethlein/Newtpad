@@ -158,7 +158,8 @@ menu_panel_width :: proc(rows: []Menu_Row_In, m: Menu_Metrics, work_w: f32) -> f
 }
 
 // Rows that fit in `h` from `from`.
-menu_rows_fitting :: proc(rows: []Menu_Row_In, from: int, h: f32, m: Menu_Metrics) -> (count: int) {
+@(optimization_mode = "favor_size")
+menu_rows_fitting :: #force_no_inline proc(rows: []Menu_Row_In, from: int, h: f32, m: Menu_Metrics) -> (count: int) {
 	used := f32(0)
 	for i := max(0, from); i < len(rows); i += 1 {
 		ih := menu_row_h(rows[i].kind, m)

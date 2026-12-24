@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- updatekeystest: which key may sign an update.
 //
 // The whole apply (update_apply_run) for a copy that trusts two keys, and for one

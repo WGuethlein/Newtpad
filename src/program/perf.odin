@@ -11,10 +11,10 @@
 // mark array is fixed, and nothing is formatted until perf_dump.
 package main
 
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 PERF_MAX :: 128
@@ -39,7 +39,7 @@ g_perf: Perf
 
 // Call FIRST in main, before anything that could be timed.
 perf_init :: proc() {
-	p := os.get_env("NEWTPAD_PERF", context.allocator)
+	p := plat.env_text("NEWTPAD_PERF", context.allocator)
 	if p == "" {
 		delete(p)
 		return
@@ -47,17 +47,19 @@ perf_init :: proc() {
 	g_perf.on = true
 	g_perf.path = plat.path_absolute(p, context.allocator) // written at the end, from another folder
 	delete(p)
-	g_perf.t0 = time.tick_now()
+	g_perf.t0 = base.tick()
 }
 
-perf_mark :: proc(name: string) {
+@(optimization_mode = "favor_size")
+perf_mark :: #force_no_inline proc(name: string) {
 	if !g_perf.on || g_perf.n >= PERF_MAX {return}
-	g_perf.marks[g_perf.n] = {name, time.tick_now()}
+	g_perf.marks[g_perf.n] = {name, base.tick()}
 	g_perf.n += 1
 }
 
 // Write the timeline. Registered as the FIRST defer in main so LIFO runs it
 // LAST -- after every teardown proc it is meant to have timed.
+@(optimization_mode = "favor_size")
 perf_dump :: proc() {
 	if !g_perf.on {return}
 	// Runs last of all the defers, so this row bounds whatever teardown ran
@@ -88,7 +90,7 @@ when NEWTPAD_TESTS {
 	// The timing file of one run, at `path`.
 	perf_for_test :: proc(path: string) {
 		was := g_perf
-		g_perf = {on = true, path = strings.clone(path), t0 = time.tick_now()}
+		g_perf = {on = true, path = strings.clone(path), t0 = base.tick()}
 		perf_dump()
 		g_perf = was
 	}

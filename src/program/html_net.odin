@@ -36,11 +36,12 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:sync"
 import "core:strings"
 import "core:thread"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 HTML_NET_WORKERS :: 2
@@ -109,7 +110,6 @@ when NEWTPAD_TESTS {
 	html_net_threads: int // worker threads ever started
 }
 
-@(optimization_mode = "favor_size")
 html_net_hash :: proc(url: string) -> u64 {
 	h := u64(0xcbf29ce484222325)
 	for b in transmute([]u8)url {h = (h ~ u64(b)) * 0x100000001b3}
@@ -222,7 +222,7 @@ html_net_stop :: proc() -> bool {
 	intrinsics.atomic_store(&n.stop, true)
 	for &c in n.cancel {intrinsics.atomic_store(&c, true)}
 	for _ in n.th {sync.sema_post(&n.sema)}
-	start := time.tick_now()
+	start := base.tick()
 	all := true
 	for &t in n.th {
 		if t == nil {continue} // joined by an earlier stop

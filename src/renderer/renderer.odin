@@ -85,7 +85,7 @@ rects :: proc(dl: ^Draw_List, qs: []plat.Quad) {
 	note(dl, .Rects, first, len(qs))
 }
 
-rect :: proc(dl: ^Draw_List, q: plat.Quad) {
+rect :: #force_no_inline proc(dl: ^Draw_List, q: plat.Quad) {
 	first := len(dl.rects)
 	append(&dl.rects, q)
 	note(dl, .Rects, first, 1)

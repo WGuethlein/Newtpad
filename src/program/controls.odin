@@ -10,7 +10,7 @@
 // Nothing here computes a place of its own. It costs nothing until somebody asks.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -116,7 +116,8 @@ acts_on :: proc(app: ^App, thing: Thing, which: u64 = 0, text := "") -> (a: Acts
 		m := &app.menu
 		if m.ctx {
 			// The tab, the text's state, the row, the column, the link that was clicked.
-			mix_text(&h, fmt.tprintf("%v", m.target))
+			// Its bytes: src/say prints no struct, and every menu would then be the same one.
+			mix_text(&h, string((cast([^]u8)&m.target)[:size_of(m.target)]))
 			if m.target.has_link {mix_text(&h, string(m.link_buf[:clamp(m.target.link_len, 0, len(m.link_buf))]))}
 			if m.sel {mix_id(&h, u64(app.sheet.menu_ctl))}
 		}
@@ -144,12 +145,14 @@ acts_on :: proc(app: ^App, thing: Thing, which: u64 = 0, text := "") -> (a: Acts
 
 // The control says what it is, for a screen reader.
 @(private = "file")
-tell :: proc(c: ^Control, role: plat.Uia_Role, words, parent: string, on: Acts, is := plat.Uia_Flags{}, help := "", value := "", chord := "") {
+@(optimization_mode = "favor_size")
+tell :: #force_no_inline proc(c: ^Control, role: plat.Uia_Role, words, parent: string, on: Acts, is := plat.Uia_Flags{}, help := "", value := "", chord := "") {
 	c.role, c.words, c.parent, c.on, c.is, c.help, c.value, c.chord = role, words, parent, on, is, help, value, chord
 }
 
 // Which control it is, for a client: what it is (its name without the places in it) and what
 // it acts on. The same control on another place is the same one.
+@(optimization_mode = "favor_size")
 control_id :: proc(c: ^Control) -> u64 {
 	h := c.on.id
 	place := false
@@ -792,6 +795,7 @@ controls_shown :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false)
 // How many rows above it in the whole list, scrolled away or not, stand for the very same thing:
 // two of them are two controls, and each acts on its own.
 @(private = "file")
+@(optimization_mode = "favor_size")
 menu_row_twin :: proc(app: ^App, items: []Menu_Item, at: int) -> (n: int) {
 	raw := menu_row_raw(app, items[at])
 	for it in items[:at] {
@@ -812,6 +816,7 @@ tab_place :: proc(app: ^App, slot: int) -> (pos, of: int) {
 }
 
 // The name in the list of what a point of Find is.
+@(optimization_mode = "favor_size")
 find_hit_name :: proc(h: ui.Find_Hit) -> string {
 	switch h.kind {
 	case .Field:

@@ -30,7 +30,7 @@
 // that is the documented cost, never a confident wrong nesting.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -201,7 +201,7 @@ md_over :: proc(top, under: [4]f32) -> [4]f32 {
 md_callout_head :: proc(s: string) -> (kind: Md_Callout, fold: u8, name, title: string, ok: bool) {
 	t := strings.trim_left(s, " ")
 	if !strings.has_prefix(t, "[!") {return}
-	close := strings.index_byte(t, ']')
+	close := base.find_byte(t, ']')
 	if close < 3 {return}
 	name = t[2:close]
 	for i in 0 ..< len(name) {
@@ -1915,10 +1915,10 @@ md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 			if i + 3 < len(s) && s[i] == '[' && s[i + 1] == '[' {
 				// [[target|alias]] draws as the alias, else the target.
 				k := strings.index(s[i + 2:], "]]")
-				if k > 0 && strings.index_byte(s[i + 2:i + 2 + k], '\n') < 0 {
+				if k > 0 && base.find_byte(s[i + 2:i + 2 + k], '\n') < 0 {
 					inner := s[i + 2:i + 2 + k]
 					target := inner
-					if bar := strings.index_byte(inner, '|'); bar >= 0 {
+					if bar := base.find_byte(inner, '|'); bar >= 0 {
 						target, inner = inner[:bar], inner[bar + 1:]
 					} else {
 						inner = md_wiki_label(inner) // [[x#h]] reads "x > h", as Obsidian shows it
@@ -1936,7 +1936,7 @@ md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 				}
 			}
 			if i + 2 < len(s) && s[i] == '[' && s[i + 1] == '^' {
-				k := strings.index_byte(s[i + 2:], ']')
+				k := base.find_byte(s[i + 2:], ']')
 				if k > 0 {
 					label := s[i + 2:i + 2 + k]
 					if n, ok := md_cont_fn_number(doc, label); ok {
@@ -2055,7 +2055,7 @@ md_cont_fn_number :: proc(doc: ^Document, label: string) -> (n: int, ok: bool) {
 			next := 1
 			for i := 0; i + 2 < len(s); i += 1 {
 				if s[i] != '[' || s[i + 1] != '^' {continue}
-				k := strings.index_byte(s[i + 2:min(len(s), i + 2 + 128)], ']')
+				k := base.find_byte(s[i + 2:min(len(s), i + 2 + 128)], ']')
 				if k <= 0 {continue}
 				lab := s[i + 2:i + 2 + k]
 				if strings.index_any(lab, " \t\n") >= 0 {continue}
@@ -2107,6 +2107,7 @@ g_md_task_done := false
 
 // The task checkbox under (mx, my) in the preview pane, if any. A few pixels of
 // slack around the box, never beyond half the gap to the text.
+@(optimization_mode = "favor_size")
 md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (line_start: int, done, ok: bool) {
 	// The HTML reader's shadow is read-only: its line starts are
 	// shadow offsets, and the toggle would write them into the HTML source.
@@ -2137,6 +2138,7 @@ md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 // key md_fold_toggle takes). From the SAME pass the draw runs (md_pass's dump), over
 // the title block less its closing air -- the box's top padding and the title row,
 // as wide as the callout.
+@(optimization_mode = "favor_size")
 md_preview_fold_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (at: int, ok: bool) {
 	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
 	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
@@ -2199,6 +2201,7 @@ md_task_box_at :: proc(doc: ^Document, ls: int) -> (at: int, done, ok: bool) {
 	return
 }
 
+@(optimization_mode = "favor_size")
 md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: bool) {
 	// NOT on command_mutates_doc: that list is refused in every read-only VIEW, and
 	// the Preview is one -- the very view a checkbox is clicked in. So the guards
@@ -2293,8 +2296,9 @@ md_cont_px :: #force_inline proc(v: f32) -> f32 {
 // --- wikilinks and embeds: sibling resolution --------------------
 
 // `[[x#h]]` reads "x > h" in Obsidian's preview; `[[#h]]` reads "h".
+@(optimization_mode = "favor_size")
 md_wiki_label :: proc(target: string) -> string {
-	h := strings.index_byte(target, '#')
+	h := base.find_byte(target, '#')
 	if h < 0 {return target}
 	if h == 0 {return target[1:]}
 	return strings.concatenate({target[:h], " > ", target[h + 1:]}, context.temp_allocator)
@@ -2303,12 +2307,13 @@ md_wiki_label :: proc(target: string) -> string {
 // The file a wikilink or embed target names beside the document: `x` -> `the project notes`,
 // `x.png` stays itself, `x#h` and `x|alias` drop their suffix. "" for a
 // same-note link (`[[#h]]`), which always resolves.
+@(optimization_mode = "favor_size")
 md_wiki_file :: proc(target: string) -> string {
 	t := target
 	if k := strings.index_any(t, "#|^"); k >= 0 {t = t[:k]}
 	t = strings.trim_space(t)
 	if len(t) == 0 {return ""}
-	dot := strings.last_index_byte(t, '.')
+	dot := base.find_last_byte(t, '.')
 	sep := strings.last_index_any(t, "\\/")
 	if dot > sep && dot > 0 {return t}
 	return strings.concatenate({t, ".md"}, context.temp_allocator)
@@ -2354,6 +2359,7 @@ when NEWTPAD_TESTS {
 
 // The absolute path of the target's file and whether it exists, or ok=false when
 // there is no anchor (an unsaved document) or the target is not a sibling name.
+@(optimization_mode = "favor_size")
 md_wiki_abs :: proc(doc: ^Document, target: string) -> (abs: string, exists: bool, ok: bool) {
 	f := md_wiki_file(target)
 	if f == "" || doc == nil {return}

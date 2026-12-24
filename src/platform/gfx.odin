@@ -3,7 +3,7 @@
 // into the renderer layer once it exists. COM stays isolated here.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:math"
 import base "src:base"
 import win "core:sys/windows"
@@ -157,6 +157,7 @@ g_gfx_soft_read: bool
 @(private = "file")
 g_gfx_soft: bool
 
+@(optimization_mode = "favor_size")
 gfx_software_requested :: proc() -> bool {
 	if !g_gfx_soft_read {
 		g_gfx_soft_read = true
@@ -263,6 +264,7 @@ GFX_TEST_FAIL_HR :: i32(-2005270524) // 0x887A0004
 // device (some servers and VMs, a broken driver) made Newtpad exit with no
 // window and no message. NEWTPAD_GFX=software skips the first rung.
 @(private)
+@(optimization_mode = "favor_size")
 gfx_create_device :: proc(gfx: ^Gfx) -> bool {
 	// The D3D11 debug layer validates every API call — a large per-call overhead.
 	// Opt in with -define:D3D_DEBUG=true; don't tie it to Odin's -debug.
@@ -397,6 +399,7 @@ gfx_adapter_name :: proc(gfx: ^Gfx) -> string {return string(gfx.adapter_name[:g
 
 // One line for the log: `hardware|warp-fallback|warp-forced, adapter "<name>"
 // vendor 0x.... software=<bool> level 11_1`. No paths. Writes into buf.
+@(optimization_mode = "favor_size")
 gfx_describe :: proc(gfx: ^Gfx, buf: []u8) -> string {
 	how := "hardware"
 	switch gfx.how {
@@ -673,6 +676,7 @@ gfx_init_ex :: proc(w: ^Window) -> (gfx: Gfx, step: Gfx_Init_Step, hr: i32) {
 // factory happened to work on WARP here, but on a machine with two adapters it
 // is a different object from the one the device belongs to.
 @(private)
+@(optimization_mode = "favor_size")
 gfx_create_swapchain :: proc(gfx: ^Gfx, hwnd: win.HWND, out_hr: ^i32) -> bool {
 	when NEWTPAD_TESTS {
 		if .Swap_Chain in gfx_test_fail() {
@@ -754,6 +758,7 @@ when NEWTPAD_TESTS {
 }
 
 @(private)
+@(optimization_mode = "favor_size")
 gfx_create_rtv :: proc(gfx: ^Gfx) {
 	backbuffer: ^d3d.ITexture2D
 	// GetBuffer's HRESULT was discarded and backbuffer released unconditionally.
@@ -771,6 +776,7 @@ gfx_create_rtv :: proc(gfx: ^Gfx) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 gfx_resize :: proc(gfx: ^Gfx, width, height: i32) {
 	if gfx.swapchain == nil || width <= 0 || height <= 0 {
 		return
@@ -932,6 +938,7 @@ gfx_is_lost :: proc(gfx: ^Gfx) -> bool {return gfx.lost}
 // then unbind and flush: the context destroys a released object only at a
 // flush, and until then the window still has a swap chain (the new one would
 // fail with E_ACCESSDENIED).
+@(optimization_mode = "favor_size")
 gfx_release_for_new :: proc(gfx: ^Gfx) {
 	when NEWTPAD_TESTS {
 		if g_capture.staging != nil {g_capture.staging->Release();g_capture.staging = nil}
@@ -957,6 +964,7 @@ gfx_release_for_new :: proc(gfx: ^Gfx) {
 // Microsoft's pattern for deferred destruction) and released before the new one.
 // False: no device, or no swap chain on it. `gfx` is then inert (lost) and the
 // caller falls back to save and close.
+@(optimization_mode = "favor_size")
 gfx_recover :: proc(gfx: ^Gfx) -> bool {
 	hwnd, offscreen := gfx.hwnd, gfx.offscreen != nil
 	w, h, bw, bh := gfx.width, gfx.height, gfx.buf_w, gfx.buf_h

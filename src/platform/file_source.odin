@@ -470,7 +470,7 @@ file_source_open :: proc(path: string) -> (fs: ^File_Source, stamp: File_Stamp, 
 	fs.timer = CreateThreadpoolTimer(idle_timer_cb, fs, nil)
 	fs.h = h
 	fs.stats.opens = 1
-	fs.last_use = time.tick_now()
+	fs.last_use = base.tick()
 	fs.opened_at = fs.last_use
 	if fs.timer != nil {arm_locked(fs)}
 	return fs, st, true
@@ -1082,7 +1082,7 @@ acquire :: proc(fs: ^File_Source) -> (h: win.HANDLE, ev: win.HANDLE, ok: bool) {
 	extra: win.HANDLE
 	if fs.h == nil && Src_State(intrinsics.atomic_load(&fs.state)) < .Changed && !fs.closing && !intrinsics.atomic_load(&fs.pinned) {
 		fs.h = nh
-		fs.opened_at = time.tick_now()
+		fs.opened_at = base.tick()
 	} else {
 		extra = nh
 	}
@@ -1119,7 +1119,7 @@ source_same_file :: proc(fs: ^File_Source, st: File_Stamp) -> bool {
 release :: proc(fs: ^File_Source, ev: win.HANDLE) {
 	win.AcquireSRWLockExclusive(&fs.lock)
 	fs.users -= 1
-	fs.last_use = time.tick_now()
+	fs.last_use = base.tick()
 	if ev != nil {append(&fs.events, ev)}
 	drop := idle_locked(fs)
 	win.ReleaseSRWLockExclusive(&fs.lock)
@@ -1127,7 +1127,8 @@ release :: proc(fs: ^File_Source, ev: win.HANDLE) {
 }
 
 @(private = "file")
-ms_since :: proc(t: time.Tick) -> u32 {
+@(optimization_mode = "favor_size")
+ms_since :: #force_no_inline proc(t: time.Tick) -> u32 {
 	return u32(min(time.duration_milliseconds(time.tick_since(t)), f64(max(u32))))
 }
 

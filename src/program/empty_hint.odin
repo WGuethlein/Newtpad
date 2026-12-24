@@ -9,7 +9,7 @@
 // draw and emptyhinttest read it.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import plat "src:platform"
 import rd "src:renderer"
 import ui "src:ui"

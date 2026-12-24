@@ -23,8 +23,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:slice"
 import "core:strings"
 import base "src:base"
@@ -106,6 +105,7 @@ g_lang_role_names: struct {
 	ready:    bool,
 }
 
+@(optimization_mode = "favor_size")
 lang_roles :: proc() -> base.Lang_Roles {
 	r := &g_lang_role_names
 	if !r.ready {
@@ -152,6 +152,7 @@ lang_slot_of :: proc(t: File_Type) -> int {
 // Install the built-ins once, before anything reads FILE_TYPES' language rows or
 // resolves a type. Cheap after the first call; called lazily from every entry
 // point that might be first (startup, the resolver, the test modes).
+@(optimization_mode = "favor_size")
 langs_ensure :: proc() {
 	if g_langs_ready {return}
 	g_langs_ready = true
@@ -166,6 +167,7 @@ langs_ensure :: proc() {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 langs_install_builtin :: proc(k: int) -> bool {
 	b := LANG_BUILTINS[k]
 	d, errs, _, ok := base.lang_parse(b.src, lang_roles())
@@ -180,6 +182,7 @@ langs_install_builtin :: proc(k: int) -> bool {
 
 // Put definition `d` in slot `k` (freeing what was there) and write its row.
 @(private = "file")
+@(optimization_mode = "favor_size")
 langs_put :: proc(k: int, d: base.Lang_Def, user: bool, file: string) {
 	s := &g_langs[k]
 	if s.loaded {base.lang_destroy(&s.def)}
@@ -209,6 +212,7 @@ langs_clear :: proc(k: int) {
 // FILE_TYPES[t] from slot k. An empty user slot is a row with no name, no key and
 // no lexer, which the picker skips.
 @(private = "file")
+@(optimization_mode = "favor_size")
 langs_write_row :: proc(k: int) {
 	s := &g_langs[k]
 	row := &FILE_TYPES[s.type]
@@ -273,6 +277,7 @@ langs_detect_calls: int
 // so the cost of a resolve does not grow with the number of definitions loaded.
 // `user_only` skips the built-ins: a log is refined only by a definition the
 // user wrote (doc_type_resolve).
+@(optimization_mode = "favor_size")
 langs_detect :: proc(doc: ^Document, user_only := false) -> (File_Type, bool) {
 	langs_ensure()
 	langs_detect_calls += 1
@@ -295,6 +300,7 @@ langs_detect :: proc(doc: ^Document, user_only := false) -> (File_Type, bool) {
 
 // %APPDATA%\Newtpad\languages, under the session ROOT so NEWTPAD_SESSION_DIR
 // redirects it and a torn-off window shares it. No side effects.
+@(optimization_mode = "favor_size")
 langs_dir :: proc() -> (string, bool) {
 	dir, ok := session_root()
 	if !ok {return "", false}
@@ -330,10 +336,10 @@ langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 	parsed := make([dynamic]Parsed, context.temp_allocator)
 	failed := make([dynamic]string, context.temp_allocator) // file names that did not load
 	if dir, ok := langs_dir(); ok {
-		if infos, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
+		if infos, read := plat.folder_entries(dir); read {
 			names := make([dynamic]string, context.temp_allocator)
 			for info in infos {
-				if info.type != .Regular || !strings.has_suffix(strings.to_lower(info.name, context.temp_allocator), ".lang") {continue}
+				if !info.plain || !strings.has_suffix(strings.to_lower(info.name, context.temp_allocator), ".lang") {continue}
 				append(&names, info.name)
 			}
 			slice.sort(names[:])
@@ -471,6 +477,7 @@ langs_load_all :: proc(app: ^App) -> (rep: Langs_Report) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 langs_fail :: proc(rep: ^Langs_Report, file: string, line: int, msg: string) {
 	where_ := fmt.tprintf("%s:%d", file, line) if line > 0 else file
 	base.log_error("languages\\%s: %s", where_, msg)
@@ -514,6 +521,7 @@ langs_startup :: proc(app: ^App) {
 // Saving a `.lang` in the languages folder (inside Newtpad, or seen by the
 // watcher) reloads every definition: the try-it loop. The first error is named
 // with its file and line; the rest go to the log.
+@(optimization_mode = "favor_size")
 langs_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	dir, ok := langs_dir()
 	if !ok || path == "" {return false}
@@ -523,7 +531,7 @@ langs_reload_if_active :: proc(app: ^App, path: string) -> bool {
 		return strings.to_lower(fwd, context.temp_allocator)
 	}
 	p := norm(path)
-	sl := strings.last_index_byte(p, '\\')
+	sl := base.find_last_byte(p, '\\')
 	if sl < 0 || p[:sl] != norm(dir) {return false}
 	rep := langs_load_all(app)
 	if app != nil {
@@ -564,11 +572,12 @@ langs_frame :: proc(app: ^App) {
 
 // Open Languages Folder: create it, seed example.lang when it holds no
 // definition, open it.
+@(optimization_mode = "favor_size")
 langs_open_folder :: proc(app: ^App) -> bool {
 	dir, ok := langs_dir_ensure()
 	if !ok {return false}
 	has := false
-	if infos, err := os.read_all_directory_by_path(dir, context.temp_allocator); err == nil {
+	if infos, read := plat.folder_entries(dir); read {
 		for info in infos {if strings.has_suffix(strings.to_lower(info.name, context.temp_allocator), ".lang") {has = true}}
 	}
 	if !has {
@@ -584,202 +593,252 @@ LANG_EXAMPLE :: #load("langs/example.lang", string)
 
 // --- trampolines (one per slot; identity is load-bearing, see the header) -------------
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_00 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[0].def, line, state_in, out)}
 @(private = "file")
 lang_valid_00 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[0].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_01 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[1].def, line, state_in, out)}
 @(private = "file")
 lang_valid_01 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[1].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_02 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[2].def, line, state_in, out)}
 @(private = "file")
 lang_valid_02 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[2].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_03 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[3].def, line, state_in, out)}
 @(private = "file")
 lang_valid_03 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[3].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_04 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[4].def, line, state_in, out)}
 @(private = "file")
 lang_valid_04 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[4].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_05 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[5].def, line, state_in, out)}
 @(private = "file")
 lang_valid_05 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[5].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_06 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[6].def, line, state_in, out)}
 @(private = "file")
 lang_valid_06 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[6].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_07 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[7].def, line, state_in, out)}
 @(private = "file")
 lang_valid_07 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[7].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_08 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[8].def, line, state_in, out)}
 @(private = "file")
 lang_valid_08 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[8].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_09 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[9].def, line, state_in, out)}
 @(private = "file")
 lang_valid_09 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[9].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_10 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[10].def, line, state_in, out)}
 @(private = "file")
 lang_valid_10 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[10].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_11 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[11].def, line, state_in, out)}
 @(private = "file")
 lang_valid_11 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[11].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_12 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[12].def, line, state_in, out)}
 @(private = "file")
 lang_valid_12 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[12].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_13 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[13].def, line, state_in, out)}
 @(private = "file")
 lang_valid_13 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[13].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_14 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[14].def, line, state_in, out)}
 @(private = "file")
 lang_valid_14 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[14].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_15 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[15].def, line, state_in, out)}
 @(private = "file")
 lang_valid_15 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[15].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_16 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[16].def, line, state_in, out)}
 @(private = "file")
 lang_valid_16 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[16].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_17 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[17].def, line, state_in, out)}
 @(private = "file")
 lang_valid_17 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[17].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_18 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[18].def, line, state_in, out)}
 @(private = "file")
 lang_valid_18 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[18].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_19 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[19].def, line, state_in, out)}
 @(private = "file")
 lang_valid_19 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[19].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_20 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[20].def, line, state_in, out)}
 @(private = "file")
 lang_valid_20 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[20].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_21 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[21].def, line, state_in, out)}
 @(private = "file")
 lang_valid_21 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[21].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_22 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[22].def, line, state_in, out)}
 @(private = "file")
 lang_valid_22 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[22].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_23 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[23].def, line, state_in, out)}
 @(private = "file")
 lang_valid_23 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[23].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_24 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[24].def, line, state_in, out)}
 @(private = "file")
 lang_valid_24 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[24].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_25 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[25].def, line, state_in, out)}
 @(private = "file")
 lang_valid_25 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[25].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_26 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[26].def, line, state_in, out)}
 @(private = "file")
 lang_valid_26 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[26].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_27 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[27].def, line, state_in, out)}
 @(private = "file")
 lang_valid_27 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[27].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_28 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[28].def, line, state_in, out)}
 @(private = "file")
 lang_valid_28 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[28].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_29 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[29].def, line, state_in, out)}
 @(private = "file")
 lang_valid_29 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[29].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_30 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[30].def, line, state_in, out)}
 @(private = "file")
 lang_valid_30 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[30].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_31 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[31].def, line, state_in, out)}
 @(private = "file")
 lang_valid_31 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[31].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_32 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[32].def, line, state_in, out)}
 @(private = "file")
 lang_valid_32 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[32].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_33 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[33].def, line, state_in, out)}
 @(private = "file")
 lang_valid_33 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[33].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_34 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[34].def, line, state_in, out)}
 @(private = "file")
 lang_valid_34 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[34].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_35 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[35].def, line, state_in, out)}
 @(private = "file")
 lang_valid_35 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[35].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_36 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[36].def, line, state_in, out)}
 @(private = "file")
 lang_valid_36 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[36].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_37 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[37].def, line, state_in, out)}
 @(private = "file")
 lang_valid_37 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[37].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_38 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[38].def, line, state_in, out)}
 @(private = "file")
 lang_valid_38 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[38].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_39 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[39].def, line, state_in, out)}
 @(private = "file")
 lang_valid_39 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[39].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_40 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[40].def, line, state_in, out)}
 @(private = "file")
 lang_valid_40 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[40].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_41 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[41].def, line, state_in, out)}
 @(private = "file")
 lang_valid_41 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[41].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_42 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[42].def, line, state_in, out)}
 @(private = "file")
 lang_valid_42 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[42].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_43 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[43].def, line, state_in, out)}
 @(private = "file")
 lang_valid_43 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[43].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_44 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[44].def, line, state_in, out)}
 @(private = "file")
 lang_valid_44 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[44].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_45 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[45].def, line, state_in, out)}
 @(private = "file")
 lang_valid_45 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[45].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_46 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[46].def, line, state_in, out)}
 @(private = "file")
 lang_valid_46 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[46].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_47 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[47].def, line, state_in, out)}
 @(private = "file")
 lang_valid_47 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[47].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_48 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[48].def, line, state_in, out)}
 @(private = "file")
 lang_valid_48 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[48].def, line, candidate_end)}
 @(private = "file")
+@(optimization_mode = "favor_size")
 lang_lex_49 :: proc(line: []u8, state_in: base.Lex_State, out: []base.Token) -> (n: int, state_out: base.Lex_State) {return base.lex_lang(&g_langs[49].def, line, state_in, out)}
 @(private = "file")
 lang_valid_49 :: proc(line: []u8, candidate_end: int) -> bool {return base.lang_resync_valid(&g_langs[49].def, line, candidate_end)}

@@ -15,12 +15,14 @@ package main
 
 // The text has the keyboard. Never while the filter shows its list: the text is not on
 // the screen then.
-find_text_has_keys :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+find_text_has_keys :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.find.active && doc.find.text_keys && !doc_filtering(doc)
 }
 
 // A field of Find has it, or a button of Find that Tab reached.
-find_field_has_keys :: proc(doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+find_field_has_keys :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.find.active && !find_text_has_keys(doc) && !find_list_has_keys(doc)
 }
 
@@ -31,7 +33,8 @@ find_give_text_keys :: proc(doc: ^Document) {
 	doc.fsel.focus = false
 }
 
-find_give_field_keys :: proc(doc: ^Document, field: int) {
+@(optimization_mode = "favor_size")
+find_give_field_keys :: #force_no_inline proc(doc: ^Document, field: int) {
 	if doc == nil {return}
 	find_current_settle(doc)
 	doc.find.text_keys = false

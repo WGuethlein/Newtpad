@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `undobytestest`: what the undo history takes after large replaces.
 package main
 

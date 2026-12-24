@@ -18,7 +18,7 @@
 // through sheet_commit.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:unicode/utf8"
 import "src:base"
@@ -189,6 +189,7 @@ SHEET_LINK_NAMES := [?]string{"On Ctrl", "Always underlined", "Always tinted"}
 SHEET_SERIF :: "Georgia"
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 one :: proc(s: string) -> []string {
 	out := make([]string, 1, context.temp_allocator)
 	out[0] = s
@@ -196,6 +197,7 @@ one :: proc(s: string) -> []string {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sm_row :: proc(m: ^Sheet_Model, label: string, desc := "") {
 	if m.n >= ui.SHEET_ROWS_MAX {return}
 	m.rows[m.n] = {label = label, desc = desc}
@@ -204,6 +206,7 @@ sm_row :: proc(m: ^Sheet_Model, label: string, desc := "") {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sm_part :: proc(m: ^Sheet_Model, ctl: Sheet_Ctl, p: ui.Sheet_Part_In, sel := -1, lo := false, hi := false) {
 	if m.n == 0 {return}
 	r := m.n - 1
@@ -218,12 +221,14 @@ sm_part :: proc(m: ^Sheet_Model, ctl: Sheet_Ctl, p: ui.Sheet_Part_In, sel := -1,
 }
 
 // The theme segments' lit cell, or -1 when the theme is one from the list.
+@(optimization_mode = "favor_size")
 sheet_theme_seg :: proc(name: string) -> int {
 	for s, i in SEG_THEME {if s == name {return i}}
 	return -1
 }
 
 // The themes "More themes" lists: every available one but the three segments.
+@(optimization_mode = "favor_size")
 sheet_more_themes :: proc(allocator := context.temp_allocator) -> []string {
 	out := make([dynamic]string, 0, 8, allocator)
 	for n in theme_available_names(context.temp_allocator) {
@@ -255,6 +260,7 @@ md_seg :: proc(m: Md_Mode) -> int {
 }
 
 // The Font screen's list: font_choices filtered by the search, case-folded.
+@(optimization_mode = "favor_size")
 sheet_font_matches :: proc(app: ^App, allocator := context.temp_allocator) -> []int {
 	q := strings.to_lower(string(app.sheet.search[:]), context.temp_allocator)
 	out := make([dynamic]int, 0, len(font_choices), allocator)
@@ -493,7 +499,8 @@ sheet_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Sheet
 }
 
 // Where a control is in the layout: its row and part, or (-1, -1).
-sheet_find :: proc(m: ^Sheet_Model, ctl: Sheet_Ctl) -> (row, part: int) {
+@(optimization_mode = "favor_size")
+sheet_find :: #force_no_inline proc(m: ^Sheet_Model, ctl: Sheet_Ctl) -> (row, part: int) {
 	for r in 0 ..< m.n {
 		for k in 0 ..< m.rows[r].n {if m.ctl[r][k] == ctl {return r, k}}
 	}
@@ -513,6 +520,7 @@ sheet_row_name :: proc(app: ^App, ctl: Sheet_Ctl) -> string {
 
 sheet_is_open :: proc(app: ^App) -> bool {return app != nil && app.sheet.open}
 
+@(optimization_mode = "favor_size")
 sheet_open :: proc(app: ^App, font: bool) {
 	st := &app.sheet
 	st.open = true
@@ -535,6 +543,7 @@ sheet_open :: proc(app: ^App, font: bool) {
 	if font {sheet_font_reveal(app)}
 }
 
+@(optimization_mode = "favor_size")
 sheet_close :: proc(app: ^App) {
 	st := &app.sheet
 	if !st.open {return}
@@ -567,6 +576,7 @@ sheet_font_back :: proc(app: ^App) {
 // Apply the settings to the live state and save them: the one tail every change
 // here goes through. `font`: the document face changed (family or style);
 // `preview`: the reading face changed.
+@(optimization_mode = "favor_size")
 sheet_commit :: proc(app: ^App, font := false, preview := false) {
 	if rc := active_render_ctx; rc != nil && rc.app == app {
 		if font {settings_apply_font(rc)}
@@ -576,12 +586,14 @@ sheet_commit :: proc(app: ^App, font := false, preview := false) {
 	settings_save(app.settings)
 }
 
+@(optimization_mode = "favor_size")
 sheet_theme_set :: proc(app: ^App, name: string) {
 	app.settings.theme_name = strings.clone(name)
 	g_theme = theme_resolve(name)
 	sheet_commit(app)
 }
 
+@(optimization_mode = "favor_size")
 sheet_toggle :: proc(app: ^App, ctl: Sheet_Ctl) {
 	s := &app.settings
 	#partial switch ctl {
@@ -606,6 +618,7 @@ sheet_toggle :: proc(app: ^App, ctl: Sheet_Ctl) {
 }
 
 // A segment picked (a click, or the arrows).
+@(optimization_mode = "favor_size")
 sheet_seg_pick :: proc(app: ^App, ctl: Sheet_Ctl, i: int) {
 	s := &app.settings
 	#partial switch ctl {
@@ -645,7 +658,8 @@ sheet_seg_pick :: proc(app: ^App, ctl: Sheet_Ctl, i: int) {
 }
 
 // A stepper's − (dir -1) or + (dir 1).
-sheet_step :: proc(app: ^App, ctl: Sheet_Ctl, dir: int) {
+@(optimization_mode = "favor_size")
+sheet_step :: #force_no_inline proc(app: ^App, ctl: Sheet_Ctl, dir: int) {
 	s := &app.settings
 	#partial switch ctl {
 	case .Zoom:
@@ -664,6 +678,7 @@ sheet_step :: proc(app: ^App, ctl: Sheet_Ctl, dir: int) {
 }
 
 // The font family, by its index in font_choices.
+@(optimization_mode = "favor_size")
 sheet_font_set :: proc(app: ^App, fi: int) {
 	if fi < 0 || fi >= len(font_choices) {return}
 	// A copy: font_choices_refresh frees the list's strings when a scan lands.
@@ -675,6 +690,7 @@ sheet_font_set :: proc(app: ^App, fi: int) {
 // the sheet closes first (the tab is what was asked for); the folders open in
 // Explorer and the sheet stays. The command runs through the frame's dispatch
 // (main.odin's frame_command), never from here: it can change the active tab.
+@(optimization_mode = "favor_size")
 sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 	if i := trusted_remove_index(ctl); i >= 0 {
 		// The keyboard stays on the row now there (the next server), or the last.
@@ -737,6 +753,7 @@ sheet_button :: proc(app: ^App, ctl: Sheet_Ctl) -> Command_Id {
 
 // Open a select's panel under its box (spec: a the design menu panel, a check on
 // the current item). The rows are the options, by text.
+@(optimization_mode = "favor_size")
 sheet_select_open :: proc(app: ^App, ctl: Sheet_Ctl, box: ui.Rect, keyboard: bool) {
 	st := &app.sheet
 	opts: []string
@@ -773,6 +790,7 @@ sheet_select_open :: proc(app: ^App, ctl: Sheet_Ctl, box: ui.Rect, keyboard: boo
 sheet_menu_open :: proc(app: ^App) -> bool {return app.menu.ctx && app.menu.sel}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 sheet_item_checked :: proc(app: ^App, it: Menu_Item) -> bool {
 	s := &app.settings
 	#partial switch app.sheet.menu_ctl {
@@ -787,6 +805,7 @@ sheet_item_checked :: proc(app: ^App, it: Menu_Item) -> bool {
 }
 
 // A select's row picked (Settings_Pick; payload = the row).
+@(optimization_mode = "favor_size")
 sheet_pick :: proc(app: ^App, payload: int) {
 	st := &app.sheet
 	if payload < 0 || payload >= st.menu_n {return}
@@ -855,6 +874,7 @@ sheet_reveal :: proc(app: ^App, text: ^plat.Text, W, H: f32) {
 // to fit the first screen), not the number asked for. The reveal and the page
 // keys read it, so the selection is never parked on a row that is not drawn.
 // With no frame context (a test that never drew) it is the number asked for.
+@(optimization_mode = "favor_size")
 sheet_font_vis :: proc(app: ^App) -> int {
 	rc := active_render_ctx
 	if rc == nil || rc.window == nil || !app.sheet.open || !app.sheet.font {return SHEET_FONT_VIS}
@@ -864,6 +884,7 @@ sheet_font_vis :: proc(app: ^App) -> int {
 }
 
 // Keep the selected family in the list's window.
+@(optimization_mode = "favor_size")
 sheet_font_reveal :: proc(app: ^App) {
 	st := &app.sheet
 	fonts := sheet_font_matches(app)
@@ -877,6 +898,7 @@ sheet_font_reveal :: proc(app: ^App) {
 
 // Move the family selection by `d` in the filtered list (the arrows, the pages).
 @(private = "file")
+@(optimization_mode = "favor_size")
 sheet_font_move :: proc(app: ^App, d: int) {
 	fonts := sheet_font_matches(app)
 	if len(fonts) == 0 {return}
@@ -1095,7 +1117,8 @@ sheet_click :: proc(app: ^App, text: ^plat.Text, L: ui.Sheet_Layout, m: ^Sheet_M
 }
 
 // The search field's geometry inside its box (the box is the producer's).
-sheet_search_field :: proc(app: ^App, text: ^plat.Text, r: ui.Rect) -> Chrome_Field {
+@(optimization_mode = "favor_size")
+sheet_search_field :: #force_no_inline proc(app: ^App, text: ^plat.Text, r: ui.Rect) -> Chrome_Field {
 	st := &app.sheet
 	field_sync(&st.search_st, st.search[:])
 	return chrome_field_layout(text, st.search[:], st.search_st, r.x + sx(32), r.y, max(sx(20), r.w - sx(40)), r.h, 0, UI_PX)
@@ -1179,7 +1202,8 @@ sheet_mouse :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text) -> (cmd: 
 // One input event while the sheet shows (frame_input asks the question first). A button
 // that opens a tab (Edit…) comes back as `cmd`. Not `taken`: it is for a select's open
 // panel, which the menu code handles -- its keys, and characters for its type-ahead.
-sheet_event :: proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Input_Event) -> (cmd: Command_Id, taken: bool) {
+@(optimization_mode = "favor_size")
+sheet_event :: #force_no_inline proc(app: ^App, text: ^plat.Text, W, H: f32, ev: plat.Input_Event) -> (cmd: Command_Id, taken: bool) {
 	if !app.sheet.open {return}
 	if sheet_menu_open(app) {
 		#partial switch ev.kind {
@@ -1261,7 +1285,7 @@ sheet_pointer :: proc(app: ^App, text: ^plat.Text, W, H, x, y: f32) -> (k: plat.
 // --- the draw -------------------------------------------------------------------
 
 @(private = "file")
-rr :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32, stroke: f32 = 0) {
+rr :: #force_no_inline proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32, stroke: f32 = 0) {
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = col, radius = {radius, radius, radius, radius}, stroke = stroke})
 }
 
@@ -1413,6 +1437,7 @@ sheet_focus_stop :: proc(app: ^App, L: ^ui.Sheet_Layout, m: ^Sheet_Model) -> (s:
 
 // A segmented control: the track, the selected segment raised, the labels.
 @(private = "file")
+@(optimization_mode = "favor_size")
 sheet_seg_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, g: ui.Seg_Geo, labels: []string, sel, hot: int, px: f32) {
 	R6 := sx(6)
 	rr(dl, g.track, g_theme[.Bg_Sunk], R6 + sx(2))
@@ -1586,6 +1611,7 @@ fit_doc :: proc(t: ^plat.Text, s: string, w, px: f32) -> string {
 
 // Advanced ▸ Settings file: settings.txt as a text tab (written first, so it
 // exists and carries every value). Saving it re-reads it (settings_reload_if_active).
+@(optimization_mode = "favor_size")
 settings_file_edit :: proc(app: ^App) -> bool {
 	path, ok := settings_path()
 	if !ok {
@@ -1598,6 +1624,7 @@ settings_file_edit :: proc(app: ^App) -> bool {
 
 // Re-read settings.txt if `path` is it: after a save of the tab, and after the
 // watcher reloads it. The mirror of keymap_reload_if_active.
+@(optimization_mode = "favor_size")
 settings_reload_if_active :: proc(app: ^App, path: string) -> bool {
 	sp, ok := settings_path()
 	if !ok || path == "" {return false}

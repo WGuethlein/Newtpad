@@ -8,7 +8,7 @@
 // ships, to drop the d3dcompiler_47.dll dependency.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import d3d "vendor:directx/d3d11"
 import dxc "vendor:directx/d3d_compiler"
@@ -81,26 +81,30 @@ struct VSOut {
 };
 
 VSOut vs_main(VSIn i) {
+` +
 	// vid 0..3 -> corners (0,0)(1,0)(0,1)(1,1) drawn as a triangle strip.
-	float2 corner = float2(i.vid & 1, (i.vid >> 1) & 1);
+`	float2 corner = float2(i.vid & 1, (i.vid >> 1) & 1);
+` +
 	// Grow the geometry by the blur radius. A shadow's falloff lies OUTSIDE the
 	// rectangle, and the pixel shader only runs where there is geometry -- so
 	// without this the distance field is evaluated correctly and then simply
 	// never sampled beyond the edge, and a shadow renders as nothing at all.
 	// Zero for every ordinary quad, which is why the expanded form costs the
 	// common case nothing.
-	float2 grow = float2(i.isoft, i.isoft);
+`	float2 grow = float2(i.isoft, i.isoft);
 	float2 px = (i.ipos - grow) + corner * (i.isize + 2.0 * grow);
+` +
 	// Pixel space -> normalized device coords (y down to y up).
-	float2 ndc = float2(px.x / screen_size.x * 2.0 - 1.0,
+`	float2 ndc = float2(px.x / screen_size.x * 2.0 - 1.0,
 	                    1.0 - px.y / screen_size.y * 2.0);
 	VSOut o;
 	o.pos = float4(ndc, 0.0, 1.0);
 	o.color = i.icolor;
+` +
 	// The distance field is evaluated about the rect's center, so the pixel
 	// shader needs the offset from it and the half extent. Both in pixels, so
 	// fwidth below is one screen pixel at any DPI without a scale uniform.
-	o.half_s = i.isize * 0.5;
+`	o.half_s = i.isize * 0.5;
 	o.local  = px - (i.ipos + o.half_s);
 	o.radius = i.iradius;
 	o.soft   = i.isoft;
@@ -108,6 +112,7 @@ VSOut vs_main(VSIn i) {
 	return o;
 }
 
+` +
 // sRGB -> linear. The render target is sRGB-TYPED, so whatever this shader
 // returns is treated as linear light and encoded on write. Colors arrive
 // authored in sRGB (a theme file says #CDC3B4), so they have to be decoded here
@@ -117,15 +122,16 @@ VSOut vs_main(VSIn i) {
 // hardware encodes -- so solid quads and solid glyph interiors are byte for byte
 // what they were. What changes is BLENDING, which now happens in linear light,
 // which is the entire point.
-float3 srgb_to_linear(float3 c) {
+`float3 srgb_to_linear(float3 c) {
 	return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
 
+` +
 // Signed distance to a rounded box: negative inside, zero on the edge.
 // The per-corner radius is selected by which quadrant the point falls in, so a
 // single instance can carry four different corners -- a tab pill rounded on top
 // and square along the bottom is one quad, not three.
-float sd_round_box(float2 p, float2 b, float4 r) {
+`float sd_round_box(float2 p, float2 b, float4 r) {
 	float2 rr = (p.x > 0.0) ? r.yz : r.xw;   // right pair (TR,BR) : left pair (TL,BL)
 	float  cr = (p.y > 0.0) ? rr.y : rr.x;
 	cr = min(cr, min(b.x, b.y));             // a radius cannot exceed the half extent
@@ -134,6 +140,7 @@ float sd_round_box(float2 p, float2 b, float4 r) {
 }
 
 float4 ps_main(VSOut i) : SV_TARGET {
+` +
 	// The plain rectangle takes no distance field at all.
 	//
 	// This is not an optimization, it is the compatibility contract. fwidth-based
@@ -144,23 +151,26 @@ float4 ps_main(VSOut i) : SV_TARGET {
 	// renders exactly what it always rendered" is the property that lets this
 	// change land under the whole UI at once. Uniform across an instance, so the
 	// branch costs a wavefront nothing.
-	if (i.soft <= 0.0 && i.stroke <= 0.0 && dot(i.radius, float4(1, 1, 1, 1)) <= 0.0) {
+`	if (i.soft <= 0.0 && i.stroke <= 0.0 && dot(i.radius, float4(1, 1, 1, 1)) <= 0.0) {
 		return float4(srgb_to_linear(i.color.rgb), i.color.a);
 	}
 	float d = sd_round_box(i.local, i.half_s, i.radius);
 	float a;
 	if (i.soft > 0.0) {
+` +
 		// A shadow: widen the falloff instead of resolving an edge. One quad,
 		// no blur pass, no render target, no downsample.
-		a = 1.0 - smoothstep(-i.soft, i.soft, d);
+`		a = 1.0 - smoothstep(-i.soft, i.soft, d);
 	} else {
+` +
 		// fwidth is the hardware derivative of the distance in screen space, so
 		// this is one pixel of gradient at 100% and at 200% alike -- the AA does
 		// not need to know the DPI. Guarded against zero, which happens where
 		// the field is flat (a fully interior pixel) and would make smoothstep
 		// undefined.
-		float aa = max(fwidth(d), 1e-5);
+`		float aa = max(fwidth(d), 1e-5);
 		if (i.stroke > 0.0) {
+` +
 			// A RING: coverage inside the outer edge times coverage
 			// outside the inner edge, which is the same field shifted in by
 			// the stroke width. A LINEAR ramp one pixel wide, not the fill's smoothstep:
@@ -168,7 +178,7 @@ float4 ps_main(VSOut i) : SV_TARGET {
 			// 1px ring on whole pixels lands as ONE fully covered pixel column
 			// (d = -0.5 gives 1 x 1) instead of the 0.71 + 0.16 smear smoothstep's
 			// two-pixel-wide ramp gives -- a border that reads as blurred.
-			a = saturate(0.5 - d / aa) * saturate(0.5 + (d + i.stroke) / aa);
+`			a = saturate(0.5 - d / aa) * saturate(0.5 + (d + i.stroke) / aa);
 		} else {
 			a = 1.0 - smoothstep(-aa, aa, d);
 		}
@@ -177,6 +187,7 @@ float4 ps_main(VSOut i) : SV_TARGET {
 }
 `
 
+@(optimization_mode = "favor_size")
 quads_init :: proc(gfx: ^Gfx) -> (qp: Quad_Pipeline, ok: bool) {
 	vs_blob, vs_ok := compile_shader(QUAD_HLSL, "vs_main", "vs_5_0")
 	if !vs_ok {

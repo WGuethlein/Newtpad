@@ -261,6 +261,7 @@ click_now :: proc "contextless" () -> (now, dbl: u32) {
 // The non-client hit-test, pure: client coordinates in, HT_* out. wnd_proc's
 // WM_NCHITTEST is this plus the coordinate conversion, and the driver asks it
 // before every press so a click is non-client exactly when the OS would say so.
+@(optimization_mode = "favor_size")
 window_nc_hit :: proc "contextless" (w: ^Window, x, y: i32, zoomed: bool) -> int {
 	W, H := w.width, w.height
 	if !zoomed && !w.full.on {
@@ -1049,7 +1050,8 @@ window_click :: proc(w: ^Window, x, y: i32) {
 	w.last_click_x = -10_000 // no half of a double click
 }
 
-window_cursor_client :: proc(w: ^Window) -> (x, y: i32) {
+@(optimization_mode = "favor_size")
+window_cursor_client :: #force_no_inline proc(w: ^Window) -> (x, y: i32) {
 	// A windowless Window (the headless render path: no hwnd, just a size) has
 	// no client space to map into. ScreenToClient(nil) FAILS SILENTLY and leaves
 	// the point in SCREEN coordinates, so every hover hit-test downstream —
@@ -1694,6 +1696,7 @@ Sys_Colors :: struct {
 // Is Windows' high-contrast mode on, and its colors. Read at start and again
 // when WM_SETTINGCHANGE or WM_SYSCOLORCHANGE arrives (Window.contrast_changed).
 // Never called by a headless or driven instance: the driver sets the answer.
+@(optimization_mode = "favor_size")
 system_high_contrast :: proc() -> (on: bool, c: Sys_Colors) {
 	HIGHCONTRASTW :: struct {
 		cbSize, dwFlags:   u32,

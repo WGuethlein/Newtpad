@@ -14,7 +14,7 @@ package platform
 
 import "base:intrinsics"
 import base "src:base"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -73,6 +73,7 @@ install_allowed :: proc() -> bool {
 	return ok
 }
 
+@(optimization_mode = "favor_size")
 reg_set_sz :: proc(sub, name, value: string, expand := false) -> bool {
 	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_set_sz(sub, name, value, expand)}}
 	full, ok := reg_full(sub)
@@ -125,6 +126,7 @@ Reg_Read :: enum u8 {
 ERROR_MORE_DATA :: 234
 
 // A string value (REG_SZ or REG_EXPAND_SZ, NOT expanded). Temp-allocated.
+@(optimization_mode = "favor_size")
 reg_read_sz :: proc(sub, name: string) -> (value: string, expand: bool, res: Reg_Read) {
 	when NEWTPAD_TESTS {if g_reg_fake != nil {return reg_fake_read_sz(sub, name)}}
 	full, fok := reg_full(sub)
@@ -294,6 +296,7 @@ when NEWTPAD_TESTS {
 
 // A known folder's path ("" when Windows has none). Temp-allocated.
 @(private = "file")
+@(optimization_mode = "favor_size")
 folder_known :: proc(folder: win.GUID) -> string {
 	id := folder
 	p: win.LPWSTR
@@ -312,7 +315,8 @@ folder_start_menu_programs :: proc() -> string {return folder_known(win.FOLDERID
 
 // Two paths name the same file (case-insensitive, `/` = `\`, extended prefix and
 // 8.3 names resolved). For "is this exe the installed one".
-path_same_file :: proc(a, b: string) -> bool {
+@(optimization_mode = "favor_size")
+path_same_file :: #force_no_inline proc(a, b: string) -> bool {
 	norm :: proc(p: string) -> string {
 		s, _ := strings.replace_all(path_identity(p), "/", `\`, context.temp_allocator)
 		return strings.trim_right(s, `\`)
@@ -468,6 +472,7 @@ exe_is_newtpad :: proc(path: string) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 exe_version_info :: proc(path: string) -> (v: [3]int, ours: bool, ok: bool) {
 	m := win.LoadLibraryExW(wide_path(path), nil, {.LOAD_LIBRARY_AS_DATAFILE, .LOAD_LIBRARY_AS_IMAGE_RESOURCE})
 	if m == nil {return}
@@ -559,7 +564,8 @@ when NEWTPAD_TESTS {
 }
 
 @(private = "file")
-move_file :: proc(from, to: string, replace := false) -> bool {
+@(optimization_mode = "favor_size")
+move_file :: #force_no_inline proc(from, to: string, replace := false) -> bool {
 	flags := win.MOVEFILE_WRITE_THROUGH
 	if replace {flags |= win.MOVEFILE_REPLACE_EXISTING}
 	return bool(win.MoveFileExW(wide_path(from), wide_path(to), flags))
@@ -570,6 +576,7 @@ move_file :: proc(from, to: string, replace := false) -> bool {
 // blocks this one; and more than one per process, because a second update in one
 // run finds the first name held by the image that still runs. exe_cleanup_beside
 // deletes these at the next start.
+@(optimization_mode = "favor_size")
 exe_aside_name :: proc(target: string, nth := 1) -> string {
 	if nth <= 1 {return fmt.tprintf("%s.old-%d", target, process_id())}
 	return fmt.tprintf("%s.old-%d-%d", target, process_id(), nth)
@@ -580,6 +587,7 @@ EXE_ASIDE_NAMES :: 9
 
 // The first of them that is free, or that can be made free.
 @(private = "file")
+@(optimization_mode = "favor_size")
 exe_aside_free :: proc(target: string) -> string {
 	for i in 1 ..= EXE_ASIDE_NAMES {
 		n := exe_aside_name(target, i)
@@ -590,6 +598,7 @@ exe_aside_free :: proc(target: string) -> string {
 
 // The name the new exe is written to first: `<target>.new-<pid>`. Per process, so
 // two copies that update at the same moment never write one file.
+@(optimization_mode = "favor_size")
 exe_staged_name :: proc(target: string) -> string {
 	return fmt.tprintf("%s.new-%d", target, process_id())
 }
@@ -610,6 +619,7 @@ exe_folder_writable :: proc(target: string) -> bool {
 // and the `.new` and `.bad` of versions before the names had a number. Lowercase. The number of a
 // process that still runs is not a leftover: it may be writing that file now.
 // `.previous` never is: it can be the only copy of Newtpad left.
+@(optimization_mode = "favor_size")
 exe_leftover_suffix :: proc(rest: string) -> bool {
 	if rest == ".new" || rest == ".bad" {return true}
 	for p in ([]string{".old-", ".new-", ".bad-"}) {
@@ -630,7 +640,8 @@ exe_leftover_suffix :: proc(rest: string) -> bool {
 
 // Where a roll back that failed keeps the old exe: `<target>.previous`. Nothing
 // deletes it automatically; the error line names it.
-exe_previous_name :: proc(target: string) -> string {
+@(optimization_mode = "favor_size")
+exe_previous_name :: #force_no_inline proc(target: string) -> string {
 	return strings.concatenate({target, ".previous"}, context.temp_allocator)
 }
 
@@ -642,6 +653,7 @@ exe_previous_name :: proc(target: string) -> string {
 // The handle goes with the NAME it was opened by. Once another file has taken that
 // name (replace in one step), a handle made through it protects nothing any more.
 @(private = "file")
+@(optimization_mode = "favor_size")
 rename_open :: proc(path: string) -> win.HANDLE {
 	TRIES :: 30
 	for i in 0 ..< TRIES {
@@ -674,6 +686,7 @@ Rename_Way :: enum u8 {
 // Give the open file the name `to`. False when Windows will not, and then nothing
 // has changed.
 @(private = "file")
+@(optimization_mode = "favor_size")
 rename_to :: proc(h: win.HANDLE, to: string, way: Rename_Way) -> bool {
 	if h == nil {return false}
 	FileRenameInfo :: 3
@@ -729,6 +742,7 @@ readonly_clear :: proc(path: string) -> bool {
 }
 
 // Delete a file that is Newtpad's by its exact name, read-only or not.
+@(optimization_mode = "favor_size")
 exe_delete_left :: proc(path: string) -> bool {
 	readonly_clear(path)
 	return file_delete(path)
@@ -753,6 +767,7 @@ swap_unlock :: proc(h: win.HANDLE) {
 
 // Does the file at `path` hold exactly these bytes?
 @(private = "file")
+@(optimization_mode = "favor_size")
 exe_is :: proc(path: string, size: int, hash: [32]u8) -> bool {
 	back, ok := file_read_all(path, context.allocator) // the heap: this runs on a worker, and the exe is megabytes
 	defer delete(back)
@@ -780,6 +795,7 @@ exe_is :: proc(path: string, size: int, hash: [32]u8) -> bool {
 //
 // Before a failure is reported the target is looked at: the wanted bytes there are a
 // success, whoever put them, and .No_Exe is said only when nothing is there.
+@(optimization_mode = "favor_size")
 exe_replace :: proc(target: string, data: []u8) -> (res: Replace_Result) {
 	when NEWTPAD_TESTS {if !install_allowed() {return .Write_Failed}}
 	lock := swap_lock()
@@ -889,6 +905,7 @@ exe_replace :: proc(target: string, data: []u8) -> (res: Replace_Result) {
 // The roll back failed: keep the old exe under a name the next start's cleanup
 // does not delete, and log where. Returns `r`.
 @(private = "file")
+@(optimization_mode = "favor_size")
 replace_keep_old :: proc(target, aside: string, r: Replace_Result) -> Replace_Result {
 	prev := exe_previous_name(target)
 	if move_file(aside, prev, true) {
@@ -952,6 +969,7 @@ exe_repair_beside :: proc(dir: string) -> bool {
 //
 // Never when nothing is at `target`: then an `.old-*` may be the only copy of
 // Newtpad left (a roll back that failed). `.previous` is never deleted here.
+@(optimization_mode = "favor_size")
 exe_cleanup_beside :: proc(target: string) -> int {
 	if e, _ := path_exists(target); !e {return 0}
 	cut := strings.last_index_any(target, `\/`)
@@ -980,6 +998,7 @@ file_move :: proc(from, to: string) -> bool {
 
 // A yes/no message box for the uninstall mode (no window, no renderer there; the
 // crash reporter's exception to spec). `default_no`: No has the focus.
+@(optimization_mode = "favor_size")
 message_yes_no :: proc(title, text: string, default_no := false) -> bool {
 	MB_YESNO :: 0x4
 	MB_ICONQUESTION :: 0x20
@@ -991,7 +1010,8 @@ message_yes_no :: proc(title, text: string, default_no := false) -> bool {
 	return win.MessageBoxW(nil, win.utf8_to_wstring(text), win.utf8_to_wstring(title), flags) == IDYES
 }
 
-message_info :: proc(title, text: string) {
+@(optimization_mode = "favor_size")
+message_info :: #force_no_inline proc(title, text: string) {
 	MB_ICONINFORMATION :: 0x40
 	when NEWTPAD_TESTS {return}
 	win.MessageBoxW(nil, win.utf8_to_wstring(text), win.utf8_to_wstring(title), MB_ICONINFORMATION)

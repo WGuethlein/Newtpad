@@ -15,7 +15,7 @@
 // tooltip_view joins them; the draw and tooltiptest both read tooltip_view.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:time"
 import plat "src:platform"
 import rd "src:renderer"
@@ -80,10 +80,12 @@ TIP_HIDE :: "Change this text"
 TIP_HIDE_X :: "Show these lines again"
 TIP_HIDE_MORE :: "Show all the hidden texts"
 
+@(optimization_mode = "favor_size")
 tip_more_tabs :: proc(n: int) -> string {return fmt.tprintf("%d more %s", n, "tab" if n == 1 else "tabs")}
 
 // "Label (Chord)", or the label alone when the command has no chord now.
 @(private = "file")
+@(optimization_mode = "favor_size")
 tip_with_chord :: proc(label: string, cmd: Command_Id) -> string {
 	if ch := command_chord(cmd); ch != "" {return fmt.tprintf("%s (%s)", label, ch)}
 	return label
@@ -91,6 +93,7 @@ tip_with_chord :: proc(label: string, cmd: Command_Id) -> string {
 
 // What a click on a footer cell does, in a few words. "" = no tooltip (a cell
 // that does nothing on a click has nothing to say that its label does not).
+@(optimization_mode = "favor_size")
 footer_cell_tip :: proc(c: ^Footer_Cell) -> string {
 	if c == nil {return ""}
 	switch c.kind {
@@ -140,6 +143,7 @@ footer_tip_cmd :: proc(k: Footer_Kind) -> Command_Id {
 
 // Previous and Next: what they do and their key; dimmed, why.
 // find_can_step is the draw's own "is it dimmed" predicate.
+@(optimization_mode = "favor_size")
 find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
 	if !find_can_step(doc, V.env) {
 		if len(doc.find.query) == 0 {return "Type the text to find"}
@@ -154,6 +158,7 @@ find_step_tip :: proc(doc: ^Document, V: Find_Card_View, next: bool) -> string {
 // The other controls of Find that have no words, or whose words do not say all: "" for
 // one that needs none (a field, the link).
 @(private = "file")
+@(optimization_mode = "favor_size")
 find_tip :: proc(doc: ^Document, t: ^plat.Text, V: Find_Card_View, h: ui.Find_Hit) -> (s: string, r: ui.Rect) {
 	#partial switch h.kind {
 	case .Options:

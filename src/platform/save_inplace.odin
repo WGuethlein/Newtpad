@@ -83,6 +83,7 @@ in_place_check :: proc(real: string) -> (err: Write_Error, code: u32) {
 
 // Open the file to hold `new_size` bytes, and give it that length. A full disk says no
 // here, and the file gets its old length back.
+@(optimization_mode = "favor_size")
 in_place_begin :: proc(real: string, new_size: i64, expect := Commit_Expect{}) -> (ip: In_Place, err: Write_Error, code: u32) {
 	refuse :: proc() -> (In_Place, Write_Error, u32) {
 		e := u32(win.GetLastError())
@@ -191,6 +192,7 @@ in_place_write :: proc(ip: ^In_Place, data: []u8) -> bool {
 // All the bytes are here (`whole`), or they will not come. Flushes and closes. .None:
 // the file holds the new text and nothing else. .Half_Written: it holds a mix. Anything
 // else: it is as it was.
+@(optimization_mode = "favor_size")
 in_place_end :: proc(ip: ^In_Place, whole: bool) -> (err: Write_Error, code: u32) {
 	ok := whole && !ip.fails
 	if ok {

@@ -6,7 +6,7 @@
 // long as the tab was open. Every open here is share-read|write|delete.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import win "core:sys/windows"
@@ -87,6 +87,7 @@ drive_type_cached :: proc(letter: u8) -> u32 {
 // the comment on drive_type_cache -- this must never read the cache). Drive-letter
 // paths are checked by volume type; UNC / relative paths are treated as
 // non-fixed (a private copy).
+@(optimization_mode = "favor_size")
 drive_is_fixed_live :: proc(path: string) -> bool {
 	when NEWTPAD_TESTS {if drive_not_fixed_test {return false}}
 	if len(path) >= 3 && path[1] == ':' {
@@ -178,6 +179,7 @@ path_auto_readable :: proc(path: string) -> bool {
 // with trailing spaces dropped, case folded -- the widest of the rules Windows
 // has used, so `con.png` is refused even where Windows 11 would call it a file.
 @(private)
+@(optimization_mode = "favor_size")
 path_has_dos_device :: proc(rest: string) -> bool {
 	s := rest
 	for len(s) > 0 {
@@ -312,7 +314,8 @@ file_stamp_same_file :: proc(a, b: File_Stamp) -> bool {
 // (file_stamp), and a document's baseline usually does (the open's handle), so
 // a plain == would call every watched file changed on every poll -- the exact
 // bug session.odin's format-2 comment describes, back again.
-file_stamp_same :: proc(a, b: File_Stamp) -> bool {
+@(optimization_mode = "favor_size")
+file_stamp_same :: #force_no_inline proc(a, b: File_Stamp) -> bool {
 	return a.ok == b.ok && a.mtime == b.mtime && a.size == b.size && file_stamp_same_file(a, b)
 }
 
@@ -329,6 +332,7 @@ when NEWTPAD_TESTS {
 // system without FileIdInfo). Package-private: file_source.odin stamps its own
 // handles with it.
 @(private)
+@(optimization_mode = "favor_size")
 handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 	when NEWTPAD_TESTS {if handle_stamp_fail {return {}}}
 	bi: win.FILE_BASIC_INFO
@@ -409,7 +413,8 @@ handle_stamp :: proc(h: win.HANDLE) -> File_Stamp {
 // which is also the 06-03 fix. A NEW UI-thread caller is not covered by that
 // argument, and there is no bounded or off-thread stat helper in the tree to
 // reach for instead.
-file_stamp :: proc(path: string) -> File_Stamp {
+@(optimization_mode = "favor_size")
+file_stamp :: #force_no_inline proc(path: string) -> File_Stamp {
 	d: win.WIN32_FILE_ATTRIBUTE_DATA
 	if !win.GetFileAttributesExW(wide_path(path), win.GetFileExInfoStandard, &d) {
 		return File_Stamp{}
@@ -447,6 +452,7 @@ when NEWTPAD_TESTS {
 // file_stamp, plus the class of its failure. The same cheap stat (a reparse
 // point through file_stamp_id); a reparse point whose open fails is classed by
 // the error of that open.
+@(optimization_mode = "favor_size")
 file_stamp_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
 	when NEWTPAD_TESTS {
 		if stamp_fail_path != "" && strings.equal_fold(stamp_fail_path, path) {return {}, stamp_fail_class}
@@ -490,7 +496,8 @@ when NEWTPAD_TESTS {
 	stamp_id_opens: int
 }
 
-file_stamp_id :: proc(path: string) -> File_Stamp {
+@(optimization_mode = "favor_size")
+file_stamp_id :: #force_no_inline proc(path: string) -> File_Stamp {
 	when NEWTPAD_TESTS {stamp_id_opens += 1}
 	h := win.CreateFileW(
 		wide_path(path),
@@ -523,6 +530,7 @@ when NEWTPAD_TESTS {
 // the Save As target just before the write to it opens it anyway, and on the
 // tab's own file only when the target exists on the volume the tab's file was
 // last seen on (spec, "The cost").
+@(optimization_mode = "favor_size")
 file_identity_why :: proc(path: string) -> (File_Stamp, Stamp_Fail) {
 	when NEWTPAD_TESTS {
 		stamp_id_opens += 1
@@ -581,6 +589,7 @@ when NEWTPAD_TESTS {
 	file_reader_fail_code: u32
 }
 
+@(optimization_mode = "favor_size")
 file_reader_open :: proc(path: string) -> (r: File_Reader, s0: File_Stamp, ok: bool) {
 	h := win.CreateFileW(
 		wide_path(path),
@@ -612,6 +621,7 @@ file_reader_stamp :: proc(r: ^File_Reader) -> File_Stamp {
 
 // Read up to len(dst) bytes at `off`. Returns how many arrived; fewer than asked
 // means the file ended there, or the read failed (then r.err says why).
+@(optimization_mode = "favor_size")
 file_reader_read :: proc(r: ^File_Reader, off: i64, dst: []u8) -> int {
 	r.err = 0
 	if r.h == nil || len(dst) == 0 {return 0}
@@ -759,13 +769,15 @@ file_read_range :: proc(path: string, offset: i64, count: int, allocator := cont
 // ceiling. Reachable in practice: NEWTPAD_SESSION_DIR relocates the whole store,
 // so a long override lost the session, the settings, the keymap and the log --
 // each without saying anything.
-file_read_all :: proc(path: string, allocator := context.allocator) -> ([]u8, bool) {
+@(optimization_mode = "favor_size")
+file_read_all :: #force_no_inline proc(path: string, allocator := context.allocator) -> ([]u8, bool) {
 	st := file_stamp(path)
 	if !st.ok {return nil, false}
 	if st.size == 0 {return make([]u8, 0, allocator), true}
 	return file_read_range(path, 0, int(st.size), allocator)
 }
 
+@(optimization_mode = "favor_size")
 file_write_atomic :: proc(path: string, data: []u8) -> bool {
 	err := file_write_atomic_err(path, data)
 	return err == .None
@@ -807,6 +819,7 @@ Commit_Expect :: struct {
 
 // What a save asks about a file: which one it is, its size and its time. Where the user may not
 // open it, what its folder says of it, with no identity.
+@(optimization_mode = "favor_size")
 file_look :: proc(path: string) -> (now: File_Stamp, why: Stamp_Fail) {
 	now, why = file_identity_why(path)
 	if !now.ok && why != .Not_Found {
@@ -818,6 +831,7 @@ file_look :: proc(path: string) -> (now: File_Stamp, why: Stamp_Fail) {
 // Is the file at `real` still that one? By identity, size and time. A file that is gone is no
 // other version: the save makes it again. Attributes are not looked at, so a scanner or a
 // cloud folder that sets one has changed nothing.
+@(optimization_mode = "favor_size")
 commit_expect_holds :: proc(real: string, e: Commit_Expect) -> bool {
 	if !e.on {return true}
 	now, why := file_look(real)
@@ -844,6 +858,7 @@ commit_expect_is :: proc(e: Commit_Expect, now: File_Stamp, why: Stamp_Fail) -> 
 
 // `vanishes`: for a write that can take long. Where Windows does not give the right to
 // delete, or the file system has no such mark, the new file is an ordinary one.
+@(optimization_mode = "favor_size")
 atomic_write_begin :: proc(path: string, vanishes := false) -> (aw: Atomic_Write, ok: bool) {
 	h := win.INVALID_HANDLE_VALUE
 	tmp: string
@@ -872,9 +887,10 @@ tmp_vanishes_set :: proc(h: win.HANDLE, on: bool) -> bool {
 // Any other error ends it. A FOLDER with the first name is one: Windows answers
 // "access denied", not "file exists". The tests of a failed save stand on that.
 @(private = "file")
+@(optimization_mode = "favor_size")
 atomic_tmp_create :: proc(path: string, also: win.DWORD = 0) -> (h: win.HANDLE, tmp: string) {
 	head, cut := atomic_tmp_head(path)
-	seed := u64(time.tick_now()._nsec) ~ u64(win.GetCurrentProcessId()) << 32
+	seed := u64(base.tick()._nsec) ~ u64(win.GetCurrentProcessId()) << 32
 	for i in 0 ..< 32 {
 		if i == 0 {
 			tmp = strings.concatenate({path, ".newtpad~"})
@@ -904,6 +920,7 @@ atomic_tmp_create :: proc(path: string, also: win.DWORD = 0) -> (h: win.HANDLE, 
 
 // What the second name keeps of `path`, and how many letters and digits follow it.
 @(private = "file")
+@(optimization_mode = "favor_size")
 atomic_tmp_head :: proc(path: string) -> (head: string, cut: int) {
 	name := path[strings.last_index_any(path, "\\/") + 1:]
 	cut = clamp(strings.rune_count(name) / 8, 1, 8)
@@ -919,6 +936,7 @@ atomic_tmp_head :: proc(path: string) -> (head: string, cut: int) {
 
 // Is `name` one of the names atomic_tmp_create gives the new file for one called `of`?
 // For a sweep: what it says yes to is deleted.
+@(optimization_mode = "favor_size")
 atomic_tmp_is_of :: proc(name, of: string) -> bool {
 	stem := strings.trim_suffix(name, ".newtpad~")
 	if stem == name {return false}
@@ -942,7 +960,8 @@ atomic_tmp_open :: proc(tmp: string, also: win.DWORD) -> win.HANDLE {
 }
 
 // Write one chunk; false on any write failure (disk full). Caller then aborts.
-atomic_write :: proc(aw: ^Atomic_Write, data: []u8) -> bool {
+@(optimization_mode = "favor_size")
+atomic_write :: #force_no_inline proc(aw: ^Atomic_Write, data: []u8) -> bool {
 	when NEWTPAD_TESTS {if atomic_write_hook != nil {atomic_write_hook(int(atomic_write_size(aw)))}}
 	total := 0
 	for total < len(data) {
@@ -956,6 +975,7 @@ atomic_write :: proc(aw: ^Atomic_Write, data: []u8) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 atomic_write_free :: proc(aw: ^Atomic_Write) {
 	delete(aw.tmp)
 	delete(aw.dst)
@@ -977,7 +997,7 @@ atomic_write_free :: proc(aw: ^Atomic_Write) {
 file_replace :: proc(dst, src: string) -> bool {
 	when NEWTPAD_TESTS {
 		atomic_gap_us = time.duration_microseconds(time.tick_since(atomic_look_at))
-		t := time.tick_now()
+		t := base.tick()
 		defer atomic_replace_us = time.duration_microseconds(time.tick_since(t))
 	}
 	return bool(
@@ -1053,6 +1073,7 @@ commit_retryable :: proc(e: u32) -> bool {
 // Have the bytes reached the disk? Any thread, once, before the commit: it can take as long
 // as the write itself. A full disk or a dropped share says no here, to data that the writes
 // left in the cache.
+@(optimization_mode = "favor_size")
 atomic_write_flush :: proc(aw: ^Atomic_Write) -> bool {
 	when NEWTPAD_TESTS {
 		if atomic_flush_readonly {
@@ -1116,6 +1137,7 @@ thread_io_cancel :: proc(th: rawptr) -> bool {return bool(CancelSynchronousIo(wi
 //
 // A file is kept only when an old one was there and is gone now: once, and not one more
 // for every try of a caller that tries again by itself.
+@(optimization_mode = "favor_size")
 atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Error {
 	if aw.flushed == .Not_Yet {atomic_write_flush(aw)}
 	flushed, flush_err := aw.flushed == .Yes, aw.flush_err
@@ -1148,7 +1170,7 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 				if at.ok && file_stamp_has_id(at) && file_stamp_has_id(new_is) && file_stamp_same_file(at, new_is) {return true, 0, false}
 				return false, 0, true
 			}
-			when NEWTPAD_TESTS {atomic_look_at = time.tick_now()}
+			when NEWTPAD_TESTS {atomic_look_at = base.tick()}
 			when NEWTPAD_TESTS {
 				atomic_commit_attempts[0 if step == "replace" else 1] += 1
 				if atomic_commit_fault != nil {
@@ -1217,6 +1239,7 @@ atomic_write_commit :: proc(aw: ^Atomic_Write, kept: ^string = nil) -> Write_Err
 	return why
 }
 
+@(optimization_mode = "favor_size")
 atomic_write_abort :: proc(aw: ^Atomic_Write) {
 	win.CloseHandle(aw.h)
 	win.DeleteFileW(wide_path(aw.tmp))
@@ -1254,6 +1277,7 @@ file_write_atomic_err :: proc(path: string, data: []u8) -> Write_Error {
 // where a long path is unreachable anyway: the dialogs cannot navigate past
 // MAX_PATH.)
 @(private = "file")
+@(optimization_mode = "favor_size")
 build_filter :: proc(dst: ^[256]u16, parts: []string) {
 	i := 0
 	for s in parts {
@@ -1273,6 +1297,7 @@ build_filter :: proc(dst: ^[256]u16, parts: []string) {
 // (so a name typed without an extension becomes name.txt). Returns the chosen
 // path (heap-allocated) or ok=false if canceled. `name`: the file name that the field
 // starts with, with its extension; the person can type over it.
+@(optimization_mode = "favor_size")
 file_save_dialog :: proc(owner: win.HWND, name := "") -> (path: string, ok: bool) {
 	// Driven: the dialog oracle answers (drive.odin); nothing is shown.
 	when NEWTPAD_TESTS {
@@ -1329,6 +1354,7 @@ file_save_dialog :: proc(owner: win.HWND, name := "") -> (path: string, ok: bool
 
 // Native Open dialog. Returns the chosen path (temp-allocated; the caller clones
 // it) or ok=false if canceled. The file must exist (OFN_FILEMUSTEXIST).
+@(optimization_mode = "favor_size")
 file_open_dialog :: proc(owner: win.HWND) -> (path: string, ok: bool) {
 	when NEWTPAD_TESTS {
 		if g_drive.on {
@@ -1401,6 +1427,7 @@ when NEWTPAD_TESTS {
 // and a start with no graphics at all (program/startup_gfx.odin). Both run when
 // there is no renderer to draw the in-app notice -- the same reason crash.odin
 // keeps its box. Every other failure is a notice.
+@(optimization_mode = "favor_size")
 message_error :: proc(owner: win.HWND, text: string) {
 	when NEWTPAD_TESTS {
 		// A child process's box, for its parent test (gfxfailtest): the driver
@@ -1533,6 +1560,7 @@ URL_SCHEMES := [?]string{"http://", "https://", "mailto:"}
 
 // True if `s` is a URL we are willing to open. file:// is deliberately absent:
 // it is a path, and paths go through the classify-and-reveal path below.
+@(optimization_mode = "favor_size")
 url_is_openable :: proc(s: string) -> bool {
 	for scheme in URL_SCHEMES {
 		if len(s) > len(scheme) && strings.equal_fold(s[:len(scheme)], scheme) {
@@ -1545,6 +1573,7 @@ url_is_openable :: proc(s: string) -> bool {
 // A web or mail address in the form the shell is given (base.url_shell_text), or
 // ok=false when it has none. The one producer: shell_open_url hands over what
 // this returns, and a link asks it before a click to say why it will not open.
+@(optimization_mode = "favor_size")
 url_for_shell :: proc(url: string) -> (out: string, ok: bool) {
 	if !url_is_openable(url) {return "", false}
 	return base.url_shell_text(url, idn_to_ascii)
@@ -1577,6 +1606,7 @@ shell_open_url :: proc(url: string) -> bool {
 // command line. explorer.exe does not accept \\?\, so a path too long for the
 // plain form cannot be shown there, and a prefix would break the short ones.
 @(private = "file")
+@(optimization_mode = "favor_size")
 shell_execute :: proc(what, target, args: string) -> bool {
 	if args != "" && !base.program_path_ok(target) {return false}
 	wtarget := win.utf8_to_wstring(target, context.temp_allocator)
@@ -1595,6 +1625,7 @@ shell_execute :: proc(what, target, args: string) -> bool {
 
 // Windows' own Explorer, by its full path. "" when Windows does not name its
 // folder: then nothing is started.
+@(optimization_mode = "favor_size")
 explorer_exe :: proc(allocator := context.temp_allocator) -> string {
 	buf: [win.MAX_PATH]u16
 	n := GetSystemWindowsDirectoryW(&buf[0], u32(len(buf)))
@@ -1656,6 +1687,7 @@ when NEWTPAD_TESTS {
 // Select `path` in Explorer rather than opening it. This is what a non-text
 // file gets: the user sees where it is and decides what to do, and nothing we
 // did executed it. Refuses a path that cannot stand between quotes.
+@(optimization_mode = "favor_size")
 shell_reveal :: proc(path: string) -> bool {
 	if !base.shell_path_ok(path) {return false}
 	when NEWTPAD_TESTS {
@@ -1673,6 +1705,7 @@ shell_reveal :: proc(path: string) -> bool {
 // and while the only caller builds its path from session_dir rather than from
 // document text, a guard that lives in the helper is one a future caller cannot
 // forget. The same holds for the characters: base.shell_path_ok.
+@(optimization_mode = "favor_size")
 shell_open_folder :: proc(path: string) -> bool {
 	if !base.shell_path_ok(path) {return false}
 	exists, is_dir := path_exists(path)
@@ -1733,7 +1766,8 @@ file_close :: proc(fv: ^File_View) {
 // one up by name: an installed copy, a build directory copy and a portable copy on
 // a USB stick are all plausibly on the machine at once, and a torn-off tab must
 // open in the same build the user is looking at.
-exe_path :: proc(allocator := context.temp_allocator) -> string {
+@(optimization_mode = "favor_size")
+exe_path :: #force_no_inline proc(allocator := context.temp_allocator) -> string {
 	buf: [win.MAX_PATH_WIDE]u16
 	n := win.GetModuleFileNameW(nil, &buf[0], u32(len(buf)))
 	if n == 0 || int(n) >= len(buf) {return ""}
@@ -1750,6 +1784,7 @@ exe_path :: proc(allocator := context.temp_allocator) -> string {
 // escaped, because the one argument that matters here is a file path and paths
 // contain spaces. Windows has no argv: the child re-parses this string, so the
 // quoting is the interface.
+@(optimization_mode = "favor_size")
 process_spawn :: proc(exe: string, args: []string) -> bool {
 	if !base.program_path_ok(exe) {return false} // a bare name is looked up in the current folder too
 	sb := strings.builder_make(context.temp_allocator)

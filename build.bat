@@ -59,8 +59,13 @@ REM /DELAYLOAD: those parents load at their first call instead, after main has t
 REM Windows to look in System32 only (src\platform\dllsearch.odin). A new system
 REM library that is not a KnownDLL belongs in this list; tools\drive\dllplanttest.py
 REM --scan tells.
+REM
+REM /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib: the C runtime comes in two halves.
+REM The compiler's half (start code, memcpy, exceptions) stays inside the exe; the half
+REM that is a part of Windows (ucrtbase.dll, in memory already for user32) is used from
+REM there and not copied in. 0.1 MB less, and nothing to install.
 set "OPT=-debug"
-set "NP_LINK=/STACK:8388608 /DEPENDENTLOADFLAG:0x800"
+set "NP_LINK=/STACK:8388608 /DEPENDENTLOADFLAG:0x800 /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib"
 for %%D in (d3d11 dxgi D3DCOMPILER_47 DWrite WindowsCodecs dwmapi dbghelp urlmon WINHTTP) do set "NP_LINK=!NP_LINK! /DELAYLOAD:%%D.dll"
 set "RELSYM=-debug -define:NEWTPAD_DEBUG=false -source-code-locations:filename"
 if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
@@ -81,9 +86,42 @@ REM STATUS_STACK_OVERFLOW twice from this.
 REM This one flag (applies to both debug and release, since both go through
 REM this same invocation via %OPT%) raises the ceiling so the next added test
 REM case doesn't crash with a cause that's invisible from the error alone.
-odin build src\program -out:build\newtpad.exe %OPT% -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
+REM
+REM A shipped release is built through build\product, a junction to src\program that
+REM lives as long as the build. Odin names a project after its folder, and the test files
+REM start with "#+build-project-name !product": so a release has neither them nor what
+REM they import, which made it 0.16 MB larger (src\program\harness.odin). rmdir takes the
+REM junction away and never what is behind it.
+REM
+REM ODIN_CRYPTO_COMPACT is the crypto library's own switch: a signature check without
+REM 56 KB of ready-made numbers. It takes a fraction of a millisecond longer, and there
+REM is one check of the license per start and one per update.
+set "MAIN=src\program"
+if "%1"=="release" if not "%2"=="tests" set "MAIN=build\product"
+if exist build\product rmdir build\product
+if "%MAIN%"=="build\product" mklink /J build\product src\program >nul
+if "%MAIN%"=="build\product" if not exist build\product\main.odin (
+	echo build: could not make the junction build\product
+	exit /b 1
+)
+REM The last exe goes first. A build that failed must not leave one behind that a script
+REM then takes for the new one (2026-12-24: that one was a release, and a sweep of test modes
+REM opened ordinary windows with it for nine minutes).
+if exist build\newtpad.exe del /f /q build\newtpad.exe 2>nul
+if exist build\newtpad.exe (
+	echo build: build\newtpad.exe is running or locked - close it and build again
+	if exist build\product rmdir build\product
+	exit /b 1
+)
+odin build %MAIN% -out:build\newtpad.exe %OPT% -define:ODIN_CRYPTO_COMPACT=true -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
 REM A compiler that crashes ends with a negative code, and "if errorlevel 1" lets that pass.
-if not "%errorlevel%"=="0" exit /b 1
+set "BUILT=%errorlevel%"
+if exist build\product rmdir build\product
+if not "%BUILT%"=="0" exit /b 1
+if not exist build\newtpad.exe (
+	echo build: the compiler ended without an exe and without a word - build again
+	exit /b 1
+)
 
 if "%1"=="run" build\newtpad.exe
 if "%2"=="run" build\newtpad.exe

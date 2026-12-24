@@ -1,3 +1,4 @@
+#+build-project-name !product
 package base
 
 import "core:fmt"

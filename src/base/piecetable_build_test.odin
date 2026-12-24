@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Tests of Pt_Build: a whole new tree, in one pass over the text.
 package base
 

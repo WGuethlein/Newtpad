@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `saveruntest`: a save that goes on beside the window (save_run.odin).
 //
 // THE TRUTH IS THE BYTES ON DISK. A gate on the worker holds a save at a place, so each

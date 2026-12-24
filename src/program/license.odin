@@ -26,8 +26,7 @@
 // Read from NEWTPAD_VERSION: 1.0.0 turns selling on with no other change.
 package main
 
-import "core:fmt"
-import "core:os"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -84,6 +83,7 @@ when NEWTPAD_TESTS {
 	}
 }
 
+@(optimization_mode = "favor_size")
 license_keys :: proc() -> base.License_Keys {
 	when NEWTPAD_TESTS {if g_license_test_keys_on {return {} if g_license_test_keys_none else g_license_test_keys}}
 	return base.license_keys_parse(LICENSE_PUBKEY_TEXT)
@@ -139,6 +139,7 @@ license_covered :: proc(st: ^License_State) -> bool {
 
 // 0 when the PC's clock is wrong for certain: before the day this build was made (less one
 // for the time zone). A PC with an empty battery starts in the past, day after day.
+@(optimization_mode = "favor_size")
 license_today :: proc() -> int {
 	d := license_today_date()
 	if !base.license_date_valid(d) {return 0}
@@ -155,13 +156,15 @@ license_dir :: proc() -> (string, bool) {
 	return session_root()
 }
 
-license_file_path :: proc() -> (string, bool) {
+@(optimization_mode = "favor_size")
+license_file_path :: #force_no_inline proc() -> (string, bool) {
 	dir, ok := license_dir()
 	if !ok {return "", false}
 	return fmt.tprintf("%s\\license.txt", dir), true
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 license_state_path :: proc() -> (string, bool) {
 	dir, ok := license_dir()
 	if !ok {return "", false}
@@ -204,6 +207,7 @@ license_load :: proc(st: ^License_State) -> (known: bool) {
 // 0.141.0 to 0.142.1 wrote while they sold nothing, is not read: a 0.x user who updates to
 // 1.0 has the quiet days from then.
 @(private = "file")
+@(optimization_mode = "favor_size")
 license_use_read :: proc() -> (u: base.License_Use, ok: bool) {
 	path, has := license_state_path()
 	if !has {return}
@@ -263,7 +267,7 @@ license_start :: proc(app: ^App) {
 	when NEWTPAD_TESTS {
 		// A driven instance's pictures and tests: trust the test key, and show the selling
 		// state whatever the version ("key"). A date after it is today's.
-		if t := os.get_env("NEWTPAD_LICENSE_TEST", context.temp_allocator); strings.has_prefix(t, "key") {
+		if t := plat.env_text("NEWTPAD_LICENSE_TEST"); strings.has_prefix(t, "key") {
 			g_license_test_major_on, g_license_test_major = true, 1
 			license_test_keys_enable()
 			g_license_test_today, _ = base.license_date_parse(strings.trim_prefix(t[3:], ","))
@@ -305,6 +309,7 @@ license_verdict_text :: proc(v: base.License_Verdict) -> string {
 // key's fields "Licensed to Dana Smith, Acme Corp (25 seats). Updates until
 // 2029-12-19." One seat is not said. Temp-allocated. The name and the org as
 // SHOWN: no bidi or zero-width characters (base.license_name_display).
+@(optimization_mode = "favor_size")
 license_summary :: proc(st: ^License_State) -> string {
 	ub: [10]u8
 	nb, ob: [base.LICENSE_NAME_MAX]u8
@@ -347,6 +352,7 @@ license_enter :: proc(app: ^App, text: string) -> base.License_Verdict {
 }
 
 // "Paste license key" (About), "Enter key" (the reminder), the palette.
+@(optimization_mode = "favor_size")
 license_enter_clipboard :: proc(app: ^App, w: ^plat.Window) {
 	text, ok := plat.clipboard_get_text(w.hwnd if w != nil else nil, context.temp_allocator)
 	if !ok || strings.trim_space(text) == "" {
@@ -356,6 +362,7 @@ license_enter_clipboard :: proc(app: ^App, w: ^plat.Window) {
 	license_enter(app, text)
 }
 
+@(optimization_mode = "favor_size")
 license_remove :: proc(app: ^App) {
 	st := &app.license
 	path, ok := license_file_path()

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- tooltip_layout without a window: the
 // box never covers its anchor, sits one gap from it, stays inside the window,
 // is centered on the anchor when there is room, and goes above when the anchor is

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- menu_panel_layout without a window:
 // the width rule, placement and flips, the work-area margin, scrolling, and that
 // the rows it hands out are the rows menu_panel_row_at answers for.

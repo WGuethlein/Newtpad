@@ -7,7 +7,7 @@
 // not a re-application of edits. See doc_history_goto.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import plat "src:platform"
 import rd "src:renderer"
 
@@ -45,6 +45,7 @@ history_move :: proc(app: ^App, delta: int) {
 
 // Jump the document to the highlighted state. The panel stays open so you can
 // keep scrubbing, which is the point of having a list rather than a stack.
+@(optimization_mode = "favor_size")
 history_activate :: proc(app: ^App) {
 	d := app_active(app)
 	if d == nil {return}
@@ -69,6 +70,7 @@ history_hover_update :: proc(app: ^App, win: ^plat.Window, width: f32) {
 
 // History index at client (x, y), or -1. Accounts for the scroll offset: the
 // row drawn k places down is entry top+k, not entry k.
+@(optimization_mode = "favor_size")
 history_row_at :: proc(app: ^App, mx, my, width: f32) -> int {
 	d := app_active(app)
 	if d == nil || !app.history.open {return -1}

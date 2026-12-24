@@ -18,8 +18,8 @@
 // Recovered folder.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:strconv"
 import "core:strings"
 import base "src:base"
@@ -49,7 +49,8 @@ kept_write :: proc(path: string, b: []u8) -> bool {
 	return kept_is(path, b)
 }
 
-kept_is :: proc(path: string, b: []u8) -> bool {
+@(optimization_mode = "favor_size")
+kept_is :: #force_no_inline proc(path: string, b: []u8) -> bool {
 	st := plat.file_stamp(path)
 	if !st.ok || st.size != i64(len(b)) {return false}
 	got, ok := plat.file_read_all(path, context.temp_allocator)
@@ -58,6 +59,7 @@ kept_is :: proc(path: string, b: []u8) -> bool {
 
 // The text of `d`, whole, is the content of `path`.
 @(private = "file")
+@(optimization_mode = "favor_size")
 kept_is_text :: proc(path: string, d: ^Document) -> bool {
 	st := plat.file_stamp(path)
 	if !st.ok || st.size != i64(d.pt.length) {return false}
@@ -69,6 +71,7 @@ kept_is_text :: proc(path: string, d: ^Document) -> bool {
 
 // An unsaved tab among `docs` with this file and exactly this text; with `any_file`, whatever
 // its file is.
+@(optimization_mode = "favor_size")
 doc_twin :: proc(docs: []^Document, path: string, text: []u8, any_file := false) -> ^Document {
 	for o in docs {
 		if o == nil || about_tab(o) || o.pt.length != len(text) || !doc_unsaved(o) {continue}
@@ -79,6 +82,7 @@ doc_twin :: proc(docs: []^Document, path: string, text: []u8, any_file := false)
 }
 
 // Is this text in the Recovered folder already?
+@(optimization_mode = "favor_size")
 recovered_has :: proc(text: []u8) -> bool {
 	dir, ok := recovered_dir(false)
 	if !ok {return false}
@@ -91,6 +95,7 @@ recovered_has :: proc(text: []u8) -> bool {
 
 // --- the marks ----------------------------------------------------------------------------
 
+@(optimization_mode = "favor_size")
 store_mark_of :: proc(dir: string) -> Store_Mark {
 	seq, st, _ := session_txt_base(dir)
 	return {filepath.base(dir), seq, st.mtime, "-"}
@@ -104,6 +109,7 @@ file_mark_of :: proc(path: string) -> Store_Mark {
 
 // What the stores of this account say they have taken over: the main one, and the one of
 // every window, a running one too. Temp-allocated.
+@(optimization_mode = "favor_size")
 store_marks :: proc() -> [dynamic]Store_Mark {
 	out := make([dynamic]Store_Mark, 0, 4, context.temp_allocator)
 	root, ok := session_root()
@@ -129,6 +135,7 @@ store_marks :: proc() -> [dynamic]Store_Mark {
 	return out
 }
 
+@(optimization_mode = "favor_size")
 store_marked :: proc(marks: []Store_Mark, m: Store_Mark) -> (left: string, ok: bool) {
 	if m.b == 0 {return} // it has no session.txt, or is gone
 	for x in marks {if x.name == m.name && x.a == m.a && x.b == m.b {return x.left, true}}
@@ -140,6 +147,7 @@ mark_line :: proc(m: Store_Mark) -> string {return fmt.tprintf("adopted %s %d %d
 
 // --- what is still owed -------------------------------------------------------------------
 
+@(optimization_mode = "favor_size")
 store_owe :: proc(a: ^App, path: string, file: bool, lock: rawptr = nil, done := false, left := "-") -> ^Owed_Store {
 	m := file_mark_of(path) if file else store_mark_of(path)
 	m.name, m.left = strings.clone(m.name), strings.clone(left)
@@ -148,6 +156,7 @@ store_owe :: proc(a: ^App, path: string, file: bool, lock: rawptr = nil, done :=
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 owed_free :: proc(s: ^Owed_Store) {
 	plat.lock_drop(s.lock)
 	delete(s.path)
@@ -180,6 +189,7 @@ store_owed_begin :: proc(a: ^App) {
 // `backups` that the session.txt about to be written names, or a Recovered file. Read back
 // here, because the mark in that session.txt is the end of `s`.
 @(private = "file")
+@(optimization_mode = "favor_size")
 owed_safe :: proc(a: ^App, s: ^Owed_Store, backups: string, named: []int) -> bool {
 	restores := session_restores(a) || session_owns_window_store()
 	for g in s.gens {
@@ -225,6 +235,7 @@ store_owed_settle :: proc(a: ^App, session_txt: string, body: []u8) {
 }
 
 // Is a handover file in the store `dir` still owed?
+@(optimization_mode = "favor_size")
 store_owed_inside :: proc(a: ^App, dir: string) -> bool {
 	for s in a.owed {if s.file && filepath.dir(s.path) == dir {return true}}
 	return false
@@ -247,6 +258,7 @@ owed_remove :: proc(s: ^Owed_Store) -> bool {
 // A store whose texts are elsewhere: the backups in `left` and a handover file go to the
 // Recovered folder, and then the store goes, its session.txt last: that is what its mark is
 // known by. False: something could not be moved or deleted, and it stays for another time.
+@(optimization_mode = "favor_size")
 store_remove :: proc(dir: string, lock: ^rawptr, left := "-") -> bool {
 	stay := fmt.tprintf(",%s,", left)
 	bdir := pjoin({dir, "backups"})
@@ -288,6 +300,7 @@ store_remove :: proc(dir: string, lock: ^rawptr, left := "-") -> bool {
 //
 // A session.txt that is damaged names nothing for sure: then each such file counts, and a new
 // session.txt that is whole and still has its temporary name takes the place of the damaged one.
+@(optimization_mode = "favor_size")
 store_tmp_rescue :: proc(dir: string) {
 	sp := pjoin({dir, "session.txt"})
 	names, _ := plat.dir_entries(dir, context.temp_allocator)

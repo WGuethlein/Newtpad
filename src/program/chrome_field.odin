@@ -51,7 +51,8 @@ Field_State :: struct {
 
 // Adopt an outside write: a buffer whose length the field ops did not produce
 // gets its caret at the end, and no offset stays inside a whole character.
-field_sync :: proc(st: ^Field_State, buf: []u8) {
+@(optimization_mode = "favor_size")
+field_sync :: #force_no_inline proc(st: ^Field_State, buf: []u8) {
 	if st.known != len(buf) {
 		st.caret, st.anchor, st.known, st.typed = len(buf), len(buf), len(buf), 0
 	}
@@ -65,6 +66,7 @@ field_sel :: proc(st: Field_State) -> (lo, hi: int) {
 
 // Delete the selection, if any. True when something was deleted.
 @(private = "file")
+@(optimization_mode = "favor_size")
 field_cut_sel :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	lo, hi := field_sel(st^)
 	if hi <= lo {return false}
@@ -75,6 +77,7 @@ field_cut_sel :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 }
 
 // Insert `s` at the caret, replacing the selection.
+@(optimization_mode = "favor_size")
 field_insert :: proc(st: ^Field_State, buf: ^[dynamic]u8, s: string) {
 	field_sync(st, buf[:])
 	at, _ := field_sel(st^)
@@ -92,6 +95,7 @@ field_insert :: proc(st: ^Field_State, buf: ^[dynamic]u8, s: string) {
 
 // Backspace: the selection, else what base.whole_back says. True when the
 // buffer changed.
+@(optimization_mode = "favor_size")
 field_backspace :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	field_sync(st, buf[:])
 	defer st.known, st.typed = len(buf), 0
@@ -105,6 +109,7 @@ field_backspace :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 }
 
 // Delete: the selection, else the whole character after the caret.
+@(optimization_mode = "favor_size")
 field_delete :: proc(st: ^Field_State, buf: ^[dynamic]u8) -> bool {
 	field_sync(st, buf[:])
 	defer st.known, st.typed = len(buf), 0
@@ -126,6 +131,7 @@ Field_Move :: enum u8 {
 // Move the caret; `extend` (Shift) keeps the anchor, so the selection grows.
 // Without it, Left/Right on a selection collapse it to that side, as every
 // Windows edit control does.
+@(optimization_mode = "favor_size")
 field_move :: proc(st: ^Field_State, buf: []u8, mv: Field_Move, extend: bool) {
 	field_sync(st, buf)
 	st.typed = 0
@@ -163,6 +169,7 @@ Chrome_Field :: struct {
 	sel_k1:  int,
 }
 
+@(optimization_mode = "favor_size")
 chrome_field_layout :: proc(t: ^plat.Text, buf: []u8, st: Field_State, x, y, w, h, pad, px: f32) -> (cf: Chrome_Field) {
 	s := string(buf)
 	n := base.char_count(s)
@@ -196,12 +203,14 @@ chrome_field_layout :: proc(t: ^plat.Text, buf: []u8, st: Field_State, x, y, w, 
 }
 
 // The byte offset a pointer x lands on: the nearest stop.
+@(optimization_mode = "favor_size")
 chrome_field_offset_at :: proc(cf: Chrome_Field, mx: f32) -> int {
 	return cf.offs[ui.field_stop_at(cf.f, mx)]
 }
 
 // Draw a field's text (only the glyphs wholly inside the box -- there is no
 // scissor in the chrome pass), its selection and, when `focused`, its caret.
+@(optimization_mode = "favor_size")
 chrome_field_draw :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg, sel_col, caret_col: [4]f32, focused: bool) {
 	chrome_field_draw_marks(dl, cf, sel_col, caret_col, focused)
 	chrome_field_draw_text(dl, cf, s, px, fg)
@@ -211,6 +220,7 @@ chrome_field_draw :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f3
 // surface can put them in the run of rects it is already drawing (the palette
 // draws them with its panel). Each switch between a rect and a glyph is another
 // draw call in the draw list; a caret drawn after the text cost the palette two.
+@(optimization_mode = "favor_size")
 chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, caret_col: [4]f32, focused: bool) {
 	if cf.sel_k1 > cf.sel_k0 {
 		x0, x1 := ui.field_sel_span(cf.f, cf.sel_k0, cf.sel_k1)
@@ -225,6 +235,7 @@ chrome_field_draw_marks :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, sel_col, ca
 	}
 }
 
+@(optimization_mode = "favor_size")
 chrome_field_draw_text :: proc(dl: ^rd.Draw_List, cf: Chrome_Field, s: string, px: f32, fg: [4]f32) {
 	k0, k1 := ui.field_visible(cf.f)
 	if k1 <= k0 {return}

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // The piece tree against a plain byte string: typed text that joins the piece
 // before it, snapshots, restores, spans put back and workers' views, in random
 // order. The model is the text itself, so nothing here can be wrong in the same

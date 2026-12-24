@@ -2,8 +2,8 @@
 // itself. doc_save_to (doc.odin) is the caller of both and does what follows a save.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -50,6 +50,7 @@ g_save_small: [32 * 1024]u8
 @(private = "file")
 g_save_encoded: [2 * len(g_save_small)]u8
 
+@(optimization_mode = "favor_size")
 save_bufs_make :: proc(enc: base.Encoding) -> (b: Save_Bufs) {
 	b.raw = make([]u8, SAVE_CHUNK)
 	if enc != .UTF8 {b.enc = make([]u8, 2 * SAVE_CHUNK)}
@@ -58,7 +59,8 @@ save_bufs_make :: proc(enc: base.Encoding) -> (b: Save_Bufs) {
 	return {raw = g_save_small[:], enc = g_save_encoded[:], fixed = true}
 }
 
-save_bufs_free :: proc(b: ^Save_Bufs) {
+@(optimization_mode = "favor_size")
+save_bufs_free :: #force_no_inline proc(b: ^Save_Bufs) {
 	if b.fixed {return}
 	delete(b.raw)
 	delete(b.enc)
@@ -72,7 +74,8 @@ Save_Form :: struct {
 	odd_byte: u8,
 }
 
-save_form :: proc(d: ^Document) -> Save_Form {
+@(optimization_mode = "favor_size")
+save_form :: #force_no_inline proc(d: ^Document) -> Save_Form {
 	return {d.enc, d.had_bom, d.odd && (d.enc == .UTF16LE || d.enc == .UTF16BE), d.odd_byte}
 }
 
@@ -154,6 +157,7 @@ Save_Source :: struct {
 	hashed: bool,
 }
 
+@(optimization_mode = "favor_size")
 save_source_begin :: proc(d: ^Document) -> (s: Save_Source) {
 	if doc_text_here(d) {return}
 	return {d.fsrc, plat.file_source_now(d.fsrc), save_source_hashed(d)}
@@ -165,6 +169,7 @@ save_source_hashed :: proc(d: ^Document) -> bool {
 	return d.fsrc == nil || base.stride_hash_published(plat.file_source_hashes(d.fsrc)) >= base.stride_count(d.pt.src.len)
 }
 
+@(optimization_mode = "favor_size")
 save_source_whole :: proc(s: Save_Source) -> bool {
 	if s.fs == nil || !s.was.ok {return true}
 	now := plat.file_source_now(s.fs)
@@ -175,14 +180,17 @@ save_source_whole :: proc(s: Save_Source) -> bool {
 
 // Did it only get longer, as far as can be told, before its hashes were there? Then it is read
 // once more, now that a rewrite would be seen.
+@(optimization_mode = "favor_size")
 save_source_early :: proc(s: Save_Source) -> bool {
 	return s.fs != nil && s.was.ok && !s.hashed && plat.file_source_now(s.fs).size > s.was.size
 }
 
 // ...and the hashes are on their way: nothing is decided before they are there.
+@(optimization_mode = "favor_size")
 save_source_waits :: proc(d: ^Document, s: Save_Source) -> bool {return doc_hashes_pending(d) && save_source_early(s)}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 read_doc :: proc(src: rawptr, at: int, dst: []u8) -> int {return base.pt_read(&(^Document)(src).pt, at, dst)}
 
 // Why the original could not be read, when it is not that it changed.
@@ -204,18 +212,20 @@ save_beside_put :: proc(aw: ^plat.Atomic_Write, bytes: []u8) -> bool {
 // A save into a new file beside the old one, which then takes its place: a crash
 // leaves the old file or the new one, never a mix. (save_run.odin does the same with the
 // write on a worker.)
+@(optimization_mode = "favor_size")
 doc_save_beside :: proc(doc: ^Document, path: string, t: plat.Save_Target, expect: plat.Commit_Expect) -> (sum: Save_Sum, out: Save_Outcome) {
 	early: bool
 	sum, out, early = save_beside_once(doc, path, t, expect)
 	if !early {return}
 	// A log that got longer before its hashes were there. They come in the time of one more
 	// reading, and then it is known that it only got longer.
-	for t0 := time.tick_now(); doc_hashes_pending(doc) && time.duration_seconds(time.tick_since(t0)) < 5; {time.sleep(time.Millisecond)}
+	for t0 := base.tick(); doc_hashes_pending(doc) && time.duration_seconds(time.tick_since(t0)) < 5; {time.sleep(time.Millisecond)}
 	if save_source_hashed(doc) {sum, out, _ = save_beside_once(doc, path, t, expect)}
 	return
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 save_beside_once :: proc(doc: ^Document, path: string, t: plat.Save_Target, expect: plat.Commit_Expect) -> (sum: Save_Sum, out: Save_Outcome, early: bool) {
 	bufs := save_bufs_make(doc.enc)
 	defer save_bufs_free(&bufs)
@@ -446,6 +456,7 @@ save_error_code :: proc(code: u32) -> string {return fmt.tprintf(" (Windows erro
 
 // The file's name, short enough that the reason after it is on the card: a name can
 // have 255 characters, and the card has a few lines.
+@(optimization_mode = "favor_size")
 save_error_name :: proc(path: string) -> string {
 	MAX, HEAD, TAIL :: 60, 36, 20
 	name := filepath.base(path)
@@ -475,6 +486,7 @@ SAVE_READ_ONLY_LABEL :: "Remove read-only and save"
 // The read-only card's button (notice_press), before the ordinary Save that follows:
 // take the mark off the tab's file. False when that is refused, and then the card
 // says so and nothing is saved.
+@(optimization_mode = "favor_size")
 save_read_only_remove :: proc(a: ^App, d: ^Document) -> bool {
 	ok, code := plat.file_read_only_remove(d.path)
 	if !ok {report_save(a, {err = .Denied, code = code}, d.path, d)}

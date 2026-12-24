@@ -18,7 +18,7 @@
 // not exist (block.odin's rectangle is the only multi-range selection) -- owed.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import base "src:base"
 import plat "src:platform"
 

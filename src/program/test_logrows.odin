@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `logrowtest`: log error rows,
 // through real frames.
 //

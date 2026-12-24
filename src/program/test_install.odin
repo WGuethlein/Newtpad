@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- installtest, the built-in installer.
 //
 // THE RULE: nothing outside a temp folder and a FAKE registry root changes. The

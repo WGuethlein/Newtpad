@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `journalmatrixtest`: the crash journal restores what session_save would have.
 //
 // THE RULE UNDER TEST. The journal's records are meant to be exactly what

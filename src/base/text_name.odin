@@ -19,6 +19,7 @@ TEXT_NAME_SCAN :: 4096 // bytes of the text that are looked at
 // The first line with a word in it, without what marks it as a heading, a list item, a
 // task or a quote, on one line and at most TEXT_NAME_MAX characters: whole words where
 // that keeps at least half of the room, else cut.
+@(optimization_mode = "favor_size")
 text_name :: proc(head: []u8, buf: ^[TEXT_NAME_BYTES]u8) -> string {
 	rest := string(head[:min(len(head), TEXT_NAME_SCAN)])
 	for len(rest) > 0 {
@@ -35,6 +36,7 @@ text_name :: proc(head: []u8, buf: ^[TEXT_NAME_BYTES]u8) -> string {
 name_word_rune :: proc(r: rune) -> bool {return !name_hidden(r) && (unicode.is_letter(r) || unicode.is_number(r))}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 name_has_word :: proc(s: string) -> bool {
 	it := char_iter(s)
 	for r in char_next(&it) {if name_word_rune(r) {return true}}
@@ -52,7 +54,7 @@ name_strip :: proc(line: string) -> string {
 		s = strings.trim_left_space(s[n:])
 	}
 	// **Bold**, _slanted_, `code`, and a heading that is closed with #.
-	for len(s) > 0 && strings.index_byte("*_`", s[0]) >= 0 {s = s[1:]}
+	for len(s) > 0 && find_byte("*_`", s[0]) >= 0 {s = s[1:]}
 	return strings.trim_right(s, "*_`# \t,;:")
 }
 
@@ -140,6 +142,7 @@ name_write :: proc(s: string, buf: ^[TEXT_NAME_BYTES]u8) -> int {
 
 // `name` as a file name that Windows takes, without an extension; "" when nothing is left.
 // What stands between two parts becomes a dash, what only marks a word goes.
+@(optimization_mode = "favor_size")
 file_name_safe :: proc(name: string, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
 	for r, i in name {
@@ -156,7 +159,7 @@ file_name_safe :: proc(name: string, allocator := context.temp_allocator) -> str
 	}
 	s := strings.trim_right(strings.trim_left_space(strings.to_string(sb)), " .")
 	stem := s
-	if dot := strings.index_byte(s, '.'); dot >= 0 {stem = s[:dot]}
+	if dot := find_byte(s, '.'); dot >= 0 {stem = s[:dot]}
 	if file_name_reserved(strings.trim_right_space(stem)) {return strings.concatenate({"_", s}, allocator)}
 	return s
 }

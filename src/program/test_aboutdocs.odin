@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `newtpad aboutdocstest`: the license terms and the third-party
 // notices are inside the exe, are right, and open from About.
 //

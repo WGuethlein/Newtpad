@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `trusttest`, the trusted servers mode.
 //
 // NOTHING HERE TOUCHES THE NETWORK. The zone of every name is test_zone_fake's

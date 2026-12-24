@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `findstoretest`: the owner of a search's results (find_store.odin).
 //
 //   1. What the store answers is what a plain walk of the text finds, for texts and

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- THE STORE GUARD and its test, `storeguardtest`.
 //
 // A headless mode or a driven window never uses the folders of the person at this

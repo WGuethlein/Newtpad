@@ -73,6 +73,7 @@ qrect :: proc(x, y, w, h: f32) -> Rect {return {qr(x), qr(y), qr(w), qr(h)}}
 // greedy break). Breaks at spaces; a '\n' forces one; a word wider than the line
 // is cut between characters. Fills `out` and returns how many lines there are in
 // all (which may be more than len(out)).
+@(optimization_mode = "favor_size")
 question_wrap :: proc(s: string, w: f32, m: Metrics, size: Text_Size, out: []Question_Line) -> int {
 	n := 0
 	emit :: proc(out: []Question_Line, n: ^int, lo, hi: int) {
@@ -132,6 +133,7 @@ question_wrap :: proc(s: string, w: f32, m: Metrics, size: Text_Size, out: []Que
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 rune_len_at :: proc(s: string, i: int) -> int {
 	b := s[i]
 	switch {
@@ -217,7 +219,8 @@ question_layout :: proc(in_: Question_In, m: Question_Metrics, mm: Metrics) -> (
 
 // What a point is over: a button's index, or -1 (and whether it is on the card at
 // all -- a press on the card's padding is eaten, a press outside it hits the scrim).
-question_hit :: proc(L: Question_Layout, x, y: f32) -> (button: int, on_card: bool) {
+@(optimization_mode = "favor_size")
+question_hit :: #force_no_inline proc(L: Question_Layout, x, y: f32) -> (button: int, on_card: bool) {
 	if !L.shown {return -1, false}
 	for k in 0 ..< L.n {
 		if rect_hit(L.buttons[k], x, y) {return k, true}

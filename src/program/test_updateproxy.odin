@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `newtpad updateproxytest`: an update behind a proxy whose own
 // address is local or private, and the document route, which must not change.
 //

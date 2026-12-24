@@ -2,6 +2,7 @@
 #
 #   .\tools\exe_kind.ps1 -Path build\newtpad.exe   exit 0 = release, 1 = not (reason printed)
 #   .\tools\exe_kind.ps1 -Path <exe> -LoadFlag     exit 0 = its own DLLs come from System32 only
+#   .\tools\exe_kind.ps1 -Path <exe> -TestBuild    exit 0 = it has the test modes (console subsystem)
 #   .\tools\exe_kind.ps1 -SelfTest                 exit 0 = all ok, 1 = a FAIL line
 #
 # build\newtpad.exe is written by both `build.bat` (debug, console subsystem, ~20 MB)
@@ -16,7 +17,12 @@
 # -LoadFlag reads DependentLoadFlags from the load configuration. build.bat sets
 # 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32): without it Windows takes a DLL the exe needs
 # from the exe's own folder first, so a file left in Downloads would run.
-param([string]$Path, [switch]$LoadFlag, [switch]$SelfTest)
+#
+# -TestBuild is the opposite question, for a script that is about to run a test mode. A
+# release exe has no modes: it takes "langtest" as the name of a file and opens an ordinary
+# window on the desktop (2026-12-24: a sweep did that for nine minutes, after a build that
+# had failed and left the last exe in place).
+param([string]$Path, [switch]$LoadFlag, [switch]$TestBuild, [switch]$SelfTest)
 
 $MaxBytes = 6MB
 $WantLoadFlag = 0x800
@@ -41,6 +47,14 @@ function Get-ExeKind([string]$p) {
 		return ("not release: $full is {0:N2} MB, and a release build is under {1} MB" -f ($bytes.Length / 1MB), ($MaxBytes / 1MB))
 	}
 	return ("release: $full (GUI subsystem, {0:N2} MB)" -f ($bytes.Length / 1MB))
+}
+
+# "test build: ..." or "no test build: <why>".
+function Get-TestKind([string]$p) {
+	$k = Get-ExeKind $p
+	if ($k -like "not release:*console-subsystem*") { return "test build: $p" }
+	if ($k -like "release:*") { $k = "$p is a release exe, which has no test modes: it would open ordinary windows. Build with build.bat" }
+	return "no test build: " + ($k -replace '^not release: ', '')
 }
 
 # DependentLoadFlags of a PE32+ file, or -1 when it has no load configuration.
@@ -108,6 +122,14 @@ if ($SelfTest) {
 	Check ((Get-LoadFlag (New-FakePe "noflag.exe" 2 2400KB 0)) -eq 0) "a load configuration with no flag reads 0"
 	Check ((Get-LoadFlag $gui.Substring(9, $gui.IndexOf(" (GUI") - 9)) -eq -1) "an exe with no load configuration reads -1"
 
+	$t = Get-TestKind (Join-Path $dir "console.exe")
+	Check ($t -like "test build:*") "a console exe has the test modes ($t)"
+	foreach ($n in "gui.exe", "text.exe", "none.exe") { $t = Get-TestKind (Join-Path $dir $n); Check ($t -like "no test build:*") "$n is refused ($t)" }
+	# The sweep, run for real on that release exe: it stops before the first start.
+	$out = Join-Path $dir "sweep"
+	$said = (& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'sweep.ps1') -Exe (Join-Path $dir "gui.exe") -Out $out -Only modeguardtest -NoSelftest 2>&1 | Out-String) -replace '\s+', ' '
+	Check ($LASTEXITCODE -eq 2 -and $said -match 'no test build' -and -not (Test-Path $out)) "tools\sweep.ps1 refuses a release exe and starts nothing ($said)"
+
 	# install.ps1 -SkipBuild, run for real in a folder of its own: it must stop at
 	# this script's refusal. Start-Process and Get-Process are replaced in that
 	# child, so nothing starts whatever the guard does, and a running Newtpad does
@@ -133,7 +155,13 @@ if ($SelfTest) {
 	exit 0
 }
 
-if (-not $Path) { Write-Output "usage: exe_kind.ps1 -Path <exe> [-LoadFlag] | -SelfTest"; exit 2 }
+if (-not $Path) { Write-Output "usage: exe_kind.ps1 -Path <exe> [-LoadFlag | -TestBuild] | -SelfTest"; exit 2 }
+if ($TestBuild) {
+	$t = Get-TestKind $Path
+	Write-Output $t
+	if ($t -like "test build:*") { exit 0 }
+	exit 1
+}
 if ($LoadFlag) {
 	$f = Get-LoadFlag $Path
 	if ($f -eq $WantLoadFlag) { Write-Output ("load flag 0x{0:X4}: {1} takes its own DLLs from System32 only" -f $f, $Path); exit 0 }

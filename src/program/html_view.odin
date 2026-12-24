@@ -22,7 +22,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:thread"
 import "core:time"
@@ -210,7 +210,7 @@ html_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, f
 	buf: [RENDER_LINE_CAP]u8
 	line, _, _ := md_line_at(doc, int(f.start), buf[:])
 	n := 0
-	if i := strings.index_byte(line, '`'); i >= 0 {
+	if i := base.find_byte(line, '`'); i >= 0 {
 		for i + n < len(line) && line[i + n] == '`' {n += 1}
 	}
 	in_fence = {'`', u8(clamp(n, 3, 255))}
@@ -1004,7 +1004,7 @@ when NEWTPAD_TESTS {
 			html_out_free(out)
 			return false
 		}
-		html_view_swap(doc, out, {rev = doc.revision, at = time.tick_now()})
+		html_view_swap(doc, out, {rev = doc.revision, at = base.tick()})
 		if doc.html != nil {doc.html.since_built, doc.html.since_job = {}, {}}
 		return true
 	}

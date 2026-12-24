@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program, tests -- `newtpad inputtest`: one ordered input queue and the
 // standard keys, headless, through the frame's own event procedure. The pump and real frames are covered by
 // tools/drive/inputkeystest.py.

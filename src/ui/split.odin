@@ -18,7 +18,7 @@ Split_Metrics :: struct {
 // The boundary's x for a window `w` wide: the fraction, kept `min_pane` from
 // each side, on a whole pixel. A window too narrow for two minimum panes splits
 // down the middle (the user asked for a split and must see one).
-split_x :: proc(w, frac, min_pane: f32) -> f32 {
+split_x :: #force_no_inline proc(w, frac, min_pane: f32) -> f32 {
 	if w < min_pane * 2 {return f32(int(w * 0.5))}
 	return f32(int(clamp(w * frac, min_pane, w - min_pane)))
 }

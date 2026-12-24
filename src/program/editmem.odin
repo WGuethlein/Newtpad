@@ -39,8 +39,9 @@ edit_mem_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: i
 }
 
 // The caller's allocators, watched. A command inside another one goes on with its watch.
-edit_mem_begin :: proc() -> (heap, temp: mem.Allocator) {
-	watch :: proc(m: ^Edit_Mem, a: mem.Allocator) -> mem.Allocator {
+@(optimization_mode = "favor_size")
+edit_mem_begin :: #force_no_inline proc() -> (heap, temp: mem.Allocator) {
+	watch :: #force_no_inline proc(m: ^Edit_Mem, a: mem.Allocator) -> mem.Allocator {
 		if a.data != m {m^ = {backing = a}}
 		return {edit_mem_proc, m}
 	}

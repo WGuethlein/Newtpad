@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `bartest`: the overlay
 // scrollbars and the Split divider, DRAWN against CLICKABLE, in real frames.
 //

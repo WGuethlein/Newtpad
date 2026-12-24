@@ -20,7 +20,7 @@ package main
 
 import "base:intrinsics"
 import "core:slice"
-import "core:fmt"
+import fmt "src:say"
 import base "src:base"
 import plat "src:platform"
 
@@ -122,6 +122,7 @@ many_across :: proc(k: Many_Mark, e: Many_Edit) -> (to: int, ok: bool) {
 // The marks and the checkpoints up to `at`, where the next edit starts, are behind all edits
 // that can touch them.
 @(private = "file")
+@(optimization_mode = "favor_size")
 many_move :: proc(m: ^Many, at: int, all := false) {
 	for m.mark < len(m.marks) && (all || m.marks[m.mark].at < at) {
 		k := &m.marks[m.mark]
@@ -177,6 +178,7 @@ many_edit :: proc(m: ^Many, at, n: int, text: []u8, old_lines: int) {
 
 many_ok :: proc(m: ^Many) -> bool {return !m.b.failed && !m.b.fault}
 
+@(optimization_mode = "favor_size")
 many_drop :: proc(m: ^Many) {
 	base.pt_build_drop(&m.b)
 	delete(m.marks)
@@ -187,6 +189,7 @@ many_drop :: proc(m: ^Many) {
 
 // Put the new text in, as one undo step. False: the text is as it was, because there was
 // no memory (Document.no_memory says so) or the file could not be read (`faulted`).
+@(optimization_mode = "favor_size")
 many_end :: proc(m: ^Many) -> (ok, faulted: bool) {
 	doc := m.doc
 	defer many_drop(m)

@@ -56,7 +56,7 @@ Scrollbar :: struct {
 }
 
 // THE PRODUCER. Not shown when the lane has no length.
-scrollbar_layout :: proc(in_: Scrollbar_In, m: Scrollbar_Metrics) -> (S: Scrollbar) {
+scrollbar_layout :: #force_no_inline proc(in_: Scrollbar_In, m: Scrollbar_Metrics) -> (S: Scrollbar) {
 	lo, length := in_.lane.y, in_.lane.h
 	if in_.horizontal {lo, length = in_.lane.x, in_.lane.w}
 	if length <= 0 {return}

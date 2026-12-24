@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `storeclaimtest`: two live processes never write the same session store.
 //
 // THE SEAM FOR TWO LOGON SESSIONS. The single-instance mutex is per Windows

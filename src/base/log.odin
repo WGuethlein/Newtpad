@@ -10,7 +10,7 @@
 // loop. Dropping in a log() call anywhere is meant to be effectively free.
 package base
 
-import "core:fmt"
+import fmt "src:say"
 import "core:sync"
 import "core:time"
 
@@ -57,7 +57,7 @@ g_log: Log_State
 log_init :: proc(min_level: Log_Level = .Info) {
 	sync.mutex_lock(&g_log.mu)
 	g_log.min_level = min_level
-	g_log.start = time.tick_now()
+	g_log.start = tick()
 	g_log.started = true
 	sync.mutex_unlock(&g_log.mu)
 }
@@ -99,7 +99,8 @@ log :: proc(level: Log_Level, format: string, args: ..any) {
 
 log_debug :: proc(format: string, args: ..any) {log(.Debug, format, ..args)}
 log_info :: proc(format: string, args: ..any) {log(.Info, format, ..args)}
-log_warn :: proc(format: string, args: ..any) {log(.Warn, format, ..args)}
+@(optimization_mode = "favor_size")
+log_warn :: #force_no_inline proc(format: string, args: ..any) {log(.Warn, format, ..args)}
 log_error :: proc(format: string, args: ..any) {log(.Error, format, ..args)}
 
 log_level_name :: proc(l: Log_Level) -> string {

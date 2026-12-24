@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `scanfaulttest`: a line
 // command, a caret move or a view re-anchor over a refused read does the safe
 // thing. A file source that refuses a range (the file changed on disk) reads back

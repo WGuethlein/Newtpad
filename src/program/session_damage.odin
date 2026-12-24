@@ -16,8 +16,8 @@
 //   - One card says it, and it stays until it is closed.
 package main
 
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -80,6 +80,7 @@ session_sum :: proc(s: string) -> u32 {
 }
 
 // The last line, for what is in `sb`. `lines` in any order: a sum belongs to its bytes.
+@(optimization_mode = "favor_size")
 session_sum_line :: proc(sb: ^strings.Builder, lines: []Session_Out) {
 	strings.write_string(sb, SESSION_SUM)
 	for l, i in lines {fmt.sbprintf(sb, "%s%08x", "," if i > 0 else "", session_sum(strings.trim_suffix(l.text, "\n")))}
@@ -103,6 +104,7 @@ session_sum_read :: proc(data, last: string) -> (sums: map[u32]bool, there, righ
 	return sums, true, u32(all) == session_sum(data[:len(data) - 1 - len(f[2])])
 }
 
+@(optimization_mode = "favor_size")
 session_txt_parse :: proc(data: string) -> (t: Session_Txt) {
 	t.exists, t.damage = true, .Whole
 	t.tabs.allocator = context.temp_allocator
@@ -190,6 +192,7 @@ session_line_marred :: proc(line: string) -> bool {
 SESSION_TXT_WAIT_MS :: 1000
 
 // `dir`\session.txt. `wait`: a start; a scanner has it only for a moment.
+@(optimization_mode = "favor_size")
 session_txt_read :: proc(dir: string, wait := false) -> (t: Session_Txt) {
 	sp, _ := filepath.join({dir, "session.txt"}, context.temp_allocator)
 	for waited := 0;; waited += 50 {
@@ -208,6 +211,7 @@ SESSION_ASIDE_MAX :: 3
 // are SESSION_ASIDE_MAX. The file itself stays where it is. One that cannot be read can only
 // be moved (`may_move`): then the caller writes the new one at once. False: it is not kept,
 // and must not be written over.
+@(optimization_mode = "favor_size")
 session_put_aside :: proc(dir: string, may_move: bool) -> bool {
 	root := session_root() or_return
 	src := fmt.tprintf("%s\\session.txt", dir)

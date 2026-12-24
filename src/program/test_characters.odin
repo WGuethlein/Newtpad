@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- part G of `textstatetest`: one key at every caret stop of a damaged
 // text, and of a text of whole characters (base/whole.odin). The model knows a character
 // without the product's code: it asks whether a piece of the text, on its own, is one valid

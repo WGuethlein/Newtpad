@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `samefiletest`: a Save As onto
 // the tab's own file under another spelling is the same file, by FILE IDENTITY,
 // at every place that used to compare strings: the changed-on-disk stage, the

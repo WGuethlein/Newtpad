@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `manytabstest`: a window with hundreds of tabs. All of them come back at
 // the next start and all of their files are watched; an older Newtpad that reads the new
 // session.txt keeps every unsaved text; a damaged session.txt costs no text.

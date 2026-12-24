@@ -9,9 +9,10 @@
 // a handle across a frame.)
 package main
 
-import "core:path/filepath"
+import filepath "src:pathname"
 import "core:strings"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 App :: struct {
@@ -168,7 +169,7 @@ app_now :: proc() -> time.Tick {
 	when NEWTPAD_TESTS {
 		if g_driver.on {return drive_now(&g_driver)}
 	}
-	return time.tick_now()
+	return base.tick()
 }
 
 app_since :: proc(t: time.Tick) -> time.Duration {return time.tick_diff(t, app_now())}
@@ -191,7 +192,8 @@ Notice_Kind :: enum u8 {
 // Post a notice (notice.odin decides whether it shows now or waits behind an
 // Error). "Saved" with .Success is the footer's cell, not a card (spec: a
 // plain save shows no card).
-app_note :: proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
+@(optimization_mode = "favor_size")
+app_note :: #force_no_inline proc(a: ^App, msg: string, kind := Notice_Kind.Info) {
 	if kind == .Success && msg == "Saved" {
 		a.saved_started = app_now()
 		a.saved_on = true
@@ -206,7 +208,8 @@ app_note_program :: proc(a: ^App, msg: string) {notice_post(a, msg, .Info, .Prog
 
 // A failure that must not be missed, and must not be a modal dialog (spec:
 // errors are not questions). Stays until closed or acted on.
-app_error :: proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
+@(optimization_mode = "favor_size")
+app_error :: #force_no_inline proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
 
 // Whether the transient notice is still within its display window. One proc
 // so the draw call (main.odin) and anything asserting on it (test_modes.odin)
@@ -217,11 +220,13 @@ app_error :: proc(a: ^App, msg: string) {notice_post(a, msg, .Error)}
 // each has its own liveness question below -- asking this about a .Success would
 // give it NOTICE_SECONDS instead3's 1.5, and asking it about an .Error
 // would expire something the spec says stays until dismissed.
-app_notice_active :: proc(a: ^App) -> bool {
+@(optimization_mode = "favor_size")
+app_notice_active :: #force_no_inline proc(a: ^App) -> bool {
 	return a.notice != "" && a.notice_kind != .Error && time.duration_seconds(app_since(a.notice_started)) < NOTICE_SECONDS
 }
 
 // Whether the footer's `Saved` cell is still showing. The design's 1.5s, not NOTICE_SECONDS.
+@(optimization_mode = "favor_size")
 app_saved_active :: proc(a: ^App) -> bool {
 	return a.saved_on && time.duration_seconds(app_since(a.saved_started)) < SAVED_SECONDS
 }
@@ -278,14 +283,15 @@ app_swap_tabs :: proc(a: ^App, sa, sb: int) {
 	}
 }
 
-app_active :: proc(a: ^App) -> ^Document {
+app_active :: #force_no_inline proc(a: ^App) -> ^Document {
 	if a.active >= 0 && a.active < len(a.docs) {
 		return a.docs[a.active]
 	}
 	return nil
 }
 
-app_live_count :: proc(a: ^App) -> (n: int) {
+@(optimization_mode = "favor_size")
+app_live_count :: #force_no_inline proc(a: ^App) -> (n: int) {
 	for d in a.docs {
 		if d != nil {n += 1}
 	}
@@ -310,6 +316,7 @@ app_live_count :: proc(a: ^App) -> (n: int) {
 // Slots still never shift (see the header comment): a closed middle tab leaves a
 // nil hole that stays a hole, so every live slot index -- a.active, a.mru,
 // Watch_Entry.slot, Palette_Result.slot -- keeps meaning what it meant.
+@(optimization_mode = "favor_size")
 app_add :: proc(a: ^App, d: ^Document) -> int {
 	a.next_gen += 1
 	d.gen = a.next_gen // identifies this document across slot reuse
@@ -330,6 +337,7 @@ app_add :: proc(a: ^App, d: ^Document) -> int {
 //
 // A tab whose file is not read yet is read here. When that fails the tab is gone and the one
 // in front stays there; open_fails_say says it.
+@(optimization_mode = "favor_size")
 app_activate :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil || !tab_load_now(a, slot, asked = true) {
 		return
@@ -384,6 +392,7 @@ app_activate :: proc(a: ^App, slot: int) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 app_new_scratch :: proc(a: ^App) {
 	d := new(Document)
 	doc_new_into(d)
@@ -411,6 +420,7 @@ app_new_scratch :: proc(a: ^App) {
 // document's current value is passed straight back through. table_delim is left
 // 0 on purpose: doc_view_apply then chooses one, which the open-coded version
 // never did -- a defaulted grid used to fall back to ',' with nothing recorded.
+@(optimization_mode = "favor_size")
 app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 	if doc == nil || doc.kind != .Text {return}
 	// A guess never changes the view by itself: a type the CONTENT suggested
@@ -489,6 +499,7 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 // slots are the truth. Through app_activate, not `a.active = `, in both branches:
 // a raw assignment skips the lazy index start, so a tab that had never been shown
 // would come up with no line index and no lexer index.
+@(optimization_mode = "favor_size")
 app_close :: proc(a: ^App, slot: int) {
 	if slot < 0 || slot >= len(a.docs) || a.docs[slot] == nil {
 		return
@@ -511,6 +522,7 @@ app_close :: proc(a: ^App, slot: int) {
 
 // The half of a close that takes the tab out of the strip. The one in front is app_close's
 // to choose.
+@(optimization_mode = "favor_size")
 app_drop :: proc(a: ^App, slot: int) {
 	// A context menu on the document going away goes with it. Its target would be
 	// refused anyway (found by gen, and this gen is about to have no document), but
@@ -544,6 +556,7 @@ app_next_tab :: proc(a: ^App, slot: int) -> int {
 }
 
 // Switch to the next (dir=+1) or previous (dir=-1) tab in slot order, wrapping.
+@(optimization_mode = "favor_size")
 app_switch_relative :: proc(a: ^App, dir: int) {
 	live := make([dynamic]int, 0, len(a.docs), context.temp_allocator)
 	for d, i in a.docs {
@@ -563,6 +576,7 @@ app_switch_relative :: proc(a: ^App, dir: int) {
 }
 
 // Switch to the `n`th tab of the strip, from 1; 0 is the last one. No such tab: nothing.
+@(optimization_mode = "favor_size")
 app_switch_to :: proc(a: ^App, n: int) {
 	k, last := 0, -1
 	for d, i in a.docs {
@@ -617,7 +631,8 @@ app_destroy :: proc(a: ^App) {
 
 // The document's display name: the file's name, or for a text with no file its first
 // words, or "Untitled" while it has none.
-doc_display_name :: proc(d: ^Document) -> string {
+@(optimization_mode = "favor_size")
+doc_display_name :: #force_no_inline proc(d: ^Document) -> string {
 	if d.path != "" {
 		return filepath.base(d.path)
 	}
@@ -662,6 +677,7 @@ tab_name_ambiguous :: proc(a: ^App, d: ^Document) -> bool {
 // open twice. The dirty marker is NOT here -- it lives in a reserved slot the
 // layout keeps on every tab, so a file becoming modified never moves the point
 // at which the label truncates.
+@(optimization_mode = "favor_size")
 tab_label :: proc(a: ^App, d: ^Document, allocator := context.temp_allocator) -> string {
 	return tab_label_of(d, doc_display_name(d), tab_name_ambiguous(a, d), allocator)
 }
@@ -683,6 +699,7 @@ tab_labels :: proc(a: ^App, slots: []int, labels: []string, allocator := context
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 tab_label_of :: proc(d: ^Document, name: string, twice: bool, allocator := context.temp_allocator) -> string {
 	name := strings.clone(name, allocator)
 	if !twice {return name}

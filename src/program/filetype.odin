@@ -256,6 +256,7 @@ Ext_Strength :: enum u8 {
 // The type an extension names, or ok=false when it names none (unknown or
 // generic). Also what a markdown fence's info string is resolved through, so a
 // ```rust fence and a `.rs` file share one row.
+@(optimization_mode = "favor_size")
 file_type_for_ext :: proc(ext: string) -> (t: File_Type, ok: bool) {
 	if ext == "" {return}
 	for e in EXT_TYPES {
@@ -284,6 +285,7 @@ ext_is_rotation :: proc(ext: string) -> bool {
 // The basename is checked first (dotfiles), then the extension after one
 // rotation suffix is stripped. An empty path, a dotfile with no rule, an unknown
 // extension and a GENERIC_EXTS one are all Generic: the content decides.
+@(optimization_mode = "favor_size")
 file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strength) {
 	if path == "" {return}
 	name := path
@@ -293,19 +295,19 @@ file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strengt
 	// built-in DATA definitions claim their own (`Dockerfile`, `.py`).
 	{
 		ext := ""
-		if dot := strings.last_index_byte(name, '.'); dot > 0 {ext = name[dot:]}
+		if dot := base.find_last_byte(name, '.'); dot > 0 {ext = name[dot:]}
 		if lt, lok := langs_claim_path(name, ext); lok {return lt, .Known}
 	}
 	for b in BASENAME_TYPES {
 		if strings.equal_fold(name, b.name) {return b.type, .Known}
 	}
 	if len(name) > 5 && strings.equal_fold(name[:5], ".env.") {return .Env, .Known}
-	dot := strings.last_index_byte(name, '.')
+	dot := base.find_last_byte(name, '.')
 	if dot <= 0 {return}
 	ext := name[dot:]
 	if ext_is_rotation(ext) {
 		stem := name[:dot]
-		d2 := strings.last_index_byte(stem, '.')
+		d2 := base.find_last_byte(stem, '.')
 		if d2 <= 0 {return}
 		ext = stem[d2:]
 	}
@@ -319,7 +321,8 @@ file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strengt
 // THE ONLY READER. A nil document (no tab) is Plain.
 doc_file_type :: #force_inline proc(doc: ^Document) -> File_Type {return doc.file_type if doc != nil else .Plain}
 
-doc_type_info :: proc(doc: ^Document) -> ^Type_Info {return &FILE_TYPES[doc_file_type(doc)]}
+@(optimization_mode = "favor_size")
+doc_type_info :: #force_no_inline proc(doc: ^Document) -> ^Type_Info {return &FILE_TYPES[doc_file_type(doc)]}
 
 // The lexer for the document's type (nil when it has none), whether it carries
 // state across lines, and the resync anchor and validator. See FILE_TYPES.
@@ -348,6 +351,7 @@ Resolve_Why :: enum u8 {
 // `fresh` (Pasted_Into_Empty only): the tab was never typed in. Only then may the
 // content be called Markdown, and `md` reports that it was, so the caller can say
 // so.
+@(optimization_mode = "favor_size")
 doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
 	when NEWTPAD_TESTS {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
 	if doc == nil || doc.kind != .Text {return}
@@ -449,6 +453,7 @@ doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (m
 
 // Would the view `doc` is showing be impossible under type `t`? Untitled buffers
 // allow every view, so never.
+@(optimization_mode = "favor_size")
 doc_type_view_blocks :: proc(doc: ^Document, t: File_Type) -> bool {
 	if doc.path == "" {return false}
 	info := &FILE_TYPES[t]
@@ -459,6 +464,7 @@ doc_type_view_blocks :: proc(doc: ^Document, t: File_Type) -> bool {
 // "Detect from content" (doc_type_detect), and it is remembered for the file's
 // path. `remembered` is false only when that write failed -- the type still
 // applies for this session, and the caller says so.
+@(optimization_mode = "favor_size")
 doc_type_set_user :: proc(doc: ^Document, t: File_Type) -> (remembered: bool) {
 	if doc == nil || doc.kind != .Text {return true}
 	doc_type_set(doc, t, .User)
@@ -468,6 +474,7 @@ doc_type_set_user :: proc(doc: ^Document, t: File_Type) -> (remembered: bool) {
 
 // "Detect from content": forget the user's answer -- here and in the store --
 // and resolve as if opening.
+@(optimization_mode = "favor_size")
 doc_type_detect :: proc(doc: ^Document) -> (remembered: bool) {
 	if doc == nil || doc.kind != .Text {return true}
 	remembered = true
@@ -509,6 +516,7 @@ doc_type_sniff :: proc(doc: ^Document) -> base.Sniff_Result {
 
 // Does the head read as Markdown (base.sniff_markdown's two-mark rule)? The same
 // bounded, decoded read as doc_type_sniff.
+@(optimization_mode = "favor_size")
 doc_type_markdown_sniff :: proc(doc: ^Document) -> bool {
 	n := min(base.SNIFF_TYPE_BYTES, doc.pt.length)
 	buf := make([]u8, n)
@@ -518,6 +526,7 @@ doc_type_markdown_sniff :: proc(doc: ^Document) -> bool {
 }
 
 // The type a content verdict names, or ok=false for Unknown.
+@(optimization_mode = "favor_size")
 file_type_from_sniff :: proc(r: base.Sniff_Result) -> (t: File_Type, ok: bool) {
 	switch r.kind {
 	case .Unknown:
@@ -570,6 +579,7 @@ file_type_from_sniff :: proc(r: base.Sniff_Result) -> (t: File_Type, ok: bool) {
 //     names columns of the old split;
 //   - a markdown view on a type that is no longer markdown is turned off.
 // Views are never ENTERED here: choosing CSV offers Ctrl+T, it does not press it.
+@(optimization_mode = "favor_size")
 doc_type_set :: proc(doc: ^Document, t: File_Type, src: Type_Source) -> (changed: bool) {
 	old := doc.file_type
 	doc.type_src = src
@@ -624,6 +634,7 @@ lex_index_restart :: proc(doc: ^Document) {
 
 // Is the document delimited text the grid can show? An untitled buffer is allowed
 // into any view -- you don't know what it will become. Read by doc_can_table.
+@(optimization_mode = "favor_size")
 doc_is_tabular :: proc(doc: ^Document) -> bool {
 	return doc != nil && (doc.path == "" || FILE_TYPES[doc.file_type].delim != 0)
 }
@@ -636,6 +647,7 @@ Reader_Kind :: enum u8 {
 
 // THE ONE place a type becomes a reader. An untitled
 // buffer whose row has none reads as Markdown: you don't know what it will become.
+@(optimization_mode = "favor_size")
 doc_reader :: proc(doc: ^Document) -> Reader_Kind {
 	if doc == nil {return .None}
 	r := FILE_TYPES[doc.file_type].reader
@@ -663,6 +675,7 @@ doc_is_markdownish :: proc(doc: ^Document) -> bool {
 // `<div>` full of `<span>`s and change what the page renders), so the fallback
 // picks .Xml only for an untyped blob of tags, where the XML rules are correct for
 // XML and merely conservative for anything else.
+@(optimization_mode = "favor_size")
 format_kind_for :: proc(doc: ^Document) -> Format_Kind {
 	if doc == nil || doc.kind != .Text {return .None}
 	if f := FILE_TYPES[doc.file_type].formatter; f != .None {return f}
@@ -752,6 +765,7 @@ type_memory_key :: proc(path: string, allocator := context.temp_allocator) -> st
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 type_memory_fold :: proc(path: string, allocator := context.temp_allocator) -> string {
 	b := make([]u8, len(path), allocator)
 	if len(b) != len(path) {return ""} // no memory: a key that no file has
@@ -784,6 +798,7 @@ type_memory_path :: proc(m: ^Type_Memory) -> (string, bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 type_memory_free :: proc(list: ^[dynamic]Type_Memory_Entry) {
 	for e in list {
 		delete(e.key)
@@ -796,6 +811,7 @@ type_memory_free :: proc(list: ^[dynamic]Type_Memory_Entry) {
 // Parse `path` into `out` (heap strings). newer=true: a format this build does
 // not know, which the caller must leave alone.
 @(private = "file")
+@(optimization_mode = "favor_size")
 type_memory_read :: proc(path: string, out: ^[dynamic]Type_Memory_Entry) -> (newer: bool) {
 	data, rok := plat.file_read_all(path, context.temp_allocator)
 	if !rok {return false}
@@ -809,7 +825,7 @@ type_memory_read :: proc(path: string, out: ^[dynamic]Type_Memory_Entry) -> (new
 			if strings.has_prefix(l, "newtpad-filetypes ") {return true}
 			return false // not ours, or corrupt: an empty store
 		}
-		sp := strings.index_byte(l, ' ')
+		sp := base.find_byte(l, ' ')
 		if sp <= 0 || sp == len(l) - 1 {continue}
 		key, p := l[:sp], l[sp + 1:]
 		t, known := file_type_from_key(key)
@@ -824,6 +840,7 @@ type_memory_read :: proc(path: string, out: ^[dynamic]Type_Memory_Entry) -> (new
 	return false
 }
 
+@(optimization_mode = "favor_size")
 file_type_from_key :: proc(key: string) -> (File_Type, bool) {
 	langs_ensure()
 	if key == "" {return .Plain, false}
@@ -876,6 +893,7 @@ type_memory_lookup_in :: proc(m: ^Type_Memory, path: string) -> (File_Type, bool
 // Remember `t` for `path` (nil forgets it). Re-reads the file first, so another
 // window's entries survive. Returns false when the store could not be written --
 // the caller's type still applies for this session.
+@(optimization_mode = "favor_size")
 type_memory_set :: proc(path: string, t: Maybe(File_Type)) -> bool {return type_memory_set_in(&g_type_memory, path, t)}
 
 type_memory_set_in :: proc(m: ^Type_Memory, path: string, t: Maybe(File_Type)) -> bool {

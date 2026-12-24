@@ -177,7 +177,7 @@ g_md_net_down: struct {
 md_net_is_down :: proc(host: string) -> bool {
 	sync.mutex_lock(&g_md_net_down.mu)
 	defer sync.mutex_unlock(&g_md_net_down.mu)
-	now := time.tick_now()
+	now := base.tick()
 	for i in 0 ..< g_md_net_down.n {
 		e := &g_md_net_down.e[i]
 		if string(e.host[:e.hlen]) == host {return time.tick_diff(now, e.until) > 0}
@@ -185,11 +185,12 @@ md_net_is_down :: proc(host: string) -> bool {
 	return false
 }
 
+@(optimization_mode = "favor_size")
 md_net_mark_down :: proc(host: string) {
 	if host == "" || len(host) > plat.SERVER_BUF {return}
 	sync.mutex_lock(&g_md_net_down.mu)
 	defer sync.mutex_unlock(&g_md_net_down.mu)
-	until := time.tick_add(time.tick_now(), MD_NET_DOWN)
+	until := time.tick_add(base.tick(), MD_NET_DOWN)
 	slot := -1
 	for i in 0 ..< g_md_net_down.n {
 		if string(g_md_net_down.e[i].host[:g_md_net_down.e[i].hlen]) == host {slot = i}
@@ -243,7 +244,7 @@ md_img_net_watch :: proc() {
 	sync.mutex_unlock(&q.mu)
 	if hl > 0 {
 		md_net_mark_down(string(host[:hl]))
-		base.log_warn("a picture on %s took over %v: the server is skipped for %v", string(host[:hl]), g_md_net_job_timeout, MD_NET_DOWN)
+		base.log_warn("a picture on %s took over %d ms: the server is skipped for %d s", string(host[:hl]), int(g_md_net_job_timeout / time.Millisecond), int(MD_NET_DOWN / time.Second))
 	}
 }
 
@@ -267,6 +268,7 @@ when NEWTPAD_TESTS {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 md_img_worker :: proc(t: ^thread.Thread) {
 	q := (^Md_Img_Queue)(t.data)
 	for {
@@ -279,7 +281,7 @@ md_img_worker :: proc(t: ^thread.Thread) {
 		job := pop_front(&q.jobs)
 		host := string(job.host[:job.hlen])
 		if q.net {
-			q.busy, q.busy_at, q.busy_marked = true, time.tick_now(), false
+			q.busy, q.busy_at, q.busy_marked = true, base.tick(), false
 			q.busy_hlen = copy(q.busy_host[:], host)
 		}
 		sync.mutex_unlock(&q.mu)
@@ -350,7 +352,7 @@ md_img_worker :: proc(t: ^thread.Thread) {
 				sync.mutex_lock(&q.mu)
 				full := q.posted > 0 && q.posted >= g_md_img_cache_cap
 				// This wait is ours, not the server's: the watchdog starts again.
-				if full {q.busy_at = time.tick_now()}
+				if full {q.busy_at = base.tick()}
 				sync.mutex_unlock(&q.mu)
 				if !full {break}
 				time.sleep(5 * time.Millisecond)
@@ -441,6 +443,7 @@ md_img_lay_again :: proc(key: string) -> bool {
 // own, shorter list, and its entry is keyed apart from the Markdown preview's
 // entry for the same file (md_img_reader_key), so an image decoded for a note is
 // never shown to the reader, nor the reverse.
+@(optimization_mode = "favor_size")
 md_img_request :: proc(doc: ^Document, abs: string, formats := plat.IMAGE_FORMATS_MARKDOWN, fit := Md_Img_Fit{}) -> ^Md_Img {
 	key := abs if formats == plat.IMAGE_FORMATS_MARKDOWN else md_img_reader_key(abs)
 	have := md_img_hit(key)
@@ -538,6 +541,7 @@ md_img_hit :: proc(key: string) -> ^Md_Img {
 // Hand `job` (its strings owned) to the worker, for a new Pending entry, or for
 // `have`: a picture that is shown and is decoded once more at another size.
 @(private = "file")
+@(optimization_mode = "favor_size")
 md_img_queue :: proc(doc: ^Document, key: string, job: Md_Img_Job, have: ^Md_Img = nil, queue: ^Md_Img_Queue = nil) -> ^Md_Img {
 	job := job
 	q := queue if queue != nil else &g_md_img_q
@@ -749,7 +753,7 @@ md_is_image_name :: proc(s: string) -> bool {
 @(private = "file")
 md_embed_size :: proc(s: string) -> (w, h: int, ok: bool) {
 	if len(s) == 0 {return}
-	x := strings.index_byte(s, 'x')
+	x := base.find_byte(s, 'x')
 	num :: proc(t: string) -> (int, bool) {
 		if len(t) == 0 || len(t) > 6 {return 0, false}
 		v := 0
@@ -779,7 +783,7 @@ md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
 		if strings.contains(inner, "]]") {return}
 		e.wiki = true
 		e.target = inner
-		if bar := strings.index_byte(inner, '|'); bar >= 0 {
+		if bar := base.find_byte(inner, '|'); bar >= 0 {
 			e.target = inner[:bar]
 			e.sw, e.sh, _ = md_embed_size(inner[bar + 1:])
 		}
@@ -789,7 +793,7 @@ md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
 	if strings.has_prefix(t, "![") && strings.has_suffix(t, ")") {
 		if l, lok := base.md_link_read(t, 1); lok && l.strict && l.next == len(t) && l.addr[1] > l.addr[0] {
 			alt := t[l.label[0]:l.label[1]]
-			if bar := strings.last_index_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
+			if bar := base.find_last_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
 			e.target = base.md_link_address(t, l)
 			e.kind = .Image
 			e.remote = md_url_external(e.target)
@@ -801,7 +805,7 @@ md_embed_of :: proc(content: string) -> (e: Md_Embed, ok: bool) {
 		alt := t[2:rb]
 		url := t[rb + 2:len(t) - 1]
 		if strings.contains_any(url, " ()") || len(url) == 0 {return}
-		if bar := strings.last_index_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
+		if bar := base.find_last_byte(alt, '|'); bar >= 0 {e.sw, e.sh, _ = md_embed_size(alt[bar + 1:])}
 		e.target = url
 		e.kind = .Image
 		e.remote = md_url_external(url)

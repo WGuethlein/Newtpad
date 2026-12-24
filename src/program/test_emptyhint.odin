@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `emptyhinttest`: the empty
 // tab's one hint line, through real frames.
 //

@@ -4,7 +4,7 @@
 // frame's in one card: twenty dropped files with five bad ones are one piece of news.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import plat "src:platform"
 
@@ -17,6 +17,7 @@ Open_Failed :: struct {
 OPEN_FAILED_NAMED :: 3
 
 // The reason as a sentence, and as a few words for a list of files.
+@(optimization_mode = "favor_size")
 open_error_text :: proc(w: plat.Open_Why) -> (sentence, short: string) {
 	switch w.err {
 	case .None, .Other:

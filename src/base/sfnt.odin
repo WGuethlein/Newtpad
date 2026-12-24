@@ -32,6 +32,7 @@ be16 :: proc(b: []u8, off: int) -> (v: u16, ok: bool) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 be32 :: proc(b: []u8, off: int) -> (v: u32, ok: bool) {
 	if off < 0 || off + 4 > len(b) {return 0, false}
 	return u32(b[off]) << 24 | u32(b[off + 1]) << 16 | u32(b[off + 2]) << 8 | u32(b[off + 3]), true

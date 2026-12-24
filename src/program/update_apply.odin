@@ -28,7 +28,7 @@
 //     running the old image until the user restarts.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "base:intrinsics"
 import "core:strings"
 import base "src:base"
@@ -64,6 +64,7 @@ update_pubkey :: proc() -> (keys: base.Release_Keys, ok: bool) {
 }
 
 // The URL of a release asset, from the version's three integers. Temp-allocated.
+@(optimization_mode = "favor_size")
 update_asset_url :: proc(v: [3]int, asset: string) -> string {
 	return fmt.tprintf("%s%d.%d.%d/%s", UPDATE_DOWNLOAD_BASE, v[0], v[1], v[2], asset)
 }
@@ -175,6 +176,7 @@ update_apply_run :: proc(target: string, expected: [3]int, cancel: ^bool, terms:
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 update_fetch_reason :: proc(h: plat.Http_Hop, what: string) -> string {
 	base.log_warn("update: could not download %s (%v, HTTP %d, refused=%v)", what, h.res, h.status, h.refused)
 	#partial switch h.res {
@@ -196,6 +198,7 @@ update_fetch_reason :: proc(h: plat.Http_Hop, what: string) -> string {
 // "Restart now": the ordinary close, then the new exe. Refused, with
 // nothing closed, when Restore session is off and a tab has unsaved changes:
 // the restarted Newtpad would not bring them back.
+@(optimization_mode = "favor_size")
 update_restart :: proc(app: ^App, w: ^plat.Window) {
 	if app.update.stage != .Ready {
 		app_note_program(app, "There is no update waiting for a restart.")
@@ -227,6 +230,7 @@ update_restart :: proc(app: ^App, w: ^plat.Window) {
 // hands over to that one and ends. This window would be gone, its unsaved text out of
 // sight until every window is closed, and the old version would still run. Asked each
 // time: the other window can close meanwhile. Temp-allocated.
+@(optimization_mode = "favor_size")
 update_ready_text :: proc(app: ^App) -> (text: string, can: bool) {
 	v := app.update.avail
 	can = !plat.instance_elsewhere()

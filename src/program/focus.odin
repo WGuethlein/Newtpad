@@ -97,6 +97,7 @@ Focus_Stop :: struct {
 }
 
 // The title row's stops, left to right, from the row's one layout.
+@(optimization_mode = "favor_size")
 title_focus_stops :: proc(B: Title_Bar) -> []Focus_Stop {
 	out := make([dynamic]Focus_Stop, 0, 8 + len(B.views), context.temp_allocator)
 	R_TITLE, R_TAB := sx(MENU_TITLE_RADIUS_96), sx(TAB_RADIUS_96)
@@ -129,6 +130,7 @@ find_focus_stops :: proc(V: Find_Card_View) -> []Focus_Stop {
 }
 
 // What the find card's stop `k` is, in find_card_hit's vocabulary.
+@(optimization_mode = "favor_size")
 find_focus_hit :: proc(V: Find_Card_View, k: int) -> ui.Find_Hit {
 	buf: [ui.FIND_STOP_MAX]ui.Find_Stop
 	n := ui.find_card_stops(V.L, &buf)
@@ -137,6 +139,7 @@ find_focus_hit :: proc(V: Find_Card_View, k: int) -> ui.Find_Hit {
 }
 
 // The stops of the region App.focus names (nil for every other region).
+@(optimization_mode = "favor_size")
 focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W: f32) -> []Focus_Stop {
 	#partial switch app.focus.region {
 	case .Title:
@@ -152,6 +155,7 @@ focus_stops :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 }
 
 // Is the region on screen, and able to take the keyboard?
+@(optimization_mode = "favor_size")
 focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 	if doc == nil {return r == .Title}
 	find := doc.kind == .Text && doc.find.active
@@ -217,7 +221,8 @@ focus_current :: proc(app: ^App, doc: ^Document) -> Focus_Region {
 
 // The chrome has the keys (the title row, or a button of Find): the key route's
 // .Region. A region that has gone (Find, when it closes) drops the focus here.
-focus_chrome :: proc(app: ^App, doc: ^Document) -> bool {
+@(optimization_mode = "favor_size")
+focus_chrome :: #force_no_inline proc(app: ^App, doc: ^Document) -> bool {
 	if app.focus.region == .None {return false}
 	if !focus_region_shown(app, doc, app.focus.region) {
 		app.focus = {}
@@ -228,6 +233,7 @@ focus_chrome :: proc(app: ^App, doc: ^Document) -> bool {
 
 // Give the keyboard to a region. `t`/`win` are for the title row's layout (the
 // focus starts on the active tab).
+@(optimization_mode = "favor_size")
 focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Text = nil, win: ^plat.Window = nil) {
 	app.focus = {}
 	app.footer.focus = false
@@ -257,6 +263,7 @@ focus_region_set :: proc(app: ^App, doc: ^Document, r: Focus_Region, t: ^plat.Te
 }
 
 // F6 (dir = 1) and Shift+F6 (dir = -1): the next region that is shown.
+@(optimization_mode = "favor_size")
 focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	cur := focus_current(app, doc)
 	at := 0
@@ -273,6 +280,7 @@ focus_cycle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window,
 
 // Tab / Shift+Tab and the arrows inside the title row, which stops at its ends (F6 is
 // the way out, spec), and on the buttons of Find, which goes round.
+@(optimization_mode = "favor_size")
 focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return}
@@ -288,6 +296,7 @@ focus_step :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 focus_button_at :: proc(stops: []Focus_Stop, b: Focus_Button) -> (k: int, ok: bool) {
 	for s, i in stops {if s.button == b {return i, true}}
 	return
@@ -298,6 +307,7 @@ FOCUS_LOST_GUARD :: 600 * time.Millisecond
 
 // The keyboard in the messages: on the first button after F6, and back in the text when the
 // message it was on is gone. Before each event and in frame_doc_resync.
+@(optimization_mode = "favor_size")
 focus_message_settle :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, H: f32) {
 	if app.focus.region != .Notice {return}
 	stops := notice_focus_stops(app, doc, t, W, H)
@@ -352,6 +362,7 @@ find_focus_round :: proc(doc: ^Document, V: Find_Card_View, out: ^[ui.FIND_STOP_
 }
 
 // One step (dir 1 or -1) from `from`: a stop's index, or FIND_LIST.
+@(optimization_mode = "favor_size")
 find_focus_walk :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, from, dir: int) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
 	V := find_card(doc, t, f32(win.width), find_env(app, doc))
@@ -381,6 +392,7 @@ find_focus_walk :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Win
 
 // Tab (dir 1) or Shift+Tab (dir -1) with the keyboard in a field of Find or in the
 // list: the next place after it.
+@(optimization_mode = "favor_size")
 find_focus_tab :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, dir: int) {
 	if find_list_has_keys(doc) {
 		find_focus_walk(app, doc, t, win, FIND_LIST, dir)
@@ -391,6 +403,7 @@ find_focus_tab :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 }
 
 // The control of the title row, of Find or of a message that has the keyboard (focus_chrome).
+@(optimization_mode = "favor_size")
 focus_stop_now :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W: f32) -> (s: Focus_Stop, ok: bool) {
 	stops := focus_stops(app, doc, t, win, W)
 	if len(stops) == 0 {return}
@@ -401,6 +414,7 @@ focus_stop_now :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 
 // Enter or Space on the focused control: what a click on it does. Returns a
 // command for the caller to dispatch (.None when it acted itself).
+@(optimization_mode = "favor_size")
 focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window) -> Command_Id {
 	stops := focus_stops(app, doc, t, win, f32(win.width))
 	if len(stops) == 0 {return .None}
@@ -515,6 +529,7 @@ focus_ring :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, 
 // question), and it draws only the ring that belongs to `layer`: there is one
 // ring per frame (focus_ring), drawn once, over the surface it is on. No
 // surface draws its own.
+@(optimization_mode = "favor_size")
 focus_ring_pass :: proc(dl: ^rd.Draw_List, app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Window, W, H: f32, kbd: bool, layer: Focus_Region = .None) {
 	if r, radius, lo, hi, ok, on := focus_ring(app, doc, t, win, W, H, kbd); ok && on == layer {
 		focus_ring_draw(dl, r.x, r.y, r.w, r.h, radius, lo, hi)

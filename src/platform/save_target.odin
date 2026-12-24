@@ -33,6 +33,7 @@ when NEWTPAD_TESTS {
 	save_target_nameless: bool
 }
 
+@(optimization_mode = "favor_size")
 save_target :: proc(path: string) -> (t: Save_Target) {
 	t.real = path
 	wpath := wide_path(path)
@@ -112,6 +113,7 @@ save_target :: proc(path: string) -> (t: Save_Target) {
 // itself? Yes when the folder is what refuses, or when only the longer name of the
 // new file is not possible. Not for a reason that holds for both, and not when a
 // folder has the new file's name, which says nothing about the file.
+@(optimization_mode = "favor_size")
 save_beside_refused :: proc(real: string, code: u32) -> bool {
 	switch code {
 	case u32(win.ERROR_ACCESS_DENIED):
@@ -125,6 +127,7 @@ save_beside_refused :: proc(real: string, code: u32) -> bool {
 
 // Why there could be no new file beside `real`, where no write into the file itself
 // is possible either.
+@(optimization_mode = "favor_size")
 write_begin_error :: proc(real: string, code: u32) -> Write_Error {
 	switch code {
 	case u32(win.ERROR_ACCESS_DENIED):
@@ -174,6 +177,7 @@ ERROR_FILENAME_EXCED_RANGE :: u32(206)
 
 // The reason behind a Windows error of a write, or `other` when the error names none
 // that a person can act on.
+@(optimization_mode = "favor_size")
 write_error_of :: proc(code: u32, other: Write_Error) -> Write_Error {
 	switch code {
 	case 5: // ERROR_ACCESS_DENIED
@@ -243,6 +247,7 @@ file_final_path :: proc(path: string) -> (real: string, ok: bool) {
 // `\\?\UNC\server\share\...` on a share. A volume with no drive letter and no folder
 // has only its volume name, which every file call takes as well. Temp-allocated.
 @(private)
+@(optimization_mode = "favor_size")
 handle_final_path :: proc(h: win.HANDLE) -> (string, bool) {
 	when NEWTPAD_TESTS {
 		if save_target_nameless {
@@ -271,6 +276,7 @@ atomic_write_size :: proc(aw: ^Atomic_Write) -> i64 {
 
 // Is the file that a save writes on a local fixed drive (asked live, as an open asks
 // it)? By where a link ends, not by where the link is.
+@(optimization_mode = "favor_size")
 save_target_near :: proc(t: Save_Target) -> bool {
 	p := t.real
 	if strings.has_prefix(p, `\\?\`) {p = p[4:]}

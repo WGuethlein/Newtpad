@@ -4,9 +4,8 @@
 package main
 
 import "base:runtime"
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
-import "core:os"
 import "core:strconv"
 import "core:time"
 import base "src:base"
@@ -134,9 +133,10 @@ main :: proc() {
 	// runtime's ANSI argv, where a path like `тест.txt` arrives as `????.txt`
 	// (platform/args.odin). Everything below -- the hand-over, the driver, the
 	// test modes -- reads os.args, so this one assignment covers them all.
-	os.args = plat.command_line_args()
+	args := plat.command_line_args()
+	when NEWTPAD_TESTS {harness_args(args)}
 
-	if len(os.args) > 1 && (os.args[1] == "--version" || os.args[1] == "-v" || os.args[1] == "version") {
+	if len(args) > 1 && (args[1] == "--version" || args[1] == "-v" || args[1] == "version") {
 		fmt.println("Newtpad", NEWTPAD_VERSION) // console builds only; the GUI shows it in Settings
 		return
 	}
@@ -144,13 +144,13 @@ main :: proc() {
 	// `newtpad.exe --uninstall`: Settings > Apps runs it (install.odin). Before the
 	// test modes and the instance claim: it opens no window and claims nothing, and
 	// it refuses unless this exe IS the installed one.
-	if len(os.args) == 2 && os.args[1] == INSTALL_UNINSTALL_ARG {
-		os.exit(uninstall_main())
+	if len(args) == 2 && args[1] == INSTALL_UNINSTALL_ARG {
+		runtime.exit(uninstall_main())
 	}
 	// `newtpad.exe --install`: install.ps1 runs it (one installer). No window,
 	// no question: the exit code is the answer (install_cli_main).
-	if len(os.args) == 2 && os.args[1] == INSTALL_INSTALL_ARG {
-		os.exit(install_cli_main())
+	if len(args) == 2 && args[1] == INSTALL_INSTALL_ARG {
+		runtime.exit(install_cli_main())
 	}
 
 	if test_mode_dispatch() {return} // headless argv modes (see test_modes.odin)
@@ -158,8 +158,8 @@ main :: proc() {
 	// `newtpad drive ...`, the live driver (drive.odin). A release exe has none, and
 	// must not fall through: parse_args would take "drive" as a file and hand it to
 	// the owner's running instance.
-	if len(os.args) > 1 && os.args[1] == "drive" {
-		when NEWTPAD_TESTS {drive_main_args()} else {os.exit(3)}
+	if len(args) > 1 && args[1] == "drive" {
+		when NEWTPAD_TESTS {drive_main_args()} else {runtime.exit(3)}
 	}
 
 	// Logging + crash handling, armed before the window so an init-time fault is
@@ -184,7 +184,8 @@ main :: proc() {
 	// a second instance does not own the session store (see `primary` below), so
 	// its tabs are outside hot-exit and crash recovery. The tear-off is allowed to
 	// produce one only because it refuses to tear off anything unsaved.
-	path, detach, dx, dy, dw, dh := parse_args(os.args)
+	when NEWTPAD_TESTS {args = harness_args_left()} // the driver takes its own away
+	path, detach, dx, dy, dw, dh := parse_args(args)
 	// Whole before anything keeps it, as the hand-over to a running window does: the session
 	// records the tab's path, and the next start runs in another folder, where a relative one
 	// is no file, or another one. And the folder of the start is given back (start_folder_leave).
@@ -1682,9 +1683,9 @@ main :: proc() {
 		// change), here or in a resize repaint. Every D3D object is invalid now.
 		// Make them all again and keep going, the tabs as they are (owner decision
 		// D3, device_recover); the next frame draws at once.
-		gfx_hardware_again(&gfx, &gfx_losses, time.tick_now())
+		gfx_hardware_again(&gfx, &gfx_losses, base.tick())
 		if plat.gfx_is_lost(&gfx) {
-			action := gfx_loss_decide(&gfx_losses, time.tick_now(), plat.gfx_software_requested())
+			action := gfx_loss_decide(&gfx_losses, base.tick(), plat.gfx_software_requested())
 			redraw_now = device_recover(&app, &gfx, &text, &quad_pipe, action)
 		}
 		// Recovery failed, or the device keeps failing: get the work onto disk
@@ -1729,15 +1730,15 @@ main :: proc() {
 			dirty_since = app_now()
 		}
 		overdue := time.duration_seconds(app_since(dirty_since)) > snapshot_wait_s(last_snapshot_s)
-		if owns_store && autosave_due(session_dirty, time.duration_seconds(app_since(last_input)), overdue || save_now, sched, time.tick_now()) {
+		if owns_store && autosave_due(session_dirty, time.duration_seconds(app_since(last_input)), overdue || save_now, sched, base.tick()) {
 			save_now = false
-			t_snap := time.tick_now()
+			t_snap := base.tick()
 			session_retry_pinned() // a backup no tab took: moved when it can be
 			// Each failing tab waits for its own retry time; every other tab is
 			// written as usual.
 			txt_ok := session_save(&app, session_can_sweep, now = t_snap)
 			last_snapshot_s = time.duration_seconds(time.tick_since(t_snap))
-			autosave_after(&sched, &app, txt_ok, time.tick_now())
+			autosave_after(&sched, &app, txt_ok, base.tick())
 			if txt_ok {
 				session_dirty = false
 				dirty_tracked = false
@@ -2080,6 +2081,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 // The filter list's menu opens at the FILTER caret (doc_caret_point draws through
 // doc_view_caret, which is the filter caret there); the grid's at the current
 // cell, an open one settled first.
+@(optimization_mode = "favor_size")
 context_menu_key :: proc(app: ^App, t: ^plat.Text, w: ^plat.Window) {
 	doc := app_active(app)
 	rc := active_render_ctx
@@ -2155,6 +2157,7 @@ Frame_Doc :: struct {
 	rows, drawn, trows, srows: int,
 }
 
+@(optimization_mode = "favor_size")
 frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
 	inset := doc_top_inset(doc) // doc_update_top_inset's TOP_INSET, before it is set
 	foot := tab_note_frame(app, doc, text, f32(window.width), f32(window.height), line_h)
@@ -3682,6 +3685,7 @@ dp :: proc(rc: ^Render_Ctx, v: f32) -> f32 {
 // Recompute everything derived from the window's DPI. px is rounded so it stays
 // an exact key into the glyph cache (Glyph_Key.px is u16) and so char_w/line_h,
 // which round off it, land on whole pixels.
+@(optimization_mode = "favor_size")
 metrics_recompute :: proc(rc: ^Render_Ctx) {
 	rc.px = dp(rc, BASE_PX)
 	rc.line_h = line_height(rc.px)
@@ -3880,6 +3884,7 @@ End_Session_Ctx :: struct {
 	can_sweep: bool,
 }
 
+@(optimization_mode = "favor_size")
 on_end_session :: proc "contextless" (user: rawptr, ending: bool) -> bool {
 	context = diag_context()
 	c := (^End_Session_Ctx)(user)

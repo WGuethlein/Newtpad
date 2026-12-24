@@ -2,7 +2,7 @@
 // table_cell.odin), what a key that writes says there, and which commands show the caret.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import plat "src:platform"
 
 // Does `cmd` move the caret or edit at it? Then the caret is shown afterwards, also when
@@ -33,6 +33,7 @@ command_runs_once :: proc(cmd: Command_Id) -> bool {
 
 // Text typed in Read view, or an edit that a view does not take: say so, and name the key
 // that leads to the text. Once for a row of keys, not a new notice for each.
+@(optimization_mode = "favor_size")
 view_read_only_note :: proc(app: ^App, doc: ^Document) {
 	msg: string
 	if doc.table {
@@ -51,6 +52,7 @@ view_read_only_note :: proc(app: ^App, doc: ^Document) {
 // the current cell (table_cell.odin). True when it was taken. The document's caret is
 // hidden in both, so no key may leave a selection behind that a later Copy or Delete acts
 // on.
+@(optimization_mode = "favor_size")
 view_key :: proc(app: ^App, doc: ^Document, t: ^plat.Text, w: ^plat.Window, cmd: Command_Id, ev: plat.Key_Event, rows: int) -> bool {
 	if doc == nil || doc.kind != .Text {return false}
 	if doc.table {return table_cmd(app, doc, t, w, cmd, ev, rows)}

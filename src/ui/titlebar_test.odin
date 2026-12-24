@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- the title-bar row's rules, without a
 // window: the narrow-rule order, the floors, and that the published controls and
 // `title_hit` describe the same row.

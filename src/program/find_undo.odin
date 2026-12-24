@@ -16,7 +16,7 @@
 // number is not lower.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 
 FIND_HISTORY_MAX :: 100
@@ -58,7 +58,8 @@ Find_History :: struct {
 }
 
 @(private = "file")
-fh_free :: proc(l: ^[dynamic]Find_Text_Step) {
+@(optimization_mode = "favor_size")
+fh_free :: #force_no_inline proc(l: ^[dynamic]Find_Text_Step) {
 	for s in l {delete(s.text)}
 	clear(l)
 }
@@ -88,6 +89,7 @@ fh_field :: proc(doc: ^Document, field: int) -> (buf: ^[dynamic]u8, st: ^Field_S
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fh_now :: proc(doc: ^Document, field: int, at: u64) -> Find_Text_Step {
 	if field == FIELD_HIDES {return {field, hide_joined(doc), 0, 0, at}}
 	buf, st := fh_field(doc, field)
@@ -96,6 +98,7 @@ fh_now :: proc(doc: ^Document, field: int, at: u64) -> Find_Text_Step {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 fh_push :: proc(l: ^[dynamic]Find_Text_Step, s: Find_Text_Step) {
 	append(l, s)
 	if len(l) > FIND_HISTORY_MAX {
@@ -105,6 +108,7 @@ fh_push :: proc(l: ^[dynamic]Find_Text_Step, s: Find_Text_Step) {
 }
 
 // BEFORE an edit of the field that has the keyboard.
+@(optimization_mode = "favor_size")
 find_edit_begin :: proc(doc: ^Document, kind: Find_Step_Kind) {
 	h := &doc.find.history
 	field := 0 if doc.find.field == 0 else FIELD_HIDE if doc.find.hide.row else 1
@@ -118,7 +122,8 @@ find_edit_begin :: proc(doc: ^Document, kind: Find_Step_Kind) {
 }
 
 // BEFORE a change of the hidden texts: a step of its own.
-hide_step :: proc(doc: ^Document) {
+@(optimization_mode = "favor_size")
+hide_step :: #force_no_inline proc(doc: ^Document) {
 	h := &doc.find.history
 	fh_free(&h.redo)
 	fh_push(&h.undo, fh_now(doc, FIELD_HIDES, doc.state_id))
@@ -126,6 +131,7 @@ hide_step :: proc(doc: ^Document) {
 }
 
 // The row of a hidden text is gone, and its letters with it.
+@(optimization_mode = "favor_size")
 find_steps_forget :: proc(doc: ^Document, field: int) {
 	for l in ([]^[dynamic]Find_Text_Step{&doc.find.history.undo, &doc.find.history.redo}) {
 		for i := len(l) - 1; i >= 0; i -= 1 {
@@ -138,6 +144,7 @@ find_steps_forget :: proc(doc: ^Document, field: int) {
 }
 
 // AFTER it. An edit that changed nothing (Backspace at the start) leaves no step.
+@(optimization_mode = "favor_size")
 find_edit_end :: proc(doc: ^Document) {
 	h := &doc.find.history
 	n := len(h.undo)
@@ -160,7 +167,8 @@ fh_replace :: proc(doc: ^Document, redo: bool) -> ^Find_Replaced {
 }
 
 @(private = "file")
-fh_next :: proc(doc: ^Document, redo: bool) -> ^Find_Replaced {
+@(optimization_mode = "favor_size")
+fh_next :: #force_no_inline proc(doc: ^Document, redo: bool) -> ^Find_Replaced {
 	steps := doc.redo if redo else doc.undo
 	if len(steps) == 0 {return nil}
 	id := steps[len(steps) - 1].state_id if redo else doc.state_id
@@ -213,6 +221,7 @@ Find_Replacing :: struct {
 	cursor, anchor, top: int,
 }
 
+@(optimization_mode = "favor_size")
 find_replace_begin :: proc(doc: ^Document, m: int) -> (p: Find_Replacing) {
 	p = {before = doc.state_id, filter = doc.filter, cursor = doc.cursor, anchor = doc.anchor, top = doc.top}
 	p.r.m, p.r.top = m, {doc.top, doc.top}
@@ -228,6 +237,7 @@ find_replace_moved :: proc(p: ^Find_Replacing, at, n, len: int) {
 	for o in ([]^int{&p.cursor, &p.anchor, &p.top}) {offset_shift(o, at, n, len - n)}
 }
 
+@(optimization_mode = "favor_size")
 find_replace_end :: proc(doc: ^Document, p: ^Find_Replacing) {
 	if p.filter {doc.cursor, doc.anchor, doc.top = p.cursor, p.anchor, p.top}
 	if doc.state_id == p.before {return} // it changed nothing
@@ -247,6 +257,7 @@ find_state_moved :: proc(doc: ^Document, was: u64) {
 // Take a replace back, or make it again. In the filter the list keeps its place and the
 // match that comes back is the current one.
 @(private = "file")
+@(optimization_mode = "favor_size")
 fh_replace_run :: proc(app: ^App, doc: ^Document, r: Find_Replaced, redo: bool) {
 	if !edit_may_begin(app, doc) {return}
 	if n := fh_next(doc, redo); n == nil || n.id != r.id {return} // the text was read again from its file
@@ -316,6 +327,7 @@ replace_undo_reset :: proc(app: ^App) {if app != nil {clear(&app.replaced)}}
 
 // `before`: the text's state before the replace that was just run. The same now: it
 // changed nothing, and there is nothing to take back.
+@(optimization_mode = "favor_size")
 replace_undo_add :: proc(app: ^App, doc: ^Document, before: u64) {
 	if app != nil && doc.state_id != before {append(&app.replaced, Replaced_Tab{doc.gen, doc.state_id})}
 }
@@ -329,6 +341,7 @@ replaced_find :: proc(app: ^App, t: Replaced_Tab) -> (^Document, ^Find_Replaced)
 	return nil, nil
 }
 
+@(optimization_mode = "favor_size")
 replace_undo_live :: proc(app: ^App) -> bool {
 	for t in app.replaced {if d, _ := replaced_find(app, t); d != nil {return true}}
 	return false
@@ -336,6 +349,7 @@ replace_undo_live :: proc(app: ^App) -> bool {
 
 // The button. In each tab where the replace is still the newest change. The others keep it,
 // and a card says so: their names, or how many.
+@(optimization_mode = "favor_size")
 replace_undo_run :: proc(app: ^App) {
 	n, left := 0, 0
 	name := ""

@@ -137,12 +137,14 @@ license_month_days :: proc(y, m: int) -> int {
 	return DAYS[m - 1]
 }
 
+@(optimization_mode = "favor_size")
 license_date_valid :: proc(d: [3]int) -> bool {
 	return d[0] >= 2000 && d[0] <= 2199 && d[1] >= 1 && d[1] <= 12 && d[2] >= 1 && d[2] <= license_month_days(d[0], d[1])
 }
 
 // Days since 1970-01-01 of a valid date (H. Hinnant's days_from_civil). Only
 // differences are used: "14 days since the first run", "not today".
+@(optimization_mode = "favor_size")
 license_day_number :: proc(d: [3]int) -> int {
 	y := d[0] - (1 if d[1] <= 2 else 0)
 	era := y / 400 // y >= 0 here: dates are 2000..2199
@@ -168,6 +170,7 @@ license_day_date :: proc(n: int) -> [3]int {
 }
 
 // "YYYY-MM-DD", a real calendar day, 2026..2199 for a key (strict: one spelling).
+@(optimization_mode = "favor_size")
 license_date_parse :: proc(s: string) -> (d: [3]int, ok: bool) {
 	if len(s) != 10 || s[4] != '-' || s[7] != '-' {return {}, false}
 	for i in 0 ..< 10 {
@@ -181,9 +184,10 @@ license_date_parse :: proc(s: string) -> (d: [3]int, ok: bool) {
 	return d, true
 }
 
-license_date_text :: proc(d: [3]int, buf: []u8) -> string {
+@(optimization_mode = "favor_size")
+license_date_text :: #force_no_inline proc(d: [3]int, buf: []u8) -> string {
 	if len(buf) < 10 {return ""}
-	put :: proc(b: []u8, n, w: int) {
+	put :: #force_no_inline proc(b: []u8, n, w: int) {
 		v := n
 		for i := w - 1; i >= 0; i -= 1 {
 			b[i] = u8('0' + v % 10)
@@ -199,7 +203,8 @@ license_date_text :: proc(d: [3]int, buf: []u8) -> string {
 }
 
 // Earlier, equal or later: -1, 0, 1.
-license_date_cmp :: proc(a, b: [3]int) -> int {
+@(optimization_mode = "favor_size")
+license_date_cmp :: #force_no_inline proc(a, b: [3]int) -> int {
 	for i in 0 ..< 3 {
 		if a[i] != b[i] {return -1 if a[i] < b[i] else 1}
 	}
@@ -240,6 +245,7 @@ key_id_ok :: proc(s: string) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 order_ok :: proc(s: string) -> bool {
 	if len(s) < 1 || len(s) > LICENSE_ORDER_MAX {return false}
 	for i in 0 ..< len(s) {
@@ -255,6 +261,7 @@ order_ok :: proc(s: string) -> bool {
 // character. The signer folds the same way, so the signed name never holds a
 // U+00A0 or a double space: a mail client that turns a space into U+00A0, or
 // folds spaces, breaks nothing, and there is one canonical message per name.
+@(optimization_mode = "favor_size")
 license_name_fold :: proc(s: string, out: []u8) -> (n: int, ok: bool) {
 	if !utf8.valid_string(s) {return 0, false}
 	space := false
@@ -293,16 +300,19 @@ license_name_hidden_rune :: proc(r: rune) -> bool {
 
 // The name to SHOW (About, the accepted line): license_name without the
 // hidden characters. Display only: never signed, never compared.
+@(optimization_mode = "favor_size")
 license_name_display :: proc(l: ^License, buf: []u8) -> string {
 	return license_text_display(license_name(l), buf)
 }
 
 // The organization to show, by the same rule as the name.
+@(optimization_mode = "favor_size")
 license_org_display :: proc(l: ^License, buf: []u8) -> string {
 	return license_text_display(license_org(l), buf)
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 license_text_display :: proc(s: string, buf: []u8) -> string {
 	n := 0
 	for r in s {
@@ -387,6 +397,7 @@ license_field_rank :: proc(name: string) -> int {
 
 // "1" to "1000000": digits only, no sign, no leading zero. 0 when not.
 @(private = "file")
+@(optimization_mode = "favor_size")
 license_seats_parse :: proc(s: string) -> int {
 	if len(s) < 1 || len(s) > 7 || s[0] == '0' {return 0}
 	n := 0
@@ -400,6 +411,7 @@ license_seats_parse :: proc(s: string) -> int {
 // One canonical line, "<field> <value>\n", onto the signed bytes. false: the
 // line passes LICENSE_LINE_MAX, or the bytes would pass LICENSE_SIGNED_MAX.
 @(private = "file")
+@(optimization_mode = "favor_size")
 license_signed_put :: proc(l: ^License, field, value: string) -> bool {
 	n := len(field) + (1 + len(value) if value != "" else 0)
 	if n > LICENSE_LINE_MAX || l.signed_len + n + 1 > LICENSE_SIGNED_MAX {return false}
@@ -435,12 +447,12 @@ license_parse :: proc(text: string) -> (l: License, ok: bool) {
 	body := text
 	if b := strings.index(text, "BEGIN NEWTPAD LICENSE"); b >= 0 {
 		// From the line after the BEGIN line to the line holding END.
-		nl := strings.index_byte(text[b:], '\n')
+		nl := find_byte(text[b:], '\n')
 		if nl < 0 {return}
 		rest := text[b + nl + 1:]
 		e := strings.index(rest, "END NEWTPAD LICENSE")
 		if e < 0 {return}
-		ls := strings.last_index_byte(rest[:e], '\n')
+		ls := find_last_byte(rest[:e], '\n')
 		body = rest[:ls + 1] if ls >= 0 else ""
 	}
 	Stage :: enum {Format, Fields, Signature}
@@ -453,7 +465,7 @@ license_parse :: proc(text: string) -> (l: License, ok: bool) {
 	sig_n := 0
 	rest := body
 	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
+		nl := find_byte(rest, '\n')
 		raw := rest if nl < 0 else rest[:nl]
 		rest = "" if nl < 0 else rest[nl + 1:]
 		line := license_line_clean(raw)
@@ -478,7 +490,7 @@ license_parse :: proc(text: string) -> (l: License, ok: bool) {
 			}
 			fields += 1
 			if fields > LICENSE_FIELD_LINES_MAX {return {}, false}
-			sp := strings.index_byte(line, ' ')
+			sp := find_byte(line, ' ')
 			if sp < 0 {return {}, false}
 			field := line[:sp]
 			value := strings.trim_left(line[sp + 1:], " \t")
@@ -562,11 +574,11 @@ license_block :: proc(l: ^License, allocator := context.temp_allocator) -> strin
 license_keys_parse :: proc(text: string) -> (ks: License_Keys) {
 	rest := text
 	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
+		nl := find_byte(rest, '\n')
 		line := strings.trim_space(rest if nl < 0 else rest[:nl])
 		rest = "" if nl < 0 else rest[nl + 1:]
 		if line == "" || line[0] == '#' || line == "none" {continue}
-		sp := strings.index_byte(line, ' ')
+		sp := find_byte(line, ' ')
 		if sp < 0 || ks.n >= LICENSE_KEYS_MAX {return {}}
 		id := line[:sp]
 		hex := strings.trim_left(line[sp + 1:], " ")
@@ -588,7 +600,7 @@ license_keys_parse :: proc(text: string) -> (ks: License_Keys) {
 license_revoked :: proc(list: string, l: ^License) -> bool {
 	rest := list
 	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
+		nl := find_byte(rest, '\n')
 		line := strings.trim_space(rest if nl < 0 else rest[:nl])
 		rest = "" if nl < 0 else rest[nl + 1:]
 		if strings.has_prefix(line, "order ") && strings.trim_space(line[6:]) == license_order(l) {return true}
@@ -604,7 +616,7 @@ license_revoked_lint :: proc(list: string) -> (bad_line: int) {
 	rest := list
 	no := 0
 	for len(rest) > 0 {
-		nl := strings.index_byte(rest, '\n')
+		nl := find_byte(rest, '\n')
 		line := rest if nl < 0 else rest[:nl]
 		rest = "" if nl < 0 else rest[nl + 1:]
 		no += 1
@@ -621,6 +633,7 @@ license_revoked_lint :: proc(list: string) -> (bad_line: int) {
 // THE CHECK. First failure wins: does not parse, no trusted key,
 // bad signature, revoked, a critical field this version does not know. The revoked list is read only for a
 // block whose signature verified, so a forgery learns nothing from it.
+@(optimization_mode = "favor_size")
 license_check :: proc(keys: ^License_Keys, revoked: string, text: string) -> (v: License_Verdict, l: License) {
 	ok: bool
 	l, ok = license_parse(text)
@@ -651,7 +664,7 @@ license_check :: proc(keys: ^License_Keys, revoked: string, text: string) -> (v:
 // before its first "." is not a version and counts as before sales (sells
 // nothing rather than something by accident).
 license_version_before_sales :: proc(v: string) -> bool {
-	dot := strings.index_byte(v, '.')
+	dot := find_byte(v, '.')
 	if dot < 1 {return true}
 	major := 0
 	for i in 0 ..< dot {

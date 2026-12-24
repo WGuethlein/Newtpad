@@ -25,7 +25,8 @@ Rect :: struct {
 	x, y, w, h: f32,
 }
 
-rect_hit :: proc(r: Rect, x, y: f32) -> bool {
+@(optimization_mode = "favor_size")
+rect_hit :: #force_no_inline proc(r: Rect, x, y: f32) -> bool {
 	return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
@@ -512,6 +513,7 @@ Title_Hit :: struct {
 	index: int,
 }
 
+@(optimization_mode = "favor_size")
 title_hit :: proc(L: Title_Layout, x, y: f32) -> Title_Hit {
 	if y < 0 || y >= L.height || x < 0 || x >= L.width {return {}}
 	for c, i in L.caps {

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `padtest`: the editor's
 // padding, 20 above the first row and 24 at the sides, in real frames -- and
 // the preview pane, which must NOT have moved (its page is frozen against

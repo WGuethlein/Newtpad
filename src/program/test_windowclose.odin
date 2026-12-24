@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `windowclosetest`: a window does
 // not close while an unsaved text is in none of the places the next start shows,
 // unless the user has answered for it.

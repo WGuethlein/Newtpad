@@ -16,7 +16,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import "core:sync"
 import "core:thread"
@@ -74,7 +74,8 @@ when NEWTPAD_TESTS {
 }
 
 @(private = "file")
-eol_run_of :: proc(d: ^Document) -> ^Eol_Run {
+@(optimization_mode = "favor_size")
+eol_run_of :: #force_no_inline proc(d: ^Document) -> ^Eol_Run {
 	for r in g_eol_runs {if r.doc == d && d != nil {return r}}
 	return nil
 }
@@ -150,11 +151,12 @@ eol_run_pass :: proc(r: ^Eol_Run, dst: []u8) -> (p: base.Eol_Pass, ok: bool) {
 // --- the start ------------------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 eol_run_new :: proc(doc: ^Document, eol: base.Line_Ending) -> (r: ^Eol_Run) {
 	r = new(Eol_Run)
 	if r == nil {return}
 	r.doc, r.gen, r.to, r.revision, r.fsrc = doc, doc.gen, eol, doc.revision, doc.fsrc
-	r.started = time.tick_now()
+	r.started = base.tick()
 	r.here = doc_text_here(doc)
 	ok: bool
 	if r.view, ok = base.pt_view(&doc.pt); !ok {
@@ -214,6 +216,7 @@ doc_set_line_ending :: proc(doc: ^Document, eol: base.Line_Ending) -> Eol_Result
 
 // The command. A conversion shows in the footer, and so does a mode that changed with no
 // line break to rewrite. The rest changes nothing on the screen, so it is said.
+@(optimization_mode = "favor_size")
 line_ending_dispatch :: proc(app: ^App, doc: ^Document, eol: base.Line_Ending) {
 	if doc == nil || doc.kind != .Text || eol == .Mixed {return}
 	if r := eol_run_of(doc); r != nil {
@@ -283,6 +286,7 @@ eol_run_note_changed :: proc(app: ^App) {
 // The new text in the place of the old one, as one undo step. The text is still the one
 // that was read. Everything that can fail comes before the first change.
 @(private = "file")
+@(optimization_mode = "favor_size")
 eol_run_land :: proc(r: ^Eol_Run) -> Eol_Result {
 	doc, eol := r.doc, r.to
 	if r.out == .No_Memory {doc.no_memory = true}

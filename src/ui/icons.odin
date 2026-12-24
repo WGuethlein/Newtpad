@@ -106,7 +106,7 @@ icon_stroke :: proc(id: Icon_Id, px: int) -> f32 {
 // the caller (returned by value), so nothing here is global mutable state.
 icon_prims :: proc(id: Icon_Id, buf: ^[16]Prim) -> []Prim {
 	n := 0
-	add :: proc(buf: ^[16]Prim, n: ^int, ps: ..Prim) {
+	add :: #force_no_inline proc(buf: ^[16]Prim, n: ^int, ps: ..Prim) {
 		for p in ps {
 			if n^ < len(buf) {buf[n^] = p; n^ += 1}
 		}

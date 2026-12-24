@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `newtpad crashboxtest`: what the crash message says about the
 // user's work, against what the crash really saved.
 //

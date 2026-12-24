@@ -29,8 +29,8 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
-import "core:path/filepath"
+import fmt "src:say"
+import filepath "src:pathname"
 import "core:strings"
 import "core:time"
 import base "src:base"
@@ -202,6 +202,7 @@ emerg_was_adopted :: proc(dir, p: string, st: plat.File_Stamp) -> bool {
 // Cut (or, for a kept one, delete) a journal that has been adopted. On failure
 // the stamp is remembered for emergency_prepare, and the log says so.
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_done :: proc(path: string, kept: bool) {
 	ok := plat.file_delete(path) if kept else plat.file_truncate(path)
 	if ok {return}
@@ -222,7 +223,8 @@ emergency_close :: proc() {
 }
 
 @(private = "file")
-pjoin_e :: proc(a, b: string) -> string {
+@(optimization_mode = "favor_size")
+pjoin_e :: #force_no_inline proc(a, b: string) -> string {
 	s, _ := filepath.join({a, b}, context.temp_allocator)
 	return s
 }
@@ -230,6 +232,7 @@ pjoin_e :: proc(a, b: string) -> string {
 // --- the writer: no allocation, no lock, no fmt ----------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_flush :: proc "contextless" () {
 	if g_emerg.n == 0 || g_emerg.failed {g_emerg.n = 0;return}
 	if !plat.journal_write(g_emerg.h, g_emerg_buf[:g_emerg.n]) {g_emerg.failed = true}
@@ -237,6 +240,7 @@ emerg_flush :: proc "contextless" () {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_put :: proc "contextless" (b: []u8) {
 	g_emerg.hash = fnv1a(g_emerg.hash, b)
 	g_emerg.rhash = fnv1a(g_emerg.rhash, b)
@@ -281,6 +285,7 @@ emerg_put_text :: proc "contextless" (b: []u8, pos: int) #no_bounds_check {
 // chunk or its source, a source that is a file (its reads take a cache and a
 // lock), a tree deeper than the stack, or bytes that do not add up to length.
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_walk :: proc "contextless" (pt: ^base.Piece_Table, root: ^base.Node, length: int, emit: bool) -> bool #no_bounds_check {
 	if length < 0 {return false}
 	if root == nil {return length == 0}
@@ -392,6 +397,7 @@ emergency_write :: proc(a: ^App) -> bool #no_bounds_check {
 // adoption asks instead (EMERG_RECOVERED). Its file may be gone: another
 // program, or the user from the note's "Open folder", deleted it.
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_keeps :: proc "contextless" (d: ^Document, ti: int) -> bool {
 	if d == nil || about_tab(d) {return false}
 	if d.path == "" && !d.modified && d.pt.length == 0 {return false}
@@ -505,6 +511,7 @@ Emerg_Journal :: struct {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 emerg_read_val :: proc(b: []u8, off: ^int, p: rawptr, size: int) -> bool {
 	if off^ < 0 || off^ + size > len(b) {return false}
 	dst := ([^]u8)(p)[:size]
@@ -516,6 +523,7 @@ emerg_read_val :: proc(b: []u8, off: ^int, p: rawptr, size: int) -> bool {
 // Parse a journal's bytes. False for anything that is not a whole journal: no
 // trailer, a byte count or a hash that does not match, a record whose own hash
 // does not, or a field out of range. Slices point into `b`.
+@(optimization_mode = "favor_size")
 emergency_parse :: proc(b: []u8, allocator := context.temp_allocator) -> (j: Emerg_Journal, ok: bool) {
 	if len(b) < size_of(Emerg_Header) + size_of(Emerg_Trailer) {return}
 	tr: Emerg_Trailer
@@ -591,6 +599,7 @@ Emerg_Adopt :: struct {
 // whole run, so a text converted into one was kept but never shown, under a
 // note that said it was recovered. The Recovered folder is
 // reopened whatever the setting.
+@(optimization_mode = "favor_size")
 emergency_adopt :: proc(dir: string, to_recovered := false) -> (r: Emerg_Adopt, keep: bool) {
 	names, _ := plat.dir_entries(dir, context.temp_allocator)
 	files := make([dynamic]string, 0, 2, context.temp_allocator)
@@ -841,6 +850,7 @@ emerg_recovered_path :: proc(index: int, name: string) -> (string, bool) {
 // the main store's owner, live in the other session, may already have its
 // files open as tabs; two windows editing one Recovered text would each
 // release the file under the other. Its note says where the texts are.
+@(optimization_mode = "favor_size")
 emergency_note :: proc(r: Emerg_Adopt, reopened := true) -> string {
 	switch r.outcome {
 	case .None, .Already:

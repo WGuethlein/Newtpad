@@ -12,6 +12,7 @@
 package main
 
 import "core:time"
+import base "src:base"
 import plat "src:platform"
 
 // The time a frame may spend on input. The rest of a large burst waits for the next
@@ -24,7 +25,7 @@ input_budget := INPUT_BUDGET
 // the frame's row budgets (frame_doc_resync) and is current when this returns.
 @(require_results)
 frame_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Frame_Doc, line_h, px, char_w: f32) -> ^Document {
-	t0 := time.tick_now()
+	t0 := base.tick()
 	for n := 0; n == 0 || time.tick_since(t0) < input_budget; n += 1 {
 		// The answer to a question runs at the end of the frame. What was typed after
 		// it belongs to what the screen shows then.

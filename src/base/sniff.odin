@@ -920,6 +920,7 @@ sniff_yaml_comment :: proc(l: string) -> bool {
 // keys, `---`, then prose) also starts with `---`. When a second `---` closes
 // the block and what follows it is mostly not YAML-shaped, it is not YAML.
 @(private = "file")
+@(optimization_mode = "favor_size")
 sniff_yaml :: proc(L: []string) -> bool {
 	i := 0
 	for i < len(L) && (sniff_blank(L[i]) || sniff_yaml_comment(L[i])) {i += 1}
@@ -1001,6 +1002,7 @@ sniff_ini_kv :: proc(l: string) -> bool {
 // what keeps `[INFO] started` out), and at least 60% of the following content
 // lines are `key = value` or another section, with at least 3 such lines.
 @(private = "file")
+@(optimization_mode = "favor_size")
 sniff_ini :: proc(L: []string) -> (hits: int, ok: bool) {
 	i := 0
 	for i < len(L) && (sniff_blank(L[i]) || sniff_ini_comment(L[i])) {i += 1}

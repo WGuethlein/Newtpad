@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `freezetime <folder>`: how long the main thread stands still in the places
 // that read a lot of text at once: a very long word, a log that grew by a lot, and the line
 // endings of a whole file. Not in the gate: it writes hundreds of MB into <folder> and prints

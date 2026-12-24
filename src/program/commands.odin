@@ -6,9 +6,9 @@
 // between the platform VK->Key_Cmd switch and the program Key_Cmd->action switch.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
-import "core:path/filepath"
+import filepath "src:pathname"
 import "core:strings"
 import "core:unicode/utf8"
 import base "src:base"
@@ -914,6 +914,7 @@ default_bindings := []Binding {
 // All three are no-ops with no keys.txt: an empty overlay makes resolve_key the
 // plain default lookup, and no two default_bindings rows share a (key, ctrl,
 // alt, ctx) — keymaptest pins that — so nothing can fail its own guard.
+@(optimization_mode = "favor_size")
 command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> string {
 	if cmd == .None {return ""}
 	fmt_chord :: proc(b: Binding, allocator: mem.Allocator) -> string {
@@ -963,6 +964,7 @@ command_chord :: proc(cmd: Command_Id, allocator := context.temp_allocator) -> s
 // an Error notice with the actions that can help (save_error_actions). `app`
 // is never nil on a real path (every save starts at command_dispatch, which has
 // one); without one the failure goes to the log and stderr, never to a modal.
+@(optimization_mode = "favor_size")
 report_save :: proc(app: ^App, out: Save_Outcome, path: string, doc: ^Document) -> bool {
 	if out.err == .None {
 		fmt.printfln("Newtpad: saved %s", path)
@@ -1002,7 +1004,8 @@ save_error_clear :: proc(app: ^App, gen: u64) {
 // separator insensitive (NTFS and ReFS are case-insensitive by default). Not
 // a resolution of links or 8.3 names: it is save_same_file's no-I/O first step,
 // and a "no" from it alone is not a "different file".
-save_same_path :: proc(a, b: string) -> bool {
+@(optimization_mode = "favor_size")
+save_same_path :: #force_no_inline proc(a, b: string) -> bool {
 	na, _ := strings.replace_all(a, "/", "\\", context.temp_allocator)
 	nb, _ := strings.replace_all(b, "/", "\\", context.temp_allocator)
 	return strings.equal_fold(na, nb)
@@ -1022,6 +1025,7 @@ Same_File :: enum u8 {
 // opens: 0 for the tab's own spelling, 1 for a new name or a target on another
 // volume, 2 only when the target exists on the volume the tab's file was last
 // seen on (or the tab's stamp has no ID).
+@(optimization_mode = "favor_size")
 save_same_file :: proc(doc: ^Document, path: string) -> Same_File {
 	if doc.path == "" {return .Different}
 	if save_same_path(path, doc.path) {return .Same}
@@ -1058,6 +1062,7 @@ save_over_matches :: proc(over: plat.File_Stamp, over_unreadable: bool, now: pla
 // equal hash. Every other case is false, which asks: a guard whose unknown case
 // is its unsafe case is not a guard. `path` is the file the save writes and
 // `now` was taken from: the document's own, possibly under another spelling.
+@(optimization_mode = "favor_size")
 save_disk_same_bytes :: proc(doc: ^Document, now: plat.File_Stamp, path: string) -> bool {
 	if !doc.disk_hash_ok || !now.ok {return false}
 	if now.size != doc.disk_hash_size || now.size >= plat.FILE_SOURCE_THRESHOLD {return false}
@@ -1083,11 +1088,11 @@ Save_Result :: enum u8 {
 // answered skipped (the changed-on-disk stage by Document.save_over instead of a
 // flag), so each is asked at most once per save (and again only when what it
 // asked about changed).
-@(optimization_mode = "favor_size")
 // The file a save replaces can be the original of ANOTHER tab: Save As over a large file
 // that is open there and read in blocks. That tab's unsaved text needs its original, so
 // it is secured first, as that tab's own save does (doc_save_before). When that cannot
 // be done, nothing is written. A tab with nothing unsaved in it reads the new file.
+@(optimization_mode = "favor_size")
 save_secure_others :: proc(app: ^App, doc: ^Document, path: string) -> bool {
 	if app == nil {return true}
 	for o in app.docs {
@@ -1111,6 +1116,7 @@ save_reread_others :: proc(app: ^App, doc: ^Document, path: string) {
 	}
 }
 
+@(optimization_mode = "favor_size")
 save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, after := Save_After.None, skip_damaged := false, skip_lossy := false, over := Save_Over.No) -> Save_Result {
 	if doc_unread(doc) {
 		app_note(app, fmt.tprintf("Newtpad is still reading %s. Try again in a moment.", save_error_name(doc.path)))
@@ -1234,6 +1240,7 @@ save_request :: proc(app: ^App, doc: ^Document, path: string, w: ^plat.Window, a
 // another file asks here: the person chose to replace what was there then.
 SAVE_AGAIN_MAX :: 3
 g_save_again: int // a save that goes on beside the window takes it along (Save_Run.tries)
+@(optimization_mode = "favor_size")
 save_moved :: proc(app: ^App, doc: ^Document, path, real: string, w: ^plat.Window, own: bool, after: Save_After, skip_damaged, skip_lossy: bool, over: Save_Over) -> Save_Result {
 	over := Save_Over.No if over == .Dialog else over
 	g_save_again += 1
@@ -1247,6 +1254,7 @@ save_moved :: proc(app: ^App, doc: ^Document, path, real: string, w: ^plat.Windo
 }
 
 // What follows a save, whichever way it went.
+@(optimization_mode = "favor_size")
 save_done :: proc(app: ^App, doc: ^Document, path: string, out: Save_Outcome, after: Save_After, w: ^plat.Window) -> Save_Result {
 	saved := report_save(app, out, path, doc)
 	if saved && app != nil {
@@ -1320,6 +1328,7 @@ reopen_transcode_max_bytes := REOPEN_TRANSCODE_MAX_BYTES
 // `confirmed` is the question's answer coming back (question_run): the cap checks
 // run AGAIN -- the file may have grown while the question showed -- and the
 // question is not asked twice.
+@(optimization_mode = "favor_size")
 reopen_with_encoding :: proc(app: ^App, doc: ^Document, w: ^plat.Window, enc: base.Encoding, confirmed := false) {
 	if doc == nil || doc.path == "" || save_run_busy(app, doc) {return}
 	// Before the confirm, not after: refusing is not a decision the user should
@@ -1411,6 +1420,7 @@ close_needs_prompt :: proc(d: ^Document) -> bool {
 // then closes it, or does nothing) in question_run. A second request for the same
 // tab while its question is queued queues nothing. A Save canceled in the file
 // dialog or a save that fails keeps the tab (save_request).
+@(optimization_mode = "favor_size")
 request_close_tab :: proc(app: ^App, slot: int, w: ^plat.Window) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {
 		return
@@ -1514,7 +1524,8 @@ window_close_settle :: proc(app: ^App, w: ^plat.Window, owns: bool) {
 // Save that failed or was canceled. The questions behind it are not asked, the notes
 // go (each of those tabs is as it was before the close), and "Restart now" is off, or
 // the next ordinary close would start Newtpad again.
-window_close_stop :: proc(app: ^App, slot: int) {
+@(optimization_mode = "favor_size")
+window_close_stop :: #force_no_inline proc(app: ^App, slot: int) {
 	app.closing = false
 	clear(&app.close_marks)
 	question_drop_all(app)
@@ -1539,6 +1550,7 @@ close_mark_of :: proc(d: ^Document) -> Close_Mark {
 	return {d.gen, d.revision, d.offset_epoch, d.pt.length, d.disk_gone, d.disk_changed}
 }
 
+@(optimization_mode = "favor_size")
 window_close_mark :: proc(app: ^App, d: ^Document) {append(&app.close_marks, close_mark_of(d))}
 
 @(private = "file")
@@ -1576,6 +1588,7 @@ window_close_discard :: proc(app: ^App) {
 // put it there, recovered_keep) goes with the text, or the next start would bring back
 // what was thrown away. Only after the read worked: until then the tab still has the
 // text, and that file can be its only copy on disk.
+@(optimization_mode = "favor_size")
 reload_discarding :: proc(app: ^App, d: ^Document, force_enc: Maybe(base.Encoding) = nil) -> bool {
 	file, stamp := strings.clone(d.recovered_file, context.temp_allocator), d.recovered_stamp
 	backup := d.backup_slot
@@ -1611,6 +1624,7 @@ reload_discarding :: proc(app: ^App, d: ^Document, force_enc: Maybe(base.Encodin
 //      Shift chord means something else (shift_fallback_refused): then nothing.
 // A row with the bit never answers without Shift.
 @(private = "file")
+@(optimization_mode = "favor_size")
 lookup_binding :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
 	if cmd, found := keymap_lookup(key, ctrl, alt, ctx, shift); found {
 		return cmd
@@ -1731,7 +1745,8 @@ is_field_cmd :: proc(cmd: Command_Id) -> bool {
 	return false
 }
 
-resolve_key :: proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
+@(optimization_mode = "favor_size")
+resolve_key :: #force_no_inline proc(key: plat.Key, ctrl, alt: bool, ctx: Ctx, shift := false) -> Command_Id {
 	if cmd := lookup_binding(key, ctrl, alt, ctx, shift); cmd != .None {
 		return cmd
 	}
@@ -1937,6 +1952,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 // two Move_Line_Up/Down branches below, so the message can't drift between
 // call sites.
 @(private = "file")
+@(optimization_mode = "favor_size")
 block_extend_dispatch :: proc(app: ^App, doc: ^Document, t: ^plat.Text, dline, dcell: int) {
 	if note := block_refusal_note(block_extend(doc, t, dline, dcell)); note != "" {app_note(app, note)}
 }
@@ -1982,6 +1998,7 @@ find_step_shown :: proc(app: ^App, doc: ^Document, forward: bool) {
 // the user can actually be asked at that point, which is "replace what, with
 // what". Same for an empty query: the bar is the answer, not a dialog.
 @(private = "file")
+@(optimization_mode = "favor_size")
 replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) {
 	if doc == nil {return}
 	if !doc.find.active || !doc.find.replace_mode || len(doc.find.query) == 0 || doc.find.hide.row { // that row covers the replacement
@@ -2012,6 +2029,7 @@ replace_dispatch :: proc(app: ^App, doc: ^Document, w: ^plat.Window, all: bool) 
 //   - with no current match, or with the caret somewhere else, the press only shows the
 //     match it comes to from there;
 //   - below the last match it stops and says so. It does not start again at the top.
+@(optimization_mode = "favor_size")
 replace_next :: proc(app: ^App, doc: ^Document) {
 	if search_bad_pattern(doc) {
 		app_note(app, REGEX_BAD_NOTE)
@@ -2036,6 +2054,7 @@ replace_next :: proc(app: ^App, doc: ^Document) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 replace_ended_text :: proc(app: ^App, doc: ^Document) -> string {
 	n := find_total(doc)
 	more, how := n > 0, "from the top"
@@ -2052,6 +2071,7 @@ replace_ended_text :: proc(app: ^App, doc: ^Document) -> string {
 // tab is counted, also those whose files are still to be read, as Replace all in one tab waits
 // for its search (Replace_Owed; replace_all_tick goes on from here). Not for tabs that are not
 // read because memory is short: that can last for ever, so the question names them.
+@(optimization_mode = "favor_size")
 replace_tabs_start :: proc(app: ^App, doc: ^Document) {
 	if counted, _ := find_all_counted(app); find_settled(doc) && counted {
 		replace_tabs_ask(app, doc)
@@ -2072,6 +2092,7 @@ replace_tabs_counted :: proc(app: ^App) -> bool {
 // about: each tab that holds (or may hold) a match, by gen, with its change
 // witness, and the query. The answer replaces in exactly those tabs, and re-asks
 // when any of them changed in between (question_run).
+@(optimization_mode = "favor_size")
 replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 	t := find_all_totals(app)
 	if t.total == 0 && !t.partial {
@@ -2091,6 +2112,7 @@ replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 
 // Find in All Tabs' Replace all, once its question is answered (question_run):
 // in the confirmed tabs only.
+@(optimization_mode = "favor_size")
 replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 	r := find_all_replace_all(app, only)
 	note := fmt.tprintf("Replaced %s in %s.", count_noun(r.replaced, "match", "matches"), count_noun(r.tabs, "tab", "tabs"))
@@ -2103,6 +2125,7 @@ replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
 
 // "Replaced ...", with its Undo while there is something to undo.
 @(private = "file")
+@(optimization_mode = "favor_size")
 replaced_notice :: proc(app: ^App, note: string, gen: u64) {
 	if !replace_undo_live(app) {
 		app_note(app, note)
@@ -2116,6 +2139,7 @@ REPLACE_VIEW_NOTE :: "Replace does not work in this view. Go back to the text fi
 
 // Why the file could not be read in the middle of a replace. A source that is not given up
 // yet was only refused the file: another program has it open and does not share it.
+@(optimization_mode = "favor_size")
 replace_faulted_text :: proc(doc: ^Document) -> string {
 	why := "The file changed on disk while it was read."
 	if doc.fsrc != nil {
@@ -2129,6 +2153,7 @@ replace_faulted_text :: proc(doc: ^Document) -> string {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	if !find_settled(doc) {
 		// The matches are not all known yet. Not a wait in here: a file of several GB takes
@@ -2174,6 +2199,7 @@ REPLACE_OWED_NOTE :: "The search still runs. All matches are replaced when it is
 REPLACE_TABS_OWED_NOTE :: "The search still runs. Newtpad asks you when all tabs are counted."
 
 // Why nothing was replaced, or "".
+@(optimization_mode = "favor_size")
 replace_refused_text :: proc(doc: ^Document, r: Replace_All) -> string {
 	#partial switch r.why {
 	case .Faulted:
@@ -2201,6 +2227,7 @@ REPLACE_ENDED_FIELDS :: "Nothing was replaced, because the search or the replace
 REPLACE_ENDED_TAB :: "Nothing was replaced, because you went to another tab."
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 replace_owed_now :: proc(app: ^App, doc: ^Document) -> Replace_Owed {
 	h := filter_key(doc)
 	for b in doc.find.replace {h = (h ~ u64(b)) * 1099511628211}
@@ -2259,6 +2286,7 @@ replace_all_tick :: proc(app: ^App) {
 // The refusal is the whole edit or none of it: block_apply leaves the buffer
 // byte-identical, so this note is the only thing that happened.
 @(private = "file")
+@(optimization_mode = "favor_size")
 block_edit_note :: proc(app: ^App) {
 	app_note(app, fmt.tprintf("The column edit was not done. A row could not be read, or the selection has more than %d rows.", BLOCK_EDIT_MAX_LINES))
 }
@@ -2373,6 +2401,7 @@ editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
 // It is dropped, with everything that wants to edit until the typing pauses
 // (typed_held.odin), and a notice says so. A new command that edits goes into command_edits_text and into the list of
 // savedstatetest part 20; test builds count an edit that did not ask (g_edit_unchecked).
+@(optimization_mode = "favor_size")
 edit_may_begin :: proc(app: ^App, doc: ^Document) -> bool {
 	table_lost_hold(app, doc)
 	if app != nil && (app.edits_dropped || typed_held_on(app, doc)) {return false}
@@ -2386,6 +2415,7 @@ edit_may_begin :: proc(app: ^App, doc: ^Document) -> bool {
 	return false
 }
 
+@(optimization_mode = "favor_size")
 edit_refused_note :: proc(app: ^App, doc: ^Document, fresh: Source_Fresh) {
 	name := doc_display_name(doc)
 	if fresh == .Gone {
@@ -2464,6 +2494,7 @@ command_mutates_doc :: proc(cmd: Command_Id) -> bool {
 // refused, not collapsed: these read the selection as their scope, so collapsing
 // it would silently change WHICH lines they act on (sort_lines_dispatch's reason).
 @(private = "file")
+@(optimization_mode = "favor_size")
 line_cmd_dispatch :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 	if doc == nil || doc.kind != .Text {return}
 	what := command_table[cmd].title
@@ -2550,6 +2581,7 @@ command_needs_menu_target :: proc(cmd: Command_Id) -> bool {
 // the row's own business (has_doc and friends in menu.odin), and the dispatch
 // arms that can meet a nil doc already handle one. This proc answers only the
 // question the two routes disagreed about -- what KIND of document it is.
+@(optimization_mode = "favor_size")
 command_allowed_on :: proc(cmd: Command_Id, doc: ^Document) -> bool {
 	if about_tab_refuses(cmd, doc) {return false}
 	if doc == nil || doc.kind == .Text {return true}
@@ -2584,6 +2616,7 @@ leave_table_view :: proc(doc: ^Document) {
 }
 
 // Set a document's Markdown view. Ctrl+M's cycle and View > Markdown view both come through here, so a mode change has one set of consequences.
+@(optimization_mode = "favor_size")
 md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	if doc == nil {return}
 	if m == doc.md_mode {
@@ -2698,7 +2731,8 @@ filter_copy :: proc(app: ^App, doc: ^Document, w: ^plat.Window, limit := FILTER_
 
 // Why a Copy or Cut did not reach the clipboard, in the user's terms. A Cut
 // that failed deleted nothing, and says so.
-clip_fail_text :: proc(why: plat.Clip_Set_Fail, cut: bool) -> string {
+@(optimization_mode = "favor_size")
+clip_fail_text :: #force_no_inline proc(why: plat.Clip_Set_Fail, cut: bool) -> string {
 	#partial switch why {
 	case .Too_Large:
 		return "The selection is too large to copy. Nothing was deleted." if cut else "The selection is too large to copy."
@@ -2716,6 +2750,7 @@ clip_inexact_note :: proc(app: ^App, nuls, stray: int, cut: bool) {
 }
 
 // The note's words; "" when the copy is exact.
+@(optimization_mode = "favor_size")
 clip_inexact_text :: proc(nuls, stray: int, cut: bool) -> string {
 	if nuls <= 0 && stray <= 0 {return ""}
 	t := "Cut." if cut else "Copied."
@@ -3613,7 +3648,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// The formatters write LF. The text goes back with the line endings it had, and
 		// before the compare below, or a formatted CRLF file would never be one.
 		eol := eol_to_keep(src, doc.eol)
-		if out != nil && (eol == .CRLF || strings.index_byte(string(out), '\r') >= 0) {
+		if out != nil && (eol == .CRLF || base.find_byte(string(out), '\r') >= 0) {
 			lf := out
 			out = base.convert_line_endings(lf, eol, context.allocator)
 			delete(lf)

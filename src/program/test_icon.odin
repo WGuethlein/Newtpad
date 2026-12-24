@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `icontest`'s half for the UI design / the design: the application
 // icon and the app mark in the title row are ONE drawing.
 //

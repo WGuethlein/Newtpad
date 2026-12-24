@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `mdlinktest`: a Markdown link, from the text to what it opens.
 //
 // base has the reader's own table (md_link_test.odin). This is the way from there

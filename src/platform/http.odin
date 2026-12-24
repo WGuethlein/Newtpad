@@ -136,6 +136,7 @@ Http_Sink :: struct {
 // point of the cap is that the process never allocates more than the caller
 // allowed, whatever the server claims its Content-Length is. Once `over` is set
 // it stays set: a later, smaller chunk must not be able to un-refuse the response.
+@(optimization_mode = "favor_size")
 http_sink_push :: proc(s: ^Http_Sink, chunk: []u8) -> bool {
 	if s.over {return false}
 	if len(s.buf) + len(chunk) > s.max {
@@ -195,6 +196,7 @@ http_result_for_status :: proc(status: int) -> Http_Result {
 // a limitation here -- http_host_ok/http_path_ok already reject everything else,
 // and an IDN host would have to arrive punycoded anyway.
 @(private = "file")
+@(optimization_mode = "favor_size")
 ascii_wide :: proc(s: string, out: []u16) -> (win.wstring, bool) {
 	if len(s) + 1 > len(out) {return nil, false}
 	for i in 0 ..< len(s) {
@@ -483,7 +485,7 @@ http_session_open :: proc() -> (s: Http_Session, ok: bool) {
 // tell the user the network is broken when it is only an old Windows.
 @(private = "file")
 @(optimization_mode = "favor_size")
-session_open_agent :: proc() -> HINTERNET {
+session_open_agent :: #force_no_inline proc() -> HINTERNET {
 	wagent: [64]u16
 	aw, _ := ascii_wide(HTTP_USER_AGENT, wagent[:])
 	when NEWTPAD_TESTS {
@@ -518,6 +520,7 @@ Hop_Peer :: struct {
 // WinHTTP calls this twice for each connection: with the address it is about to
 // connect to, and again when it has connected (THE PEER CHECK, above).
 @(private = "file")
+@(optimization_mode = "favor_size")
 hop_peer_callback :: proc "system" (h: HINTERNET, ctx: uintptr, status: u32, info: rawptr, info_len: u32) {
 	if (status != WINHTTP_CALLBACK_STATUS_CONNECTING_TO_SERVER && status != WINHTTP_CALLBACK_STATUS_CONNECTED_TO_SERVER) || ctx == 0 {return}
 	context = runtime.default_context()
@@ -789,7 +792,7 @@ hop_at :: proc(r: Http_Request, port: u16, secure, check: bool, allocator: runti
 		// WINHTTP_OPTION_RECEIVE_TIMEOUT mid-response did not shorten it (measured:
 		// a 1 s deadline, 3 s phase, a byte at 2.5 s -> 2.5 s). So the worst case
 		// for an image is the wall cap plus one phase, 15 + 5 s.
-		if r.deadline != {} && time.tick_diff(r.deadline, time.tick_now()) > 0 {
+		if r.deadline != {} && time.tick_diff(r.deadline, base.tick()) > 0 {
 			delete(sink.buf)
 			h.res = .Timeout
 			return
@@ -870,10 +873,10 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 		if c == '/' || c == '?' || c == '#' || c == '\\' {end = i;break}
 	}
 	auth := rest[:end]
-	if at := strings.last_index_byte(auth, '@'); at >= 0 {auth = auth[at + 1:]}
+	if at := base.find_last_byte(auth, '@'); at >= 0 {auth = auth[at + 1:]}
 	if len(auth) > 0 && auth[0] == '[' {return "", "", .Local}
 	hraw := auth
-	if c := strings.last_index_byte(auth, ':'); c >= 0 {
+	if c := base.find_last_byte(auth, ':'); c >= 0 {
 		hraw = auth[:c]
 		if port := auth[c + 1:]; port != "" && port != "443" {return "", "", .Local}
 	}
@@ -894,7 +897,7 @@ http_url_split :: proc(url: string, host_buf, path_buf: []u8) -> (host, path: st
 	if base.host_is_literal_or_local(host) {return "", "", .Local}
 	if !http_host_ok(host) {return "", "", .Bad_Url}
 	p := rest[end:]
-	if k := strings.index_byte(p, '#'); k >= 0 {p = p[:k]}
+	if k := base.find_byte(p, '#'); k >= 0 {p = p[:k]}
 	n := 0
 	if len(p) == 0 || (p[0] != '/' && p[0] != '\\') {
 		if len(path_buf) == 0 {return "", "", .Bad_Url}
@@ -972,7 +975,7 @@ http_url_join :: proc(cur, loc: string, out: []u8) -> string {
 		return true
 	}
 	// A scheme: letters (and + - .) and a `:` before any `/ ? #`.
-	colon := strings.index_byte(loc, ':')
+	colon := base.find_byte(loc, ':')
 	stop := strings.index_any(loc, "/?#")
 	if colon > 0 && (stop < 0 || colon < stop) {
 		return string(out[:len(loc)]) if put(out, &n, loc) else ""
@@ -994,7 +997,7 @@ http_url_join :: proc(cur, loc: string, out: []u8) -> string {
 	case:
 		pe := strings.index_any(cur[auth_end:], "?#")
 		p := cur[auth_end:] if pe < 0 else cur[auth_end:auth_end + pe]
-		slash := strings.last_index_byte(p, '/')
+		slash := base.find_last_byte(p, '/')
 		if !put(out, &n, cur[:auth_end]) || !put(out, &n, p[:slash + 1] if slash >= 0 else "/") {return ""}
 	}
 	return string(out[:n]) if put(out, &n, loc) else ""
@@ -1007,7 +1010,7 @@ http_url_join :: proc(cur, loc: string, out: []u8) -> string {
 // frees with http_hop_free. Never from the UI thread.
 @(optimization_mode = "favor_size")
 http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, session: ^Http_Session = nil, allocator := context.allocator, accept := "", peer := Http_Peer.Public) -> (h: Http_Hop) {
-	deadline := time.tick_add(time.tick_now(), time.Duration(timeout_ms) * time.Millisecond)
+	deadline := time.tick_add(base.tick(), time.Duration(timeout_ms) * time.Millisecond)
 	cur_buf, next_buf: [HTTP_URL_MAX]u8
 	hb: [256]u8
 	pb: [2049]u8
@@ -1018,7 +1021,7 @@ http_fetch :: proc(url: string, max_bytes, timeout_ms: int, cancel: ^bool, sessi
 		host, path, why := http_url_split(cur, hb[:], pb[:])
 		if why != .None {return {res = .Network, refused = why, hops = redirects}}
 		if cancel != nil && intrinsics.atomic_load(cancel) {return {res = .Network, hops = redirects}}
-		left := time.duration_milliseconds(time.tick_diff(time.tick_now(), deadline))
+		left := time.duration_milliseconds(time.tick_diff(base.tick(), deadline))
 		if left <= 0 {return {res = .Timeout, hops = redirects}}
 		req := Http_Request{host, path, max_bytes, clamp(int(left), 1, HTTP_PHASE_MS), deadline, cancel, session, accept, peer}
 		when NEWTPAD_TESTS {h = g_http_hop(req, allocator)} else {h = http_hop(req, allocator)}

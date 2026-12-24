@@ -24,10 +24,9 @@
 // dropped from batch 7.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:math"
 import "core:mem"
-import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
 import d3d "vendor:directx/d3d11"
@@ -297,7 +296,7 @@ BODY_FAMILIES := [?]Font_Family {
 // the cost of getting wrong.
 @(private)
 fonts_dir :: proc(allocator := context.temp_allocator) -> string {
-	root := os.get_env("SystemRoot", context.temp_allocator)
+	root := env_text("SystemRoot")
 	if root == "" {root = "C:\\Windows"}
 	return strings.concatenate({root, "\\Fonts\\"}, allocator)
 }
@@ -308,7 +307,7 @@ fonts_dir :: proc(allocator := context.temp_allocator) -> string {
 // require admin. A scan that looked only at the system directory would miss
 // exactly the fonts the person who wanted enumeration went and installed.
 fonts_dir_user :: proc(allocator := context.temp_allocator) -> string {
-	local := os.get_env("LOCALAPPDATA", context.temp_allocator)
+	local := env_text("LOCALAPPDATA")
 	if local == "" {return ""}
 	return strings.concatenate({local, "\\Microsoft\\Windows\\Fonts\\"}, allocator)
 }
@@ -329,7 +328,8 @@ font_file_path :: proc(file: string, allocator := context.temp_allocator) -> str
 }
 
 font_family_available :: proc(f: Font_Family) -> bool {
-	return os.exists(font_file_path(f.regular))
+	there, _ := path_exists(font_file_path(f.regular))
+	return there
 }
 
 // Fallbacks appended after the chosen family, for codepoints it lacks.
@@ -527,6 +527,7 @@ VSOut vs_main(VSIn i) {
 	return o;
 }
 
+` +
 // Grayscale antialiasing: a single coverage value per pixel, alpha-blended.
 // This replaced ClearType's 3-channel subpixel coverage, whose color fringes
 // read as soft/blurry when a glyph is magnified (viewport zoom). Grayscale has
@@ -540,17 +541,18 @@ VSOut vs_main(VSIn i) {
 // hardware encodes -- so solid quads and solid glyph interiors are byte for byte
 // what they were. What changes is BLENDING, which now happens in linear light,
 // which is the entire point.
-float3 srgb_to_linear(float3 c) {
+`float3 srgb_to_linear(float3 c) {
 	return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
 
+` +
 // DARK TEXT GETS ITS STROKES BACK. In linear light a pixel that a dark stroke covers by
 // half is far lighter to the eye than half way, so dark text on a white page looks thin and
 // pale, while light text on a dark page looks right (measured 2026-12-22: the darker
 // quarter of the drawn pixels reached 5.7:1 in Light against 13.3:1 in Dark). So the
 // coverage of a dark color goes up on a curve, as DirectWrite's own text contrast does it.
 // Full and no coverage stay what they are, and so does every light color.
-float4 ps_main(VSOut i) : SV_Target {
+`float4 ps_main(VSOut i) : SV_Target {
 	float cov = atlas.Sample(samp, i.uv).r;
 	float3 c = srgb_to_linear(i.color.rgb);
 	float y = dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -606,6 +608,7 @@ text_load_faces :: proc(t: ^Text) -> (ok: bool) {
 //
 // Every Text — product and headless test alike — reaches this through
 // text_load_faces, so there is one body face and one place it is chosen.
+@(optimization_mode = "favor_size")
 text_load_body_face :: proc(t: ^Text) -> (family: string, ok: bool) {
 	// The styled members of .Body, driven off FONT_SETS rather than a second
 	// hand-written list: adding .Body_Small_Caps one day must not need an edit
@@ -671,6 +674,7 @@ text_load_body_face :: proc(t: ^Text) -> (family: string, ok: bool) {
 // allowed, because the design asks for a "Preview font" setting offering the editor's
 // face "for people who want the preview to match the source".
 @(private = "file")
+@(optimization_mode = "favor_size")
 find_family :: proc(name: string, set: Font_Set) -> (fam: Font_Family, found: bool) {
 	// FONT_SETS[set].base, not `set == .Body`: .Body_Bold and friends draw from
 	// the same family list as .Body, and testing the member itself would send
@@ -796,6 +800,7 @@ face_char_em :: proc(face: ^IFontFace, units: f32) -> f32 {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 add_face :: proc(t: ^Text, c: ^Face_Chain, file_name: string, kind: FONT_FACE_TYPE, index: u32) -> bool {
 	if c.n >= MAX_FACES {return false}
 	path := font_file_path(file_name)
@@ -852,6 +857,7 @@ text_load_family :: proc(t: ^Text, family: string, style: Font_Style, set := Fon
 // text_load_family with the family already resolved -- for the preview's own
 // faces (.Heading, .Code), which name families that are not in the Settings
 // lists and must not be offered there.
+@(optimization_mode = "favor_size")
 text_load_family_def :: proc(t: ^Text, chosen: Font_Family, style: Font_Style, set: Font_Set) -> bool {
 	if t.factory == nil {
 		if hr := DWriteCreateFactory(.SHARED, &IID_IFactory, &t.factory); !win.SUCCEEDED(hr) {
@@ -1144,6 +1150,7 @@ text_device_release :: proc(t: ^Text) -> (n: int) {
 // The device objects again, on a new device, at the size the atlas had (it
 // had grown for a reason). The glyph cache held UVs into the old atlas, so it
 // is emptied: every glyph is rasterized again on demand.
+@(optimization_mode = "favor_size")
 text_device_restore :: proc(gfx: ^Gfx, t: ^Text) -> bool {
 	dim := t.atlas_w if t.atlas_w > 0 else ATLAS_START
 	clear(&t.cache) // atlas_create resets the packer

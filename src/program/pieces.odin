@@ -15,7 +15,7 @@
 // had the whole text (pieces_done), or an undo took away the last typed letter.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -40,6 +40,7 @@ Typed_Run :: struct {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 typed_runs :: proc(n: ^base.Node, at: int, out: ^[dynamic]Typed_Run) {
 	if n == nil {return}
 	typed_runs(n.left, at, out)
@@ -58,6 +59,7 @@ typed_runs :: proc(n: ^base.Node, at: int, out: ^[dynamic]Typed_Run) {
 // characters. A part of the file that is gone reads as zeros and raises the table's fault;
 // that is the frame's to react to, and it has.
 @(private = "file")
+@(optimization_mode = "favor_size")
 pieces_around :: proc(d: ^Document, lo, hi: int, near_hi: bool) -> string {
 	had := d.pt.fault
 	defer d.pt.fault = had
@@ -131,9 +133,10 @@ pieces_text :: proc(d: ^Document) -> (text: []u8, none, ok: bool) {
 pieces_held :: proc(d: ^Document) -> bool {return d.src_damaged && d.pieces_file != "" && d.pieces_seen && d.pieces_rev == d.revision}
 
 // Write them, unless the file has them already.
+@(optimization_mode = "favor_size")
 pieces_keep :: proc(d: ^Document) {
 	if d == nil || !d.src_damaged || !d.modified || d.pieces_rev == d.revision && d.pieces_seen {return}
-	d.pieces_seen, d.pieces_rev, d.pieces_at = true, d.revision, time.tick_now()
+	d.pieces_seen, d.pieces_rev, d.pieces_at = true, d.revision, base.tick()
 	// The whole text is here after all: the backup has it.
 	if d.backup_good && d.backup_rev == d.revision {
 		pieces_done(d)
@@ -162,6 +165,7 @@ pieces_keep :: proc(d: ^Document) {
 }
 
 // Nothing in that file is missing anywhere: it goes, if it is still what Newtpad wrote.
+@(optimization_mode = "favor_size")
 pieces_done :: proc(d: ^Document) {
 	if d.pieces_file == "" {return}
 	if plat.file_stamp_same(plat.file_stamp(d.pieces_file), d.pieces_stamp) {plat.file_delete(d.pieces_file)}

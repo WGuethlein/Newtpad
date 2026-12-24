@@ -701,6 +701,7 @@ lang_resync_valid :: proc(d: ^Lang_Def, line: []u8, candidate_end: int) -> bool 
 // LANG_DETECT_STEPS pattern steps however many definitions are loaded. Once it
 // is spent every later definition answers no -- a definition late in the order
 // can be starved by pathological earlier ones, which is the price of a bound.
+@(optimization_mode = "favor_size")
 lang_detect :: proc(d: ^Lang_Def, sample: []u8, steps: ^int) -> bool {
 	if d == nil || steps^ >= LANG_DETECT_STEPS {return false}
 	// The first LANG_CONFIRM_LINES non-blank lines; first_line and sample_line

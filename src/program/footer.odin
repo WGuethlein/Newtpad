@@ -20,7 +20,7 @@
 // when they appear (ui.footer_layout states and tests the rule).
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:time"
 import base "src:base"
 import rd "src:renderer"

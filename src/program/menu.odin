@@ -18,7 +18,7 @@
 // shipped editor with a palette also keeps a menu.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -197,12 +197,14 @@ has_sel :: proc(app: ^App) -> bool {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 can_undo :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	return d != nil && (len(d.undo) > 0 || find_can_undo(d, false))
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 can_redo :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	return d != nil && (len(d.redo) > 0 || find_can_undo(d, true))
@@ -244,6 +246,7 @@ is_full_screen :: proc(_: ^App, _: Menu_Item) -> bool {
 @(private = "file")
 can_table :: proc(app: ^App) -> bool {return doc_can_table(app_active(app))}
 @(private = "file")
+@(optimization_mode = "favor_size")
 can_md_view :: proc(app: ^App) -> bool {return doc_can_markdown(app_active(app))}
 @(private = "file")
 can_json :: proc(app: ^App) -> bool {return doc_can_json(app_active(app))}
@@ -288,6 +291,7 @@ in_table_view :: proc(app: ^App) -> bool {d := app_active(app);return d != nil &
 has_live_sort :: proc(app: ^App) -> bool {return table_sorted(app_active(app))}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 is_sort_key_col :: proc(app: ^App) -> bool {
 	if !in_table_view(app) {return false}
 	col, cok := menu_target_col(app)
@@ -300,6 +304,7 @@ is_sort_key_col :: proc(app: ^App) -> bool {
 // is already one of its keys (in which case table_sort_add flips its direction
 // in place, per its own comment) or there is still room to append a new one.
 @(private = "file")
+@(optimization_mode = "favor_size")
 can_then_by :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if !table_sorted(d) {return false}
@@ -329,6 +334,7 @@ has_live_filter :: proc(app: ^App) -> bool {return table_filtered(app_active(app
 // frame's draw, so a temp-built slice would dangle at the first free_all. Its own
 // comment says exactly this and it is the trap this generator would have walked
 // straight into.
+@(optimization_mode = "favor_size")
 menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	d := app_active(app)
 	clear(&app.filter_items)
@@ -366,6 +372,7 @@ MENU_FIND_MS :: 8 // one frame's part of the search in the values
 
 // The next values that have what was typed: a million of them take some frames
 // (table_run_frame). True while there are more to look at.
+@(optimization_mode = "favor_size")
 menu_filter_more :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if d == nil || len(app.filter_items) < 3 {return false}
@@ -469,6 +476,7 @@ menu_filter_query_rune :: proc(app: ^App, r: rune) -> bool {
 }
 
 // Backspace in the search box. Same contract as above.
+@(optimization_mode = "favor_size")
 menu_filter_query_back :: proc(app: ^App) -> bool {
 	if !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return false}
 	if app.menu.query_len == 0 {return false} // nothing to delete: let Backspace mean what it means
@@ -481,6 +489,7 @@ menu_filter_query_back :: proc(app: ^App) -> bool {
 // changed under `menu.item`, and an index into the old list points at a different
 // value -- or past the end -- in the new one.
 @(private = "file")
+@(optimization_mode = "favor_size")
 menu_filter_requery :: proc(app: ^App) {
 	items := menu_filter_items(app)
 	app.menu.ctx_items = items
@@ -511,6 +520,7 @@ menu_is_filter_dropdown :: proc(app: ^App) -> bool {
 // three-way control rather than a button: ticked means "everything is showing",
 // and clicking it when it is ticked hides everything instead.
 @(private = "file")
+@(optimization_mode = "favor_size")
 filter_all_on :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
@@ -958,6 +968,7 @@ menu_theme_name :: proc(app: ^App, i: int) -> string {
 }
 
 // View > Theme > a name: what the Settings page's Theme row does, by name.
+@(optimization_mode = "favor_size")
 menu_theme_apply :: proc(app: ^App, i: int) {
 	name := menu_theme_name(app, i)
 	if name == "" {return}
@@ -968,9 +979,11 @@ menu_theme_apply :: proc(app: ^App, i: int) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 is_theme_row :: proc(app: ^App, it: Menu_Item) -> bool {return menu_theme_name(app, it.payload) == app.settings.theme_name}
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 is_md_mode :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	return d != nil && doc_can_markdown(d) && int(d.md_mode) == it.payload
@@ -1126,6 +1139,7 @@ menu_target_cell :: proc(app: ^App) -> (doc: ^Document, c: Cell_Target, ok: bool
 }
 
 // menu_target_cell for command_dispatch: with the notice when stale.
+@(optimization_mode = "favor_size")
 menu_cmd_cell :: proc(app: ^App) -> (doc: ^Document, c: Cell_Target, ok: bool) {
 	doc, c, ok = menu_target_cell(app)
 	if !ok {app_note(app, MENU_TARGET_STALE_NOTE)}
@@ -1137,6 +1151,7 @@ menu_cmd_cell :: proc(app: ^App) -> (doc: ^Document, c: Cell_Target, ok: bool) {
 // does not exist. The cell's editing span comes from table_field_at's own
 // answer (-1 when it refuses the cell); the row's line from table_row_start, the
 // producer the draw and the hit-test step through.
+@(optimization_mode = "favor_size")
 menu_cell_target :: proc(d: ^Document, r, col: int) -> (tg: Menu_Target, ok: bool) {
 	if d == nil || !d.table || r < 0 || col < 0 {return}
 	p, pok := table_row_start(d, r)
@@ -1166,6 +1181,7 @@ menu_filter_target :: proc(d: ^Document, ft: Filter_Target) -> Menu_Target {
 // document that is not a grid (the arms' old `doc.table` guard), and a refusal
 // WITH the notice when the target has gone stale -- a reload, an edit or a tab
 // switch since the menu opened -- rather than a sort of whatever column 0 is now.
+@(optimization_mode = "favor_size")
 menu_cmd_col :: proc(app: ^App, doc: ^Document) -> (col: int, ok: bool) {
 	if doc == nil || !doc.table {return 0, false}
 	col, ok = menu_target_col(app)
@@ -1175,6 +1191,7 @@ menu_cmd_col :: proc(app: ^App, doc: ^Document) -> (col: int, ok: bool) {
 
 // menu_target_tab for command_dispatch: the same answer, with the notice when the
 // tab the menu was opened on has gone.
+@(optimization_mode = "favor_size")
 menu_cmd_tab :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
 	doc, slot, ok = menu_target_tab(app)
 	if !ok {app_note(app, MENU_TARGET_STALE_NOTE)}
@@ -1183,7 +1200,8 @@ menu_cmd_tab :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
 
 // A header (or its filter dropdown's) target on column `col` of the active
 // document. The chevron, the header right-press and the tests all build it here.
-menu_header_target :: proc(app: ^App, col: int, surface := Menu_Surface.Table_Header) -> Menu_Target {
+@(optimization_mode = "favor_size")
+menu_header_target :: #force_no_inline proc(app: ^App, col: int, surface := Menu_Surface.Table_Header) -> Menu_Target {
 	d := app_active(app)
 	if d == nil {return {}}
 	return {surface = surface, doc_gen = d.gen, epoch = d.offset_epoch, v = Header_Target{col = col}}
@@ -1462,6 +1480,7 @@ preview_link_menu_items := []Menu_Item {
 // rows describe what the pick will act on, and that is the captured selection
 // menu_target_apply re-imposes.
 @(private = "file")
+@(optimization_mode = "favor_size")
 target_has_sel :: proc(app: ^App) -> bool {
 	switch v in app.menu.target.v {
 	case Text_Target:
@@ -1498,6 +1517,7 @@ can_filter_to_value :: proc(app: ^App) -> bool {
 // Copy `text` (the link text a press found) into the menu's own buffer and point
 // the target at it, rebased to start 0. The hit's text is temp-allocated and the
 // menu outlives the frame.
+@(optimization_mode = "favor_size")
 menu_target_link :: proc(app: ^App, tg: ^Menu_Target, text: string, l: Link) {
 	if l.start < 0 || l.len <= 0 || l.start + l.len > len(text) || l.len > len(app.menu.link_buf) {return}
 	copy(app.menu.link_buf[:], text[l.start:l.start + l.len])
@@ -1524,7 +1544,8 @@ menu_surface_on_doc :: proc(s: Menu_Surface) -> bool {
 }
 
 // The target's document, by gen over app.docs, or ok=false when none carries it.
-menu_target_doc :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
+@(optimization_mode = "favor_size")
+menu_target_doc :: #force_no_inline proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
 	if app == nil || app.menu.target.surface == .None {return nil, -1, false}
 	for d, i in app.docs {
 		if d != nil && d.gen == app.menu.target.doc_gen {return d, i, true}
@@ -1535,6 +1556,7 @@ menu_target_doc :: proc(app: ^App) -> (doc: ^Document, slot: int, ok: bool) {
 // Is the target still the thing that was right-clicked? Its document is live by
 // gen; on a document surface it is the ACTIVE document; and no write that can move
 // a byte offset has happened since (offset_epoch -- an append does not count).
+@(optimization_mode = "favor_size")
 menu_target_valid :: proc(app: ^App) -> bool {
 	d, slot, ok := menu_target_doc(app)
 	if !ok {return false}
@@ -1618,6 +1640,7 @@ menu_target_apply :: proc(app: ^App) -> bool {
 // alike: close (unless the row is a checkbox that stays open), re-impose the
 // target for an .Active command picked on a document surface, dispatch. A bar
 // dropdown's target is .None, so its rows dispatch exactly as they always did.
+@(optimization_mode = "favor_size")
 menu_run_pick :: proc(app: ^App, it: Menu_Item, ev: plat.Key_Event, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	// Asked BEFORE the close: `target` outlives menu_close on purpose (the .Menu
 	// commands read it after), so only `ctx` says whether THIS pick came off a
@@ -1707,6 +1730,7 @@ menu_right_press_overlays :: proc(app: ^App, t: ^plat.Text, win: ^plat.Window, w
 // `items` is not copied, so it must outlive the menu: a package-level slice or
 // one App owns, never a temp_allocator build -- free_all runs once per frame and
 // a menu by definition survives into the next frame's draw and hit-test.
+@(optimization_mode = "favor_size")
 menu_open_target :: proc(app: ^App, items: []Menu_Item, x, y: f32, tg: Menu_Target, keyboard := false) {
 	items := menu_ctx_variant(app, items, tg)
 	app.menu.root = false
@@ -1748,6 +1772,7 @@ menu_ctx_variant :: proc(app: ^App, items: []Menu_Item, tg: Menu_Target) -> []Me
 // The word an editor context menu names: the target's selection
 // when it is one line, else the word under the press. ok=false with neither --
 // then the rows read "Find…" and "Show only matching lines".
+@(optimization_mode = "favor_size")
 menu_ctx_word :: proc(app: ^App) -> (word: string, ok: bool) {
 	tt, is_t := app.menu.target.v.(Text_Target)
 	if !is_t || tt.block {return}
@@ -1767,6 +1792,7 @@ menu_ctx_word :: proc(app: ^App) -> (word: string, ok: bool) {
 }
 
 // Cut to 24 characters with an end ellipsis.
+@(optimization_mode = "favor_size")
 menu_quote_24 :: proc(s: string) -> string {
 	n := 0
 	for _, i in s {
@@ -2006,7 +2032,8 @@ menu_bar_apply :: proc(app: ^App, winw: f32) {
 	chrome_apply()
 }
 
-menu_close :: proc(app: ^App) {
+@(optimization_mode = "favor_size")
+menu_close :: #force_no_inline proc(app: ^App) {
 	// A bar menu closing under a still pointer leaves its title quiet until the
 	// pointer moves (menu_title_quiet).
 	if app.menu.open >= 0 && !app.menu.ctx && app.menu.ptr_seen {
@@ -2309,6 +2336,7 @@ consume_click :: proc(win: ^plat.Window) {
 // TRAILING text, and a reason is longer than the accelerator it replaces --
 // "Markdown files only" against "Ctrl+M". Without this the reason would be
 // clipped by exactly the width the shortcut used to need.
+@(optimization_mode = "favor_size")
 command_disabled_hint :: proc(cmd: Command_Id) -> string {
 	#partial switch cmd {
 	case .Toggle_Table:
@@ -2365,6 +2393,7 @@ item_disabled_reason :: proc(app: ^App, it: Menu_Item) -> string {
 	return ""
 }
 
+@(optimization_mode = "favor_size")
 item_enabled :: proc(app: ^App, it: Menu_Item) -> bool {
 	if it.cmd == .None {return false} // separator
 	if !command_allowed_on(it.cmd, app_active(app)) {return false}
@@ -2390,6 +2419,7 @@ menu_step :: proc(app: ^App, mi, from, dir: int) -> int {
 // The same walk over ANY row set -- a context menu's or a submenu's included.
 // Starts at the row AFTER `from` in `dir` (from = -1 with dir = 1 is "the first
 // selectable row"), and wraps. -1 when nothing is selectable.
+@(optimization_mode = "favor_size")
 menu_step_items :: proc(app: ^App, items: []Menu_Item, from, dir: int) -> int {
 	if len(items) == 0 {return -1}
 	start := from + dir
@@ -2418,6 +2448,7 @@ menu_active_tab_target :: proc(app: ^App) -> Menu_Target {
 	return {surface = .Tab, doc_gen = d.gen, epoch = d.offset_epoch, v = Tab_Target{slot = app.active}}
 }
 
+@(optimization_mode = "favor_size")
 menu_open_at :: proc(app: ^App, mi: int) {
 	// A bar dropdown and the context menu must never both be "open" at once:
 	// menu_items tests `ctx` before `open`, so leaving ctx set here left
@@ -2468,6 +2499,7 @@ menu_open_tab_ctx :: proc(app: ^App, x: f32, slot: int) {
 
 // Open the submenu of row `row` of level `lv`, closing anything deeper. From
 // the keyboard its first live row is armed; from the pointer none is.
+@(optimization_mode = "favor_size")
 menu_sub_open :: proc(app: ^App, lv, row: int, keyboard: bool) {
 	m := &app.menu
 	if lv < 0 || lv >= MENU_LEVELS - 1 {return}
@@ -2492,6 +2524,7 @@ menu_sub_open :: proc(app: ^App, lv, row: int, keyboard: bool) {
 
 // Level `lv` of the open chain: 0 is the bar menu, ☰'s root or the context
 // menu; 1.. are submenus.
+@(optimization_mode = "favor_size")
 menu_level_items :: proc(app: ^App, lv: int) -> []Menu_Item {
 	if lv <= 0 {return menu_items(app)}
 	if lv > app.menu.depth {return nil}
@@ -2522,6 +2555,7 @@ menu_level_scrolled :: proc(app: ^App, lv: int) -> ^int {
 //   Left               closes the submenu, or goes to the previous bar menu;
 //   Esc                closes one level: a submenu, then the dropdown (Alt's
 //                      bar mode stays), then the mode.
+@(optimization_mode = "favor_size")
 menu_key :: proc(app: ^App, cmd: Command_Id, ev: plat.Key_Event, w: ^plat.Window, t: ^plat.Text, rows: int) {
 	m := &app.menu
 	lv := m.depth
@@ -2631,6 +2665,7 @@ menu_items :: proc(app: ^App) -> []Menu_Item {
 // A row's label as drawn: its live or own wording, else its command's title.
 // What the row stands for, as the program holds it. The words can be the same for two of them:
 // an empty value is drawn as "(blank)", and a tab as a space.
+@(optimization_mode = "favor_size")
 menu_row_raw :: proc(app: ^App, it: Menu_Item) -> string {
 	d := app_active(app)
 	#partial switch it.cmd {
@@ -2643,6 +2678,7 @@ menu_row_raw :: proc(app: ^App, it: Menu_Item) -> string {
 }
 
 // What stands at the row's end: its key, or why it cannot be used now.
+@(optimization_mode = "favor_size")
 menu_row_trailing :: proc(app: ^App, it: Menu_Item) -> string {
 	if !item_enabled(app, it) {
 		if why := item_disabled_reason(app, it); why != "" {return why}
@@ -2650,6 +2686,7 @@ menu_row_trailing :: proc(app: ^App, it: Menu_Item) -> string {
 	return command_chord(it.cmd)
 }
 
+@(optimization_mode = "favor_size")
 menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 	if it.cmd == .None {return it.text}
 	if l := menu_item_label(app, it); l != "" {return l}
@@ -2660,6 +2697,7 @@ menu_row_label :: proc(app: ^App, it: Menu_Item) -> string {
 // word after the first that is Capitalized-then-lowercase loses its capital.
 // Acronyms (CSV, UTF-8), words with digits and proper names keep theirs. The
 // palette keeps the table's titles.
+@(optimization_mode = "favor_size")
 menu_sentence_case :: proc(title: string) -> string {
 	KEEP :: []string{"Markdown", "Windows", "JSON", "CSV", "TSV", "UTF", "I", "Newtpad", "Explorer"}
 	buf := make([]u8, len(title), context.temp_allocator)
@@ -2691,6 +2729,7 @@ menu_row_kind :: proc(it: Menu_Item) -> ui.Menu_Row_Kind {
 }
 
 // Spec the design's numbers at the current scale (whole pixels, sx).
+@(optimization_mode = "favor_size")
 menu_metrics :: proc() -> ui.Menu_Metrics {
 	return {
 		row_h     = MENU_ITEM_H,
@@ -2729,6 +2768,7 @@ menu_hint_budget :: proc(t: ^plat.Text, it: Menu_Item) -> f32 {
 
 // The rows as menu_panel_layout takes them: kinds, and the measured widths.
 // `t` nil measures nothing (the heights do not need it).
+@(optimization_mode = "favor_size")
 menu_rows_in :: proc(t: ^plat.Text, app: ^App, items: []Menu_Item) -> []ui.Menu_Row_In {
 	out := make([]ui.Menu_Row_In, len(items), context.temp_allocator)
 	for it, i in items {
@@ -2865,6 +2905,7 @@ menu_chain :: proc(t: ^plat.Text, app: ^App, width, height: f32) -> (C: Menu_Cha
 // The panel and row at (x, y): the deepest panel first (a submenu overlaps its
 // parent's padding by spec). row -1 on a panel's dead space -- a rule, a
 // heading, the search label, the scrollbar lane, the border. lv -1 off them all.
+@(optimization_mode = "favor_size")
 menu_chain_at :: proc(C: ^Menu_Chain, x, y: f32) -> (lv, row: int) {
 	for k := C.n - 1; k >= 0; k -= 1 {
 		P := C.L[k].P
@@ -3031,7 +3072,8 @@ menu_item_at :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> in
 // ANSWER: -1 there means both "outside" and "on a row that cannot be picked",
 // and taking the second for the first dismissed the filter menu on every click
 // between options.
-menu_dropdown_hit :: proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> bool {
+@(optimization_mode = "favor_size")
+menu_dropdown_hit :: #force_no_inline proc(t: ^plat.Text, app: ^App, mx, my, width, height: f32) -> bool {
 	if !menu_dropdown_active(app) {return false}
 	C := menu_chain(t, app, width, height)
 	lv, _ := menu_chain_at(&C, mx, my)

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // `odin test src/ui -collection:src=src` -- question_layout and notice_layout
 // without a window: the card fits every window down to the 360 x 240 floor, the
 // buttons stack when a row cannot hold them, every button's center hits as that

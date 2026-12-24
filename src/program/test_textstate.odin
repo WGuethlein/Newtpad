@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `textstatetest`: the text of a tab and what belongs to it.
 //
 //   A  line endings: the mode is part of a state, undo restores all of it, and

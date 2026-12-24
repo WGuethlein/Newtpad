@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- the HTML reader's T3 modes:
 //
 //   htmlshadowtest  the shadow Document: built without type resolution, revision

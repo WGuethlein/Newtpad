@@ -3,7 +3,7 @@
 // sentence; everything that needs a file name for it asks save_as_name or text_file_name.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `bomtest`: a file keeps or omits
 // its BOM as opened. A BOM-less UTF-16 file used to gain FF FE on every save.
 //

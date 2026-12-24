@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `savechangedtest`: Ctrl+S asks before it
 // overwrites a file that another program changed on disk.
 //

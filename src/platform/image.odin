@@ -23,7 +23,7 @@
 // in text.odin: Odin's vendor tree has no WIC bindings.
 package platform
 
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import "core:sync"
 import d3d "vendor:directx/d3d11"

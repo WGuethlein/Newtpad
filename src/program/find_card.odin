@@ -40,13 +40,15 @@ fc_switch_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect, on: bool, on_fill := false
 R6 :: proc() -> f32 {return sx(6)}
 
 @(private = "file")
-fc_rrect :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
+@(optimization_mode = "favor_size")
+fc_rrect :: #force_no_inline proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = col, radius = {radius, radius, radius, radius}})
 }
 
 // Is the selection the match find last stepped to? Then it is drawn as the
 // CURRENT hit (main.odin's selection pass): the selection the view SHOWS, the list's
 // own in the filter, so "3 of 160" is the one that looks different there too.
+@(optimization_mode = "favor_size")
 find_sel_is_current :: proc(doc: ^Document) -> bool {
 	f := &doc.find
 	if !f.active {return false}
@@ -178,6 +180,7 @@ find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
 // A box with a hairline ring: the bar's chips and its end button. On the bar's wash
 // they are raised, and high contrast, where every fill is the window's, shows the ring.
 @(private = "file")
+@(optimization_mode = "favor_size")
 fc_pill :: proc(dl: ^rd.Draw_List, r: ui.Rect, hot: bool, radius: f32, ring: [4]f32) {
 	fc_rrect(dl, r, g_theme[.Bg_Hover] if hot else g_theme[.Bg_Raised], radius)
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = ring, radius = {radius, radius, radius, radius}, stroke = hairline()})
@@ -185,6 +188,7 @@ fc_pill :: proc(dl: ^rd.Draw_List, r: ui.Rect, hot: bool, radius: f32, ring: [4]
 
 // The paint of either shape. The bar is drawn under the title row and its menus, the
 // card before the menus, so the Options menu lies over both (render_frame).
+@(optimization_mode = "favor_size")
 find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Document, window: ^plat.Window, w: f32) {
 	if doc == nil || doc.kind != .Text || !doc.find.active {return}
 	f := &doc.find

@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `focustest`: the keyboard
 // focus regions and the one focus ring.
 //

@@ -23,7 +23,7 @@
 //     day_seconds 300            ...and how much: LICENSE_DAY_SECONDS is a day of use
 package base
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 
@@ -43,7 +43,7 @@ License_Use :: struct {
 license_use_parse :: proc(text: string) -> (u: License_Use) {
 	rest := text
 	for line in strings.split_lines_iterator(&rest) {
-		sp := strings.index_byte(line, ' ')
+		sp := find_byte(line, ' ')
 		if sp < 0 {continue}
 		value := strings.trim_space(line[sp + 1:])
 		day := 0

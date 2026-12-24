@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program, tests -- `newtpad tablelargeperf [rows]`: what a sort and a column filter
 // of a large table cost. Printed, not gated.
 package main

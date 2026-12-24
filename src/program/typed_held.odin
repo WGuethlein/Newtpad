@@ -11,7 +11,7 @@
 // that cannot be written (table_lose).
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -36,6 +36,7 @@ typed_held_begin :: proc(app: ^App, doc: ^Document) {
 }
 
 // Is an edit of `doc` still one that was begun for the old text?
+@(optimization_mode = "favor_size")
 typed_held_on :: proc(app: ^App, doc: ^Document) -> bool {
 	h := &app.typed
 	if h.gen == 0 || doc == nil || h.gen != doc.gen {return false}
@@ -47,6 +48,7 @@ typed_held_on :: proc(app: ^App, doc: ^Document) -> bool {
 }
 
 // An edit was refused (edit_may_begin): what it would have written is kept.
+@(optimization_mode = "favor_size")
 typed_held_rune :: proc(app: ^App, doc: ^Document, r: rune) {
 	if app == nil || !typed_held_on(app, doc) {return}
 	h := &app.typed
@@ -56,6 +58,7 @@ typed_held_rune :: proc(app: ^App, doc: ^Document, r: rune) {
 	typed_held_card(app, doc)
 }
 
+@(optimization_mode = "favor_size")
 typed_held_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 	if app == nil || !typed_held_on(app, doc) {return}
 	h := &app.typed
@@ -73,6 +76,7 @@ typed_held_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id) {
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 typed_held_card :: proc(app: ^App, doc: ^Document) {
 	text := string(app.typed.text[:])
 	if len(text) > 0 && strings.trim_space(text) == "" {return} // the notice of the refused key stays

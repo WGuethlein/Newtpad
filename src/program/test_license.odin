@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- licensetest, the license through the App. One argument, exits non-zero on a failure.
 //
 // THE RULES: the store is NEWTPAD_SESSION_DIR (a missing one is a failure, never

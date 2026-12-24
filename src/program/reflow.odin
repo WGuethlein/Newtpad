@@ -11,7 +11,7 @@
 // it a stable number the user can see and change. The owner's call, 2026-08-06.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import base "src:base"
 import plat "src:platform"
 

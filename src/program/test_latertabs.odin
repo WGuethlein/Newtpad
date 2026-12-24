@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `latertabstest`: a start reads the file of the tab in front, and the
 // others' after the first picture (tab_later.odin). Until then such a tab is a full member
 // everywhere, and it is never written as an empty one.

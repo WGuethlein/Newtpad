@@ -14,7 +14,7 @@
 package main
 
 import "base:intrinsics"
-import "core:fmt"
+import fmt "src:say"
 import "core:strings"
 import base "src:base"
 import plat "src:platform"
@@ -280,7 +280,8 @@ Verify_Region :: struct {
 // then VERIFY_SAMPLES samples at deterministic offsets (L - s) * i / 9. Spread
 // evenly, so a rewrite that moves or inserts anything shifts every sample after
 // it; deterministic, so a test can place a change inside one, or between two.
-verify_regions :: proc(L: int) -> (r: [2 + VERIFY_SAMPLES]Verify_Region) {
+@(optimization_mode = "favor_size")
+verify_regions :: #force_no_inline proc(L: int) -> (r: [2 + VERIFY_SAMPLES]Verify_Region) {
 	e := min(VERIFY_EDGE, L)
 	r[0] = {0, e}
 	r[1] = {L - e, e}
@@ -313,6 +314,7 @@ verify_slot :: proc(i: int) -> int {
 // Captured through the source's own read, a stream read checked like any other.
 // A short read means the capture itself failed, and so does no memory for it. nil: not
 // even that could be noted.
+@(optimization_mode = "favor_size")
 verify_snap_capture :: proc(src: ^base.Source) -> ^Verify_Snap {
 	s := new(Verify_Snap)
 	if s == nil {return nil}
@@ -339,6 +341,7 @@ verify_snap_free :: proc(s: ^^Verify_Snap) {
 
 // After an absorb of `chunk`: the tail region moves to the new end, so the
 // bytes just absorbed are checked on the next growth too.
+@(optimization_mode = "favor_size")
 verify_snap_absorbed :: proc(doc: ^Document, chunk: []u8) {
 	s := doc.vsnap
 	if s == nil {return}
@@ -395,6 +398,7 @@ VERIFY_HASH_SAMPLES :: 32
 
 // Is the disk's [0, old) still this document's? `r` is the handle the absorb
 // will read the new bytes through.
+@(optimization_mode = "favor_size")
 doc_verify_prefix :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool {
 	if old == 0 {return true}
 	// This growth's number: what the rotating checks below are offset by.
@@ -490,6 +494,7 @@ verify_absorbed :: proc(doc: ^Document, r: ^plat.File_Reader, old: int) -> bool 
 }
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 verify_against_buffer :: proc(doc: ^Document, r: ^plat.File_Reader, regs: []Verify_Region) -> bool {
 	most := 0
 	for g in regs {most = max(most, g.len)}

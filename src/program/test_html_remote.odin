@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- htmlremotetest, the HTML reader's fetch layer.
 //
 // THE RULE: no traffic leaves this machine. Almost every case replaces ONE HOP

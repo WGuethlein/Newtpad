@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `saveopentest` (save and open paths, spec
 // the project notes): a save reaches the real file behind a link
 // and every name of it, a refusal gives its true reason, and nothing that cannot be

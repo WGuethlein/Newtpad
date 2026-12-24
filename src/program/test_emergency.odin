@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `emergencyencodetest`: the crash journal's adoption, in-process.
 //
 // The journal is written here by emergency_write on this (healthy) process,

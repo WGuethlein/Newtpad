@@ -116,7 +116,8 @@ tab_note_layout :: proc(ins: []Tab_Note_In, w, foot_y, max_h: f32, m: Tab_Note_M
 }
 
 // The button at a point: its row and its place there, or ok = false.
-tab_note_hit :: proc(L: Tab_Note_Layout, x, y: f32) -> (row, act: int, ok: bool) {
+@(optimization_mode = "favor_size")
+tab_note_hit :: #force_no_inline proc(L: Tab_Note_Layout, x, y: f32) -> (row, act: int, ok: bool) {
 	for k in 0 ..< L.n {
 		for a in 0 ..< L.rows[k].n_acts {if rect_hit(L.rows[k].acts[a], x, y) {return k, a, true}}
 	}

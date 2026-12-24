@@ -17,7 +17,7 @@
 // File / Edit / View in the tab row makes it.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:unicode/utf8"
 import plat "src:platform"
 import rd "src:renderer"
@@ -587,12 +587,12 @@ mark_draw :: proc(dl: ^rd.Draw_List, r: ui.Rect) {
 }
 
 @(private = "file")
-rrect :: proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
+rrect :: #force_no_inline proc(dl: ^rd.Draw_List, r: ui.Rect, col: [4]f32, radius: f32) {
 	rd.rect(dl, {pos = {r.x, r.y}, size = {r.w, r.h}, color = col, radius = {radius, radius, radius, radius}})
 }
 
 @(private = "file")
-icon_in :: proc(dl: ^rd.Draw_List, id: ui.Icon_Id, r: ui.Rect, px: f32, col: [4]f32) {
+icon_in :: #force_no_inline proc(dl: ^rd.Draw_List, id: ui.Icon_Id, r: ui.Rect, px: f32, col: [4]f32) {
 	icon_draw(dl, id, r.x + f32(int((r.w - px) * 0.5)), r.y + f32(int((r.h - px) * 0.5)), px, col)
 }
 

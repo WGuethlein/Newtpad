@@ -16,11 +16,11 @@
 //   - its machine cannot be canceled, and takes memory for each character it reads.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:mem"
 import "core:slice"
 import "core:strings"
-import rx_parser "core:text/regex/parser"
+import rx_parser "src:regex/parser"
 import "core:unicode/utf8"
 import base "src:base"
 
@@ -98,6 +98,7 @@ PATTERN_COUNT_DIGITS :: 5
 // NO MEMORY IS A FAULT LIKE THE OTHERS, never the end of the program. What is built here
 // asks once, at the end (Latch_Mem). The library's parser writes through every pointer it is
 // given without a look at it, so all that it can take is there before it starts.
+@(optimization_mode = "favor_size")
 pattern_compile :: proc(query: []u8, case_sens: bool, allocator: mem.Allocator) -> (p: Pattern, fault: Pattern_Fault) {
 	latch := Latch_Mem{backing = allocator}
 	context.allocator = {latch_mem_proc, &latch}
@@ -468,6 +469,7 @@ pattern_op :: proc(w: ^Pattern_Writer, kind: Pattern_Op_Kind, x := 0, y := 0, r 
 // Write the program of `n`. A repeat of a repeat (a**, a{2}{3}) is refused: it is an
 // error in the other engines, or a kind of repeat this one does not have (a++).
 @(private = "file")
+@(optimization_mode = "favor_size")
 pattern_node :: proc(w: ^Pattern_Writer, n: rx_parser.Node) {
 	if w.fault != .None {return}
 	switch v in n {
@@ -564,6 +566,7 @@ pattern_node :: proc(w: ^Pattern_Writer, n: rx_parser.Node) {
 // `n`, `lo` to `hi` times (hi < 0: no end). (n(n)?)? and not n?n?: with the second a
 // skipped n could still be followed by one, which matters when it is lazy.
 @(private = "file")
+@(optimization_mode = "favor_size")
 pattern_repeat :: proc(w: ^Pattern_Writer, n: rx_parser.Node, lo, hi: int, lazy: bool) {
 	#partial switch _ in n {
 	case ^rx_parser.Node_Repeat_Zero, ^rx_parser.Node_Repeat_Zero_Non_Greedy, ^rx_parser.Node_Repeat_One, ^rx_parser.Node_Repeat_One_Non_Greedy, ^rx_parser.Node_Repeat_N, ^rx_parser.Node_Optional, ^rx_parser.Node_Optional_Non_Greedy:
@@ -607,6 +610,7 @@ pattern_repeat :: proc(w: ^Pattern_Writer, n: rx_parser.Node, lo, hi: int, lazy:
 // --- classes --------------------------------------------------------------------------
 
 @(private = "file")
+@(optimization_mode = "favor_size")
 pattern_class_add :: proc(w: ^Pattern_Writer, set: []rx_parser.Rune_Class_Range, negate: bool) -> i32 {
 	Range :: rx_parser.Rune_Class_Range
 	slice.sort_by(set, proc(a, b: Range) -> bool {return a.lower < b.lower})
@@ -658,6 +662,7 @@ pattern_class_has :: proc(c: ^Pattern_Class, r: rune) -> bool {
 // search). A range takes them from its own half only, ASCII or past it: K (the Kelvin sign)
 // and ſ are forms of `k` and `s`, and [\W] would then hold these two.
 @(private = "file")
+@(optimization_mode = "favor_size")
 pattern_fold :: proc(c: ^rx_parser.Rune_Class_Data) {
 	Range :: rx_parser.Rune_Class_Range
 	forms: [base.FOLD_FORMS]rune

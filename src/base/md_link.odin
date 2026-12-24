@@ -36,7 +36,7 @@ Md_Link_Ends :: struct {
 }
 
 md_link_ends :: proc(s: string) -> Md_Link_Ends {
-	return {strings.last_index_byte(s, ']'), strings.last_index_byte(s, ')')}
+	return {find_last_byte(s, ']'), find_last_byte(s, ')')}
 }
 
 // How far the label's brackets are matched. A longer label ends at its first `]`.
@@ -204,7 +204,7 @@ md_tail_strict :: proc(s: string, at: int, escapes: bool) -> (addr: [2]int, next
 // `.\`, parentheses balance first (`C:\Program Files (x86)\x.txt`).
 @(private = "file")
 md_tail_loose :: proc(s: string, at: int) -> (addr: [2]int, next: int, ok: bool) {
-	first := strings.index_byte(s[at:], ')')
+	first := find_byte(s[at:], ')')
 	if first < 0 {return}
 	first += at
 	a := s[at:]
@@ -239,7 +239,7 @@ md_tail :: proc(s: string, at: int) -> (l: Md_Link, ok: bool) {
 		if addr, next, sok := md_tail_strict(s, at, true); sok {
 			a := s[addr[0]:addr[1]]
 			escaped := md_address_escapes(a)
-			if escaped || strings.index_byte(a, '\\') < 0 {return {addr = addr, escaped = escaped, strict = true, next = next}, true}
+			if escaped || find_byte(a, '\\') < 0 {return {addr = addr, escaped = escaped, strict = true, next = next}, true}
 		}
 	}
 	// No escapes in it, or none that are read as such: every backslash stands for
@@ -297,7 +297,7 @@ md_label_end :: proc(s: string, at: int) -> (end: int, ok: bool) {
 md_link_read :: proc(s: string, at: int, ends: ^Md_Link_Ends = nil) -> (l: Md_Link, ok: bool) {
 	if at < 0 || at >= len(s) || s[at] != '[' {return}
 	if ends != nil && (at > ends.bracket || at > ends.paren) {return}
-	first := strings.index_byte(s[at:], ']')
+	first := find_byte(s[at:], ']')
 	if first < 0 {return}
 	first += at
 	close, cok := md_label_end(s, at)
@@ -329,7 +329,7 @@ md_link_address :: proc(s: string, l: Md_Link, allocator := context.temp_allocat
 // come out empty is drawn as it is written. A slice of `s` when nothing changes.
 md_link_label :: proc(s: string, l: Md_Link, allocator := context.temp_allocator) -> string {
 	raw := s[l.label[0]:l.label[1]]
-	if windows_root(raw) || strings.index_byte(raw, '\\') < 0 && !strings.contains(raw, "![") {return raw}
+	if windows_root(raw) || find_byte(raw, '\\') < 0 && !strings.contains(raw, "![") {return raw}
 	b := strings.builder_make(0, len(raw), allocator)
 	md_label_text(&b, raw, 0)
 	if strings.trim_space(strings.to_string(b)) == "" {return raw}

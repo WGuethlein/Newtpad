@@ -33,7 +33,7 @@
 //     about the ones it cannot keep.
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -168,12 +168,14 @@ question_head :: proc(app: ^App) -> ^Question {
 // it is NOW, unless the question carries a Save As target. Never a display string:
 // the title's name comes from doc_display_name and is elided only when drawn
 // (question_title_fit), and nothing drawn is ever handed to a save.
-question_save_path :: proc(q: ^Question, d: ^Document) -> string {
+@(optimization_mode = "favor_size")
+question_save_path :: #force_no_inline proc(q: ^Question, d: ^Document) -> string {
 	p := q.target if q.target != "" else d.path
 	assert(len(p) > 0 || d.path == "", "question_save_path: an empty save path")
 	return strings.clone(p, context.temp_allocator) // doc_save_err frees doc.path
 }
 
+@(optimization_mode = "favor_size")
 question_free :: proc(q: ^Question) {
 	delete(q.target)
 	q.target = ""
@@ -202,6 +204,7 @@ question_capture :: proc(q: ^Question, d: ^Document) {
 // Queue a question. A question of the same kind for the same document already
 // queued is not queued again (a second Ctrl+W queues nothing). Returns whether it
 // was queued.
+@(optimization_mode = "favor_size")
 question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 	if app == nil || q.kind == .None {return false}
 	nq := q
@@ -236,6 +239,7 @@ question_ask :: proc(app: ^App, q: Question, d: ^Document = nil) -> bool {
 
 // The head changed: focus its default button, close what it would sit under.
 @(private = "file")
+@(optimization_mode = "favor_size")
 question_opened :: proc(app: ^App) {
 	st := &app.question
 	st.answer = .None
@@ -244,7 +248,7 @@ question_opened :: proc(app: ^App) {
 	// The guard starts again for every question shown, the next in the queue too:
 	// the Enter that answered the first is still down when the second appears.
 	st.opened_at = app_now()
-	st.opened_real = time.tick_now()
+	st.opened_real = base.tick()
 	st.held = plat.held_keys_now()
 	st.armed = false
 	if q := question_head(app); q != nil {
@@ -307,6 +311,7 @@ question_doc :: proc(app: ^App, q: ^Question) -> (^Document, int) {
 // when the question carries one (another spelling of the tab's file, or a file
 // whose identity could not be read: data safety spec), so the user reads the
 // name they chose; else the tab's display name.
+@(optimization_mode = "favor_size")
 question_file_name :: proc(q: ^Question, tab_name: string) -> string {
 	if q.target != "" {
 		// The last component by hand: filepath.base reads `\\.\C:\dir\f` as a
@@ -535,6 +540,7 @@ question_oracle_role :: proc(q: ^Question, ans: string) -> Question_Answer {
 // and it never takes an auto-repeat. A click is taken after QUESTION_GUARD alone.
 QUESTION_GUARD :: 250 * time.Millisecond
 
+@(optimization_mode = "favor_size")
 question_ready :: proc(app: ^App) -> bool {
 	st := &app.question
 	if st.armed {return true}
@@ -574,6 +580,7 @@ question_key :: proc(app: ^App, ev: plat.Key_Event, repeat := false) {
 // Alt+letter only for a destructive one (discard, reload, reopen, a lossy save,
 // save over), whose letter is never the letter of a chord that summons its
 // question. Everything else is swallowed. `alt`: it came as WM_SYSCHAR.
+@(optimization_mode = "favor_size")
 question_char :: proc(app: ^App, r: rune, alt := false, repeat := false) {
 	q := question_head(app)
 	if q == nil {return}
@@ -595,6 +602,7 @@ question_char :: proc(app: ^App, r: rune, alt := false, repeat := false) {
 }
 
 // The dialog, laid out: the one producer every consumer reads.
+@(optimization_mode = "favor_size")
 question_layout_for :: proc(app: ^App, text: ^plat.Text, W, H: f32) -> (L: ui.Question_Layout, v: Question_View) {
 	q := question_head(app)
 	if q == nil {return}
@@ -741,7 +749,8 @@ question_pump :: proc(app: ^App, w: ^plat.Window) {
 }
 
 @(private = "file")
-question_pop :: proc(app: ^App, a: Question_Answer) {
+@(optimization_mode = "favor_size")
+question_pop :: #force_no_inline proc(app: ^App, a: Question_Answer) {
 	st := &app.question
 	if len(st.queue) == 0 {return}
 	st.last_kind, st.last_answer = st.queue[0].kind, a
@@ -754,7 +763,8 @@ question_pop :: proc(app: ^App, a: Question_Answer) {
 // Drop every queued question with its safe answer, running none: the window is
 // closing, a close ended with Cancel, or a test. All at once: one by one would bring
 // each one's tab to the front on the way.
-question_drop_all :: proc(app: ^App) {
+@(optimization_mode = "favor_size")
+question_drop_all :: #force_no_inline proc(app: ^App) {
 	st := &app.question
 	if len(st.queue) == 0 {return}
 	st.last_kind, st.last_answer = st.queue[len(st.queue) - 1].kind, .Cancel
@@ -772,6 +782,7 @@ question_target_changed :: proc(q: ^Question, d: ^Document) -> bool {
 
 // Queue the same question again, at the FRONT, with the document as it is now.
 @(private = "file")
+@(optimization_mode = "favor_size")
 question_reask :: proc(app: ^App, q: ^Question, d: ^Document) {
 	nq := q^
 	nq.target = strings.clone(q.target) if q.target != "" else ""
@@ -961,6 +972,7 @@ question_run :: proc(app: ^App, q: ^Question, a: Question_Answer, w: ^plat.Windo
 // The window goes with its last tab when another Newtpad window is open; the only window keeps an empty tab. By the ordinary close: the gate
 // (window_close_request) has the last word, and the store ends as after the X. `w` nil:
 // the caller closes the window itself, or has none.
+@(optimization_mode = "favor_size")
 close_now :: proc(app: ^App, slot: int, w: ^plat.Window = nil) {
 	if slot < 0 || slot >= len(app.docs) || app.docs[slot] == nil {return}
 	// A Recovered tab the user closed (session.odin recovered_open): the answer

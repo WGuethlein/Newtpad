@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `cmdlinetest`: the command line
 // arrives in UTF-8.
 //

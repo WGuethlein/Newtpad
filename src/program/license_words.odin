@@ -4,7 +4,7 @@
 // "one-time" (license.odin). A test reads each of them (licensetest).
 package main
 
-import "core:fmt"
+import fmt "src:say"
 import base "src:base"
 
 // The definition. About, the project notes and the website say it in the same words.
@@ -38,6 +38,7 @@ license_reminder_text :: proc(st: ^License_State) -> string {
 
 // About > License: the description. Two lines beside the buttons, and no more:
 // the row cuts the rest.
+@(optimization_mode = "favor_size")
 license_about :: proc(app: ^App) -> string {
 	st := &app.license
 	if st.have && !license_covered(st) {

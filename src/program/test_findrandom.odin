@@ -1,3 +1,4 @@
+#+build-project-name !product
 // Layer: program -- `findrandomtest`: Find, the filter, Replace, Undo and typing in random
 // order, against a MODEL of the text. 400 runs, each with its own seed, over two tabs.
 //
