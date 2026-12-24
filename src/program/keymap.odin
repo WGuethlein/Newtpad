@@ -458,6 +458,7 @@ keymap_parse :: proc(src: string, allocator := context.allocator) -> Keymap {
 			base.log_warn("keys.txt:%d: unknown command %q", line_no + 1, rhs)
 			continue
 		}
+		if command_absent(cmd) {continue} // right for another version: no key, and no word
 		append(&km.entries, Binding{key, ctrl, alt, .Editor, cmd, shift})
 	}
 	return km

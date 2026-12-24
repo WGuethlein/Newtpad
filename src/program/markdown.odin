@@ -631,7 +631,7 @@ md_table_px :: proc(doc: ^Document, gfx: ^plat.Gfx, t: ^plat.Text, m: ^Md_Metric
 			for cell, i in cells {
 				if i >= MD_TABLE_MAX_COLS {break}
 				w := f32(0)
-				for run in md_inline(cell, doc.html_out != nil) {
+				for run in md_inline(cell, is_shadow(doc)) {
 					px, set := md_table_face(t, m, run, row == 0)
 					it := base.char_iter(run.text)
 					for r in base.char_next(&it) {w += plat.text_advance(gfx, t, r, px, set)}
@@ -1600,7 +1600,7 @@ md_table_measure :: proc(doc: ^Document, t: ^plat.Text, start, end: int, oversiz
 				// col0 = 0: a table cell's rendered text is measured from its own start,
 				// matching where the shaper starts it.
 				rb := strings.builder_make(context.temp_allocator)
-				for run in md_inline(cell, doc.html_out != nil) {
+				for run in md_inline(cell, is_shadow(doc)) {
 					strings.write_string(&rb, run.text)
 				}
 				w := plat.text_cells(t, transmute([]u8)strings.to_string(rb), 0, .Doc)
@@ -2264,7 +2264,7 @@ md_delim_flanks :: proc(s: string, start, end: int) -> (can_open, can_close: boo
 // bold, * / _ italic, ` code, [text](url) links (base.md_link_read). Non-nested (a
 // link's label is plain), which is enough for a preview.
 //
-// `plain_links`: the text is the HTML reader's shadow (doc.html_out != nil). Its
+// `plain_links`: the text is the HTML reader's shadow (is_shadow). Its
 // converter writes a label as it is, `[`, `\` and all, and an address that needs
 // no reading; both end at their first closing mark. The four callers pass it, so
 // a table's columns are measured by the reading they are drawn by.
@@ -3830,7 +3830,7 @@ md_fence_closes :: proc(line: string, f: Md_Fence) -> bool {
 // cached container seed (once per revision) and a click -- never per frame.
 md_fence_known :: proc(doc: ^Document, top_byte: int) -> bool {
 	if doc == nil || top_byte <= 0 {return true}
-	if doc.html_out != nil {return true} // H4: the HTML reader's shadow knows its fences
+	if is_shadow(doc) {return true} // H4: the HTML reader's shadow knows its fences
 	lexer, anchor, validate, own := md_fence_lexing(doc)
 	if own && lex_index_live(doc) && top_byte <= doc.lex_idx.total {return true}
 	if doc_is_file_backed(doc) && top_byte > LEX_RESYNC_WINDOW {return false}
@@ -3858,7 +3858,7 @@ md_fence_lexing :: proc(doc: ^Document) -> (lexer: Lexer_Proc, anchor: string, v
 @(optimization_mode = "favor_size")
 md_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, fence_lex: Lexer_Proc) {
 	if doc == nil || top_byte <= 0 {return {}, nil}
-	if doc.html_out != nil {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
+	if is_shadow(doc) {return html_fence_seed(doc, top_byte)} // H4: exact, from the converter
 	// Finding 4: in .Preview mode markdown_draw REPLACES the
 	// text pass (main.odin's .Preview branch), so doc_draw's bootstrap resync
 	// never runs and this doc_lex_state_at call is net-new per-frame work.
@@ -4939,7 +4939,7 @@ md_layout_build :: proc(
 				// every row must offer the same number of them or the spans and the
 				// geometry would index differently.
 				cell := cells[ci] if ci < len(cells) else ""
-				for run in md_inline(cell, doc.html_out != nil) {
+				for run in md_inline(cell, is_shadow(doc)) {
 					if len(run.text) == 0 {continue}
 					st := md_run_styles(run)
 					off := strings.builder_len(sb)
@@ -4960,7 +4960,7 @@ md_layout_build :: proc(
 						d.url_len = len(run.url)
 						strings.write_string(&sb, run.url)
 					}
-					md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
+					md_split_bare_links(&draft, d, run.text, !is_shadow(doc))
 				}
 				append(&tcol_end, len(draft))
 			}
@@ -5049,7 +5049,7 @@ md_layout_build :: proc(
 		// page. And Obsidian, which the preview now matches, keeps an
 		// h6's case: it is told from h5 by size and weight (620 vs 600), which T6's
 		// type scale carries.
-		for run in md_cont_inline(md_inline(content, doc.html_out != nil), doc) {
+		for run in md_cont_inline(md_inline(content, is_shadow(doc)), doc) {
 			if len(run.text) == 0 {continue}
 			st := md_run_styles(run)
 			if e.cls.kind == .Heading || e.cls.ctitle {st += {.Bold}} // a heading (or callout title) is never regular weight
@@ -5086,7 +5086,7 @@ md_layout_build :: proc(
 				d.url_len = len(run.url)
 				strings.write_string(&sb, run.url)
 			}
-			md_split_bare_links(&draft, d, run.text, doc.html_out == nil)
+			md_split_bare_links(&draft, d, run.text, !is_shadow(doc))
 		}
 	}
 
@@ -7608,7 +7608,7 @@ md_block_links :: proc(doc: ^Document, lay: ^Md_Layout, cx, ytop: f32, ad: Md_Ad
 		url, anchor := sp.url, ""
 		l: Link
 		lok: bool
-		if doc.html_out != nil {
+		if is_shadow(doc) {
 			// H5: the HTML reader's shadow names its targets `nwt:N` (or `#id`);
 			// resolved HERE, the one producer every consumer of these hits reads.
 			url, l, anchor, lok = html_link_target(doc, sp.url)
@@ -8144,6 +8144,13 @@ Md_Dump :: struct {
 	cx, ytop, column: f32,
 	m:                Md_Metrics,
 	want_glyphs:      bool, // also copy every drawn glyph (the hit-test seam tests)
+	// Where the blocks are, and no text of them: what the pointer asks in every frame. The
+	// text costs all glyphs of a block for each of its lines.
+	places_only:      bool,
+}
+
+when NEWTPAD_TESTS {
+	md_dump_runs_made: int // the runs of text that md_dump_capture copied
 }
 
 // One DRAWN glyph: where shaped_draw put it (md_block_origin + g.x), the middle of
@@ -8224,6 +8231,11 @@ md_dump_capture :: proc(text: ^plat.Text, d: ^Md_Dump, blk: Md_Walk_Block, cx, y
 			b.marker = {lx, y + ltop, w, lh}
 		}
 	}
+	if d.places_only {
+		append(&d.blocks, b)
+		return
+	}
+	when NEWTPAD_TESTS {md_dump_runs_made += len(lay.shape)}
 	runs := make([]Md_Dump_Run, len(lay.shape), a)
 	for sp, i in lay.shape {
 		r := &runs[i]

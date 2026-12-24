@@ -492,6 +492,11 @@ tab_detach :: proc(app: ^App, win: ^plat.Window) -> bool {
 	// alongside the other refusals, so the "spawn before you close" ordering is
 	// undisturbed.
 	if app_live_count(app) <= 1 {return false}
+	// Another program waits for the file, and for THIS window (waited.odin).
+	if app.docs[slot].waited > 0 {
+		app_note(app, wait_stays_text(app, app.docs[slot]))
+		return false
+	}
 
 	// At the pointer, sized like the window it came from -- so the new window
 	// appears where the tab was dropped rather than wherever the shell would have

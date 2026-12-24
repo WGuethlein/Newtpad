@@ -720,6 +720,9 @@ gfx_create_swapchain :: proc(gfx: ^Gfx, hwnd: win.HWND, out_hr: ^i32) -> bool {
 	}
 	gfx.swapchain = (^dxgi.ISwapChain)(rawptr(swapchain1))
 	gfx.hwnd = hwnd
+	// Alt+Enter is a key of Newtpad (every match of Find gets a caret). Without this DXGI takes
+	// it for itself and makes the window a full screen of its own.
+	factory->MakeWindowAssociation(hwnd, {.NO_ALT_ENTER})
 	when NEWTPAD_TESTS {g_swapchain_factory = rawptr(factory)}
 	gfx_create_rtv(gfx)
 	return true

@@ -1273,9 +1273,11 @@ wnd_proc :: proc "system" (hwnd: win.HWND, msg: win.UINT, wparam: win.WPARAM, lp
 		// Another instance handing us a file to open. The payload is only valid
 		// for the duration of this call, so copy it out now.
 		cds := (^win.COPYDATASTRUCT)(uintptr(lparam))
-		if cds == nil || cds.dwData != OPEN_REQUEST || cds.lpData == nil {break}
+		if cds == nil || cds.lpData == nil || (cds.dwData != OPEN_REQUEST && cds.dwData != WAIT_REQUEST) {break}
 		// 0: not taken, and the other instance opens the file itself.
-		return 1 if window_open_push(w, (cast([^]u8)cds.lpData)[:cds.cbData]) else 0
+		entry := (cast([^]u8)cds.lpData)[:cds.cbData]
+		if (cds.dwData == WAIT_REQUEST) != (len(entry) > 0 && entry[0] == WAIT_MARK) {return 0}
+		return 1 if window_open_push(w, entry) else 0
 	case win.WM_QUERYENDSESSION:
 		// Logoff, restart or shutdown. The program writes its unsaved text NOW,
 		// synchronously (the process may be ended at any point after this returns),

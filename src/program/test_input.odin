@@ -7,7 +7,9 @@ package main
 import "core:fmt"
 import "core:strings"
 import "core:time"
+import base "src:base"
 import plat "src:platform"
+import ui "src:ui"
 
 when NEWTPAD_TESTS {
 
@@ -347,10 +349,112 @@ when NEWTPAD_TESTS {
 			it_drain(&t.a, &t.w, &t.h.text)
 			it_chk(bad, d.cursor == 3, fmt.tprintf("Right held: it repeats (%d)", d.cursor))
 		}
+		it_held(bad, t)
 		fmt.println("-- the command line of a new window --")
 		{
 			path, detach, x, y, wd, ht := parse_args([]string{"newtpad.exe", "--detach", "10", "20", "800", "600", ""})
 			it_chk(bad, path == "" && detach && x == 10 && y == 20 && wd == 800 && ht == 600, "a window of its own, at that place, with no document to fetch")
+		}
+	}
+
+	@(private = "file")
+	it_text :: proc(d: ^Document) -> string {return string(base.pt_collect(&d.pt, context.temp_allocator))}
+
+	// One press is one run (command_runs_once), whatever the way to the command. "cat" becomes
+	// "cat cat": a second round shows in the length.
+	@(private = "file")
+	it_held :: proc(bad: ^int, t: ^It) {
+		keep := find_scope(&t.a).on
+		defer t.a.find_all = keep
+		press :: proc(t: ^It, key: plat.Key, ctrl, alt: bool, r: rune = 0) {
+			for i in 0 ..< 12 {
+				if r != 0 {test_char(&t.w, r, repeat = i > 0)} else {test_key(&t.w, key, ctrl = ctrl, alt = alt, repeat = i > 0)}
+				it_drain(&t.a, &t.w, &t.h.text)
+			}
+		}
+		find :: proc(t: ^It, d: ^Document) {
+			find_open(d, true)
+			clear(&d.find.query)
+			clear(&d.find.replace)
+			append(&d.find.query, "cat")
+			append(&d.find.replace, "cat cat")
+			d.find.field = 1
+			find_query_changed(d)
+			find_wait(d)
+		}
+		focus :: proc(t: ^It, d: ^Document, kind: ui.Find_Hit_Kind) -> bool {
+			t.a.focus = {region = .Find}
+			for s, i in focus_stops(&t.a, d, &t.h.text, &t.w, f32(t.w.width)) {
+				if s.kind != .Find {continue}
+				V := find_card(d, &t.h.text, f32(t.w.width), find_env(&t.a, d))
+				if find_focus_hit(V, s.index).kind != kind {continue}
+				t.a.focus.index = i
+				return true
+			}
+			return false
+		}
+		ONCE :: "cat cat one\ncat cat two\n"
+		for way in ([]string{"Ctrl+Alt+Enter", "Enter on the button", "Space on the button"}) {
+			d := it_doc(t, "cat one\ncat two\n")
+			find(t, d)
+			ok := way[0] == 'C' || focus(t, d, .Replace_All)
+			switch way[0] {
+			case 'C':
+				press(t, .Enter, true, true)
+			case 'E':
+				press(t, .Enter, false, false)
+			case 'S':
+				press(t, .None, false, false, ' ')
+			}
+			got := it_text(d)
+			it_chk(bad, ok && got == ONCE && len(d.undo) == 1, fmt.tprintf("%s held: Replace all runs once (%d bytes, %d undo steps)", way, len(got), len(d.undo)))
+			find_wait(d)
+			if way[0] == 'C' {
+				test_key(&t.w, .Enter, ctrl = true, alt = true)
+				it_drain(&t.a, &t.w, &t.h.text)
+				it_chk(bad, len(it_text(d)) == 2 * len(ONCE) - 8, fmt.tprintf("...and a new press runs it again (%d bytes)", len(it_text(d))))
+			}
+			t.a.focus = {}
+			find_close(d)
+		}
+		{
+			d := it_doc(t, "cat one\ncat two\ncat three\n")
+			find(t, d)
+			press(t, .Enter, true, false)
+			it_chk(bad, it_text(d) == "cat cat one\ncat cat two\ncat cat three\n" && len(d.undo) == 3, fmt.tprintf("Ctrl+Enter held: Replace takes one match after the other, each once (%q, %d undo steps)", it_text(d), len(d.undo)))
+			find_close(d)
+		}
+		{
+			d := it_doc(t, "")
+			press(t, .F5, false, false)
+			it_chk(bad, len(d.undo) == 1, fmt.tprintf("F5 held: the time is written once (%q)", it_text(d)))
+		}
+		// Ctrl or Alt goes up before the key: what is left is a plain letter or Enter.
+		for c in ([]struct {name: string, key: plat.Key, ctrl, alt: bool, r: rune, enter: bool}{{"Ctrl+C", .C, true, false, 'c', false}, {"Ctrl+D", .D, true, false, 'd', false}, {"Alt+Enter", .Enter, false, true, 0, true}, {"Ctrl+Tab", .Tab, true, false, 0, false}}) {
+			d := it_doc(t, "cat one\ncat two\n")
+			d.anchor, d.cursor = 0, 3
+			test_key(&t.w, c.key, ctrl = c.ctrl, alt = c.alt)
+			it_drain(&t.a, &t.w, &t.h.text)
+			for _ in 0 ..< 6 {
+				if c.r != 0 {test_char(&t.w, c.r, repeat = true)} else {test_key(&t.w, c.key, repeat = true)}
+				it_drain(&t.a, &t.w, &t.h.text)
+			}
+			it_chk(bad, it_text(d) == "cat one\ncat two\n" && len(d.undo) == 0, fmt.tprintf("%s held, and the first key up first: nothing is typed (%q)", c.name, it_text(d)))
+		}
+		{
+			d := it_doc(t, "")
+			for i in 0 ..< 4 {
+				test_char(&t.w, 'a', repeat = i > 0)
+				it_drain(&t.a, &t.w, &t.h.text)
+			}
+			it_chk(bad, it_text(d) == "aaaa", fmt.tprintf("a letter held goes on as ever (%q)", it_text(d)))
+		}
+		{ // from the palette: the same key goes on in the text, and must not write there
+			d := it_doc(t, "b\na\n")
+			palette_open(&t.a)
+			for c in "sort lines" {test_char(&t.w, c)}
+			press(t, .Enter, false, false)
+			it_chk(bad, !t.a.palette.active && it_text(d) == "a\nb\n", fmt.tprintf("Enter held in the palette: one sort, and no line break in the text (%q)", it_text(d)))
 		}
 	}
 

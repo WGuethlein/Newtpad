@@ -546,6 +546,11 @@ find_line_by_row :: proc(doc: ^Document, row: int) -> int {
 	return find_line_last(doc, row, proc(l: Store_Line, row: int) -> bool {return l.row <= row})
 }
 
+// The last line of the list whose line number is `no` or lower.
+find_line_by_no :: proc(doc: ^Document, no: int) -> int {
+	return find_line_last(doc, no, proc(l: Store_Line, no: int) -> bool {return l.no <= no})
+}
+
 @(private = "file")
 find_line_last :: proc(doc: ^Document, key: int, $before: proc(l: Store_Line, key: int) -> bool) -> int {
 	v := doc.find.view

@@ -1888,6 +1888,7 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"bom\":%v,\"state\":%d,\"saved_state\":%d,\"undo\":%d,\"redo\":%d", doc.had_bom, doc.state_id, doc.saved_id, len(doc.undo), len(doc.redo))
 			fmt.sbprintf(b, ",\"absorbed\":%d,\"revision\":%d,\"unsaved\":%v,\"modified\":%v", len(doc.absorbed), doc.revision, doc_unsaved(doc), doc.modified)
 			fmt.sbprintf(b, ",\"disk_changed\":%v,\"disk_gone\":%v,\"cell_open\":%v,\"saving\":%v,\"recovered\":%v", doc.disk_changed, doc.disk_gone, doc.table_editing, save_run_of(doc) != nil, doc.recovered || doc.recovered_file != "")
+			fmt.sbprintf(b, ",\"read_only\":%v", doc_read_only_view(doc))
 			fmt.sbprintf(b, ",\"about\":%v,\"cursor\":%d,\"anchor\":%d,\"top\":%d", about_tab(doc), doc.cursor, doc.anchor, doc.top)
 			had := doc.pt.fault
 			doc.pt.fault = false
@@ -2033,6 +2034,13 @@ when NEWTPAD_TESTS {
 			fmt.sbprintf(b, ",\"anchor\":{{\"offset\":%d,\"line\":", doc.anchor)
 			if al, aex := doc_line_at(doc, doc.anchor); al > 0 {fmt.sbprintf(b, "%d,\"line_exact\":%v", al, aex)} else {strings.write_string(b, "null")}
 			strings.write_byte(b, '}')
+			// All of them in the order of the text, [caret, other end], the first 500.
+			fmt.sbprintf(b, ",\"caret_count\":%d,\"carets\":[", carets_count(doc))
+			for c, i in carets_all(doc) {
+				if i == 500 {break}
+				fmt.sbprintf(b, "%s[%d,%d]", "," if i > 0 else "", c.cursor, c.anchor)
+			}
+			strings.write_byte(b, ']')
 			lo, hi := doc_sel_range(doc)
 			SEL_TEXT_CAP :: 4096
 			n := min(hi - lo, SEL_TEXT_CAP)
@@ -2060,6 +2068,7 @@ when NEWTPAD_TESTS {
 			} else if doc.md_mode != .Off {
 				view = lower_v(doc.md_mode)
 			}
+			if doc.find.all.on {view = "all tabs"} // over any of them
 			jkv_s(b, "view", view)
 			jkv_s(b, "md_mode", lower_v(doc.md_mode))
 			fmt.sbprintf(b, ",\"table\":%v,\"table_editing\":%v,\"filter\":%v,\"read_only_view\":%v", doc.table, doc.table_editing, doc.filter, doc_read_only_view(doc))
@@ -2288,6 +2297,24 @@ when NEWTPAD_TESTS {
 			jkv_s(b, "text", st[:min(len(st), FILTER_TEXT_CAP)])
 			jkv_s(b, "copy", lower_v(res))
 			fmt.sbprintf(b, ",\"lines\":%d,\"truncated\":%v}}", nlines, len(st) > FILTER_TEXT_CAP || res == .Too_Large)
+			if doc.find.all.on { // the list of all tabs
+				h, a := &doc.find.all, &app.all
+				fmt.sbprintf(b, ",\"all\":{{\"rows\":%d,\"top\":%d,\"fit\":%d,\"lines\":%d,\"tabs\":%d,\"matches\":%d,\"final\":%v,\"take\":%d,\"take_tabs\":%d,\"stays\":%d", h.rows, a.top_i, a.fit, h.lines, h.tabs, h.matches, h.final, h.take, h.take_tabs, h.stays)
+				label, ready := all_replace_label(doc)
+				jkv_s(b, "button", label)
+				segs, _ := all_segs(app, doc)
+				i, on := all_at_row(app, doc, segs)
+				strings.write_string(b, ",\"out\":[") // the tabs that are left out as a whole
+				first := true
+				for d in app.docs {
+					if d == nil {continue}
+					if o := all_out(app, doc, d); o == nil || !o.all || len(o.lines) > 0 {continue}
+					fmt.sbprintf(b, "%s%d", "" if first else ",", d.gen)
+					first = false
+				}
+				strings.write_string(b, "]")
+				fmt.sbprintf(b, ",\"ready\":%v,\"at\":%d,\"at_line\":%d,\"at_head\":%v,\"at_tab\":%d,\"at_m\":%d}}", ready, i if on else -1, a.at.no, a.at.head, a.at.gen, a.at.m)
+			}
 			r := &doc.filter_return
 			fmt.sbprintf(b, ",\"return\":{{\"valid\":%v,\"pending\":%v,\"top_line\":%d}}}}", r.valid, r.pending, r.top_line)
 		}

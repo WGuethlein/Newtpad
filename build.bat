@@ -2,6 +2,8 @@
 REM Newtpad build script. One script, no build-system sprawl.
 REM Usage: build.bat [release] [run]
 REM   (default = -debug with symbols; "release" = -o:speed with a PDB; "run" launches after)
+REM        build.bat html = a debug build with the HTML view, build\newtpad-html.exe. It is off
+REM   everywhere else (src\program\html_switch.odin). The gate builds this one and tests it.
 
 setlocal enabledelayedexpansion
 if not exist build mkdir build
@@ -71,6 +73,9 @@ set "RELSYM=-debug -define:NEWTPAD_DEBUG=false -source-code-locations:filename"
 if "%1"=="release" set "OPT=-o:speed %RELSYM% -subsystem:windows -define:NEWTPAD_TESTS=false"
 if "%1"=="release" if "%2"=="tests" set "OPT=-o:speed %RELSYM% -define:NEWTPAD_TESTS=true"
 if "%1"=="release" set "NP_LINK=%NP_LINK% /PDBALTPATH:newtpad.pdb"
+set "EXE=build\newtpad.exe"
+if "%1"=="html" set "OPT=-debug -define:NEWTPAD_HTML_VIEW=true"
+if "%1"=="html" set "EXE=build\newtpad-html.exe"
 
 REM -resource embeds newtpad.res, which carries the application manifest
 REM declaring per-monitor-v2 DPI awareness. Building without it (a bare
@@ -107,24 +112,24 @@ if "%MAIN%"=="build\product" if not exist build\product\main.odin (
 REM The last exe goes first. A build that failed must not leave one behind that a script
 REM then takes for the new one (2026-12-24: that one was a release, and a sweep of test modes
 REM opened ordinary windows with it for nine minutes).
-if exist build\newtpad.exe del /f /q build\newtpad.exe 2>nul
-if exist build\newtpad.exe (
-	echo build: build\newtpad.exe is running or locked - close it and build again
+if exist %EXE% del /f /q %EXE% 2>nul
+if exist %EXE% (
+	echo build: %EXE% is running or locked - close it and build again
 	if exist build\product rmdir build\product
 	exit /b 1
 )
-odin build %MAIN% -out:build\newtpad.exe %OPT% -define:ODIN_CRYPTO_COMPACT=true -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
+odin build %MAIN% -out:%EXE% %OPT% -define:ODIN_CRYPTO_COMPACT=true -collection:src=src -resource:build\newtpad.res -extra-linker-flags:"%NP_LINK%"
 REM A compiler that crashes ends with a negative code, and "if errorlevel 1" lets that pass.
 set "BUILT=%errorlevel%"
 if exist build\product rmdir build\product
 if not "%BUILT%"=="0" exit /b 1
-if not exist build\newtpad.exe (
+if not exist %EXE% (
 	echo build: the compiler ended without an exe and without a word - build again
 	exit /b 1
 )
 
 if "%1"=="run" build\newtpad.exe
-if "%2"=="run" build\newtpad.exe
+if "%2"=="run" %EXE%
 exit /b 0
 
 REM --- rc needs its own env, so locate MSVC via vswhere and build the resource ---

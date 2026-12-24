@@ -264,7 +264,7 @@ FILE_TYPES := [File_Type]Type_Info {
 	.Psv           = {name = "PSV", key = "psv", lexer = lex_delimited_psv_adapt, delim = '|', sniffable = true},
 	.Json          = {name = "JSON", key = "json", lexer = lex_json_adapt, formatter = .Json, sniffable = true},
 	.Xml           = {name = "XML", key = "xml", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Xml, sniffable = true},
-	.Html          = {name = "HTML", key = "html", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Html, sniffable = true, reader = .Html},
+	.Html          = {name = "HTML", key = "html", lexer = base.lex_xml, stateful = true, resync_anchor = "-->", formatter = .Html, sniffable = true, reader = .Html when HTML_VIEW else .None},
 	.Markdown      = {name = "Markdown", key = "markdown", lexer = base.lex_markdown, stateful = true, resync_anchor = "```", resync_validate = base.lex_markdown_resync_valid, reader = .Markdown},
 	.Yaml          = {name = "YAML", key = "yaml", lexer = base.lex_yaml, stateful = true, resync_anchor = "\n", resync_validate = base.lex_yaml_resync_valid, sniffable = true, line_comment = "#"},
 	.Ini           = {name = "INI", key = "ini", lexer = lex_ini_adapt, sniffable = true, line_comment = ";"},

@@ -109,7 +109,7 @@ find_options_menu_open :: proc(app: ^App) -> bool {
 
 // What a field of Find is called: the words in it while it is empty.
 find_field_name :: proc(doc: ^Document, V: Find_Card_View, row: int) -> string {
-	if row == 0 {return "Show lines with…" if doc.filter else "Find"}
+	if row == 0 {return "Find in all tabs" if doc.find.all.on else "Show lines with…" if doc.filter else "Find"}
 	return HIDE_PLACEHOLDER if V.hide_typed else "Replace with"
 }
 
@@ -147,6 +147,8 @@ frame_find_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc:
 			// replace (it is read-only), but this press is not made in the list: the replace
 			// field takes the keyboard with it.
 			if (h.kind == .Replace || h.kind == .Replace_All) && find_list_has_keys(d) {find_give_field_keys(d, 1)}
+			// The second click of a double click is no second replace.
+			if c == .Find_Replace_All && window.mouse_count > 1 {c = .None}
 			if c != .None {doc^ = frame_command(c, {}, app, window, text, srows)}
 		}
 		window.mouse_pressed = false
@@ -174,6 +176,7 @@ find_pointer :: proc(app: ^App, doc: ^Document, text: ^plat.Text, W, x, y: f32) 
 // the tooltip says why (tooltip.odin): one predicate for both.
 find_can_step :: proc(doc: ^Document, env: Find_Env) -> bool {
 	if len(doc.find.query) == 0 {return false} // a list of all lines but the hidden ones has no match
+	if doc.find.all.on {return doc.find.all.matches > 0}
 	return find_total(doc) > 0 || (env.scope.on && env.count != "" && !env.danger)
 }
 
@@ -322,6 +325,22 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 
 	// Replace / Replace all: secondary buttons.
 	labels := [2]string{HIDE_BUTTON if V.hide_typed else "Replace", "Replace all"}
+	if env.act != "" && V.acts[0].w > 0 {
+		// Over the list of all tabs there is one, and it says what it does. The filled button
+		// of a question: this one is the answer to what the lines below it ask.
+		a, hot := V.acts[0], hov.kind == .Replace && env.ready
+		if env.ready {
+			fc_rrect(dl, a, g_theme[.Accent_Hover] if hot else g_theme[.Accent], R6())
+		} else {
+			rd.rect(dl, {pos = {a.x, a.y}, size = {a.w, a.h}, color = g_theme[.Control_Border], radius = {R6(), R6(), R6(), R6()}, stroke = hairline()})
+		}
+		lw := chrome_text_w(text, env.act, UI_PX, .UI_Semibold)
+		chrome_text(dl, env.act, f32(int(a.x + (a.w - lw) * 0.5 + 0.5)), chrome_baseline(text, a.y, a.h, UI_PX, .UI_Semibold), UI_PX, g_theme[.On_Accent] if env.ready else g_theme[.Text_Muted], .UI_Semibold)
+		if x := a.x + a.w + sx(14); env.ready && x + chrome_text_w(text, ALL_OUT_HINT, UI_SMALL_PX) < c.x + c.w - sx(14) {
+			chrome_text(dl, ALL_OUT_HINT, x, chrome_baseline(text, a.y, a.h, UI_SMALL_PX), UI_SMALL_PX, g_theme[.Text_Muted])
+		}
+		V.acts = {}
+	}
 	for k in 0 ..< 2 {
 		a := V.acts[k]
 		if a.w <= 0 {continue}
@@ -367,6 +386,7 @@ find_card_draw :: proc(dl: ^rd.Draw_List, text: ^plat.Text, app: ^App, doc: ^Doc
 
 // The one line of text of an empty list, on its first row (filter_empty_text).
 filter_empty_box :: proc(app: ^App, doc: ^Document, t: ^plat.Text, W, px: f32) -> (r: ui.Rect, s: string) {
+	if doc.find.all.on {return}
 	s = filter_empty_text(doc)
 	if s == "" || doc.kind != .Text || doc_read_only_view(doc) {return {}, ""}
 	x := TEXT_MARGIN_X

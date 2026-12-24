@@ -393,7 +393,7 @@ when NEWTPAD_TESTS {
 			p := find_replace_begin(d, -1)
 			doc_replace_range(d, 0, 3, transmute([]u8)string("two"))
 			find_replace_end(d, &p)
-			replace_undo_add(a, d, before)
+			_ = replace_undo_add(a, d, before, len(a.replaced) == 0)
 		}
 		d := tabs[1]
 		d.cursor, d.anchor = d.pt.length, d.pt.length

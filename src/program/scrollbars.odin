@@ -110,7 +110,7 @@ filter_scroll_to :: proc(doc: ^Document, t: ^plat.Text, frac: f32, rows: int) {
 md_split :: proc(doc: ^Document, winw, winh, split_frac: f32, hot := false) -> ui.Split {
 	if doc == nil || doc.kind != .Text || doc.md_mode != .Split {return {}}
 	bot := winh - doc_bottom_bar_h(doc)
-	return ui.split_layout({0, CHROME_TOP, winw, max(0, bot - CHROME_TOP)}, split_frac, hot, split_metrics())
+	return ui.split_layout({0, view_top(doc), winw, max(0, bot - view_top(doc))}, split_frac, hot, split_metrics())
 }
 
 Bar_Id :: enum u8 {

@@ -294,7 +294,7 @@ md_img_worker :: proc(t: ^thread.Thread) {
 			data, got = job.raw, true
 		} else if job.path == "" {
 			// A bytes job: nothing is read, from disk or anywhere else.
-			data, got = base.html_data_url_bytes(job.data)
+			when HTML_VIEW {data, got = base.html_data_url_bytes(job.data)}
 			delete(job.data)
 			if !got {res.state = .Failed}
 		} else if q.net && md_net_is_down(host) {
@@ -389,7 +389,7 @@ md_img_find :: proc(key: string) -> int {
 // shadow the REAL tab (review #2). A shadow is replaced at every rebuild; its tab
 // is not, and the tab's doc_close forgets the images. So a rebuild keeps them Ready.
 md_img_owner :: proc(doc: ^Document) -> rawptr {
-	if doc.html_out != nil && doc.html_out.owner != nil {return doc.html_out.owner}
+	if is_shadow(doc) && doc.html_out.owner != nil {return doc.html_out.owner}
 	return rawptr(doc)
 }
 
@@ -862,7 +862,7 @@ md_embed_layout :: proc(e: ^Md_Layout, doc: ^Document, m: ^Md_Metrics, emb: Md_E
 	if emb.wiki && emb.kind == .Note {if k := strings.index_any(name, "#^"); k > 0 {name = name[:k]}}
 	msg, act, act_url := "", "", ""
 	switch {
-	case doc.html_out != nil:
+	case is_shadow(doc):
 		// H6: the shadow's `nwt:N` image, resolved through the
 		// converter's resource table. A shown, waiting or dropped image returns "";
 		// a remote one's placeholder may carry an action, its own span below.

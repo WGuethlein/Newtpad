@@ -193,7 +193,7 @@ has_file :: proc(app: ^App) -> bool {
 has_sel :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if d != nil && d.table {_, ok := table_block(d);return ok} // the cells it acts on
-	return d != nil && doc_has_sel(d)
+	return d != nil && carets_have_sel(d)
 }
 
 @(private = "file")
@@ -339,7 +339,7 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	d := app_active(app)
 	clear(&app.filter_items)
 	if d == nil {return app.filter_items[:]}
-	f := &d.table_filter
+	f := table_filter_list(d)
 	q := string(app.menu.query[:app.menu.query_len])
 	// The search box first, then (Select All), then the values. *"there should also
 	// be a search bar of sorts in this menu of the column choices... it's annoying
@@ -352,7 +352,7 @@ menu_filter_items :: proc(app: ^App) -> []Menu_Item {
 	append(&app.filter_items, Menu_Item{})
 	append(&app.filter_items, Menu_Item{cmd = .Table_Filter_All, checked = filter_all_on, enabled = can_select_all})
 	append(&app.filter_items, sep)
-	app.menu.find_at, app.menu.found_n = 0, 0
+	app.menu.find_at, app.menu.found_n, app.menu.filter_made = 0, 0, f.made
 	clear(&app.filter_found)
 	resize(&app.filter_found, (table_filter_count(f) + 63) / 64)
 	if len(app.filter_found) * 64 < table_filter_count(f) {
@@ -376,7 +376,7 @@ MENU_FIND_MS :: 8 // one frame's part of the search in the values
 menu_filter_more :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if d == nil || len(app.filter_items) < 3 {return false}
-	f := &d.table_filter
+	f := table_filter_list(d)
 	n := table_filter_count(f)
 	if len(app.filter_found) * 64 < n {return false}
 	q := string(app.menu.query[:app.menu.query_len])
@@ -439,7 +439,7 @@ MENU_ALL_FOUND :: -2
 can_select_all :: proc(app: ^App) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
-	return app.menu.query_len == 0 || app.menu.found_n > 0 && app.menu.find_at >= table_filter_count(&d.table_filter)
+	return app.menu.query_len == 0 || app.menu.found_n > 0 && app.menu.find_at >= table_filter_count(table_filter_list(d))
 }
 
 // Once per frame while the list is open.
@@ -455,7 +455,7 @@ menu_filter_frame :: proc(app: ^App) {
 menu_filter_waits :: proc(app: ^App) -> bool {
 	if !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return false}
 	d := app_active(app)
-	return d != nil && app.menu.find_at < table_filter_count(&d.table_filter)
+	return d != nil && app.menu.find_at < table_filter_count(table_filter_list(d))
 }
 
 // Feed one typed character to the filter dropdown's search box. Returns true when
@@ -505,6 +505,40 @@ menu_filter_requery :: proc(app: ^App) {
 	}
 }
 
+// The filter behind an open list was made again, for another text: the rows are its values now.
+// The search, the highlighted value and the place in the list stay.
+menu_filter_refresh :: proc(app: ^App) {
+	d := app_active(app)
+	if d == nil || !menu_dropdown_active(app) || !menu_is_filter_dropdown(app) {return}
+	f := table_filter_list(d)
+	m := &app.menu
+	if m.filter_made == f.made {
+		m.value_n = -1 // no value is highlighted
+		if m.item >= 0 && m.item < len(m.ctx_items) && m.ctx_items[m.item].cmd == .Table_Filter_Toggle {
+			v := table_filter_value(f, m.ctx_items[m.item].payload)
+			m.value_n = copy(m.value[:], v)
+		}
+		return
+	}
+	h, is := m.target.v.(Header_Target)
+	if !f.active || !is || f.col != h.col {
+		menu_close(app)
+		return
+	}
+	top := m.top
+	menu_filter_requery(app)
+	t0 := time.tick_now()
+	for menu_filter_waits(app) && m.value_n >= 0 && time.duration_milliseconds(time.tick_since(t0)) < 30 {menu_filter_frame(app)} // (the value can be far down)
+	m.top = top
+	if m.value_n < 0 {return}
+	i, _ := table_value_find(f, string(m.value[:m.value_n]))
+	for it, k in m.ctx_items {
+		if it.cmd != .Table_Filter_Toggle || it.payload < i {continue}
+		m.item = k // it, or the next one when it is gone
+		break
+	}
+}
+
 // Is the open dropdown the column filter's? The query only applies to that one,
 // and asking by CONTENT rather than by a flag means a dropdown cannot claim to be
 // the filter's while holding somebody else's rows.
@@ -524,15 +558,15 @@ menu_is_filter_dropdown :: proc(app: ^App) -> bool {
 filter_all_on :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
-	if it.payload == MENU_ALL_FOUND {return app.menu.found_n > 0 && table_filter_all_on(&d.table_filter, app.filter_found[:])}
-	return table_filter_count(&d.table_filter) > 0 && d.table_filter.n_off == 0
+	if it.payload == MENU_ALL_FOUND {return app.menu.found_n > 0 && table_filter_all_on(table_filter_list(d), app.filter_found[:])}
+	return table_filter_count(table_filter_list(d)) > 0 && table_filter_list(d).n_off == 0
 }
 
 @(private = "file")
 filter_value_on :: proc(app: ^App, it: Menu_Item) -> bool {
 	d := app_active(app)
 	if d == nil {return false}
-	f := &d.table_filter
+	f := table_filter_list(d)
 	return it.payload >= 0 && it.payload < table_filter_count(f) && table_filter_on(f, it.payload)
 }
 
@@ -628,7 +662,7 @@ menu_item_label :: proc(app: ^App, it: Menu_Item) -> string {
 	if it.cmd != .Table_Filter_Toggle {return base}
 	d := app_active(app)
 	if d == nil {return ""}
-	f := &d.table_filter
+	f := table_filter_list(d)
 	if it.payload < 0 || it.payload >= table_filter_count(f) {return ""}
 	v := table_filter_value(f, it.payload)
 	// An EMPTY cell needs a name, or its row is a checkbox with nothing beside it
@@ -731,7 +765,7 @@ menus := []Menu {
 			{cmd = .Find_Open, text = "Find…", enabled = has_doc, icon = ui.Icon_Id.Search},
 			{cmd = .Replace_Open, text = "Replace…", enabled = has_doc, icon = ui.Icon_Id.Replace},
 			{cmd = .Filter_Open, text = "Show only matching lines", checked = is_filtered, enabled = has_doc, icon = ui.Icon_Id.Lines},
-			{cmd = .Goto_Line, text = "Go to line…", enabled = has_doc, icon = ui.Icon_Id.Goto_Line},
+			{cmd = .All_Tabs_List, text = "Find in all tabs…", enabled = has_doc},
 			sep,
 			// The text operations, a submenu each -- what "Convert Case
 			// was asked for as a submenu" was waiting for.
@@ -793,6 +827,7 @@ menu_lines_items := []Menu_Item {
 	// The spec's middle group is five rows; split by kind (edit / move) to keep
 	// the four-row rule, which menutest holds every table to.
 	sep,
+	{cmd = .Goto_Line, text = "Go to line…", enabled = has_doc},
 	{cmd = .Move_Line_Up, text = "Move line up", enabled = has_doc},
 	{cmd = .Move_Line_Down, text = "Move line down", enabled = has_doc},
 	sep,
@@ -1899,6 +1934,9 @@ Menu_State :: struct {
 	find_at:     int, // the first value of the column that was not looked at (menu_filter_more)
 	found_n:     int, // ...and how many before it have the query
 	found_label: [64]u8,
+	filter_made: int, // which filter the rows are of (Table_Filter.made), and the highlighted value
+	value:       [RENDER_LINE_CAP]u8,
+	value_n:     int,
 	// Where the search row's label is BUILT. Its own buffer because Menu_Item.text
 	// is a borrowed string that has to outlive the frame, and the obvious way to
 	// write it -- format into the temp allocator -- dangles at the next free_all,
@@ -2670,7 +2708,7 @@ menu_row_raw :: proc(app: ^App, it: Menu_Item) -> string {
 	d := app_active(app)
 	#partial switch it.cmd {
 	case .Table_Filter_Toggle:
-		if d != nil && it.payload >= 0 && it.payload < table_filter_count(&d.table_filter) {return table_filter_value(&d.table_filter, it.payload)}
+		if d != nil && it.payload >= 0 && it.payload < table_filter_count(table_filter_list(d)) {return table_filter_value(table_filter_list(d), it.payload)}
 	case .Hide_Edit:
 		if d != nil && it.cross && it.payload >= 0 && it.payload < len(d.find.hide.texts) {return d.find.hide.texts[it.payload]}
 	}

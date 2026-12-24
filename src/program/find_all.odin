@@ -12,18 +12,39 @@
 //     matches, and past the last one moves to the next tab in strip order that
 //     has any, wrapping, taking the query with it (find_all_adopt);
 //   - Replace All asks once and replaces in every tab, one undo step per tab;
-//   - the filter view stays this tab's (the pill reads "Filter tab").
+//   - the filter shows the lines of all tabs (all_list.odin), not only of this one.
 //
-// A count is keyed on (doc.revision, pt.length, find_query_key): an edit, an
-// append or a new query makes it stale, and find_all_tick restarts it. At most
-// FIND_ALL_WORKERS large tabs are counted at once; small ones are counted inline
-// the way find_recompute scans them. A results list is owed.
+// A count is keyed on (doc.revision, pt.length, find_all_key): an edit or a new query
+// makes it stale, and find_all_tick restarts it. At most FIND_ALL_WORKERS large tabs are
+// counted at once; small ones are counted inline the way find_recompute scans them.
 package main
 
 import "base:intrinsics"
 import fmt "src:say"
+import "core:time"
+import base "src:base"
 
 FIND_ALL_WORKERS :: 2
+// How long one frame counts small tabs. The rest of them is for the next frame, which comes
+// at once (find_all_wait_ms).
+FIND_ALL_FRAME :: 6 * time.Millisecond
+
+// What every tab is searched for, as one number. With the list of all tabs on, the text that
+// it shows the lines of: the last good one while a regex is being typed, and the hidden texts
+// count for all of them.
+find_all_key :: proc(src: ^Document) -> u64 {
+	f := &src.find
+	if !f.all.on {return find_query_key(src)}
+	if f.bad {find_good_swap(f)}
+	defer if f.bad {find_good_swap(f)}
+	return filter_key(src) if hide_on(src) else find_query_key(src)
+}
+
+@(private = "file")
+find_all_asks :: proc(src: ^Document) -> bool {
+	if src.find.all.on {return find_shown_query(src) != "" || hide_on(src)}
+	return len(src.find.query) > 0
+}
 
 // Text tabs open in this window. The scope is offered only past one.
 @(optimization_mode = "favor_size")
@@ -72,45 +93,77 @@ find_all_tick :: proc(app: ^App) -> (moved: bool) {
 		if d == nil {continue}
 		if d != app_active(app) {d.find.aim_tabs = false} // the person left it: its step stays in it
 		find_count_reap(d)
+		find_count_look(d)
 		doc_arena_tick(d)
 	}
 	replace_all_tick(app)
 	src := app_active(app)
-	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || len(src.find.query) == 0 {return moved}
-	key := find_query_key(src)
+	app.find_more = false
+	if !find_scope(app).on || src == nil || src.kind != .Text || !src.find.active || !find_all_asks(src) {return moved}
+	key := find_all_key(src)
+	f := &src.find
+	keep := f.all.on
 	busy := 0
 	for d in app.docs {if d != nil && d.fcount.s.th != nil {busy += 1}}
+	if keep && src.fcount.s.store != nil && src.fcount.s.th == nil {find_count_stop(src)} // it has the matches of its own search
 	cost := 0
+	t0 := base.tick()
 	for d in app.docs {
 		if d == nil || d == src || d.kind != .Text || d.later != nil {continue} // not read yet: no count, and the search is not over
-		if find_count_current(d, key) {
-			if find_count_waiting(d) && busy < FIND_ALL_WORKERS {
+		if find_count_current(d, key) && (!keep || d.fcount.s.store != nil || intrinsics.atomic_load(&d.fcount.s.truncated)) {
+			if d.fcount.owed && intrinsics.atomic_load(&d.fcount.s.done) {
+				if d.pt.length - d.fcount.length > SEARCH_SYNC_MAX && busy >= FIND_ALL_WORKERS {continue}
+				if find_count_on(d) {busy += 1}
+			} else if find_count_waiting(d) && busy < FIND_ALL_WORKERS {
 				find_count_go(d)
 				busy += 1
 			}
-			continue
+			if d.fcount.live {continue}
+		}
+		if time.tick_since(t0) > FIND_ALL_FRAME {
+			app.find_more = true
+			break
 		}
 		own := 1 if d.fcount.s.th != nil else 0 // a stale worker of its own is replaced, not added
 		if d.pt.length > SEARCH_SYNC_MAX && busy - own >= FIND_ALL_WORKERS {continue} // a later frame
-		f := &src.find
-		started := find_count_start(d, key, f.query[:], f.regex, f.case_sens, f.whole_word, busy - own < FIND_ALL_WORKERS)
+		ask := Count_Ask{f.query[:], f.regex, f.case_sens, f.whole_word, keep, nil}
+		if keep && f.bad {ask.query, ask.regex, ask.case_sens, ask.whole_word = f.good.query[:], f.good.regex, f.good.case_sens, f.good.whole_word}
+		if keep && hide_on(src) {ask.hide = f.hide.texts[:]}
+		started := find_count_ask(d, key, ask, busy - own < FIND_ALL_WORKERS)
 		busy += (1 if started else 0) - own
 		// Small tabs are counted here, on this thread: no more of a slow pattern in one
 		// frame than one search of the active tab may cost.
 		cost += d.fcount.s.cost
-		if cost > REGEX_WORK {break}
+		if cost > REGEX_WORK {
+			app.find_more = true
+			break
+		}
 	}
 	return moved
+}
+
+// How long the main loop may sleep while tabs are counted. A worker sends no message when it
+// is done, and with the list of all tabs on the screen its lines are waited for.
+find_all_wait_ms :: proc(app: ^App) -> (ms: int, ok: bool) {
+	src := app_active(app)
+	if src == nil || !find_all_running(app) {return}
+	if app.find_more {return 1, true}
+	if !src.find.all.on {return}
+	key := find_all_key(src)
+	for d in app.docs { // one that waits for a worker that is free soon
+		if d != nil && d != src && d.kind == .Text && d.later == nil && (!find_count_current(d, key) || find_count_waiting(d)) {return 4, true}
+	}
+	return 33, true
 }
 
 // Should the main loop keep polling: a count is running or still to start.
 find_all_running :: proc(app: ^App) -> bool {
 	for d in app.docs {if d != nil && d.fcount.s.th != nil {return true}}
 	src := app_active(app)
-	if !find_scope(app).on || src == nil || !src.find.active || len(src.find.query) == 0 {return false}
-	key := find_query_key(src)
+	if !find_scope(app).on || src == nil || !src.find.active || !find_all_asks(src) {return false}
+	key := find_all_key(src)
 	for d in app.docs {
-		if d != nil && d != src && d.kind == .Text && (!find_count_current(d, key) || find_count_waiting(d)) {return true}
+		if d != nil && d != src && d.kind == .Text && (!find_count_current(d, key) || find_count_waiting(d) || d.fcount.owed) {return true}
 	}
 	return false
 }
@@ -127,7 +180,7 @@ find_all_counted :: proc(app: ^App) -> (counted: bool, unread: int) {
 		if d == src || d.kind != .Text {continue}
 		if short && tab_later_waits(d) {
 			unread += 1
-		} else if key := find_query_key(src); !find_count_current(d, key) || find_count_waiting(d) {
+		} else if key := find_all_key(src); !find_count_current(d, key) || find_count_waiting(d) || d.fcount.owed {
 			return false, 0
 		}
 	}
@@ -147,7 +200,8 @@ find_all_tab_count :: proc(app: ^App, d: ^Document, key: u64) -> (n: int, partia
 	}
 	if !find_count_current(d, key) {return 0, true}
 	c, done := find_count_read(d)
-	return c, !done || intrinsics.atomic_load(&d.fcount.s.truncated)
+	if d.fcount.s.store != nil {c = d.fcount.view.n} // what the list shows
+	return c, !done || d.fcount.owed || intrinsics.atomic_load(&d.fcount.s.truncated)
 }
 
 Find_All_Total :: struct {
@@ -162,7 +216,7 @@ Find_All_Total :: struct {
 find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 	src := app_active(app)
 	if src == nil {return}
-	key := find_query_key(src)
+	key := find_all_key(src)
 	for d, slot in app.docs {
 		if d == nil || d.kind != .Text {continue}
 		n, partial := find_all_tab_count(app, d, key)
@@ -184,6 +238,7 @@ find_all_totals :: proc(app: ^App) -> (t: Find_All_Total) {
 find_bar_count :: proc(app: ^App, doc: ^Document) -> (text: string, none: bool) {
 	f := &doc.find
 	if search_bad_pattern(doc) {return find_status_info(doc), true}
+	if f.all.on {return all_count_text(app, doc)}
 	if !find_scope(app).on || len(f.query) == 0 {
 		return find_status_info(doc), find_total(doc) == 0 && len(f.query) > 0 && find_settled(doc)
 	}
@@ -261,6 +316,7 @@ find_all_step :: proc(app: ^App, src: ^Document, forward: bool) -> (moved: bool)
 		if c, _ := find_all_tab_count(app, d, key); c == 0 {continue}
 		app_activate(app, slot)
 		text_keys := find_text_has_keys(src)
+		if d.filter && !src.filter {find_set_filter(d, false)} // the card comes along, and with it the text: not a filter that this tab had
 		find_all_adopt(d, src)
 		d.find.text_keys = text_keys // the keyboard stays where it was, a field or the text
 		d.find.jumped = true // the step selects, not the caret-nearest jump
@@ -310,6 +366,7 @@ Replace_Tabs_Result :: struct {
 	replaced, tabs, skipped: int,
 	refused, why:            string, // the first tab that was not done, and why; "" when every tab was
 	more:                    int, // how many others were not
+	changed:                 bool, // a text is another one now, so there is something to undo
 }
 
 find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replace_Tabs_Result) {
@@ -319,7 +376,6 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 		if r.refused == "" {r.refused, r.why = doc_display_name(d), why} else {r.more += 1}
 	}
 	if src == nil {return}
-	replace_undo_reset(app)
 	key := find_query_key(src)
 	for d, slot in app.docs {
 		if d == nil || d.kind != .Text {continue}
@@ -353,7 +409,7 @@ find_all_replace_all :: proc(app: ^App, only: []Replace_Tab = nil) -> (r: Replac
 		find_wait(d)
 		before := d.state_id
 		one := find_replace_all_ex(d)
-		replace_undo_add(app, d, before)
+		if replace_undo_add(app, d, before, !r.changed) {r.changed = true}
 		if text := replace_refused_text(d, one); text != "" {
 			refuse(&r, d, text)
 		} else if one.why == .No_Memory {

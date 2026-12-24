@@ -626,6 +626,19 @@ pt_build_new :: proc(b: ^Pt_Build, text: []u8) {
 	}
 }
 
+// New bytes that stand at many places of the new text (a letter typed at a thousand carets): once
+// in the arena, and a part of the text at each place. Before the first pt_build_new. What is
+// typed next at the same places lies right behind them, so those parts only get longer.
+pt_build_share :: proc(b: ^Pt_Build, text: []u8) -> (s: Span) {
+	bytes: []u8
+	ok: bool
+	s, bytes, ok = pt_reserve(b.pt, len(text))
+	if !ok {b.failed = true}
+	copy(bytes, text)
+	return
+}
+pt_build_span :: proc(b: ^Pt_Build, s: Span) {build_piece(b, {true, s.chunk, s.start, s.len})}
+
 // Old bytes, written again as new ones. `at` only goes up from call to call.
 pt_build_copy :: proc(b: ^Pt_Build, at, n: int) {
 	at, n := at, n

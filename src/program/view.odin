@@ -31,7 +31,7 @@ Doc_View :: struct {
 doc_view_capture :: proc(doc: ^Document) -> Doc_View {
 	return Doc_View {
 		wrap = doc.wrap,
-		md_mode = doc.md_mode,
+		md_mode = doc_md_stored(doc),
 		table = doc.table,
 		table_delim = doc.table_delim,
 		table_header_mode = doc.table_header_mode,
@@ -60,6 +60,7 @@ doc_view_apply :: proc(doc: ^Document, v: Doc_View) {
 	if doc.kind == .Text && v.md_mode != .Off && doc_can_markdown(doc) {
 		doc.md_mode = v.md_mode
 	}
+	when !HTML_VIEW {doc.md_kept = v.md_mode if doc.md_mode == .Off && doc.file_type == .Html else .Off}
 	// A markdown view and the grid are mutually exclusive: md_mode == .Split
 	// force-wraps and the table guard in command_dispatch blocks every mutating
 	// command, so a document in both is a document in an undefined state. The

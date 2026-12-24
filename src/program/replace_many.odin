@@ -1,4 +1,5 @@
-// Layer: program -- many edits of one text, made at once: Replace All.
+// Layer: program -- many edits of one text, made at once: Replace All, and one key at several
+// carets (carets.odin).
 //
 // Each edit used to be one of its own: a cut and an insert in the tree, and a walk over the
 // line index, the bookmarks and the rest to move them. That is nothing for one key press,
@@ -155,12 +156,13 @@ many_move :: proc(m: ^Many, at: int, all := false) {
 }
 
 // The `n` bytes at `at` become `text`. In the order of the text, and no two may overlap.
-// `old_lines`: how many '\n's the old ones hold.
-many_edit :: proc(m: ^Many, at, n: int, text: []u8, old_lines: int) {
+// `old_lines`: how many '\n's the old ones hold. `span`: where the text is in the arena, when it
+// is there already (many_share).
+many_edit :: proc(m: ^Many, at, n: int, text: []u8, old_lines: int, span := base.Span{}) {
 	many_move(m, at)
 	gap := at - m.end
 	if gap <= m.gap {base.pt_build_copy(&m.b, m.end, gap)} else {base.pt_build_old(&m.b, m.end, gap)}
-	base.pt_build_new(&m.b, text)
+	if span.len > 0 {base.pt_build_span(&m.b, span)} else {base.pt_build_new(&m.b, text)}
 	m.end = at + n
 	line := 0
 	m.lines -= old_lines
@@ -187,10 +189,10 @@ many_drop :: proc(m: ^Many) {
 	m^ = {}
 }
 
-// Put the new text in, as one undo step. False: the text is as it was, because there was
+// Put the new text in, as one undo step, or as a part of the last one (doc_many_begin). False: the text is as it was, because there was
 // no memory (Document.no_memory says so) or the file could not be read (`faulted`).
 @(optimization_mode = "favor_size")
-many_end :: proc(m: ^Many) -> (ok, faulted: bool) {
+many_end :: proc(m: ^Many, step := Many_Step{kind = .Replace}) -> (ok, faulted: bool) {
 	doc := m.doc
 	defer many_drop(m)
 	base.pt_build_old(&m.b, m.end, doc.pt.length - m.end)
@@ -199,10 +201,7 @@ many_end :: proc(m: ^Many) -> (ok, faulted: bool) {
 		doc.no_memory = true
 		return false, false
 	}
-	if !doc_batch_begin(doc, .Replace) { // no memory for the undo step: it says so
-		doc_batch_end(doc, 1)
-		return false, false
-	}
+	if !doc_many_begin(doc, step) {return false, false} // no memory for the undo step: it says so
 	root, length, _ := base.pt_build_take(&m.b) // nothing failed, so this does not
 	many_move(m, 0, all = true)
 	if doc.md_fold_epoch != doc.offset_epoch {doc.md_fold_flips = {}}
@@ -225,7 +224,8 @@ many_end :: proc(m: ^Many) -> (ok, faulted: bool) {
 		intrinsics.atomic_store(&doc.idx.ckpt_n, m.ck_n)
 		ckpts_fill(doc)
 	}
-	return doc_batch_end(doc, m.count), false
+	doc_many_end(doc, step, m.count)
+	return true, false
 }
 
 // New text can put two checkpoints further apart than a look-up scans (CKPT_SCAN_CAP): put
@@ -282,7 +282,7 @@ doc_arena_tick :: proc(doc: ^Document) {
 	}
 	// The workers read views, and a view names the arena too. One that has ended reads no more.
 	reads :: proc(th: rawptr, done: ^bool) -> bool {return th != nil && !intrinsics.atomic_load(done)}
-	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || doc.html != nil && reads(doc.html.job.th, &doc.html.job.done) || save_run_reads(doc) || eol_run_on(doc) || table_run_reads(doc) {return}
+	if reads(doc.search.th, &doc.search.done) || reads(doc.fcount.s.th, &doc.fcount.s.done) || reads(doc.lex_idx.th, &doc.lex_idx.done) || html_reads(doc) || save_run_reads(doc) || eol_run_on(doc) || table_run_reads(doc) {return}
 	roots := make([dynamic]^base.Node, context.temp_allocator)
 	for s in doc.undo {append(&roots, s.root)}
 	for s in doc.redo {append(&roots, s.root)}

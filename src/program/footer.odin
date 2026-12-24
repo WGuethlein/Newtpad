@@ -231,7 +231,10 @@ footer_label_x :: proc(text: ^plat.Text, c: ^Footer_Cell) -> f32 {
 // The slot (footer_position_slot) now sizes the cell and the text right-aligns in
 // it, so the right edge -- the edge the cells to its left are laid out from --
 // never moves, and nothing draws a gap.
+//
+// With several carets it says how many: "3 carets".
 footer_position_text :: proc(doc: ^Document, text: ^plat.Text) -> string {
+	if n := carets_count(doc); n > 1 {return fmt.tprintf("%s carets", count_text(n))}
 	ln, cl, lex := footer_position_nums(doc, text)
 	lns := fmt.tprintf("%d", ln) if lex else fmt.tprintf("~%d", ln)
 	cls := fmt.tprintf("%d", cl)
@@ -249,7 +252,9 @@ footer_position_text :: proc(doc: ^Document, text: ^plat.Text) -> string {
 @(private = "file")
 footer_position_nums :: proc(doc: ^Document, text: ^plat.Text) -> (ln, cl: int, lex: bool) {
 	lex = true
-	if filter_list_owns(doc) {
+	if doc.find.all.on {
+		ln = doc.find.all.line
+	} else if filter_list_owns(doc) {
 		ln, cl = filter_status_pos(doc, text)
 	} else {
 		ln, lex = doc_cursor_line(doc)
@@ -295,13 +300,14 @@ footer_position_slot :: proc(doc: ^Document, text: ^plat.Text) -> string {
 footer_selection_text :: proc(doc: ^Document, slot := false, short := false) -> string {
 	nc, nl: int
 	exact: bool
+	if doc.find.all.on {return ""}
 	if filter_list_owns(doc) {
 		listed: bool
 		nc, nl, exact, listed = filter_sel_measure(doc)
 		if !listed {return ""}
 	} else {
 		lo, hi := doc_sel_range(doc)
-		if hi <= lo {return ""}
+		if hi <= lo || carets_on(doc) {return ""} // the number of one of them would be no answer
 		nc, nl, exact = doc_sel_measure(doc)
 	}
 	chars, lines := count_text(nc), count_text(nl)
@@ -521,6 +527,11 @@ footer_cell_at :: proc(F: ^Footer, x, y: f32) -> (c: ^Footer_Cell, seg: int) {
 @(require_results)
 frame_footer_press :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, doc: ^Document, srows: int) -> ^Document {
 	doc := doc
+	// The row above the text, of a file that another program waits for (waited.odin).
+	if cmd, taken := wait_row_press(app, window, text, doc); taken {
+		if cmd == .None {return doc}
+		return frame_command(cmd, {}, app, window, text, srows)
+	}
 	// What was shown over the text on request goes at a press beside it.
 	if window.mouse_pressed && f32(window.mouse_y) < f32(window.height) - doc_bottom_bar_h(doc) {app.note_more = false}
 	if y := f32(window.mouse_y); window.mouse_pressed && y >= f32(window.height) - doc_bottom_bar_h(doc) && y < f32(window.height) - STATUS_BAR_H {

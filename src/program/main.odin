@@ -97,7 +97,8 @@ app_consume_open_requests :: proc(a: ^App, paths: []string) {
 	for p in paths {
 		// What does not open, a folder too, is said at the end of the frame, all of it in
 		// one card (open_fails_say).
-		if app_open_path(a, p) && first < 0 {first = a.active}
+		opened := wait_take(a, p) if len(p) > 0 && p[0] == plat.WAIT_MARK else app_open_path(a, p)
+		if opened && first < 0 {first = a.active}
 	}
 	if first >= 0 {app_activate(a, first)} // focus the first, not the last
 }
@@ -133,7 +134,7 @@ main :: proc() {
 	// runtime's ANSI argv, where a path like `тест.txt` arrives as `????.txt`
 	// (platform/args.odin). Everything below -- the hand-over, the driver, the
 	// test modes -- reads os.args, so this one assignment covers them all.
-	args := plat.command_line_args()
+	args := wait_args(plat.command_line_args()) // `--wait` ends in there (wait_main.odin)
 	when NEWTPAD_TESTS {harness_args(args)}
 
 	if len(args) > 1 && (args[1] == "--version" || args[1] == "-v" || args[1] == "version") {
@@ -210,7 +211,7 @@ main :: proc() {
 	// hand-off below would SW_RESTORE + SetForegroundWindow the driven window
 	// that already owns the namespace. Same-namespace hand-off is T6 work.
 	when NEWTPAD_TESTS {if g_driver.on && !primary {drive_refuse_second()}}
-	if !primary && !detach && plat.instance_send_open(path) {
+	if !primary && !detach && (g_wait_started || plat.instance_send_open(path)) {
 		return
 	}
 	// The store this process writes, before anything reads session_dir() -- the
@@ -563,6 +564,7 @@ main :: proc() {
 			// throttle: no message arrives when any of them ends.
 			if ms, ok := html_view_wait_ms(d0, app_now()); ok {idle = min(idle, ms)}
 			if ms, ok := tabs_later_wait_ms(&app); ok {idle = min(idle, ms)}
+			if ms, ok := find_all_wait_ms(&app); ok {idle = min(idle, ms)}
 			quiet = plat.window_wait_message(window, u32(max(1, idle)))
 		} else {
 			// gfxlosttest: the wait was skipped for the recovery and nothing else.
@@ -795,6 +797,7 @@ main :: proc() {
 		// read-only swallow of a table grid, a full Preview and Split's preview half
 		// had no bottom bound and ate every press on the footer there.
 		doc = frame_footer_press(&app, window, &text, doc, srows)
+		doc = all_list_press(&app, window, &text, doc, px, char_w) // the list of all tabs lies over all that follows
 		rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, doc, line_h, px, char_w)
 		ed_right := doc_editor_right(doc, f32(window.width), app.settings.split_frac)
 		// Editor scrollbar: a press in its gutter starts a byte-proportional drag. In
@@ -1236,6 +1239,8 @@ main :: proc() {
 				// ...and the Settings sheet, below it (a select's panel over the
 				// sheet has rows, which take the arrow like every menu's).
 				want = .Arrow if sheet_menu_open(&app) && menu_dropdown_hit(&text, &app, f32(cx), f32(cy), f32(window.width), f32(window.height)) else k
+			} else if k, over := all_pointer(&app, doc, window, &text, px, char_w, f32(cx), f32(cy)); over {
+				want = k
 			} else if divider_drag || over_bar == .Divider {
 				want = .SizeWE
 			} else if k, over := notice_pointer(&app, window, &text); over {
@@ -1380,24 +1385,11 @@ main :: proc() {
 			// highlights must never be possible.
 			md_sel_clear(md_pdoc(doc))
 			mp := doc_pos_at(doc, &text, window.mouse_x, window.mouse_y, px, char_w, drawn)
-			switch window.mouse_count {
-			case 2:
-				doc_select_word_at(doc, mp)
-			case 3:
-				doc_select_line_at(doc, mp)
-			case:
-				doc.cursor = mp
-				doc.goal = {} // a click ends the column that Up and Down keep
-				if !window.mouse_shift {
-					doc.anchor = mp
-				}
-				// Latch Alt now, once, for the whole gesture, clear any
-				// rectangle the last gesture left, and resolve the anchor
-				// corner -- all three inside block_drag_press (block.odin),
-				// which owns the gesture's state. doc.cursor was just set to
-				// mp above, which is the row it resolves from.
-				block_drag_press(&block_drag, doc, plat.key_alt_down(), cell_at_x(char_w, f32(window.mouse_x)))
-			}
+			carets_press(&app, doc, mp, int(window.mouse_count), window.mouse_shift, plat.key_alt_down())
+			// Latch Alt now, once, for the whole gesture, clear any rectangle the last
+			// gesture left, and resolve the anchor corner -- all three inside
+			// block_drag_press (block.odin), which owns the gesture's state.
+			if window.mouse_count != 2 && window.mouse_count != 3 {block_drag_press(&block_drag, doc, plat.key_alt_down(), cell_at_x(char_w, f32(window.mouse_x)), mp)}
 			press_x, press_y = window.mouse_x, window.mouse_y
 			sel_dragging = false // arm; a drag begins only once the pointer moves
 			window.mouse_pressed = false
@@ -1552,6 +1544,7 @@ main :: proc() {
 			rows, drawn, trows, srows = frame_doc_resync(&fdoc, &app, &text, window, app_active(&app), line_h, px, char_w)
 			doc = app_active(&app)
 		}
+		all_list_frame(&app, doc, window) // where the list of all tabs stands now
 		find_again_tick(&app) // an F3 whose search took longer than its key press
 		doc_tail_after_merge(doc, &text, tail_pin) // a pinned filter list follows its new rows
 		// Rebuild a lex index an edit made stale, once the buffer has been still
@@ -1572,6 +1565,7 @@ main :: proc() {
 			// hidden document caret never scrolls this view.
 			filter_ensure_caret_visible(doc, &text, rows, drawn)
 		}
+		carets_second_frame(&app, doc, &text, drawn, window.mouse_down)
 		// ...and clear of the find card (find_card_clear): after the view has
 		// brought the match on screen, and only when the match moved or the card
 		// changed size, so a match can still be scrolled under it by hand.
@@ -1954,6 +1948,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 	// The find card covers the text it floats over: a right press on it is the
 	// card's (no menu), exactly as a left press is (frame_find_press).
 	if is_text && doc.find.active && ui.find_card_eats(find_card(doc, text, W, find_env(app, doc)).L, mx, my) {overlay = true}
+	if doc.find.all.on {overlay = true} // so does the list of all tabs, and it has no menu
 	// ...and so is the notice card.
 	if nh, _ := ui.notice_hit(notice_layout_for(app, text, W, H), mx, my); nh != .None {overlay = true}
 	route := ctx_press_route(
@@ -2043,8 +2038,7 @@ frame_context_press :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window:
 			olo, ohi, clo, chi := block_bounds(doc)
 			inside = ls >= olo && ls <= ohi && cell >= clo && cell <= chi
 		} else {
-			lo, hi := doc_sel_range(doc)
-			inside = lo < hi && off >= lo && off <= hi
+			inside = carets_lead_at(doc, off)
 		}
 		if !inside {
 			if block_active(doc) {block_clear(doc)}
@@ -2159,6 +2153,7 @@ Frame_Doc :: struct {
 
 @(optimization_mode = "favor_size")
 frame_doc_resync :: proc(fd: ^Frame_Doc, app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, line_h, px, char_w: f32) -> (rows, drawn, trows, srows: int) {
+	all_list_settle(app)
 	inset := doc_top_inset(doc) // doc_update_top_inset's TOP_INSET, before it is set
 	foot := tab_note_frame(app, doc, text, f32(window.width), f32(window.height), line_h)
 	if fd.doc != doc || fd.gen != doc.gen || fd.inset != inset || fd.foot != foot {
@@ -2249,6 +2244,10 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 	if window.scroll_delta != 0 && menu_wheel(app, text, int(window.scroll_delta), f32(window.width), f32(window.height)) {
 		window.scroll_delta = 0
 	}
+	if window.scroll_delta != 0 && doc.find.all.on {
+		all_scroll(app, doc, window.scroll_delta)
+		window.scroll_delta = 0
+	}
 	if window.scroll_delta != 0 {
 		// The preview pane scrolls in PIXELS (9.1 item 4). Dispatch is by PANE,
 		// not by mode -- md_pane_owns, the same producer the link hit-test uses
@@ -2309,7 +2308,7 @@ frame_wheel :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, window: ^plat.W
 // a menu or a dialog.
 @(private = "file")
 frame_pan :: proc(app: ^App, text: ^plat.Text, window: ^plat.Window, doc: ^Document, char_w: f32) {
-	if doc == nil || menu_is_active(app) || app.palette.active || question_active(app) || sheet_is_open(app) {return}
+	if doc == nil || doc.find.all.on || menu_is_active(app) || app.palette.active || question_active(app) || sheet_is_open(app) {return}
 	W, H, split := f32(window.width), f32(window.height), app.settings.split_frac
 	if md_pane_owns(doc, W, H, split, f32(window.wheel.x)) {return}
 	m := hscroll_model(doc, text, doc_editor_right(doc, W, split), char_w)
@@ -2877,8 +2876,8 @@ md_split_click_sync :: proc(
 // — every match tick in the last 2.5% of the file (4.7% in replace mode), which
 // are exactly the off-screen matches the ticks exist to point at.
 scrollbar_track :: proc(doc: ^Document, winh: f32) -> (top, height: f32) {
-	_, band := filter_banner_band(doc) // the bar above the lines is not the list's
-	return CHROME_TOP + band, max(1, winh - CHROME_TOP - band - doc_bottom_bar_h(doc))
+	y, band := filter_banner_band(doc) // the bar above the lines is not the list's
+	return y + band, max(1, winh - y - band - doc_bottom_bar_h(doc))
 }
 
 // The vertical scrollbar's track AND thumb, in client pixels. The hscrollbar_geo
@@ -3158,7 +3157,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	bottom := doc.top
 	pd := md_pdoc(doc) // the preview's Document: the HTML reader's shadow, or doc
 	shown := pd.md_top.block // markdown_draw's out-param; feeds md_vscrollbar_geo's thumb, not bottom (F1)
-	if doc.kind == .Text && doc.md_mode == .Preview {
+	if doc.find.all.on {
+		// The list of all tabs lies over the text (all_draw, below).
+	} else if doc.kind == .Text && doc.md_mode == .Preview {
 		// Full-window rendered markdown (read-only) replaces the text pass.
 		// The pane box comes from md_pane_box, the SAME producer the link pass
 		// reads -- so what is clickable and what is drawn cannot be laid out in
@@ -3264,7 +3265,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				// selection is the match find stepped to, it is drawn in
 				// Find_Match_Current with a 1 px Accent ring, so "this one" reads
 				// apart from the other hits and from a plain selection.
-				if !block_active(doc) && find_sel_is_current(doc) {
+				if !block_active(doc) && !carets_on(doc) && find_sel_is_current(doc) {
 					nr := ns
 					for k in 0 ..< nr {
 						find_match_shape(&selq[k])
@@ -3278,6 +3279,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 				quads_draw_all(gfx, quad_pipe, selq[:ns])
 			}
 		}
+		carets_draw(rc, doc, drawn, selections = true)
 
 		// Links. When shown (always, or only on Ctrl per the Show-links setting) the
 		// list is produced once and consumed by the underline here, the glyph
@@ -3486,6 +3488,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 	if nb > 0 {
 		plat.quads_draw(gfx, quad_pipe, bars[:nb])
 	}
+	if rc.caret_on && !find_field_has_keys(doc) && !focus_in_chrome(rc.app) {carets_draw(rc, doc, drawn, false, GUTTER.clip_x, er)}
 
 	// Markdown Split: a divider, the live preview in the right half, and a second
 	// scrollbar on the preview's OWN pixel range (md_vscrollbar_geo) -- the two
@@ -3588,6 +3591,9 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		plat.quads_draw(gfx, quad_pipe, []plat.Quad{bar_thumb_quad(hb.S, .H, bar_hot)})
 	}
 
+	// THE LIST OF ALL TABS, over whatever this tab shows, and with its own scroll bar.
+	if doc.find.all.on {all_draw(gfx, quad_pipe, text, rc.app, doc, window, w, h, px, char_w)}
+
 	// Everything from here to the present is CHROME, and it draws through one
 	// renderer.Draw_List: appended in paint
 	// order, merged into one draw per run of a kind, submitted by the flush just
@@ -3605,6 +3611,7 @@ render_frame :: proc(rc: ^Render_Ctx, vsync := true) {
 		find_card_draw(dl, text, rc.app, doc, window, w)
 		filter_empty_draw(dl, text, rc.app, doc, w, rc.px)
 	}
+	wait_row_draw(dl, text, rc.app, doc, w) // another program waits for this file (waited.odin)
 	// The empty tab's one hint line (spec, empty_hint.odin), under the chrome.
 	empty_hint_draw(dl, text, rc.app, doc, w, rc.px, rc.char_w)
 

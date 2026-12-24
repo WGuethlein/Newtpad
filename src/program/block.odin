@@ -160,6 +160,7 @@ block_stale_view :: #force_no_inline proc(doc: ^Document) -> bool {
 // toggling wrap back off, because a real selection had been drawn.
 block_collapse_linear :: proc(doc: ^Document) {
 	doc.anchor = doc.cursor
+	carets_end(doc) // several carets are a selection beside it just as much
 }
 
 // The rectangle's four edges, normalized so lo <= hi on both axes regardless
@@ -663,9 +664,9 @@ Block_Drag :: struct {
 // the last gesture left, and -- only when Alt is held -- resolve the anchor
 // corner. `cell` is the press's own column, from the caller's cell_at_x (the
 // same primitive the draw and the hit-test use; this file does not reach for
-// the pointer position itself). doc.cursor must already have been moved to the
-// press point, which is what the row is resolved from.
-block_drag_press :: proc(d: ^Block_Drag, doc: ^Document, alt: bool, cell: int) {
+// the pointer position itself). `at` is the press point, which is what the row is
+// resolved from; -1: doc.cursor is there.
+block_drag_press :: proc(d: ^Block_Drag, doc: ^Document, alt: bool, cell: int, at := -1) {
 	d.alt = alt
 	d.refusal_noted = false // fresh gesture, fresh right to one note
 	// Every fresh press ends whatever rectangle came before, Alt or not --
@@ -673,7 +674,7 @@ block_drag_press :: proc(d: ^Block_Drag, doc: ^Document, alt: bool, cell: int) {
 	// not save a stale rectangle from a click that never becomes a drag.
 	block_press_clear(doc)
 	if alt {
-		ls, ok := block_line_start_at(doc, doc.cursor)
+		ls, ok := block_line_start_at(doc, at if at >= 0 else doc.cursor)
 		d.anchor_off = ls if ok else -1
 		d.anchor_cell = cell
 	}
@@ -1318,6 +1319,46 @@ block_apply :: proc(doc: ^Document, t: ^plat.Text, edit_lo, edit_hi: int, text: 
 		}
 	}
 	return true
+}
+
+Block_Carets :: enum u8 {
+	Made,
+	Too_Many, // more than carets_max rows. The rectangle is as it was
+	Not_Known, // a row could not be read, no row reaches the column, or there is no memory. Likewise
+}
+
+// The rectangle as carets, one with the selection of each row, and the rectangle ends. The one
+// of the moving corner is the main one. A row that is too short to reach the column gets none: it
+// shows no part of the rectangle (block_row_sel) either. With `pads` it gets one at its end, and
+// they are the spaces from there to the column, for each row, in temp memory.
+block_to_carets :: proc(doc: ^Document, t: ^plat.Text, pads: ^[dynamic]int = nil) -> Block_Carets {
+	if !block_active(doc) || block_stale_view(doc) {return .Not_Known}
+	off_lo, off_hi, cell_lo, cell_hi := block_bounds(doc)
+	all := make([dynamic]Caret, 0, 64, context.temp_allocator)
+	down := doc.block_cursor_line_start >= doc.block_anchor_line_start
+	right := doc.block_cursor_cell >= doc.block_anchor_cell
+	line_start := off_lo
+	for rows := 1; ; rows += 1 {
+		if rows > carets_max {return .Too_Many}
+		lo, hi, pad, ok := block_row_range(doc, t, line_start, cell_lo, cell_hi)
+		if !ok {return .Not_Known}
+		if pad == 0 || pads != nil {
+			c := Caret{cursor = hi if right else lo, anchor = lo if right else hi, nr = i32(rows if down else -rows)}
+			if n, _ := append(&all, c); n != 1 {doc.no_memory = true}
+		}
+		if pads != nil {if n, _ := append(pads, pad); n != 1 {doc.no_memory = true}}
+		if doc.no_memory {return .Not_Known}
+		if line_start >= off_hi {break}
+		next, step_ok := block_step_lines(doc, line_start, 1)
+		if !step_ok {return .Not_Known}
+		line_start = next
+	}
+	if len(all) == 0 || base.pt_faulted(&doc.pt) {return .Not_Known}
+	if !down {for &c in all {c.nr += i32(carets_max) + 1}} // the numbers go up from 0
+	block_clear(doc)
+	carets_put(doc, all[:])
+	doc.last_edit = .None
+	return .Made
 }
 
 // What block_apply takes away on each row: the cells of its range, or for a rectangle with no

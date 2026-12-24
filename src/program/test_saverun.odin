@@ -1548,10 +1548,11 @@ when NEWTPAD_TESTS {
 			sr_land(s)
 			plat.atomic_flush_fault = 0
 			sr_chk(so_disk(p) == "old\n" && d.modified && strings.contains(s.a.notice, "disk is full") && sr_litter(s.dir) == "", "the last flush says no: the old file, and the reason")
-			plat.atomic_flush_elsewhere = false
+			plat.atomic_flush_of, plat.atomic_flush_elsewhere, plat.atomic_flush_here = p, 0, 0
+			defer plat.atomic_flush_of = ""
 			save_request(s.a, d, p, s.w)
 			sr_land(s)
-			sr_chk(so_disk(p) == "old\none" && plat.atomic_flush_elsewhere, "the flush, which can take as long as the write, is the worker's")
+			sr_chk(so_disk(p) == "old\none" && plat.atomic_flush_elsewhere == 1 && plat.atomic_flush_here == 0, fmt.tprintf("the flush, which can take as long as the write, is the worker's (%d there, %d on this thread)", plat.atomic_flush_elsewhere, plat.atomic_flush_here))
 		}
 		for code in ([]u32{1117, 112, 1}) {
 			s := sr_begin("push-fault")

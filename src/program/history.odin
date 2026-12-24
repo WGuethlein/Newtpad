@@ -76,7 +76,7 @@ history_row_at :: proc(app: ^App, mx, my, width: f32) -> int {
 	if d == nil || !app.history.open {return -1}
 	x0 := width - HISTORY_W - SCROLLBAR_W
 	if mx < x0 || mx >= width - SCROLLBAR_W {return -1}
-	y := CONTENT_TOP + sx(28)
+	y := CONTENT_TOP + wait_row_h(d) + sx(28)
 	// Reject above the first row explicitly: integer division truncates toward
 	// zero, so a small negative offset yields row 0 rather than -1.
 	if my < y {return -1}
@@ -94,7 +94,7 @@ history_draw :: proc(dl: ^rd.Draw_List, t: ^plat.Text, app: ^App, width, height:
 	cur := doc_history_current(d)
 
 	x0 := width - HISTORY_W - SCROLLBAR_W
-	y0 := CONTENT_TOP
+	y0 := CONTENT_TOP + wait_row_h(d)
 	// Clamp to the window: the panel is a client-space quad, not a popup, so a
 	// long history must scroll rather than run off the bottom.
 	max_rows := max(1, int((height - y0 - sx(36)) / HISTORY_ROW))

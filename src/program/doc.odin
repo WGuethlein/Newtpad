@@ -170,14 +170,14 @@ doc_update_top_inset :: proc(doc: ^Document) {
 	TOP_INSET = doc_top_inset(doc)
 }
 
-// THE ONE FORMULA for the row grid's origin below the chrome: the band, plus the
+// THE ONE FORMULA for the row grid's origin below the chrome: the row of a waited file, the band, plus the
 // find card's headroom while the view is at its top (find_headroom). Hearth
 // batch 6 took the find bar's height (doc_top_bar_h) out of it: the card floats
 // over the editor instead of pushing it down. frame_doc_resync keys its cache on
 // this same number, so the two cannot disagree about what the inset is.
 doc_top_inset :: proc(doc: ^Document) -> f32 {
 	_, bh := filter_banner_band(doc)
-	return bh + find_headroom(doc)
+	return wait_row_h(doc) + bh + find_headroom(doc)
 }
 
 // The filter bar, as (y, height): directly below the chrome, above the first row. ONE
@@ -186,8 +186,8 @@ doc_top_inset :: proc(doc: ^Document) -> f32 {
 // width and of Ctrl+H (ui.find_bar_height); no text or number changes it, so the lines
 // never move while the search runs.
 filter_banner_band :: proc(doc: ^Document) -> (y, h: f32) {
-	if doc == nil || !doc.filter || !doc.find.active {return CHROME_TOP, 0}
-	return CHROME_TOP, ui.find_bar_height(FILTER_BAR_TWO_ROWS, find_replace_row(doc), hide_row_shown(doc), find_bar_metrics())
+	if doc == nil || !doc.filter || !doc.find.active {return view_top(doc), 0}
+	return view_top(doc), ui.find_bar_height(FILTER_BAR_TWO_ROWS, find_replace_row(doc), hide_row_shown(doc), find_bar_metrics())
 }
 
 // Scale a 96-DPI offset. Sign-preserving, and never rounds a non-zero value away
@@ -739,11 +739,21 @@ doc_read_only_view :: #force_no_inline proc(doc: ^Document) -> bool {
 	return doc != nil && doc.kind == .Text && (doc.table || doc.md_mode == .Preview || about_tab(doc))
 }
 
+//
+// With a memo (Row_Memo) what was asked before is not worked out again.
 eff_wrap_at :: proc(doc: ^Document, t: ^plat.Text, off: int) -> (wrap: bool, ls: int) {
+	memo := doc.more.memo
+	if a, known := row_memo_get(memo, off, ROW_MEMO_LINE); known {return a[1] != 0, a[0]}
+	defer row_memo_set(memo, off, ROW_MEMO_LINE, {ls, int(wrap)})
 	s, exact := base.pt_line_start_cap(&doc.pt, off, WRAP_START_CAP)
 	if doc_wraps(doc) {return true, s}
 	if !exact {return false, s} // line start beyond the cap: too long to wrap
-	return line_wrap_decision(doc, t, s), s
+	a, known := row_memo_get(memo, s, ROW_MEMO_WRAPS)
+	if !known {
+		a = {int(line_wrap_decision(doc, t, s)), 0}
+		row_memo_set(memo, s, ROW_MEMO_WRAPS, a)
+	}
+	return a[0] != 0, s
 }
 
 // End of the visual row starting at `p` (which must be a visual-row start).
@@ -817,12 +827,20 @@ row_indent_cells :: proc(doc: ^Document, t: ^plat.Text, row_start, cols: int) ->
 // non-wrapping consumer wants.
 wrap_row_end :: proc(doc: ^Document, t: ^plat.Text, p, cols: int, line_start := -1) -> (end: int, line_end: bool) {
 	c := max(cols, 1)
+	memo := doc.more.memo
 	// A continuation row starts at the hanging indent, so it has that many fewer
 	// cells to break in. Taken here rather than by the caller because the break
 	// decision and the indent must come from one number -- see wrap_indent_cells.
 	if line_start >= 0 && p > line_start {
-		c = max(1, c - row_hang_cells(doc, t, line_start, p, cols))
+		a, known := row_memo_get(memo, line_start, ROW_MEMO_HANG)
+		if !known {
+			a = {row_hang_cells(doc, t, line_start, p, cols), 0}
+			row_memo_set(memo, line_start, ROW_MEMO_HANG, a)
+		}
+		c = max(1, c - a[0])
 	}
+	if a, known := row_memo_get(memo, p, c); known {return a[0], a[1] != 0}
+	defer row_memo_set(memo, p, c, {end, int(line_end)})
 	// Field wrap: the row also ends at the line's next field break, returned as a
 	// mid-line break exactly like a wrap point (fields.odin). -1 when field wrap
 	// is off, the line has no split, or the caller does not know the line start.
@@ -1495,7 +1513,32 @@ FILTER_CONTEXT_LINES :: 3
 // many bytes stops, and that line and every line beyond it in that direction are
 // .Unread gaps. Measured in filterctxperf.
 FILTER_CTX_SCAN_CAP :: 64 * 1024
-FILTER_CTX_LC :: 256 // line cache slots, direct-mapped by line number
+FILTER_CTX_LC :: 256 // slots of the line cache below, direct-mapped
+
+// Where the lines near the matches start. ONE table for the process and not one in each
+// Document, as g_field_cache (fields.odin): it was 4,352 bytes of every tab, for a list that
+// hardly any tab shows. `key` says whose line it is and in which state of its text: a number
+// that is never given out twice (ctx_line_key), so another tab's line can only miss. The list
+// of all tabs shows many documents in one frame; they share the slots. Main thread only.
+Ctx_Line :: struct {
+	key:  u64, // Filter_Ctx.lc_key; 0 = empty
+	no:   int, // line number
+	off:  int, // its line start, or -1 = not found within the cap
+	near: Near, // whether it holds a hidden text
+}
+g_ctx_lines: [FILTER_CTX_LC]Ctx_Line
+
+@(private = "file")
+ctx_line_key :: proc() -> u64 {
+	@(static) last: u64
+	last += 1
+	return last
+}
+
+@(private = "file")
+ctx_line_slot :: proc(c: ^Filter_Ctx, no: int) -> ^Ctx_Line {
+	return &g_ctx_lines[(u64(no) + c.lc_key * 61) % FILTER_CTX_LC] // a document's own lines stay side by side
+}
 
 Filter_Ctx :: struct {
 	n:          int, // the radius in effect; 0 = the rows ARE the matches
@@ -1510,10 +1553,8 @@ Filter_Ctx :: struct {
 	tail_rows:  int, // ...and how many of them are rows
 	tail_len:   int, // ...measured at this pt.length (-1 = not yet)
 	tail_ls:    int, // ...from this last match line start
-	lc_epoch:   u64, // the doc.offset_epoch the cache was filled at
-	lc_no:      [FILTER_CTX_LC]int, // line number (0 = empty)
-	lc_off:     [FILTER_CTX_LC]int, // its line start, or -1 = not found within the cap
-	lc_hid:     [FILTER_CTX_LC]Near, // whether it holds a hidden text
+	lc_epoch:   u64, // the doc.offset_epoch its lines in g_ctx_lines were found at
+	lc_key:     u64, // ...and what they are known by; a new number forgets them all
 }
 
 // The radius the user asked for. None when nothing is searched for: the list is every line
@@ -1532,12 +1573,12 @@ filter_ctx_sync :: proc(doc: ^Document) {
 	if n != c.n || c.gen != doc.filter_gen {
 		c.n, c.gen, c.view = n, doc.filter_gen, {}
 		c.tail_len = -1
-		c.lc_no = {}
+		c.lc_key = ctx_line_key()
 	}
 	if c.lc_epoch != doc.offset_epoch {
 		// A write that moved existing offsets: every cached line start is suspect.
 		c.lc_epoch = doc.offset_epoch
-		c.lc_no = {}
+		c.lc_key = ctx_line_key()
 		c.tail_len = -1
 	}
 	if n == 0 {
@@ -1571,7 +1612,7 @@ filter_ctx_sync :: proc(doc: ^Document) {
 // What is known of line `no` and the ones after it is not so any more.
 @(private = "file")
 filter_ctx_forget :: proc(c: ^Filter_Ctx, no: int) {
-	for &k in c.lc_no {if k >= no {k = 0}}
+	for &l in g_ctx_lines {if l.key == c.lc_key && l.no >= no {l = {}}}
 }
 
 // How many of the `n` lines after the one starting at `ls` exist. Bounded: a
@@ -1709,11 +1750,7 @@ filter_ctx_line_start :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int
 	if d == 0 {return m.ls, true}
 	c := &doc.filter_ctx
 	no := m.no + d
-	slot := no % FILTER_CTX_LC
-	if c.lc_no[slot] == no {
-		v := c.lc_off[slot]
-		return v, v >= 0
-	}
+	if l := ctx_line_slot(c, no); l.key == c.lc_key && l.no == no {return l.off, l.off >= 0}
 	from: int
 	fok: bool
 	if d < 0 {
@@ -1723,7 +1760,7 @@ filter_ctx_line_start :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int
 		from, fok = filter_ctx_line_start(doc, m, d - 1)
 		if fok {ls, ok = near_fwd(&doc.pt, from)}
 	}
-	c.lc_no[slot], c.lc_off[slot], c.lc_hid[slot] = no, ls if ok else -1, .Unasked
+	ctx_line_slot(c, no)^ = {c.lc_key, no, ls if ok else -1, .Unasked}
 	return ls if ok else -1, ok
 }
 
@@ -1734,9 +1771,9 @@ filter_ctx_near :: proc(doc: ^Document, m: Store_Line, d: int) -> (ls: int, near
 	at, ok := filter_ctx_line_start(doc, m, d)
 	if !ok {return -1, .Long}
 	if c.hidden == nil || d == 0 {return at, .Shown}
-	h := &c.lc_hid[(m.no + d) % FILTER_CTX_LC]
-	if h^ == .Unasked {h^ = near_line(&doc.pt, c.hidden, at)}
-	return at, h^
+	l := ctx_line_slot(c, m.no + d) // the call above left this line in it
+	if l.near == .Unasked {l.near = near_line(&doc.pt, c.hidden, at)}
+	return at, l.near
 }
 
 // The start of a line that is a row and can be shown.
@@ -1962,7 +1999,7 @@ goal_keep :: proc(doc: ^Document, g: ^Goal_Col, col, caret: int) {
 // in a view whose text pass draws (not the grid, not full Preview).
 @(optimization_mode = "favor_size")
 filter_list_owns :: #force_no_inline proc(doc: ^Document) -> bool {
-	return doc != nil && doc.kind == .Text && doc_filtering(doc) && doc.find.active && !doc_read_only_view(doc)
+	return doc != nil && doc.kind == .Text && !doc.find.all.on && doc_filtering(doc) && doc.find.active && !doc_read_only_view(doc)
 }
 
 // The LIST has the keyboard, not the query field: one predicate for the key
@@ -1971,12 +2008,14 @@ filter_list_owns :: #force_no_inline proc(doc: ^Document) -> bool {
 // stale flag on a view the list no longer owns must route nothing anywhere, and a
 // list with no line has no place for a caret, so the field has the keys then.
 find_list_has_keys :: proc(doc: ^Document) -> bool {
+	if doc != nil && doc.find.all.on {return doc.find.all.keys && doc.find.all.rows > 0}
 	return doc != nil && doc.fsel.focus && filter_list_takes_keys(doc)
 }
 
 // The list owns the view AND shows a line, so a press or a key can put a caret in it.
 @(optimization_mode = "favor_size")
 filter_list_takes_keys :: #force_no_inline proc(doc: ^Document) -> bool {
+	if doc != nil && doc.find.all.on {return doc.find.all.rows > 0}
 	return filter_list_owns(doc) && find_line_count(doc) > 0
 }
 
@@ -2098,6 +2137,12 @@ doc_view_sel_text :: proc(doc: ^Document, cap: int, allocator := context.temp_al
 // Outside the filter view it is doc_goto_line.
 doc_view_goto_line :: proc(doc: ^Document, n: int) {
 	if doc == nil {return}
+	if doc.find.all.on { // the number is a line of this tab
+		find_set_filter(doc, false)
+		doc.find.all = {}
+		find_give_text_keys(doc)
+		doc.fsel.reveal = true
+	}
 	if !filter_list_owns(doc) {
 		doc_goto_line(doc, n)
 		return
@@ -2276,7 +2321,7 @@ filter_sel_recheck :: proc(doc: ^Document) {
 // line of text (filter_empty_text), never the whole file under words that say "no
 // lines". So every reader of the rows must accept zero of them.
 doc_filtering :: proc(doc: ^Document) -> bool {
-	return doc.filter && (find_line_count(doc) > 0 || (doc.find.active && find_asks(doc)))
+	return doc.filter && (doc.find.all.on || find_line_count(doc) > 0 || (doc.find.active && find_asks(doc)))
 }
 
 // The line the filter view drew at client-space y, as a byte offset, if any.
@@ -2557,6 +2602,12 @@ Edit_Run :: enum u8 {
 	Newline,
 	Back, // Backspace
 	Forward, // Delete
+	// The same four at several carets (carets.odin). A run with one caret does not go on with
+	// one of these, nor the other way round: undo has to bring the right carets back.
+	Many_Type,
+	Many_Newline,
+	Many_Back,
+	Many_Forward,
 }
 
 // THE LIMITS OF ONE TAB'S HISTORY. The oldest step goes when there are more than
@@ -2647,6 +2698,9 @@ Snapshot :: struct {
 	// How many of Document.absorbed this text holds. The ones after are put at its
 	// end when an undo, a redo or a jump ends on it.
 	absorbed_n: int,
+	// The other carets of this state (Document.more), owned as the bookmarks are.
+	carets:     []Caret,
+	caret_nr:   i32,
 }
 
 // "The file holds no state of this document": text rebuilt from a backup, the
@@ -2722,6 +2776,7 @@ Document :: struct {
 	top:        int, // byte offset of the top visible (visual) row
 	cursor:     int, // caret byte offset
 	anchor:     int, // other end of the selection (== cursor when none)
+	more:       Carets, // the other carets, when there are several (carets.odin)
 	// --- rectangular (column) selection ---
 	// Four integers, not a byte range: a rectangle is a (row, cell column)
 	// region and cannot be expressed as cursor/anchor offsets.
@@ -2903,6 +2958,9 @@ Document :: struct {
 	// nil, and runs today's code.
 	html:        ^Html_View,
 	html_out:    ^base.Html_Out,
+	// The view that a session of a version with the HTML view gave this tab, when this build
+	// has none (html_switch.odin). Never used, only stored again (doc_md_stored).
+	md_kept:     Md_Mode,
 	// The preview pane's own scroll position, in PIXELS.
 	//
 	// doc.top stays the EDITOR's and is untouched by this: the editor pane keeps
@@ -3095,6 +3153,8 @@ Document :: struct {
 	// The height of the tab's message rows above the footer (tab_note_settle).
 	note_h:      f32,
 	note_seen:   f32, // ...when the caret was last kept clear of them (tab_note_clear_caret)
+	// How many other programs wait for this tab to close (waited.odin): it has a row above it.
+	waited:      int,
 	// The name of a text with no file (app.odin, doc_text_name): its first words, for the
 	// same revision and length.
 	name_buf:    [base.TEXT_NAME_BYTES]u8,
@@ -3308,6 +3368,7 @@ Document :: struct {
 	find:       Find,
 	search:     Search, // background find worker (see find.odin)
 	fcount:     Find_Count, // Find in All Tabs' count of this tab (find_all.odin)
+	all_at:     int, // where its All_Tab was found last, plus one (all_tab_of)
 	// filter-to-matching-lines view (only while find is active)
 	filter:       bool,
 	// Its rows (Filter_Ctx, the project notes). The lines themselves are in Find.view.
@@ -3390,6 +3451,7 @@ Find :: struct {
 	// (replace_all_tick).
 	owed:         Replace_Owed,
 	hide:         Find_Hide, // the texts whose lines the filter does not show
+	all:          All_Here, // the list of all tabs is on the screen, over this tab (all_list.odin)
 	// The most recently published result, kept so the status text does not read
 	// "(no matches)" during the frames between an edit clearing the matches and
 	// the worker republishing. A rapid replace otherwise flickers to zero.
@@ -3694,45 +3756,6 @@ doc_from_content_into :: proc(doc: ^Document, content: []u8, path: string, enc: 
 	return true
 }
 
-// The HTML reader's shadow: a hidden Markdown Document over
-// the converter's output, filled IN PLACE on the main thread (`d` must be zero; no
-// Document is ever returned or copied by value, the project notes).
-//
-// doc_from_content_into MINUS doc_type_resolve: that reads g_type_memory, which the
-// main thread writes, and with the tab's `.html` path the extension would make the
-// shadow an Html document. The type is set to Markdown instead, through its one
-// writer. No line index and no lex index are started: H4 answers the fence state
-// from out.fences.
-//
-// `the project notes` becomes the original WITHOUT being owned by the Document: the Html_Out
-// owns it, and html_shadow_free frees the Document first and the Html_Out after.
-// Revision and epoch carry on from `prev` (as doc_reload carries them), so a cache
-// keyed by rawptr(doc) + revision cannot hit on a new shadow allocated at a freed
-// shadow's address -- the ABA case links.odin documents.
-@(optimization_mode = "favor_size")
-html_shadow_into :: proc(d: ^Document, out: ^base.Html_Out, prev: ^Document, tab: ^Document) {
-	d.kind = .Text
-	d.enc = .UTF8
-	d.original = out.md[:]
-	d.pt = base.pt_init(d.original)
-	if tab.path != "" {
-		d.path = strings.clone(tab.path)
-		d.path_owned = true
-	}
-	d.idx.src = d.pt.src
-	d.idx.total = len(d.original)
-	d.idx.edit_floor = max(int)
-	doc_type_set(d, .Markdown, .Default)
-	d.html_out = out
-	out.owner = rawptr(tab)
-	d.md_mode = tab.md_mode
-	if prev != nil {
-		d.revision = prev.revision + 1
-		d.offset_epoch = prev.offset_epoch + 1
-	}
-	when NEWTPAD_TESTS {html_shadow_built += 1}
-}
-
 // Cancel and join the line indexer. Must happen before anything the worker's
 // `content` slice points into is freed or unmapped.
 doc_index_stop :: proc(doc: ^Document) {
@@ -3848,6 +3871,8 @@ doc_close :: proc(doc: ^Document) {
 	perf_mark("  doc_close: snapshots freed")
 	delete(doc.bookmarks)
 	doc.bookmarks = nil // same freed-but-live header hazard as lex_idx above
+	delete(doc.more.list)
+	doc.more = {}
 	delete(doc.block_typed.at)
 	doc.block_typed = {}
 	find_fields_free(&doc.find)
@@ -5334,6 +5359,11 @@ doc_put_many :: proc(doc: ^Document, root: ^base.Node, length, first, old_end, n
 	doc.idx.edit_floor = min(doc.idx.edit_floor, first)
 	if doc.html != nil {html_view_note_edit(doc, first, old_end - first, new_end - first)}
 	old, _ := base.pt_swap(&doc.pt, root, length)
+	if doc.pre_root == old { // doc_many_begin: from here on the new text is the one to keep
+		intrinsics.atomic_store(&doc.pre_ok, false)
+		doc.pre_root, doc.pre_len = root, length
+		intrinsics.atomic_store(&doc.pre_ok, true)
+	}
 	base.pt_free_node_tree(old)
 	when NEWTPAD_TESTS {if g_batch_step_hook != nil {g_batch_step_hook(doc)}}
 	doc.last_edit_at = doc.cursor
@@ -5448,7 +5478,7 @@ edit_begin :: proc(doc: ^Document, kind: Edit_Kind, text: []u8, run := Edit_Run.
 
 @(private = "file")
 snapshot_bytes :: proc(s: ^Snapshot, nodes: int) -> int {
-	return size_of(Snapshot) + nodes * UNDO_NODE_BYTES + len(s.bookmarks) * size_of(int) + len(s.ckpts) * size_of(Line_Ckpt)
+	return size_of(Snapshot) + nodes * UNDO_NODE_BYTES + len(s.bookmarks) * size_of(int) + len(s.ckpts) * size_of(Line_Ckpt) + len(s.carets) * size_of(Caret)
 }
 
 // A copy of the state, for an edit that is about to change it. Not ok, and nothing
@@ -5473,7 +5503,9 @@ snapshot :: proc(doc: ^Document) -> (s: Snapshot, ok: bool) {
 	n := intrinsics.atomic_load(&doc.idx.ckpt_n) if s.ckpt_doc else 0
 	if len(doc.bookmarks) > 0 {s.bookmarks = slice.clone(doc.bookmarks[:])}
 	if n > 0 {s.ckpts = slice.clone(doc.idx.ckpts[:n])}
-	if len(s.bookmarks) != len(doc.bookmarks) || len(s.ckpts) != n {
+	more := len(doc.more.list) if carets_on(doc) else 0
+	if more > 0 {s.carets, s.caret_nr = slice.clone(doc.more.list[:]), doc.more.nr}
+	if len(s.bookmarks) != len(doc.bookmarks) || len(s.ckpts) != n || len(s.carets) != more {
 		snapshot_free(s)
 		return {}, false
 	}
@@ -5481,7 +5513,7 @@ snapshot :: proc(doc: ^Document) -> (s: Snapshot, ok: bool) {
 	return s, true
 }
 
-// What a state holds beside its three arrays.
+// What a state holds beside its arrays.
 @(private = "file")
 state_facts :: proc(doc: ^Document) -> Snapshot {
 	return {
@@ -5511,6 +5543,10 @@ state_take :: proc(doc: ^Document) -> (s: Snapshot) {
 		s.ckpts = doc.idx.ckpts[:intrinsics.atomic_load(&doc.idx.ckpt_n)]
 		intrinsics.atomic_store(&doc.idx.ckpt_n, 0)
 		doc.idx.ckpts = nil
+	}
+	if carets_on(doc) {
+		s.carets, s.caret_nr = doc.more.list[:], doc.more.nr
+		doc.more.list = nil
 	}
 	s.bytes = snapshot_bytes(&s, base.pt_node_count(s.root))
 	return
@@ -5561,6 +5597,7 @@ snapshot_free :: proc(s: Snapshot) {
 	base.pt_free_node_tree(s.root)
 	delete(s.bookmarks)
 	delete(s.ckpts)
+	delete(s.carets)
 }
 
 // The restored text is older than some lines another program appended to the file:
@@ -5637,6 +5674,11 @@ state_put :: proc(doc: ^Document, s: Snapshot, keep_block := false) {
 	// The bookmark set belonging to the restored state, exactly as the tree is.
 	delete(doc.bookmarks)
 	doc.bookmarks = transmute([dynamic]int)runtime.Raw_Dynamic_Array{raw_data(s.bookmarks), len(s.bookmarks), len(s.bookmarks), context.allocator}
+	// ...and its carets: undo brings back all of them, where they were.
+	delete(doc.more.list)
+	doc.more = {nr = s.caret_nr}
+	doc.more.list = transmute([dynamic]Caret)runtime.Raw_Dynamic_Array{raw_data(s.carets), len(s.carets), len(s.carets), context.allocator}
+	carets_mark(doc)
 	// ...and the checkpoints belonging to it, for the same reason and with more at
 	// stake. The whole buffer was replaced without any edit path
 	// running, so ckpt_repair never saw this transition: leaving the live array
@@ -6023,6 +6065,44 @@ doc_batch_end_run :: proc(doc: ^Document, count, run: int) -> bool {
 	return true
 }
 
+// What the undo step of many edits at once (many_end) is.
+Many_Step :: struct {
+	kind:       Edit_Kind,
+	run:        Edit_Run, // what it can go on with, and what can go on with it
+	line_break: bool, // it deletes one (push_undo)
+}
+
+// The beginning and the end of such an edit. One that goes on with a run is no step of its own,
+// and needs no copy of the text for the crash journal either, as doc_batch_begin_run does: the
+// old tree is whole until the new one takes its place in one piece (doc_put_many).
+//
+// Only for a caller that cannot fail between the two. False: no memory, and nothing began.
+doc_many_begin :: proc(doc: ^Document, step: Many_Step) -> bool {
+	continues := step.run != .None &&
+		step.run == doc.last_run &&
+		step.kind == doc.last_edit &&
+		doc.cursor == doc.last_edit_at &&
+		(!step.line_break || doc.last_break) &&
+		len(doc.undo) > 0
+	if !continues {
+		if doc_batch_begin(doc, step.kind) {return true}
+		doc_batch_end(doc, 1)
+		return false
+	}
+	batch_open(doc)
+	doc.batch = true
+	doc.pre_root, doc.pre_len = doc.pt.root, doc.pt.length
+	intrinsics.atomic_store(&doc.pre_ok, true)
+	return true
+}
+
+doc_many_end :: proc(doc: ^Document, step: Many_Step, count: int) {
+	grows := !doc.batch_before.pushed
+	n := doc.state_count
+	doc_batch_end(doc, n + 1 if grows else (1 if step.run != .None else count))
+	if step.run != .None {doc.last_edit, doc.last_run, doc.last_break = step.kind, step.run, step.line_break}
+}
+
 doc_undo :: proc(doc: ^Document) {history_walk(doc, true, 1)}
 doc_redo :: proc(doc: ^Document) {history_walk(doc, false, 1)}
 
@@ -6067,7 +6147,7 @@ history_walk :: proc(doc: ^Document, back: bool, n: int) {
 		state_put(doc, s)
 		when NEWTPAD_TESTS {if g_walk_step_hook != nil {g_walk_step_hook(doc)}}
 	}
-	absorbed_put_back(doc)
+	absorbed_put_back(doc) // at the end of the text, behind every caret
 	doc_modified_settle(doc)
 	intrinsics.atomic_sub(&doc.editing, 1)
 	intrinsics.atomic_store(&doc.pre_ok, false)
@@ -6228,6 +6308,7 @@ doc_absorb_append :: proc(doc: ^Document, now: plat.File_Stamp) -> bool {
 // The text has what the file grew by: it is the file again, `size` bytes of the version `s`.
 @(private = "file")
 doc_absorbed :: proc(doc: ^Document, s: plat.File_Stamp, size: i64) {
+	if doc.more.rev == doc.revision {doc.more.rev += 1} // new lines at the end move no caret
 	doc.revision += 1 // content changed; this path deliberately skips push_undo
 	// A new text, and the file's: the buffer is the file again.
 	was := doc.state_id
@@ -6343,6 +6424,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// Everything else a reload can honestly keep (doc_reload_carry_take). Taken
 	// before doc_close, which would free the arrays it moves out.
 	carry := doc_reload_carry_take(doc)
+	wish, wishes := table_wish_take(doc)
 	cell := doc.table_cur
 	cell.block, cell.shown = false, false
 	prev_type, prev_src := doc.file_type, doc.type_src
@@ -6395,6 +6477,7 @@ doc_reload_forced :: proc(doc: ^Document, force_enc: Maybe(base.Encoding)) -> bo
 	// log-tailing path this feature exists for.
 	doc_index_start(doc)
 	lex_index_start(doc) // same reasoning: doc_close nil'd lex_idx.th too
+	table_wish_put(doc, wish, wishes)
 	// After the view and the index: the find re-run reads the new tree.
 	doc_reload_carry_put(doc, &carry)
 	// No block_clear needed: doc^ = fresh above already zeroed every
@@ -7989,6 +8072,10 @@ filter_select_all :: proc(doc: ^Document) {
 // the top visible row, so the first arrow has somewhere to move from.
 filter_focus_list :: proc(doc: ^Document) -> bool {
 	if !filter_list_takes_keys(doc) {return false}
+	if doc.find.all.on {
+		doc.find.all.keys, doc.find.text_keys = true, false
+		return true
+	}
 	if !filter_sel_live(doc) {
 		tr, _ := filter_caret_row(doc, clamp(doc.filter_top, 0, filter_row_count(doc) - 1), 1)
 		ls, _ := filter_row_span(doc, tr)
@@ -8014,6 +8101,16 @@ doc_delete_word_back :: proc(doc: ^Document) {
 	doc.last_edit_at = doc.cursor
 }
 
+word_delete_end :: proc(doc: ^Document, at: int) -> int {
+	p := word_right_of(doc, at)
+	if p == at {return at}
+	if e := base.pt_line_end_cap(&doc.pt, at, p - at); e < p {
+		end := base.pt_row_vis_end(&doc.pt, at, e, true) // before the CR of a CRLF
+		p = end if end > at else e + 1
+	}
+	return p
+}
+
 // Ctrl+Delete: to where Ctrl+Right goes, so a word and the space after it -- but not
 // over a line break, which is a delete of its own. Otherwise deleting the last word of
 // a line would join the next line to it.
@@ -8022,12 +8119,8 @@ doc_delete_word_fwd :: proc(doc: ^Document) {
 		doc_backspace(doc)
 		return
 	}
-	p := word_right_of(doc, doc.cursor)
+	p := word_delete_end(doc, doc.cursor)
 	if p == doc.cursor {return}
-	if e := base.pt_line_end_cap(&doc.pt, doc.cursor, p - doc.cursor); e < p {
-		end := base.pt_row_vis_end(&doc.pt, doc.cursor, e, true) // before the CR of a CRLF
-		p = end if end > doc.cursor else e + 1
-	}
 	if _, ok := edit_begin(doc, .Delete, nil); !ok {return}
 	doc.nl_delta -= count_newlines(doc, doc.cursor, p - doc.cursor)
 	pt_edit_delete(doc, doc.cursor, p - doc.cursor)
@@ -8214,6 +8307,9 @@ row_has_start :: proc(doc: ^Document, at, end, vis_end: int) -> bool {
 	return at < end || at == end && (end >= doc.pt.length || doc_row_ends_at_break(doc, vis_end))
 }
 
+// The part of a cell by which a selection goes past a row whose line break is in it.
+SEL_BREAK_HINT :: f32(0.4)
+
 doc_selection_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, out: []plat.Quad) -> int {
 	lo, hi := doc_view_sel_range(doc) // the filter's selection over filter rows, never the hidden one
 	return doc_range_rects(doc, t, px, char_w, rows, lo, hi, out)
@@ -8245,7 +8341,7 @@ doc_range_rects :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows, lo
 			// Continues past a LINE BREAK: hint the newline. Only where the row ends
 			// at one -- a soft-wrapped row (word or field wrap) ends mid-line, and the
 			// hint there drew a newline that is not in the text.
-			if hi > vis_end && doc_row_ends_at_break(doc, vis_end) {ex += char_w * 0.4}
+			if hi > vis_end && doc_row_ends_at_break(doc, vis_end) {ex += char_w * SEL_BREAK_HINT}
 			out[n] = {pos = {sx, row_rect_y(px, row)}, size = {max(ex - sx, 2), lh}, color = col}
 			n += 1
 		}
@@ -8902,7 +8998,7 @@ doc_draw :: proc(
 	sel_hit := false // the selection is the current find hit
 	if !block_active(doc) && (!doc_filtering(doc) || filter_list_owns(doc)) {
 		sel_lo, sel_hi = doc_view_sel_range(doc)
-		if find_sel_is_current(doc) {sel_hit = true}
+		if find_sel_is_current(doc) && !carets_on(doc) {sel_hit = true}
 	}
 	// ...and the column (block) selection: each row has its own byte range, from the
 	// producer its rects come from (block_row_sel).
@@ -9121,6 +9217,7 @@ doc_draw :: proc(
 			}
 			if len(marks) > 0 {spans = highlight_marks_over(spans, marks[:])}
 			if s1 > s0 && !sel_hit {spans = highlight_selected(spans, s0, s1, row_fg)}
+			spans = carets_row_text(doc, spans, start, start + n, row_fg)
 			if spans != nil {
 				plat.text_draw_spans(gfx, t, string(line_buf[:n]), col_x(char_w, 0, rhs) + ind_x, row_y, px, row_fg, spans, .Doc)
 			} else {

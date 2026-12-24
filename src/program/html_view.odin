@@ -29,6 +29,9 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
+// The switch (html_switch.odin). Around the whole file, and not indented for it.
+when HTML_VIEW {
+
 // Spec the design: a job starts this long after the last edit (typing in Split).
 HTML_DEBOUNCE_MS :: 60
 // Spec the design: what the main thread converts on a tab's first open.
@@ -95,17 +98,6 @@ Html_View :: struct {
 
 HTML_ROOTS_MAX :: 1024
 
-// What the swap needs to place the reader: a scroll context over the new shadow.
-// nil (a test's synchronous build) re-derives the place from the editor instead.
-Html_Place :: struct {
-	gfx:           ^plat.Gfx,
-	text:          ^plat.Text,
-	px:            f32,
-	winw, winh:    f32,
-	split:         f32,
-	hold:          bool, // the preview's scrollbar thumb is being dragged: no swap now
-}
-
 // Every shadow's revision is at least this, and above every shadow's before it,
 // whichever tab it belonged to. The spec asks for prev.revision + 1 (a new shadow
 // at a freed shadow's address must not hit a cache keyed rawptr(doc) + revision);
@@ -147,7 +139,7 @@ when NEWTPAD_TESTS {
 md_pdoc :: proc(doc: ^Document) -> ^Document {
 	if doc == nil || doc.html == nil || doc.html.shadow == nil {return doc}
 	s := doc.html.shadow
-	s.md_mode, s.note_h = doc.md_mode, doc.note_h
+	s.md_mode, s.note_h, s.waited = doc.md_mode, doc.note_h, doc.waited
 	when NEWTPAD_DEBUG {
 		a0, a1, a2, a3, _ := md_pane_box(doc, 1280, 800, 0.5)
 		b0, b1, b2, b3, _ := md_pane_box(s, 1280, 800, 0.5)
@@ -218,6 +210,45 @@ html_fence_seed :: proc(doc: ^Document, top_byte: int) -> (in_fence: Md_Fence, f
 	return
 }
 
+// The HTML reader's shadow: a hidden Markdown Document over
+// the converter's output, filled IN PLACE on the main thread (`d` must be zero; no
+// Document is ever returned or copied by value, the project notes).
+//
+// doc_from_content_into MINUS doc_type_resolve: that reads g_type_memory, which the
+// main thread writes, and with the tab's `.html` path the extension would make the
+// shadow an Html document. The type is set to Markdown instead, through its one
+// writer. No line index and no lex index are started: H4 answers the fence state
+// from out.fences.
+//
+// `the project notes` becomes the original WITHOUT being owned by the Document: the Html_Out
+// owns it, and html_shadow_free frees the Document first and the Html_Out after.
+// Revision and epoch carry on from `prev` (as doc_reload carries them), so a cache
+// keyed by rawptr(doc) + revision cannot hit on a new shadow allocated at a freed
+// shadow's address -- the ABA case links.odin documents.
+@(optimization_mode = "favor_size")
+html_shadow_into :: proc(d: ^Document, out: ^base.Html_Out, prev: ^Document, tab: ^Document) {
+	d.kind = .Text
+	d.enc = .UTF8
+	d.original = out.md[:]
+	d.pt = base.pt_init(d.original)
+	if tab.path != "" {
+		d.path = strings.clone(tab.path)
+		d.path_owned = true
+	}
+	d.idx.src = d.pt.src
+	d.idx.total = len(d.original)
+	d.idx.edit_floor = max(int)
+	doc_type_set(d, .Markdown, .Default)
+	d.html_out = out
+	out.owner = rawptr(tab)
+	d.md_mode = tab.md_mode
+	if prev != nil {
+		d.revision = prev.revision + 1
+		d.offset_epoch = prev.offset_epoch + 1
+	}
+	when NEWTPAD_TESTS {html_shadow_built += 1}
+}
+
 // THE ONE FREE SITE of a shadow: the Document, then the side tables
 // its text lives in, then the box. A shadow owns no image (md_img_owner names the
 // tab), so this forgets none. `s^` is nil after.
@@ -244,6 +275,11 @@ html_out_free :: proc(out: ^base.Html_Out) {
 html_out_new :: proc() -> ^base.Html_Out {
 	when NEWTPAD_TESTS {intrinsics.atomic_add(&html_outs_live, 1)}
 	return new(base.Html_Out)
+}
+
+// Does a worker of the tab's reader still read its text?
+html_reads :: proc(doc: ^Document) -> bool {
+	return doc.html != nil && doc.html.job.th != nil && !intrinsics.atomic_load(&doc.html.job.done)
 }
 
 // The tab's reader state, all of it. From doc_close (the tab closes or reloads,
@@ -778,12 +814,6 @@ html_embed :: proc(e: ^Md_Layout, doc: ^Document, emb: Md_Embed, measure: f32) -
 // never saved, survives a reload of the file (doc_reload_carry, spec), and
 // goes with the view when the type stops being HTML (doc_type_set frees it).
 
-Html_Action :: enum u8 {
-	None,
-	Allow, // "Show all images from the internet in this file (N sites)"
-	Retry, // "Try again" after a failed download
-}
-
 // The Setting "Images from the internet" is Load. Written by html_reader_frame
 // once per frame from app.settings, and nowhere else.
 g_html_load: bool
@@ -1009,3 +1039,5 @@ when NEWTPAD_TESTS {
 		return true
 	}
 }
+
+} // when HTML_VIEW

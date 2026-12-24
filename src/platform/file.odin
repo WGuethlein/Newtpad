@@ -1055,7 +1055,8 @@ when NEWTPAD_TESTS {
 	atomic_vanish_off:  bool
 	atomic_flush_fault: u32
 	// The last flush ran on another thread than thread_main_for_test's.
-	atomic_flush_elsewhere: bool
+	atomic_flush_elsewhere, atomic_flush_here: int
+	atomic_flush_of: string // ...of this file only: a slow save has a note, and that one the main thread writes
 }
 
 // The flush errors that mean "this driver has no flush", not "the data did not
@@ -1096,7 +1097,9 @@ atomic_write_flush :: proc(aw: ^Atomic_Write) -> bool {
 			aw.flush_err = win.ERROR_INVALID_FUNCTION
 		}
 		if atomic_flush_fault != 0 {ok, aw.flush_err = false, win.DWORD(atomic_flush_fault)}
-		atomic_flush_elsewhere = thread_is_other_for_test()
+		if atomic_flush_of != "" && strings.equal_fold(aw.dst, atomic_flush_of) {
+			if thread_is_other_for_test() {atomic_flush_elsewhere += 1} else {atomic_flush_here += 1}
+		}
 	}
 	if !ok && flush_unsupported(aw.flush_err) {
 		// A driver that does not implement flush (some RAM disks, user-mode file

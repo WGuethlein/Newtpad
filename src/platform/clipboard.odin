@@ -164,6 +164,10 @@ clipboard_format_exact :: proc() -> u32 {
 	return g_clip_exact_format
 }
 
+// How many texts this process has put on the clipboard. Who remembers something about one of
+// them sees by this that Newtpad has put another one there since.
+clipboard_sets: u64
+
 // Returns false when the text did not reach the clipboard, so a CUT can refuse to
 // delete what it failed to copy. Every early return here used to be silent, and one
 // of them was not a return at all -- see clipboard_payload's nil.
@@ -248,6 +252,7 @@ clipboard_set_text_nuls :: proc(owner: win.HWND, s: string) -> (ok: bool, nuls: 
 				return false, 0, .Exact, 0
 			}
 			drive_clip_set_blocks(units, exact)
+			clipboard_sets += 1
 			if g_drive.on {drive_event(.Clipboard, "set", "", "virtual", "", len(s))}
 			return true, n, .None, bad
 		}
@@ -293,6 +298,7 @@ clipboard_set_text_nuls :: proc(owner: win.HWND, s: string) -> (ok: bool, nuls: 
 	// The text is on the clipboard either way; without the private block a
 	// Cut must not delete the NULs, so this is a failure.
 	if !clipboard_exact_ok(must, true, true, set_ok) {return false, 0, .Exact, 0}
+	clipboard_sets += 1
 	return true, n, .None, bad
 }
 

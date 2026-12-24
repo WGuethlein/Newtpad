@@ -876,7 +876,8 @@ table_cmd :: proc(app: ^App, doc: ^Document, t: ^plat.Text, w: ^plat.Window, cmd
 		doc.table_cur.block = false
 		return true
 	// They work on columns of the text and on a caret that is not drawn.
-	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down, .Block_Extend_Page_Up, .Block_Extend_Page_Down, .Select_Next_Occurrence:
+	case .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down, .Block_Extend_Page_Up, .Block_Extend_Page_Down,
+	     .Select_Next_Occurrence, .Select_All_Occurrences, .Add_Caret_Above, .Add_Caret_Below, .Remove_Last_Caret:
 		return true
 	case:
 		return false
@@ -986,6 +987,9 @@ table_frame :: proc(app: ^App, doc: ^Document, t: ^plat.Text, px, char_w, width:
 		cur.shown = false
 		return
 	}
+	menu_filter_refresh(app)
+	table_settle(doc)
+	menu_filter_refresh(app)
 	table_num_settle(doc, char_w)
 	moved := cur.shown && doc.cursor != cur.seen
 	// Something else took the user to another place, a search that ended late: the open cell

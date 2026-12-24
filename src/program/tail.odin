@@ -67,7 +67,7 @@ doc_tail_repin :: proc(doc: ^Document, t: ^plat.Text) {
 doc_tail_follow :: proc(doc: ^Document, t: ^plat.Text, was_pinned: bool, old_len: int) {
 	if doc.pt.length > old_len {doc.tail_grown = true}
 	if !was_pinned {return}
-	if doc.cursor == old_len && doc.anchor == old_len {
+	if doc.cursor == old_len && doc.anchor == old_len && !carets_on(doc) { // several stay where they are
 		doc.cursor = doc.pt.length
 		doc.anchor = doc.cursor
 	}
@@ -758,6 +758,7 @@ Reload_Carry :: struct {
 	view_rows:  int,
 	snap_cols:  int,
 	gen:        u64,
+	waited:     int,
 	// The tab's backup number: it is the TAB's for as long as it is open. A tab that
 	// was unsaved and then reloaded may still have a backup file on disk; without
 	// its number nothing could tell that the file is this tab's, and stale, and
@@ -786,6 +787,7 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 		case_sens    = f.case_sens,
 		whole_word   = f.whole_word,
 		show_context = f.show_context,
+		all          = f.all,
 		hide         = f.hide,
 		owed         = f.owed, // it ends there, with a word (replace_all_tick)
 		query        = f.query,
@@ -826,18 +828,18 @@ doc_reload_carry_take :: proc(doc: ^Document) -> (c: Reload_Carry) {
 	}
 	c.h_scroll = doc.h_scroll
 	c.view_cols, c.view_rows, c.snap_cols = doc.view_cols, doc.view_rows, doc.snap_cols
-	c.gen = doc.gen
+	c.gen, c.waited = doc.gen, doc.waited
 	c.backup_slot = doc.backup_slot
 	c.tail_grown = doc.tail_grown
-	c.remote_ok = doc.html != nil && doc.html.remote_ok
+	when HTML_VIEW {c.remote_ok = doc.html != nil && doc.html.remote_ok}
 	return
 }
 
 doc_reload_carry_put :: proc(doc: ^Document, c: ^Reload_Carry) {
-	doc.gen = c.gen
+	doc.gen, doc.waited = c.gen, c.waited
 	doc.backup_slot = c.backup_slot
 	doc.tail_grown = c.tail_grown
-	if c.remote_ok && doc_reader(doc) == .Html {html_view_ensure(doc).remote_ok = true}
+	when HTML_VIEW {if c.remote_ok && doc_reader(doc) == .Html {html_view_ensure(doc).remote_ok = true}}
 	doc.h_scroll = c.h_scroll
 	doc.view_cols, doc.view_rows, doc.snap_cols = c.view_cols, c.view_rows, c.snap_cols
 

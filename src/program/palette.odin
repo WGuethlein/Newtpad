@@ -178,7 +178,7 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	// menu command cannot reach Ctrl+P by someone forgetting to add it below. This
 	// used to be the six sort rows listed by name, and the four tab rows and four
 	// filter rows were in the palette, acting on whatever the last menu left.
-	if command_needs_menu_target(cmd) {return false}
+	if command_needs_menu_target(cmd) || command_absent(cmd) {return false}
 	#partial switch cmd {
 	case .None,
 	     .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End,
@@ -205,11 +205,15 @@ command_in_palette :: proc(cmd: Command_Id) -> bool {
 	     .Find_Toggle_Filter,
 	     // The footer cell's: it is there only while a file is followed.
 	     .Stop_Following,
+	     // The keys of the list of all tabs.
+	     .List_Leave_Out, .List_Prev_Tab, .List_Next_Tab,
 	     // The install offer's answer, not a command anyone looks for.
 	     .Install_Decline,
 	     // The button of the "Replaced" notice, likewise; Undo is the command. And the
 	     // filter bar's; the view commands have rows of their own.
-	     .Replace_Undo, .Show_As_Text:
+	     .Replace_Undo, .Show_As_Text,
+	     // The button of the row above a waited file, likewise.
+	     .Wait_Save_Close:
 		return false
 	}
 	return true

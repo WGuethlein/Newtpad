@@ -10,9 +10,14 @@
 // NO ROW SHOWS EARLY. The first row of a sort can be the last one that is read, and a list of
 // values without the last one would hide rows that nobody could bring back.
 //
-// AN ORDER IS FOR ONE TEXT. An edit, a reload or another delimiter ends the run, with a word
-// when it was the text. A read that is refused, or a file that is another one at the end,
-// gives no order: a wrong one looks like a right one.
+// WHAT WAS ASKED FOR LAST IS WHAT THE TABLE SHOWS IN THE END: these columns, this filter, these
+// check marks. An order is for one text, so when the text changes the work begins again, for
+// the same request: after an edit, an undo, lines of another program and a reload. A run that
+// waits for the text to be whole again is a WISH (run_wish): a run without a thread. Only the
+// user takes a request back, by Cancel, by clearing it, by another one or by leaving the table.
+//
+// A read that is refused, or a file that is another one at the end, gives no order: a wrong
+// one looks like a right one. It is said, and the request waits for the next text (`parked`).
 //
 // AN ORDER THAT LANDS CHANGES WHERE ROWS ARE DRAWN AND NOTHING ELSE. The user went on working
 // while it was made. So the current cell, the marked cells and an open cell stay with the rows
@@ -54,9 +59,9 @@ Table_Spec :: struct {
 	list:      bool, // the list of the values opens
 	list_at:   [2]f32,
 	list_kbd:  bool,
-	// It was there before the text changed: another edit begins it again, and if it fails,
-	// what stands there now is no order of this text, and goes.
-	lost:      bool,
+	// What stands there now is no order of this text, or nothing stands there any more: when
+	// the run fails or is canceled, it goes.
+	lost_sort, lost_filter: bool,
 	from:      Run_From, // when it was asked for
 }
 
@@ -93,6 +98,7 @@ Table_Run :: struct {
 	// The worker's: nothing of it is touched here until `done`.
 	view:     base.Piece_Table,
 	fsrc:     ^plat.File_Source,
+	parked:   bool, // it failed for now: it begins again when the text is another one
 	held:     bool, // it is a background job of the source since before its thread began
 	failed:   Table_Undo_Drop, // all of it; .Kept: it was made
 	no_col:   bool, // ...but the filter's column is in no row
@@ -132,6 +138,9 @@ g_runs: [dynamic]^Table_Run
 @(private = "file")
 g_gone: [dynamic]^Table_Run
 
+@(private = "file")
+g_filters: int
+
 // What ended without the user looking: said in the next frame.
 @(private = "file")
 Run_Said :: struct {
@@ -167,7 +176,10 @@ run_of :: proc(d: ^Document) -> ^Table_Run {
 	for r in g_runs {if r.doc == d && d != nil {return r}}
 	return nil
 }
-table_run_on :: proc(d: ^Document) -> bool {return run_of(d) != nil}
+table_run_on :: proc(d: ^Document) -> bool {
+	r := run_of(d)
+	return r != nil && !r.parked
+}
 // Does a worker still read the text?
 table_run_reads :: proc(d: ^Document) -> bool {
 	for r in g_gone {if r.doc == d {return true}}
@@ -177,7 +189,7 @@ table_run_reads :: proc(d: ^Document) -> bool {
 // The keys that are being sorted by.
 table_run_keys :: proc(d: ^Document) -> (keys: [TABLE_SORT_KEYS_MAX]Sort_Key, n: int, ok: bool) {
 	r := run_of(d)
-	if r == nil || !r.spec.sort {return}
+	if r == nil || !r.spec.sort || r.parked {return}
 	return r.spec.keys, r.spec.nk, true
 }
 
@@ -514,7 +526,8 @@ table_run_ask :: proc(doc: ^Document, spec: Table_Spec, wait := true) -> Table_U
 			spec.list, spec.list_at, spec.list_kbd = o.list, o.list_at, o.list_kbd
 			o.pins, o.only, o.prior = nil, "", {}
 		}
-		spec.lost ||= o.lost
+		spec.lost_sort ||= o.lost_sort
+		spec.lost_filter ||= o.lost_filter
 		table_spec_free(o)
 	}
 	for &k in spec.keys[spec.nk:] {k = {col = TABLE_SORT_NONE}}
@@ -635,9 +648,17 @@ run_finish :: proc(r: ^Table_Run, late := false) -> (res: Table_Undo_Result) {
 	if doc.revision != r.revision {failed = .Text_Changed}
 	if failed == .Kept && table_delim_of(doc) != r.delim {failed = .Stopped}
 	// The file is what it was, or nothing lands: see eol_run_land.
-	if failed == .Kept && !r.here && plat.file_source_look(doc.fsrc) != .Same {failed = .File_Changed}
+	// Longer is no other file: the lines that were read are the ones it had, or a read of them
+	// was refused, and the new ones are taken in when nothing reads any more (doc_grow).
+	if failed == .Kept && !r.here && plat.file_source_look(doc.fsrc) == .Gone {failed = .File_Changed}
 	if failed != .Kept {
 		run_lost(doc, s^)
+		if failed == .Unreadable || failed == .File_Changed {
+			w := s^
+			s^ = {}
+			run_wish(doc, w, parked = true)
+			s.sort, s.filter = w.sort, w.filter
+		}
 		if s.sort {res.sort = failed}
 		if s.filter {res.filter = failed}
 		return
@@ -653,7 +674,9 @@ run_finish :: proc(r: ^Table_Run, late := false) -> (res: Table_Undo_Result) {
 	S.starts, r.starts = r.starts, S.starts
 	S.inside, r.inside = r.inside, S.inside
 	S.inside_n = base.rows_len(&S.starts)
+	S.tail = 0
 	if s.sort {
+		clear(&S.late)
 		S.order, r.order = r.order, S.order
 		S.keys, S.nkeys = s.keys, s.nk
 	}
@@ -672,6 +695,8 @@ run_finish :: proc(r: ^Table_Run, late := false) -> (res: Table_Undo_Result) {
 	case s.filter && !s.keep:
 		r.filter.pins, s.pins = s.pins, nil
 		F^, r.filter = r.filter, F^
+		g_filters += 1
+		F.made = g_filters
 		counted = s.sort || S.nkeys == 0
 	}
 	// Never: an order of other rows.
@@ -753,8 +778,70 @@ run_mark :: proc(doc: ^Document, m: Run_Marked) {
 
 @(private = "file")
 run_lost :: proc(doc: ^Document, s: Table_Spec) {
-	if s.lost && s.sort {table_sort_clear(doc)}
-	if s.lost && s.filter {table_filter_clear(doc)}
+	if s.lost_sort && s.sort {table_sort_clear(doc)}
+	if s.lost_filter && s.filter {table_filter_clear(doc)}
+}
+
+// --- a request that waits for its text ---------------------------------------------------
+
+// `spec` (used up) is asked for when the text has settled: in the next frame, or, `parked`,
+// when it is another one than now.
+@(private = "file")
+run_wish :: proc(doc: ^Document, spec: Table_Spec, parked := false) {
+	spec := spec
+	r := new(Table_Run)
+	if r != nil {
+		if n, _ := append(&g_runs, r); n != 1 {
+			free(r)
+			r = nil
+		}
+	}
+	if r == nil {
+		table_spec_free(&spec)
+		doc.no_memory = true
+		return
+	}
+	r.doc, r.gen, r.spec, r.parked, r.started = doc, doc.gen, spec, parked, time.tick_now()
+	r.revision = doc.revision if parked else max(u64)
+}
+
+// All that the user sees or has asked for goes away with the text under it, and is asked for
+// again over the next one.
+table_wish_keep :: proc(doc: ^Document) {
+	if s, ok := table_wish_take(doc); ok {run_wish(doc, s)}
+}
+// The same across a reload, where the document itself is another one.
+table_wish_take :: proc(doc: ^Document) -> (s: Table_Spec, ok: bool) {
+	if doc == nil || !doc.table {return}
+	v := table_view_hold(doc)
+	return table_view_spec(&v)
+}
+table_wish_put :: proc(doc: ^Document, s: Table_Spec, ok: bool) {
+	if !ok {return}
+	if doc.table {
+		run_wish(doc, s)
+	} else {
+		s := s
+		table_spec_free(&s)
+	}
+}
+
+// Before anything of a frame looks at the rows: new lines at the end take their places, and
+// what waited for this text is asked for.
+table_settle :: proc(doc: ^Document) {
+	if doc == nil {return}
+	if doc.table && doc.table_sort.tail > 0 {table_tail_in(doc)}
+	if doc.table && table_sorted(doc) {table_late_in(doc)}
+	r := run_of(doc)
+	if r == nil || r.revision == doc.revision {return}
+	if !doc.table {
+		run_drop(r)
+		return
+	}
+	gen, waited := r.gen, r.revision == max(u64)
+	s, _ := table_run_take(doc)
+	lost := s.lost_sort || s.lost_filter
+	table_run_say(gen, table_run_ask(doc, s, wait = waited), lost)
 }
 
 // --- the filter's commands --------------------------------------------------------------
@@ -763,7 +850,13 @@ run_lost :: proc(doc: ^Document, s: Table_Spec) {
 // is ready (table_list_frame).
 table_filter_open :: proc(doc: ^Document, col: int, list := false, at := [2]f32{}, kbd := false) -> Table_Undo_Drop {
 	if doc == nil || col < 0 {return .Column_Gone}
-	if doc.table_editing && table_edit_commit(doc, resort = false) == .Written {table_owe(doc, doc.table_edit_line)}
+	table_cell_done(doc)
+	// The same column again, while it is made: only its list is new, and the marks stay.
+	if r := run_of(doc); r != nil && r.spec.filter && !r.spec.keep && r.spec.col == col {
+		s, _ := table_run_take(doc)
+		s.list, s.list_at, s.list_kbd, s.from = list, at, kbd, {}
+		return table_run_ask(doc, s).filter
+	}
 	return table_run_ask(doc, {filter = true, col = col, list = list, list_at = at, list_kbd = kbd}).filter
 }
 
@@ -823,6 +916,40 @@ table_filter_stays :: proc(doc: ^Document) {
 	if r := run_of(doc); r != nil && r.spec.filter && !r.spec.keep && table_filtered(doc) {table_run_drop(doc, filter = true)}
 }
 
+// The filter whose values an open list shows: the live one, or the one that is made again.
+table_filter_list :: proc(doc: ^Document) -> ^Table_Filter {
+	if !doc.table_filter.active {
+		if r := run_of(doc); r != nil && r.spec.filter && r.spec.has_prior {return &r.spec.prior}
+	}
+	return &doc.table_filter
+}
+
+// A check mark: of value `i`, of all, or of those in `set`.
+table_filter_check :: proc(doc: ^Document, i: int, all := false, set: []u64 = nil) {
+	turn :: proc(f: ^Table_Filter, i: int, all: bool, set: []u64) {
+		switch {
+		case set != nil:
+			table_filter_mark_found(f, set, !table_filter_all_on(f, set))
+		case all:
+			table_filter_mark_all(f, f.n_off > 0)
+		case i >= 0 && i < table_filter_count(f):
+			table_filter_mark(f, i, !table_filter_on(f, i))
+		}
+	}
+	if doc.table_filter.active {
+		table_filter_stays(doc)
+		turn(&doc.table_filter, i, all, set)
+		table_filter_apply(doc)
+		table_sort_scroll_top(doc)
+	} else if r := run_of(doc); r != nil && r.spec.filter && r.spec.has_prior {
+		s, _ := table_run_take(doc)
+		turn(&s.prior, i, all, set)
+		s.top, s.from = true, {}
+		lost := s.lost_sort || s.lost_filter
+		table_run_say(doc.gen, table_run_ask(doc, s), lost)
+	}
+}
+
 // --- every frame, and what stops it ---------------------------------------------------
 
 table_drop_why :: proc(d: Table_Undo_Drop) -> string {
@@ -864,28 +991,20 @@ table_run_say :: proc(gen: u64, res: Table_Undo_Result, lost: bool) {
 
 // Once per frame: what is ready lands, and what ended is said.
 table_run_frame :: proc(app: ^App) {
+	menu_filter_refresh(app)
 	for i := len(g_runs) - 1; i >= 0; i -= 1 {
+		if i >= len(g_runs) {continue} // (a run that is asked for again goes to the end)
 		r := g_runs[i]
-		stale := r.doc.revision != r.revision
-		if !stale && !intrinsics.atomic_load(&r.done) {continue}
-		r_doc, gen, lost := r.doc, r.gen, r.spec.lost
-		if stale {
-			if lost {
-				s, _ := table_run_take(r_doc)
-				s.top = false // they are at work in it
-				table_run_say(gen, table_run_ask(r_doc, s, wait = false), true)
-				continue
-			}
-			table_run_say(gen, {.Text_Changed if r.spec.sort else .Kept, .Text_Changed if r.spec.filter else .Kept}, false)
-			run_drop(r)
+		if r.doc.revision != r.revision {
+			table_settle(r.doc)
 			continue
 		}
-		filter := r.spec.filter && !r.spec.keep
-		res := run_finish(r, late = true)
-		table_run_say(gen, res, lost)
-		// An open list has the values of the filter that was there.
-		if d := app_active(app); filter && res.filter == .Kept && d != nil && d.gen == gen && menu_dropdown_active(app) && menu_is_filter_dropdown(app) {menu_close(app)}
+		if r.parked || !intrinsics.atomic_load(&r.done) {continue}
+		gen, lost := r.gen, r.spec.lost_sort || r.spec.lost_filter
+		table_run_say(gen, run_finish(r, late = true), lost)
 	}
+	for d in app.docs {if d != nil && (d.table_sort.tail > 0 || len(d.table_sort.late) > 0) {table_settle(d)}}
+	menu_filter_refresh(app)
 	for i := len(g_gone) - 1; i >= 0; i -= 1 {
 		if r := g_gone[i]; intrinsics.atomic_load(&r.done) {
 			ordered_remove(&g_gone, i)
@@ -902,7 +1021,10 @@ table_run_frame :: proc(app: ^App) {
 	menu_filter_frame(app)
 }
 
-table_run_waits :: proc(app: ^App) -> bool {return len(g_runs) + len(g_gone) + len(g_said) > 0 || menu_filter_waits(app)}
+table_run_waits :: proc(app: ^App) -> bool {
+	for r in g_runs {if !r.parked {return true}}
+	return len(g_gone) + len(g_said) > 0 || menu_filter_waits(app)
+}
 
 // The list of the values opens where it was asked for, when the user has not gone on to
 // something else.
@@ -931,18 +1053,16 @@ table_run_stop :: proc(d: ^Document) {
 	if r == nil {return}
 	intrinsics.atomic_store(&r.cancel, true)
 	why := Table_Undo_Result{.Text_Changed if r.spec.sort else .Kept, .Text_Changed if r.spec.filter else .Kept}
-	table_run_say(r.gen, why, r.spec.lost)
+	if !r.parked {table_run_say(r.gen, why, r.spec.lost_sort || r.spec.lost_filter)}
 	run_end(r)
 	run_free(r)
 }
 
-// That half is not wanted any more, and the other one is made. `text`: the user did not say
-// so, another text did.
+// The user does not want that half any more, and the other one is made.
 @(optimization_mode = "favor_size")
-table_run_drop :: proc(d: ^Document, sort := false, filter := false, text := false) {
+table_run_drop :: proc(d: ^Document, sort := false, filter := false) {
 	r := run_of(d)
 	if r == nil || !(sort && r.spec.sort || filter && r.spec.filter) {return}
-	if text {table_run_say(r.gen, {.Text_Changed if r.spec.sort else .Kept, .Text_Changed if r.spec.filter else .Kept}, r.spec.lost)}
 	if (sort || !r.spec.sort) && (filter || !r.spec.filter) {
 		run_drop(r)
 		return
@@ -956,6 +1076,15 @@ table_run_drop :: proc(d: ^Document, sort := false, filter := false, text := fal
 		s.filter, s.one, s.only, s.has_prior, s.list, s.keep = false, false, "", false, false, false
 	}
 	table_run_ask(d, s, wait = false)
+}
+
+// The live order could not take in an edit, and another one is being made already: that one
+// was asked for later, so nothing else is asked. Until it lands no order here is right.
+table_run_covers :: proc(d: ^Document) -> bool {
+	r := run_of(d)
+	if r == nil || !r.spec.sort {return false}
+	r.spec.lost_sort = true
+	return true
 }
 
 // The run stops, and its caller begins it again over another text (table_view_hold).
@@ -975,8 +1104,8 @@ table_run_cancel :: proc(app: ^App, d: ^Document) {
 	r := run_of(d)
 	if r == nil {return}
 	res := Table_Undo_Result{.Stopped if r.spec.sort else .Kept, .Stopped if r.spec.filter else .Kept}
-	note := table_undo_note(res, "") if r.spec.lost else table_not_made(res.sort, res.filter)
-	lost := Table_Spec{lost = r.spec.lost, sort = r.spec.sort, filter = r.spec.filter}
+	lost := Table_Spec{lost_sort = r.spec.lost_sort, lost_filter = r.spec.lost_filter, sort = r.spec.sort, filter = r.spec.filter}
+	note := table_undo_note(res, "") if lost.lost_sort || lost.lost_filter else table_not_made(res.sort, res.filter)
 	run_drop(r)
 	run_lost(d, lost)
 	app_note_program(app, note)
@@ -996,7 +1125,7 @@ table_run_settle :: proc(d: ^Document) {
 
 table_run_shows :: proc(d: ^Document) -> bool {
 	r := run_of(d)
-	return r != nil && r.shows
+	return r != nil && r.shows && !r.parked
 }
 
 table_run_text :: proc(d: ^Document) -> string {

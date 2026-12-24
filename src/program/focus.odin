@@ -64,7 +64,7 @@ Focus_Id :: struct {
 }
 
 Focus_Button :: struct {
-	kind: Focus_Stop_Kind, // .Notice_Action, .Notice_Close or .Tab_Note
+	kind: Focus_Stop_Kind, // .Notice_Action, .Notice_Close, .Tab_Note or .Wait_Close
 	card: u64, // App.notice_serial
 	doc:  u64, // a row: the gen of its tab
 	row:  Tab_Note_Kind,
@@ -82,6 +82,7 @@ Focus_Stop_Kind :: enum u8 {
 	Notice_Action, // a button of the notice card: index = the action
 	Notice_Close,
 	Tab_Note, // a button of a message row: index = its place there
+	Wait_Close, // the button above the text of a file that another program waits for
 	Sheet, // a control of the Settings sheet: index = int(Sheet_Ctl)
 	Question, // a button of the question dialog: index = the button
 }
@@ -170,7 +171,7 @@ focus_region_shown :: proc(app: ^App, doc: ^Document, r: Focus_Region) -> bool {
 	case .Find:
 		return find
 	case .Notice:
-		return (app.notice != "" && notice_shows(app)) || doc.note_h > 0 || tab_note_any(app, doc)
+		return (app.notice != "" && notice_shows(app)) || doc.waited > 0 || doc.note_h > 0 || tab_note_any(app, doc)
 	case .Footer:
 		return doc.kind == .Text
 	case .Sheet:
@@ -462,6 +463,9 @@ focus_activate :: proc(app: ^App, doc: ^Document, t: ^plat.Text, win: ^plat.Wind
 		app.focus = {}
 		V := tab_note_view(app, doc, t, f32(win.width), f32(win.height))
 		for &N in V.notes[:V.n] {if N.kind == s.button.row {return tab_note_run(app, doc, N.acts[s.button.act])}}
+	case .Wait_Close:
+		app.focus = {}
+		return .Wait_Save_Close
 	case .Sheet, .Question: // their own keys activate them (sheet_key, question_key)
 	}
 	return .None

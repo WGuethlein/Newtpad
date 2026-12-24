@@ -298,17 +298,19 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 	case .General:
 		sm_row(m, "Restore session", "Reopen your tabs when Newtpad starts, with text that is not saved.")
 		sm_part(m, .Restore_Session, {kind = .Switch, on = s.restore_session})
-		sm_row(m, "Remember last view", "When you change the view of a Markdown, HTML or CSV file, use that view for the next one.")
+		sm_row(m, "Remember last view", "When you change the view of a Markdown, HTML or CSV file, use that view for the next one." when HTML_VIEW else "When you change the view of a Markdown or CSV file, use that view for the next one.")
 		sm_part(m, .Remember_Views, {kind = .Switch, on = s.remember_views})
 		sm_row(m, "Markdown files open in", "Write shows the text. Read shows it formatted. Split shows both.")
 		sm_part(m, .Md_Default, {kind = .Segments, labels = SEG_MD[:]}, md_seg(s.md_default))
 		sm_row(m, "CSV and TSV files open in", "Table lines the columns up.")
 		sm_part(m, .Table_Default, {kind = .Segments, labels = SEG_TABLE[:]}, 1 if s.table_default else 0)
-		// HTML reader spec. Shown only while a file type has the HTML reader:
-		// until T9 ships it, no type does, and the row would set something nothing reads.
-		if html_reader_shipped() {
-			sm_row(m, "Images from the internet", "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file.")
-			sm_part(m, .Remote_Images, {kind = .Segments, labels = SEG_REMOTE[:]}, 1 if s.html_remote_images else 0)
+		// HTML reader spec. Shown only while a file type has the HTML reader: else the
+		// row would set something nothing reads.
+		when HTML_VIEW {
+			if html_reader_shipped() {
+				sm_row(m, "Images from the internet", "For HTML files in Read and Split. Ask shows a box you click to load them. The sites can see that you opened the file.")
+				sm_part(m, .Remote_Images, {kind = .Segments, labels = SEG_REMOTE[:]}, 1 if s.html_remote_images else 0)
+			}
 		}
 	case .Appearance:
 		ts := sheet_theme_seg(s.theme_name)
@@ -328,7 +330,7 @@ sheet_model :: proc(app: ^App, m: ^Sheet_Model) {
 			l3[0], l3[1], l3[2] = "Sans", "Serif", third
 			rl = l3
 		}
-		sm_row(m, "Reading font", "For Markdown and HTML in Read and Split views. Code stays fixed-width.")
+		sm_row(m, "Reading font", "For Markdown and HTML in Read and Split views. Code stays fixed-width." when HTML_VIEW else "For Markdown in Read and Split views. Code stays fixed-width.")
 		sm_part(m, .Reading_Font, {kind = .Segments, labels = rl}, rsel)
 		sm_row(m, "Zoom", "Ctrl + plus and Ctrl + minus also work anywhere.")
 		sm_part(m, .Zoom, {kind = .Stepper, labels = one(fmt.tprintf("%d%%", s.zoom_pct))}, lo = s.zoom_pct <= ZOOM_STEPS[0], hi = s.zoom_pct >= ZOOM_STEPS[len(ZOOM_STEPS) - 1])

@@ -1740,7 +1740,7 @@ when NEWTPAD_TESTS {
 			free(f)
 			ss_close(d)
 		}
-		{
+		when HTML_VIEW {
 			d, p := ss_open("r8i.html", "<p>one</p>\n")
 			v := html_view_ensure(d)
 			ss_type(d, "x")

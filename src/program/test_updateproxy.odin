@@ -90,35 +90,37 @@ when NEWTPAD_TESTS {
 
 	// Every way a document can fetch: the same refusal as before, with nothing
 	// sent. The second URL is the updater's own address, written into a document.
-	@(private = "file")
-	up_document_cases :: proc(bad: ^int) {
-		fmt.println("-- a document's picture, behind the same proxy: still refused --")
-		urls := []string{"https://example.com/a.png", "https://github.com/WGuethlein/Newtpad/releases/download/v9.9.9/newtpad.exe", "https://objects.githubusercontent.com/x/y.png"}
-		for u in urls {
-			D :: struct {
-				url: string,
-				h:   plat.Http_Hop,
+	when HTML_VIEW {
+		@(private = "file")
+		up_document_cases :: proc(bad: ^int) {
+			fmt.println("-- a document's picture, behind the same proxy: still refused --")
+			urls := []string{"https://example.com/a.png", "https://github.com/WGuethlein/Newtpad/releases/download/v9.9.9/newtpad.exe", "https://objects.githubusercontent.com/x/y.png"}
+			for u in urls {
+				D :: struct {
+					url: string,
+					h:   plat.Http_Hop,
+				}
+				d := D{url = u}
+				got, accepted := up_with_proxy(bad, &d, proc(p: rawptr) {
+					d := (^D)(p)
+					// Exactly html_net_worker's call.
+					d.h = plat.http_fetch(d.url, HTML_IMG_NET_CAP, 5000, nil)
+				})
+				up_chk(bad, d.h.refused == .Local && d.h.res == .Network && up_nothing_sent(got), fmt.tprintf("%s: refused as Local, the proxy got %d bytes (%v, %d connection(s))", u, len(got), d.h.refused, accepted))
+				plat.http_hop_free(&d.h)
 			}
-			d := D{url = u}
-			got, accepted := up_with_proxy(bad, &d, proc(p: rawptr) {
-				d := (^D)(p)
-				// Exactly html_net_worker's call.
-				d.h = plat.http_fetch(d.url, HTML_IMG_NET_CAP, 5000, nil)
-			})
-			up_chk(bad, d.h.refused == .Local && d.h.res == .Network && up_nothing_sent(got), fmt.tprintf("%s: refused as Local, the proxy got %d bytes (%v, %d connection(s))", u, len(got), d.h.refused, accepted))
-			plat.http_hop_free(&d.h)
-		}
-		// And through the reader's own download worker, from the request to the state.
-		// The worker keeps its session, so one proxy serves both pictures' cases: the
-		// second is on GitHub's own host, where only the caller's rule can refuse it.
-		for u in ([]string{"https://example.com/worker.png", "https://github.com/WGuethlein/worker.png"}) {
-			url := u
-			got, _ := up_with_proxy(bad, &url, proc(p: rawptr) {
-				html_net_want((^string)(p)^)
-				html_net_settle(8000)
-			})
-			up_chk(bad, html_net_state(url) != .Ready && up_nothing_sent(got), fmt.tprintf("the reader's worker, %s: not loaded, the proxy got %d bytes (%v)", url, len(got), html_net_state(url)))
-			html_net_stop() // the next case's workers open their session on its own proxy
+			// And through the reader's own download worker, from the request to the state.
+			// The worker keeps its session, so one proxy serves both pictures' cases: the
+			// second is on GitHub's own host, where only the caller's rule can refuse it.
+			for u in ([]string{"https://example.com/worker.png", "https://github.com/WGuethlein/worker.png"}) {
+				url := u
+				got, _ := up_with_proxy(bad, &url, proc(p: rawptr) {
+					html_net_want((^string)(p)^)
+					html_net_settle(8000)
+				})
+				up_chk(bad, html_net_state(url) != .Ready && up_nothing_sent(got), fmt.tprintf("the reader's worker, %s: not loaded, the proxy got %d bytes (%v)", url, len(got), html_net_state(url)))
+				html_net_stop() // the next case's workers open their session on its own proxy
+			}
 		}
 	}
 
@@ -211,7 +213,7 @@ when NEWTPAD_TESTS {
 		plat.g_http_test_addrs = {"93.184.216.34"}
 		defer plat.g_http_test_addrs = nil
 		up_update_cases(&bad)
-		up_document_cases(&bad)
+		when HTML_VIEW {up_document_cases(&bad)}
 		up_rule_cases(&bad)
 		up_source_guard(&bad)
 		return bad

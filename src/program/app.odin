@@ -42,6 +42,8 @@ App :: struct {
 	// Find in All Tabs (find_all.odin): the find bar's scope chip. Per window,
 	// off at launch, never saved -- find_scope is the only reader.
 	find_all:   bool,
+	find_more:  bool, // tabs are still to be counted by this thread (find_all_tick)
+	all:        All_List, // the lines of all tabs in one list (all_list.odin)
 	again:      Find_Again, // an F3 that waits for its search (find_again.odin)
 	// Monotonic id stamped on each Document. The file watcher is the job the
 	// header note anticipated — it re-resolves a slot across frames, so a slot
@@ -67,6 +69,7 @@ App :: struct {
 	// right horizon for "what am I doing today".
 	cmd_used:      [Command_Id]u32,
 	cmd_clock:     u32,
+	key_held:      Key_Held,
 	kbd_tab_focus: bool,
 	// Keyboard focus in the title row or the band (focus.odin, the UI design).
 	// Zero: the keys are with the text, the find card or the footer.
@@ -117,6 +120,7 @@ App :: struct {
 	// Files that did not open since the last frame said so (open_fails_say).
 	open_failed:    [dynamic]Open_Failed,
 	replaced:       [dynamic]Replaced_Tab, // what the Undo of the last "Replaced" notice takes back (find_undo.odin)
+	replace_again:  [dynamic]Replaced_Tab, // ...and what it took back last
 	// The footer's "Saved" (spec: a plain save shows no card).
 	saved_started:  time.Tick,
 	saved_on:       bool,
@@ -132,6 +136,10 @@ App :: struct {
 	restore_unsure: bool,
 	// The tabs answered "Close without saving" in this close (window_close_mark).
 	close_marks:    [dynamic]Close_Mark,
+	// Programs that wait for files of this window (waited.odin), and when the last one was
+	// answered.
+	waits:          [dynamic]Wait_Caller,
+	wait_ended:     time.Tick,
 	// The link an Open_Network question is about (trust.odin): its text lives here,
 	// never in the question's POD payload.
 	net_link:       Net_Link,
@@ -343,6 +351,7 @@ app_activate :: proc(a: ^App, slot: int) {
 		return
 	}
 	if a.active != slot {diag_tab("activate", slot, true, app_live_count(a))}
+	if d := a.docs[slot]; a.active == slot && d.find.all.on {find_close(d)} // the tab is asked for, and not the list over it
 	// A preview selection being dragged belongs to the tab in front. Leaving it
 	// mid-drag (Ctrl+Tab with the button held) would otherwise strand the latch
 	// on a tab the frame no longer settles, and it would greet the next press
@@ -432,12 +441,20 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 	// table_default beside it: a fresh open adopts what was learned, and
 	// table_headerless_resolve turns Auto into the file's own answer when nothing
 	// has been learned yet.
+	// The reader's own family default.
+	md := Md_Mode.Off
+	switch doc_reader(doc) {
+	case .Markdown:
+		md = a.settings.md_default
+	case .Html:
+		md = a.settings.html_default
+	case .None:
+	}
 	doc_view_apply(
 		doc,
 		Doc_View {
 			wrap = doc.wrap,
-			// The reader's own family default.
-			md_mode = a.settings.html_default if doc_reader(doc) == .Html else a.settings.md_default,
+			md_mode = md,
 			table = a.settings.table_default,
 			table_header_mode = a.settings.table_header_mode,
 			// Per TYPE, learned by the toggle (fields.odin); doc_view_apply drops it
@@ -453,8 +470,11 @@ app_apply_view_defaults :: proc(a: ^App, doc: ^Document) {
 // THE ONE WAY a file is opened for a person: Ctrl+O, the command line, a drop, a
 // second launch, a link, Recent Files, Reopen Closed Tab. A failure is said from here
 // (open_fails_say), with its reason, so no caller says it again.
+//
+// `visitor`: a file that another program waits for (waited.odin). Not for Recent Files, and it
+// opens as text to write in, whatever the person's view of such files is.
 @(optimization_mode = "favor_size")
-app_open_path :: proc(a: ^App, path: string) -> bool {
+app_open_path :: proc(a: ^App, path: string, visitor := false) -> bool {
 	// already open? just activate it.
 	for d, i in a.docs {
 		if d != nil && d.path == path {
@@ -476,10 +496,10 @@ app_open_path :: proc(a: ^App, path: string) -> bool {
 		free(d)
 		return store_backup_open(a, path)
 	}
-	app_apply_view_defaults(a, d) // fresh open -- see the proc's own comment
+	if !visitor {app_apply_view_defaults(a, d)} // fresh open -- see the proc's own comment
 	app_activate(a, app_add(a, d))
 	// Recent Files (recent.odin). A failed write costs only the list entry.
-	recent_add(d.path)
+	if !visitor {recent_add(d.path)}
 	half_saved_open_say(a, d)
 	if note := damaged_open_text(d); note != "" {notice_post(a, note, .Info, .Open_Damaged, gen = d.gen)}
 	return true
@@ -621,9 +641,12 @@ app_destroy :: proc(a: ^App) {
 	for f in a.open_failed {delete(f.path)}
 	delete(a.open_failed)
 	delete(a.replaced)
+	delete(a.replace_again)
+	all_list_free(&a.all)
 	for &q in a.question.queue {question_free(&q)}
 	delete(a.question.queue)
 	delete(a.close_marks)
+	waits_free(a)
 	delete(a.typed.text)
 	delete(a.typed.said)
 	closed_destroy(a)

@@ -38,7 +38,7 @@ find_give_field_keys :: #force_no_inline proc(doc: ^Document, field: int) {
 	if doc == nil {return}
 	find_current_settle(doc)
 	doc.find.text_keys = false
-	doc.fsel.focus = false
+	doc.fsel.focus, doc.find.all.keys = false, false
 	doc.find.field = field
 }
 
@@ -52,17 +52,17 @@ find_open_keyed :: proc(doc: ^Document, replace_mode, had: bool) {
 
 // Typed in the list: the letters, a Backspace and a paste go to the SEARCH text, also when
 // the replace field had the keyboard before the list.
-find_list_to_field :: proc(doc: ^Document) {if doc.fsel.focus {find_give_field_keys(doc, 0)}}
+find_list_to_field :: proc(doc: ^Document) {if doc.fsel.focus || doc.find.all.keys {find_give_field_keys(doc, 0)}}
 
 // The second row is on the screen: the replacement's, or a hidden text's. Not in the filter bar over a table or the reader:
 // they take no replace.
 find_replace_row :: proc(doc: ^Document) -> bool {
-	return (doc.find.replace_mode || doc.find.hide.row) && !(doc.filter && doc_read_only_view(doc))
+	return (doc.find.replace_mode || doc.find.hide.row) && !(doc.filter && doc_read_only_view(doc) && !doc.find.all.on)
 }
 
 // A row that is gone holds no keyboard (after a command that changed the view).
 find_row_settle :: proc(doc: ^Document) {
-	if doc != nil && doc.find.active && doc.find.field == 1 && doc.filter && doc_read_only_view(doc) {doc.find.field = 0}
+	if doc != nil && doc.find.active && doc.find.field == 1 && !find_replace_row(doc) && doc.filter && doc_read_only_view(doc) {doc.find.field = 0}
 }
 
 // A selection becomes the search text of Ctrl+F, Ctrl+H and Ctrl+L only when it says

@@ -109,6 +109,10 @@ tab_later_make :: proc(a: ^App, d: ^Document, l: ^Session_Line, stamp: plat.File
 	d.cursor, d.anchor, d.top = l.cursor, l.anchor, l.top
 	d.wrap, d.field_wrap = l.wrap != 0, l.wrap == 2
 	d.md_mode, d.table, d.table_header_mode = Md_Mode(l.md_mode), l.table, Table_Header_Mode(l.header_mode)
+	when !HTML_VIEW {
+		// A page waits as the text that it will be: no view switch in the footer meanwhile.
+		if file_named_html(path) {d.md_mode, d.md_kept = .Off, d.md_mode}
+	}
 	d.enc, d.had_bom, d.eol = type_of(d.enc)(l.enc), l.bom, type_of(d.eol)(l.eol)
 	d.bookmarks = marks
 	d.disk_stamp = stamp

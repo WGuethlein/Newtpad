@@ -89,7 +89,7 @@ closed_push :: proc(a: ^App, d: ^Document) {
 		top = d.top,
 		wrap = d.wrap,
 		field_wrap = d.field_wrap,
-		md_mode = d.md_mode,
+		md_mode = doc_md_stored(d),
 		table = d.table,
 	})
 	for len(a.closed) > CLOSED_MAX {

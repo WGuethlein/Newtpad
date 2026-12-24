@@ -112,14 +112,14 @@ when NEWTPAD_TESTS {
 		modified, block:                         bool,
 		eol:                                     base.Line_Ending,
 		kind:                                    Edit_Kind,
-		count:                                   int,
+		count, carets:                           int,
 		marks:                                   [4]int,
 		fold, top, list:                         int,
 		place:                                   Filter_Return,
 	}
 	@(private = "file")
 	nm_marks :: proc(d: ^Document) -> (m: Nm_Marks) {
-		m = {d.cursor, d.anchor, len(d.undo), len(d.redo), d.hist_bytes, doc_line_count(d), d.state_id, d.saved_id, d.modified, block_active(d), d.eol, d.state_kind, d.state_count, {}, d.md_fold_flips[0] if d.md_fold_epoch == d.offset_epoch else -1, d.top, d.filter_top, d.filter_return}
+		m = {d.cursor, d.anchor, len(d.undo), len(d.redo), d.hist_bytes, doc_line_count(d), d.state_id, d.saved_id, d.modified, block_active(d), d.eol, d.state_kind, d.state_count, carets_count(d), {}, d.md_fold_flips[0] if d.md_fold_epoch == d.offset_epoch else -1, d.top, d.filter_top, d.filter_return}
 		copy(m.marks[:], d.bookmarks[:])
 		return
 	}
@@ -265,6 +265,49 @@ when NEWTPAD_TESTS {
 		}, proc(w: ^Nm_World) {w.r = block_replace(w.d, &nm_t, transmute([]u8)string("y"))})
 		add(&ops, "typing past the end of short lines", proc(w: ^Nm_World) {block_set_from_points(w.d, &nm_t, 0, 11, 51, 11)}, proc(w: ^Nm_World) {w.r = block_replace(w.d, &nm_t, transmute([]u8)string("x"))})
 		add(&ops, "Cut of a column", proc(w: ^Nm_World) {block_set_from_points(w.d, &nm_t, 0, 1, 51, 3)}, proc(w: ^Nm_World) {w.r = block_cut_delete(w.d, &nm_t)})
+		three :: proc(d: ^Document) {
+			doc_select_range(d, 5, 5)
+			carets_add(d, 20, 16)
+			carets_add(d, 41, 41)
+		}
+		add(&ops, "a letter at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {carets_type(w.d, &nm_t, 'x')})
+		add(&ops, "a letter at three carets that goes on with a run", proc(w: ^Nm_World) {
+			three(w.d)
+			carets_type(w.d, &nm_t, 'x')
+		}, proc(w: ^Nm_World) {carets_type(w.d, &nm_t, 'y')})
+		add(&ops, "a letter at three carets over a redo list", proc(w: ^Nm_World) {
+			nm_history_setup(w)
+			three(w.d)
+		}, proc(w: ^Nm_World) {carets_type(w.d, &nm_t, 'x')})
+		add(&ops, "Backspace at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Backspace)})
+		add(&ops, "Cut at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Cut)})
+		add(&ops, "a paste of three lines at three carets", proc(w: ^Nm_World) {
+			three(w.d)
+			plat.clipboard_set_text(nil, "one\r\ntwo\r\nthree")
+		}, proc(w: ^Nm_World) {nm_command(w, .Paste)})
+		add(&ops, "a paste of what three carets gave", proc(w: ^Nm_World) {
+			doc_select_range(w.d, 2, 9) // two lines
+			carets_add(w.d, 20, 16)
+			carets_add(w.d, 41, 41)
+			nm_command(w, .Cut)
+		}, proc(w: ^Nm_World) {nm_command(w, .Paste)})
+		add(&ops, "a paste down a column that is longer than some lines", proc(w: ^Nm_World) {
+			block_set_from_points(w.d, &nm_t, 0, 11, 51, 11)
+			rows := count_newlines(w.d, 0, 51) + 1
+			plat.clipboard_set_text(nil, strings.repeat("row\r\n", rows, context.temp_allocator))
+		}, proc(w: ^Nm_World) {nm_command(w, .Paste)})
+		add(&ops, "Duplicate Line at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Duplicate_Line)})
+		add(&ops, "Delete Line at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Delete_Line)})
+		add(&ops, "Join Lines at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Join_Lines)})
+		add(&ops, "Move Line Down at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Move_Line_Down)})
+		add(&ops, "Toggle Line Comment at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Toggle_Line_Comment)}, ext = "py")
+		add(&ops, "Trim Trailing Whitespace at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Trim_Trailing_Whitespace)})
+		add(&ops, "Upper Case at three carets", proc(w: ^Nm_World) {three(w.d)}, proc(w: ^Nm_World) {nm_command(w, .Upper_Case)})
+		add(&ops, "Undo that brings three carets back", proc(w: ^Nm_World) {
+			three(w.d)
+			carets_type(w.d, &nm_t, 'x')
+			carets_end(w.d)
+		}, proc(w: ^Nm_World) {doc_undo(w.d)})
 		add(&ops, "Line endings: CRLF", nil, proc(w: ^Nm_World) {doc_set_line_ending(w.d, .CRLF)})
 		add(&ops, "Format Document, JSON", nil, proc(w: ^Nm_World) {nm_command(w, .Format_Document)}, text = "{\"a\":[1,2,{\"b\":null}],\r\n\"c\":\"d\"}", ext = "json")
 		add(&ops, "Format Document, CSS", nil, proc(w: ^Nm_World) {nm_command(w, .Format_Document)}, text = "/* c */ a{color:red;b:c}\nd{e:f}", ext = "css")
@@ -389,7 +432,7 @@ when NEWTPAD_TESTS {
 				if strings.has_prefix(op.name, "Replace") && !strings.has_prefix(op.name, "Replace All") && !in_filter {after.cursor, after.anchor = before.cursor, before.anchor} // the search selects a match again
 				if !strings.has_prefix(op.name, "Replace All") {after.fold, after.top, after.list, after.place = before.fold, before.top, before.list, before.place}
 				if after != before {fail(&wrong, &first, fmt.tprintf("%s: the text stayed, and the rest did not: %v, before %v", tag, after, before))}
-				quiet := strings.has_prefix(op.name, "a line another") || (on && (op.name == "Cut" || strings.has_prefix(op.name, "Format"))) // no memory for their own notes either
+				quiet := strings.has_prefix(op.name, "a line another") || (on && (strings.has_prefix(op.name, "Cut") || strings.has_prefix(op.name, "Format"))) // no memory for their own notes either
 				if !d.no_memory && w.a.notice == "" && !quiet && want != old {fail(&wrong, &first, fmt.tprintf("%s: nothing is said", tag))}
 			case:
 				fail(&wrong, &first, fmt.tprintf("%s: the text is %q (%d bytes)", tag, got[:min(len(got), 60)], len(got)))

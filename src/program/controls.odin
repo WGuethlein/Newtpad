@@ -68,6 +68,7 @@ Thing :: enum u8 {
 	Notice, // the card
 	Note, // a message of the text in front
 	Question,
+	Found, // a tab or a line in the list of all tabs
 }
 
 Acts :: struct {
@@ -100,7 +101,7 @@ acts_on :: proc(app: ^App, thing: Thing, which: u64 = 0, text := "") -> (a: Acts
 	front := doc.gen if doc != nil else 0
 	switch thing {
 	case .Window, .Setting:
-	case .Tab: // `which`: its gen
+	case .Tab, .Found: // `which`: its gen
 	case .Front, .Hidden_Text:
 		mix_id(&h, front)
 	case .Replace:
@@ -226,6 +227,11 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 			r := NL.acts[k]
 			tell(add(&out, fmt.tprintf("notice.action[%d]", k), r.x, r.y, r.w, r.h, "command", cmd = app.notice_acts[k].cmd, label = app.notice_acts[k].label), .Button, app.notice_acts[k].label, "notice.card", acts_on(app, .Notice, u64(app.notice_acts[k].cmd), app.notice_acts[k].label), {.Press})
 		}
+	}
+	// The row above a file that another program waits for (waited.odin): eaten, and its button.
+	if WV := wait_row_view(app, doc, text, W); WV.shown {
+		tell(add(&out, "wait", WV.row.x, WV.row.y, WV.row.w, WV.row.h, "eaten", label = WV.said), .Group, WV.words, "", acts_on(app, .Note, text = "wait"))
+		tell(add(&out, "wait.button", WV.button.x, WV.button.y, WV.button.w, WV.button.h, "command", cmd = .Wait_Save_Close, label = WAIT_LABEL), .Button, WAIT_LABEL, "wait", acts_on(app, .Note, u64(Command_Id.Wait_Save_Close), WAIT_LABEL), {.Press})
 	}
 	// The tab's message rows (tab_note.odin): eaten, and their buttons.
 	TV := tab_note_view(app, doc, text, W, H)
@@ -502,14 +508,14 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 			return history_row_at(h.app, x, y, h.W)
 		}
 		hx0 := W - HISTORY_W - SCROLLBAR_W
-		for run in probe_rows(&out, &hp, hprobe, hx0, W - SCROLLBAR_W, CONTENT_TOP, H) {
+		for run in probe_rows(&out, &hp, hprobe, hx0, W - SCROLLBAR_W, CONTENT_TOP + wait_row_h(doc), H) {
 			add(&out, fmt.tprintf("history.row[%d]", int(run[2])), hx0, run[0], HISTORY_W, run[1] - run[0], "command", .History_Jump, int(run[2]))
 			i := int(run[2])
 			c := &out[len(out) - 1]
 			tell(c, .List_Item, doc_history_label(doc, i), "history", acts_on(app, .History_Row, u64(i), doc_history_label(doc, i)), {.Press, .Choice} | if_flag(i == app.history.sel, .Chosen), "The text now" if i == doc_history_current(doc) else "")
 			c.pos, c.of = i + 1, doc_history_len(doc)
 		}
-		part(&out, "history", {hx0, CONTENT_TOP, HISTORY_W, H - CONTENT_TOP}, .List, "Undo history", acts_on(app, .Front))
+		part(&out, "history", {hx0, CONTENT_TOP + wait_row_h(doc), HISTORY_W, H - CONTENT_TOP - wait_row_h(doc)}, .List, "Undo history", acts_on(app, .Front))
 	}
 
 	// The title row: title_bar, the one layout tabs_draw,
@@ -564,7 +570,7 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 			// "band": the filter bar, Find's shape while lines are filtered. Its
 			// controls have the card's names, but for the switch.
 			if V.bar {
-				tell(add(&out, "band", V.card.x, V.card.y, V.card.w, V.card.h, "eaten", .None, -1, V.lines_text), .Group, "Only matching lines", "", acts_on(app, .Front))
+				tell(add(&out, "band", V.card.x, V.card.y, V.card.w, V.card.h, "eaten", .None, -1, V.lines_text), .Group, "Lines in all tabs" if doc.find.all.on else "Only matching lines", "", acts_on(app, .Front))
 			} else {
 				tell(add(&out, "find.card", V.card.x, V.card.y, V.card.w, V.card.h, "eaten"), .Group, "Find", "", acts_on(app, .Front))
 			}
@@ -605,10 +611,12 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 			}
 			acts := [2]Command_Id{.Hide_Confirm if V.hide_typed else .Find_Replace_One, .Find_Replace_All}
 			names := [2]string{HIDE_BUTTON if V.hide_typed else "Replace", "Replace all"}
+			if V.env.act != "" {acts[0], names[0] = .Find_Replace_All, V.env.act}
 			for k in 0 ..< 2 {
 				a := V.acts[k]
 				if a.w > 0 {add(&out, fmt.tprintf("find.action[%d]", k), a.x, a.y, a.w, a.h, "command", acts[k], k, names[k])
-					tell(&out[len(out) - 1], .Button, names[k], box, acts_on(app, .Replace, u64(acts[k]), string(doc.find.hide.buf[:]) if V.hide_typed else ""), {.Press}, chord = command_chord(acts[k]))}
+					tell(&out[len(out) - 1], .Button, names[k], box, acts_on(app, .Replace, u64(acts[k]), string(doc.find.hide.buf[:]) if V.hide_typed else ""), {.Press}, chord = command_chord(acts[k]))
+					if k == 0 && V.env.act != "" {out[len(out) - 1].dim = !V.env.ready}}
 			}
 			if V.link.w > 0 {add(&out, "find.link", V.link.x, V.link.y, V.link.w, V.link.h, "command", .Find_Toggle_Filter, -1, V.link_label)
 				tell(&out[len(out) - 1], .Button, V.link_label, box, acts_on(app, .Front), {.Press}, chord = command_chord(.Find_Toggle_Filter))}
@@ -618,6 +626,26 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 				tell(&out[len(out) - 1], .Button, FIND_BAR_AS_TEXT, box, acts_on(app, .Front), {.Press})}
 			part(&out, "find.count", V.count, .Text, V.env.count, acts_on(app, .Front), box)
 			if V.bar {part(&out, "find.lines", V.lines, .Text, V.lines_full, acts_on(app, .Front), box)}
+		}
+	}
+
+	// The list of all tabs, from all_layout. A row's number is its place in the whole list.
+	if doc.find.all.on {
+		L := all_layout(app, doc, W, H, px, char_w)
+		tell(add(&out, "alltabs", L.area.x, L.area.y, L.area.w, L.area.h, "eaten"), .List, "Lines in all tabs", "", acts_on(app, .Front), help = filter_empty_text(doc))
+		if L.bar.shown && !reader {add(&out, "alltabs.vbar", L.bar.lane.x, L.bar.thumb_lo, L.bar.lane.w, L.bar.thumb_len, "scroll")}
+		for s in L.rows {
+			d := L.segs[s.seg].d
+			which := d.gen << 1 | u64(s.head)
+			id := acts_on(app, .Found, which, "" if s.head else fmt.tprintf("%d %d %d", d.offset_epoch, s.r.line_start, int(s.r.kind)))
+			words := all_row_words(app, doc, text, &L, s)
+			bot := L.area.y + L.area.h // the last row can be cut
+			c := add(&out, fmt.tprintf("alltabs.row[%d]", s.i), s.box.x, s.box.y, s.box.w, min(s.box.h, bot - s.box.y), "list_row", slot = s.i, label = words)
+			tell(c, .List_Item, words, "alltabs", id, {.Press, .Choice} | if_flag(s.at, .Chosen) | if_flag(s.head, .Opens) | if_flag(s.head && !L.segs[s.seg].folded, .Opened), help = "" if s.head else "Enter goes to the line")
+			c.pos, c.of = s.i + 1, L.total
+			if s.check.w > 0 {
+				tell(add(&out, fmt.tprintf("alltabs.row[%d].check", s.i), s.check.x, s.check.y, s.check.w, min(s.check.h, bot - s.check.y), "list_check", slot = s.i), .Check_Box, fmt.tprintf("Replace here. %s", words), fmt.tprintf("alltabs.row[%d]", s.i), id, {.Press, .Toggle} | if_flag(s.mark != .Off, .On), chord = "Space")
+			}
 		}
 	}
 
@@ -645,7 +673,7 @@ controls_all :: proc(rc: ^Render_Ctx, table_rows, drawn: int, reader := false) -
 		part(&out, "status", F.bar, .Status_Bar, "Status", acts_on(app, .Window))
 	}
 
-	if reader {return out}
+	if reader || doc.find.all.on {return out}
 	ed_right := doc_editor_right(doc, W, app.settings.split_frac)
 	scrollbar_shown := doc.pt.length > 0
 	ctop, cbot := doc_content_box(doc, H)

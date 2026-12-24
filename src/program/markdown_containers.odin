@@ -988,7 +988,7 @@ md_cont_finish :: proc(doc: ^Document, m: ^Md_Metrics, e: ^Md_Layout, line_end: 
 	// a paragraph that is only %%comments%% is not drawn at all.
 	if strings.contains(e.src, "[^") {e.multiline = true}
 	// H9: never for the HTML reader's shadow, whose `%%` is text (`%` cannot be escaped).
-	if e.cls.kind == .Para && (doc == nil || doc.html_out == nil) && md_cont_all_comment(e.cls.content) {
+	if e.cls.kind == .Para && !is_shadow(doc) && md_cont_all_comment(e.cls.content) {
 		e.cls.kind = .Blank
 		e.h, e.above, e.below = 0, 0, 0
 	}
@@ -1852,7 +1852,7 @@ md_cont_inline :: proc(runs: []Md_Run, doc: ^Document) -> []Md_Run {
 	// `[[` and `[^` are the page's text, which escapes cannot protect here (this runs
 	// after md_inline removed them). Its runs pass unchanged, and still get the
 	// leading-space trim below.
-	shadow := doc != nil && doc.html_out != nil
+	shadow := is_shadow(doc)
 	for r in runs {
 		if r.code || r.link || shadow {
 			if !in_comment {append(&out, r)}
@@ -2111,11 +2111,12 @@ g_md_task_done := false
 md_preview_task_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px, winw, winh, split_frac, mx, my: f32) -> (line_start: int, done, ok: bool) {
 	// The HTML reader's shadow is read-only: its line starts are
 	// shadow offsets, and the toggle would write them into the HTML source.
-	if doc != nil && doc.html_out != nil {return}
+	if is_shadow(doc) {return}
 	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
 	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
 	d := Md_Dump {
-		blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+		blocks      = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+		places_only = true,
 	}
 	md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, doc.md_top, nil, nil, &d)
 	slack := sx(3)
@@ -2143,7 +2144,8 @@ md_preview_fold_at :: proc(gfx: ^plat.Gfx, text: ^plat.Text, doc: ^Document, px,
 	x0, x1, ytop, ybot, pok := md_pane_box(doc, winw, winh, split_frac)
 	if !pok || my < ytop || my >= ybot || mx < x0 || mx >= x1 {return}
 	d := Md_Dump {
-		blocks = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+		blocks      = make([dynamic]Md_Dump_Block, 0, 64, context.temp_allocator),
+		places_only = true,
 	}
 	md_pass(gfx, nil, text, doc, px, x0, x1, ytop, ybot, doc.md_top, nil, nil, &d)
 	for b in d.blocks {
@@ -2212,7 +2214,7 @@ md_task_toggle_dispatch :: proc(app: ^App, doc: ^Document, click: int, want: boo
 	// palette route would act on the caret's line of the HTML SOURCE, where a
 	// `- [ ]` may be text. Refused for the shadow and for the tab alike -- also in
 	// Write, where the command is a Markdown command on a page that is not one.
-	if doc.html_out != nil || doc_reader(doc) == .Html {
+	if HTML_VIEW && (is_shadow(doc) || doc_reader(doc) == .Html) {
 		app_note(app, "The task was not changed. An HTML file has no tasks to change.")
 		return
 	}

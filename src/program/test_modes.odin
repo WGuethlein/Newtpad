@@ -239,6 +239,13 @@ when NEWTPAD_TESTS {
 
 		bad += mode_precheck_guard(text)
 
+		// All of them are entered by now: this mode's arm is in the last part.
+		for part in 1 ..= MODE_PARTS {
+			n := g_mode_frame[part]
+			ok := n > 0 && n < MODE_FRAME_MAX
+			fmt.printfln("  %-4s part %d of the arms takes %d KB of the stack (at most %d)", "ok" if ok else "FAIL", part, n >> 10, MODE_FRAME_MAX >> 10)
+			if !ok {bad += 1}
+		}
 		return mode_done("modeguardtest", bad)
 	}
 
@@ -764,6 +771,9 @@ when NEWTPAD_TESTS {
 			{.Z, false, true, .Editor, .Toggle_Field_Wrap}, // Alt+Shift+Z: word wrap -> field wrap
 			{.Z, true, false, .Editor, .Redo}, // Ctrl+Shift+Z: Undo -> Redo
 			{.N, true, false, .Editor, .New_Window}, // Ctrl+Shift+N: New tab -> New window
+			{.L, true, false, .Editor, .Select_All_Occurrences}, // Ctrl+Shift+L: Filter -> a caret at every use of the word
+			{.F, true, false, .Editor, .All_Tabs_List}, // Ctrl+Shift+F: Find -> the lines of all tabs
+			{.F, true, false, .Find, .All_Tabs_List},
 		}
 		name :: proc(key: plat.Key, ctrl, alt, shift: bool) -> string {
 			return fmt.tprintf("%s%s%s%s", "Ctrl+" if ctrl else "", "Alt+" if alt else "", "Shift+" if shift else "", key_name(key))
@@ -7161,8 +7171,8 @@ when NEWTPAD_TESTS {
 			// A budget, not an exact size: 13,024 bytes when the cache moved out, 23,776 with
 			// the cache inline. Every by-value copy is compiled as a per-field copy,
 			// so this number is release .text -- raise it only with a measurement.
-			DOC_SIZE_BUDGET :: 16 * 1024
-			li_chk(&bad, size_of(Document) <= DOC_SIZE_BUDGET, fmt.tprintf("Document is %d bytes, within its %d-byte budget (the split cache, %d bytes, is not inline)", size_of(Document), DOC_SIZE_BUDGET, size_of(g_field_cache)))
+			DOC_SIZE_BUDGET :: 12800 // 12,216 on 2026-12-24. Nearly full? See what hardly any tab needs (doc.odin, g_ctx_lines)
+			li_chk(&bad, size_of(Document) <= DOC_SIZE_BUDGET, fmt.tprintf("Document is %d bytes, within its %d-byte budget (the split cache, %d bytes, and the filter's lines, %d bytes, are not inline)", size_of(Document), DOC_SIZE_BUDGET, size_of(g_field_cache), size_of(g_ctx_lines)))
 		}
 		{ // 7. Prose: None (the status label's "no fields found" is statusbartest's).
 			sb := strings.builder_make(context.temp_allocator)
@@ -8792,10 +8802,10 @@ when NEWTPAD_TESTS {
 			n := filter_row_count(&d)
 			build := time.tick_since(t0)
 			fmt.printfln("  the row count over %d matches: %.3f ms -> %d rows", find_line_count(&d), ms(build), n)
-			fmt.printfln("  memory: the store %.1f KB + Filter_Ctx %d B (cache incl.)", f64(store_bytes(d.search.store)) / 1024, size_of(d.filter_ctx))
+			fmt.printfln("  memory: the store %.1f KB + Filter_Ctx %d B + its lines %d B, once", f64(store_bytes(d.search.store)) / 1024, size_of(d.filter_ctx), size_of(g_ctx_lines))
 			for top in ([]int{0, n / 2, n - 70}) {
 				d.filter_top, d.filter_top_off = top, 0
-				d.filter_ctx.lc_no = {} // cold: no cached line start
+				g_ctx_lines = {} // cold: no cached line start
 				cold, cr := frame(&h, &d)
 				warm, _ := frame(&h, &d)
 				fmt.printfln("  top %d: cold frame %.3f ms, warm %.3f ms (%d rows)", top, ms(cold), ms(warm), cr)
@@ -8832,7 +8842,7 @@ when NEWTPAD_TESTS {
 			d.find.show_context = true
 			n := filter_row_count(&d)
 			d.filter_top = 0
-			d.filter_ctx.lc_no = {}
+			g_ctx_lines = {}
 			cold, cr := frame(&h, &d)
 			warm, _ := frame(&h, &d)
 			fmt.printfln("  %.1f MB, %d matches, %d rows: cold frame %.3f ms, warm %.3f ms (%d rows)", f64(d.pt.length) / (1 << 20), find_line_count(&d), n, ms(cold), ms(warm), cr)
@@ -14610,6 +14620,19 @@ when NEWTPAD_TESTS {
 				g_md_task_click, g_md_task_done = ls, done
 				command_dispatch(.Md_Toggle_Task, {}, a, nil, t, 10)
 				return true
+			}
+			{
+				// The pointer over the page asks for a checkbox and for a callout's title in
+				// each frame. They read where the blocks are: no text is copied for them. In a
+				// paragraph of 1,700 lines the copy looked at every letter once for each line,
+				// 0.7 s a frame (randomuser.py).
+				a := mk(strings.repeat("a line of one long paragraph\n", 300, context.temp_allocator), .Preview)
+				defer app_destroy(&a)
+				d := app_active(&a)
+				made := md_dump_runs_made
+				md_preview_task_at(&h.gfx, &h.text, d, 16, W, H, 0.5, 200, 200)
+				md_preview_fold_at(&h.gfx, &h.text, d, 16, W, H, 0.5, 200, 200)
+				ck(&bad, md_dump_runs_made == made, fmt.tprintf("the pointer over the page copies no text (%d runs)", md_dump_runs_made - made))
 			}
 			{
 				a := mk("- [ ] a\n- [x] b\n", .Preview)
@@ -21128,7 +21151,7 @@ when NEWTPAD_TESTS {
 		}
 		if (hn > 0) != (tn > 0) {append(&why, fmt.tprintf("highlight_row_spans colored %d spans where the type's lexer finds %d tokens", hn, tn))}
 		if doc_can_table(d) != (info.delim != 0 || untitled) {append(&why, fmt.tprintf("doc_can_table %v", doc_can_table(d)))}
-		if doc_can_markdown(d) != (info.reader != .None || untitled) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
+		if doc_can_markdown(d) != (info.reader != .None || untitled && (HTML_VIEW || want != .Html)) {append(&why, fmt.tprintf("doc_can_markdown %v", doc_can_markdown(d)))}
 		// The palette offers Table View exactly when the gate is open.
 		palette_open(a)
 		append(&a.palette.query, '>')
@@ -27723,8 +27746,37 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		return bad
 	}
 
+	// THE ARMS STAND IN PARTS, one procedure after the other, and that is for the stack. The
+	// debug build gives every local of every arm its own room in the frame, all at once: as one
+	// procedure it was 6.9 of the 8 MB (2026-12-24), and `mdconttest` ended in a stack overflow
+	// before its first line. A part returns true when one of its arms ran. New arms go to the
+	// last part; when modeguardtest says that it is full, cut it as the others are cut.
 	@(private = "file")
 	test_mode_dispatch_modes :: proc() -> (handled: bool) {
+		g_mode_frame_top = mode_frame_here()
+		return test_mode_part_1() || test_mode_part_2() || test_mode_part_3() || test_mode_part_4() || test_mode_part_5()
+	}
+
+	MODE_PARTS :: 5
+	MODE_FRAME_MAX :: 3 << 20 // of the stack's 8 MB (/STACK, build.bat): the rest is for the mode itself
+
+	@(private = "file")
+	g_mode_frame_top: uintptr
+	@(private = "file")
+	g_mode_frame: [MODE_PARTS + 1]int // how much stack each part takes
+
+	@(private = "file")
+	mode_frame_here :: #force_no_inline proc() -> uintptr {
+		here: int
+		return uintptr(&here)
+	}
+
+	@(private = "file")
+	mode_frame_note :: #force_no_inline proc(part: int) {g_mode_frame[part] = int(g_mode_frame_top - mode_frame_here())}
+
+	@(private = "file")
+	test_mode_part_1 :: proc() -> (handled: bool) {
+		mode_frame_note(1)
 		if os.args[1] == "clipboardrealtest" {
 			return mode_done("clipboardrealtest", clipboard_real_run())
 		}
@@ -31455,7 +31507,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// exclusion list) -- each must be a menu row or a palette entry.
 				missing := make([dynamic]Command_Id, context.temp_allocator)
 				for c in Command_Id {
-					if c == .None || command_table[c].title == "" {continue}
+					if c == .None || command_table[c].title == "" || command_absent(c) {continue}
 					if command_needs_menu_target(c) {
 						// A .Menu command has no meaning outside its menu: it must BE in one.
 						// (The column filter's two are its GENERATED rows, menu_filter_items.
@@ -31485,6 +31537,9 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						// The Undo of the "Replaced" notice: that replace only, so it is the
 						// notice's button and nothing else's. Undo is the command.
 						case .Replace_Undo:
+							continue
+						// The button of the row above a file that another program waits for.
+						case .Wait_Save_Close:
 							continue
 						// The filter bar's button, where the bar has it. The view itself is
 						// changed in the View menu.
@@ -40319,6 +40374,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						chk(&bad, !table_summary_clear_hit(sm, sm.clear_x + 2, sm.y - 1), fmt.tprintf("%s: ...nor one a pixel above the band", tag))
 						chk(&bad, !table_summary_clear_hit(sm, sm.clear_x + 2, sm.y + sm.h), fmt.tprintf("%s: ...nor one in the h-scrollbar's strip below it", tag))
 						chk(&bad, sm.y + sm.h <= hb.y, fmt.tprintf("%s: ...which is exactly where the bar begins (%.1f vs %.1f)", tag, sm.y + sm.h, hb.y))
+						// A window so low that the line would come up over the header: it goes. A press
+						// on a header there ended the sort (randomuser.py).
+						fits := table_rows_top(px) + table_bottom_band_h(px) + doc_bottom_bar_h(&d)
+						low := table_summary_layout(&d, &t, fits - 1, px, cw)
+						chk(&bad, low.h == 0 && !low.clearable && !table_summary_clear_hit(low, sm.clear_x + 2, table_grid_top() + 4), fmt.tprintf("%s: no summary over the header of a low window", tag))
+						chk(&bad, table_summary_layout(&d, &t, fits, px, cw).clearable, fmt.tprintf("%s: ...and there is one as soon as it has room", tag))
 						table_sort_clear(&d)
 					}
 				}
@@ -40839,6 +40900,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
+		return false // none of these
+	}
+
+	@(private = "file")
+	test_mode_part_2 :: proc() -> (handled: bool) {
+		mode_frame_note(2)
 		// `newtpad logtest` covers the base ring-buffer logger: level gating, the
 		// oldest-first dump order, wrap-around retention, and truncation.
 		if os.args[1] == "logtest" {
@@ -45168,7 +45235,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				// MOUSE: press at byte 0, drag to byte 17 (row 3, cell 2). The
 				// press set doc.anchor and every drag frame sets doc.cursor.
 				hd.anchor, hd.cursor = 0, 17
-				mouse_refusal := block_set_from_points(hd, t, 0, 0, 15, 4) // rows 0..15, cells 0..4
+				mouse_refusal := block_set_from_points(hd, t, 0, 2, 15, 4) // rows 0..15, cells 2..4
 				mouse_collapsed := hd.anchor == hd.cursor && hd.cursor == 17
 
 				// The damage: Enter, through the real dispatcher.
@@ -45187,19 +45254,19 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 
 				cAH :=
 					mouse_refusal == .None &&
-					block_active(hd) == false && // Enter dropped it, as it always did
+					block_active(hd) == false && // Enter made carets of it (block_to_carets)
 					mouse_collapsed &&
-					after_enter == "aaaa\nbbbb\ncccc\ndd\ndd\n" &&
+					after_enter == "aa\n\nbb\n\ncc\n\ndd\n\n" &&
 					key_refusal == .None &&
 					block_active(&kd) &&
 					key_collapsed
 				fmt.printfln(
-					"  %-6s HIGH 1: a block gesture leaves no linear selection, so Enter inserts instead of replacing: mouse_refusal=%v anchor==cursor=%v content=%q (want %q) key_refusal=%v key_anchor=%d key_cursor=%d (want 8,8)",
+					"  %-6s HIGH 1: a block gesture leaves no linear selection, so Enter replaces the cells that were shown and nothing else: mouse_refusal=%v anchor==cursor=%v content=%q (want %q) key_refusal=%v key_anchor=%d key_cursor=%d (want 8,8)",
 					"ok" if cAH else "FAIL",
 					mouse_refusal,
 					mouse_collapsed,
 					after_enter,
-					"aaaa\\nbbbb\\ncccc\\ndd\\ndd\\n",
+					"aa\\n\\nbb\\n\\ncc\\n\\ndd\\n\\n",
 					key_refusal,
 					kd.anchor,
 					kd.cursor,
@@ -45227,7 +45294,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				pd^ = doc_from_content(transmute([]u8)strings.clone("aaaa\nbbbb\ncccc\ndddd\n"), "", .UTF8)
 				pd.wrap = false
 				pd.anchor, pd.cursor = 0, 17
-				refusal := block_set_from_points(pd, t, 0, 0, 15, 4)
+				refusal := block_set_from_points(pd, t, 0, 2, 15, 4)
 
 				// This case needs a genuine clipboard set/get round trip in-process --
 				// Ctrl+V has to read back real CF_UNICODETEXT -- but
@@ -45254,13 +45321,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 				command_dispatch(resolve_key(.V, true, false, .Editor), {.V, true, false, false}, &pa, &pdummy, t, 10)
 				after := doc_debug_string(pd)
 
-				cAI := refusal == .None && after == "aaaa\nbbbb\ncccc\nddPPdd\n"
+				cAI := refusal == .None && after == "aaPP\nbbPP\nccPP\nddPP\n"
 				fmt.printfln(
 					"  %-6s HIGH 1: Ctrl+V with a rectangle active does not delete a linear span: refusal=%v content=%q (want %q)",
 					"ok" if cAI else "FAIL",
 					refusal,
 					after,
-					"aaaa\\nbbbb\\ncccc\\nddPPdd\\n",
+					"aaPP\\nbbPP\\nccPP\\nddPP\\n",
 				)
 				app_destroy(&pa)
 				return cAI
@@ -46927,6 +46994,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
+		return false // none of these
+	}
+
+	@(private = "file")
+	test_mode_part_3 :: proc() -> (handled: bool) {
+		mode_frame_note(3)
 		// `newtpad devicelosttest` covers what happens after the GPU goes away.
 		//
 		// Present's HRESULT was discarded, so a removed device (driver update, TDR,
@@ -50687,6 +50760,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done_flag("themetest", fail)
 		}
 
+		return false // none of these
+	}
+
+	@(private = "file")
+	test_mode_part_4 :: proc() -> (handled: bool) {
+		mode_frame_note(4)
 		// `newtpad movelinetest` — Alt+Up/Down. Terminators live BETWEEN lines and the
 		// last line often has none, so a naive cut-and-paste either duplicates one or
 		// drops it; on a CRLF file that leaves a bare LF, the corruption batch 1 fixed
@@ -52890,7 +52969,7 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 						{"a .txt", "notes.txt", "Some prose.\n", false, false},
 						{"a .log", "server.log", "INFO start\nERROR boom\n", false, false},
 						{"a .md", "notes.md", "# Title\n\nSome *text*.\n", true, false},
-						{"an .html", "page.html", "<!doctype html><title>T</title><p>Hi</p>\n", true, false},
+						{"an .html", "page.html", "<!doctype html><title>T</title><p>Hi</p>\n", HTML_VIEW, false},
 						{"a .csv", "data.csv", "a,b\n1,2\n", false, true},
 						{"a .tsv", "data.tsv", "a\tb\n1\t2\n", false, true},
 					}
@@ -54450,6 +54529,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return mode_done_flag("stickytest", fail)
 		}
 
+		return false // none of these
+	}
+
+	@(private = "file")
+	test_mode_part_5 :: proc() -> (handled: bool) {
+		mode_frame_note(5)
 		// `newtpad droptest` exercises the drag-and-drop consumer without a real OS
 		// drop. WM_DROPFILES itself can't be synthesized headlessly, but everything
 		// downstream of "the queue has paths in it" is ordinary code shared with the
@@ -56081,11 +56166,13 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 					#partial switch b.cmd {
 					case .Duplicate_Line, .Delete_Line, .Reopen_Closed_Tab, .Save_As, .Format_Document, .Toggle_Field_Wrap, .Redo:
 					case .Block_Extend_Page_Up, .Block_Extend_Page_Down, .New_Window: // the standard keys, 2026-12-23
+					case .Select_All_Occurrences: // several carets, 2026-12-24
+					case .All_Tabs_List: // the list of all tabs, 2026-12-24: from the text, and from Find
 					case:
 						with_bit += 100 // a Shift row the owner did not decide
 					}
 				}
-				chk(&bad, with_bit == 10, fmt.tprintf("only the owner's seven default rows and the standard keys' three set the Shift bit (%d)", with_bit))
+				chk(&bad, with_bit == 13, fmt.tprintf("only the owner's seven default rows, the standard keys' three, the carets' one and the list of all tabs' two set the Shift bit (%d)", with_bit))
 				chk(&bad, resolve_key(.Tab, true, false, .Editor, true) == .Tab_Next && resolve_key(.Tab, true, false, .Editor, false) == .Tab_Next, "a row without the bit answers with and without Shift (Ctrl+Shift+Tab is still Tab_Next)")
 				{
 					saved := default_bindings
@@ -60128,6 +60215,21 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			if !require_scratch_session("hidelinestest") {return true}
 			return mode_done("hidelinestest", hide_lines_test())
 		}
+		// `newtpad alllisttest` -- one-argument, sweepable: the lines of all tabs in one list,
+		// and the replace in it. The body is in test_alllist.odin.
+		if os.args[1] == "alllisttest" {
+			if !require_scratch_session("alllisttest") {return true}
+			return mode_done("alllisttest", all_list_test())
+		}
+		// Measurements, printed and not gated: newtpad alllistperf [MB] [tabs]
+		if os.args[1] == "alllistperf" {
+			if !require_scratch_session("alllistperf") {return true}
+			mb, tabs := 1024, 100
+			if len(os.args) > 2 {mb, _ = strconv.parse_int(os.args[2])}
+			if len(os.args) > 3 {tabs, _ = strconv.parse_int(os.args[3])}
+			all_list_perf(max(mb, 1), max(tabs, 2))
+			return mode_done("alllistperf", 0)
+		}
 		// Measurements, printed and not gated: newtpad hidelinesperf [MB]
 		if os.args[1] == "hidelinesperf" {
 			if !require_scratch_session("hidelinesperf") {return true}
@@ -60139,6 +60241,17 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "findstoretest" {
 			if !require_scratch_session("findstoretest") {return true}
 			return mode_done("findstoretest", find_store_test())
+		}
+		// `newtpad caretstest`: several carets, against a model of the text (test_carets.odin).
+		if os.args[1] == "caretstest" {
+			if !require_scratch_session("caretstest") {return true}
+			return mode_done("caretstest", carets_test())
+		}
+		// Measurements, printed and not gated.
+		if os.args[1] == "caretperf" {
+			if !require_scratch_session("caretperf") {return true}
+			if len(os.args) > 2 {caret_perf_file(os.args[2])} else {caret_perf()}
+			return mode_done("caretperf", 0)
 		}
 		if os.args[1] == "replacemanytest" {
 			if !require_scratch_session("replacemanytest") {return true}
@@ -60224,6 +60337,12 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 		if os.args[1] == "windowclosetest" {
 			if !require_scratch_session("windowclosetest") {return true}
 			return mode_done("windowclosetest", window_close_test())
+		}
+		// `newtpad waitedtest` -- one-argument, sweepable: files that another program waits
+		// for (`--wait`): what it is told, and when. The body is in test_waited.odin.
+		if os.args[1] == "waitedtest" {
+			if !require_scratch_session("waitedtest") {return true}
+			return mode_done("waitedtest", waited_test())
 		}
 		// `newtpad inputtest` -- one-argument, sweepable: keys and characters are
 		// handled one at a time in the order they came, each by what is on top at that
@@ -60394,7 +60513,14 @@ Greek and symbols: $\alpha, \beta, \gamma, \Delta, \nabla, \infty, \forall, \exi
 			return true
 		}
 
-		// The HTML reader, T3 (test_html.odin): one-argument, sweepable. The shadow
+		// The program without the HTML view, as it is sold (test_htmloff.odin).
+		if os.args[1] == "nohtmltest" {
+			if !require_scratch_session("nohtmltest") {return true}
+			return mode_done("nohtmltest", no_html_view_test())
+		}
+
+		// The HTML reader, T3 (test_html.odin): sweepable with `sweep.ps1 -Html`, on a
+		// build with the switch on (html_switch.odin; elsewhere each says so). The shadow
 		// Document's lifetime, the sync through the source map, and the shadow as
 		// the preview draws it. Each turns the dark reader on for itself.
 		if os.args[1] == "htmlshadowtest" {

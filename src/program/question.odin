@@ -375,6 +375,7 @@ question_view :: proc(app: ^App, q: ^Question) -> (v: Question_View) {
 				v.body = "Newtpad could not back up these changes. If you close without saving, they are lost."
 			}
 		}
+		if d != nil && d.waited > 0 && q.half == .Fine && !d.disk_gone {v.body = wait_question_body(app, d)}
 		if d != nil && pieces_held(d) {v.body = "Parts of this text are gone, because the file changed on disk. " + PIECES_STAY}
 		v.focus = 0 // Save loses nothing
 	case .Reload:
@@ -983,10 +984,12 @@ close_now :: proc(app: ^App, slot: int, w: ^plat.Window = nil) {
 	slot_no := app.docs[slot].backup_slot
 	half_saved_let_go(app.docs[slot])
 	half_saved_open_say(app, app.docs[slot]) // before the tab goes: which file it was
-	closed_push(app, app.docs[slot])
+	if !wait_visitor(app, app.docs[slot]) {closed_push(app, app.docs[slot])}
+	wait_tab_closes(app, app.docs[slot])
 	last := app_live_count(app) == 1
 	app_close(app, slot)
 	backup_drop(slot_no) // after the workers that could write it
+	waits_settle(app) // the program that waited for the file goes on now
 	// Not under an Error that is not read yet, or the message would go with the window.
 	if last && !app_error_active(app) && plat.instance_other_window(w) {w.should_close = true}
 }

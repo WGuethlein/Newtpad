@@ -191,6 +191,7 @@ FIND_SEED_MAX :: 255
 // there is what they are working on), and not the match Find itself selected.
 @(optimization_mode = "favor_size")
 find_seed :: proc(doc: ^Document) -> (string, bool) {
+	if doc.find.all.on {return "", false} // the text and its selection are not on the screen
 	if find_field_has_keys(doc) || find_sel_is_own(doc) {return "", false}
 	return doc_view_sel_text(doc, FIND_SEED_MAX)
 }
@@ -217,6 +218,7 @@ find_close :: proc(doc: ^Document) {
 	find_own_keep(doc)
 	hide_row_close(doc)
 	doc.find.active = false
+	doc.find.all = {}
 	doc.find.text_keys = false
 	doc.find.headroom = 0
 	doc.filter = false
@@ -261,13 +263,19 @@ Find_Env :: struct {
 	split:  f32, // app.settings.split_frac: the editor pane's right edge in Split
 	count:  string, // find_bar_count's text ("3 of 26", "No matches", an error)
 	danger: bool, // no matches, or the pattern does not compile
+	act:    string, // over the list of all tabs: what the one button of the replace row says...
+	ready:  bool, // ...and whether a press does it now
 }
 
 @(optimization_mode = "favor_size")
 find_env :: proc(app: ^App, doc: ^Document) -> (e: Find_Env) {
 	e.scope = find_scope(app)
 	e.split = app.settings.split_frac if app != nil else 0.5
-	if doc != nil && doc.find.active {e.count, e.danger = find_bar_count(app, doc)}
+	if doc != nil && doc.find.active {
+		if doc.find.all.on {all_sum(app, doc)}
+		e.count, e.danger = find_bar_count(app, doc)
+		if all_replacing(doc) {e.act, e.ready = all_replace_label(doc)}
+	}
 	return
 }
 
@@ -310,9 +318,10 @@ find_option_on :: proc(doc: ^Document, scope: Find_Scope, k: int) -> bool {
 }
 
 FIND_LINK_FILTER :: "Show only lines with this text" // spec / the owner's picture
+FIND_LINK_ALL :: "Show the lines of all tabs" // ...with All tabs on
 // The bar's one way out of the filter. "Show all lines" says what comes; where all
 // lines show already (nothing typed yet, a table, the reader) that would be no change.
-FIND_BAR_ENDS := [2]string{"Show all lines", "Close filter"}
+FIND_BAR_ENDS := [3]string{"Show all lines", "Close filter", "Close list"} // (the last: of all tabs)
 FIND_BAR_SWITCH := [2]string{"Show nearby lines", "Nearby"} // the second for want of room
 FIND_BAR_AS_TEXT :: "Show as text"
 
@@ -348,7 +357,7 @@ FILTER_BAR_TWO_ROWS := false
 // editor pane's right edge -- the divider in Split, so the card never covers the
 // preview.
 find_card_editor :: proc(doc: ^Document, winw, split: f32) -> ui.Rect {
-	return {0, CHROME_TOP, doc_editor_right(doc, winw, split), 1 << 20}
+	return {0, view_top(doc), doc_editor_right(doc, winw, split), 1 << 20}
 }
 
 // THE SURFACE, laid out in the shape it has now. Empty (shown false) when find is
@@ -375,6 +384,7 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 	V.hide_typed = doc.find.hide.row
 	in_.act_w = {chrome_text_w(text, "Replace", UI_PX), chrome_text_w(text, "Replace all", UI_PX)}
 	if V.hide_typed {in_.act_w = {chrome_text_w(text, HIDE_BUTTON, UI_PX), 0}}
+	if env.act != "" {in_.act_w = {chrome_text_w(text, env.act, UI_PX, .UI_Semibold), 0}}
 	if bar {
 		in_.two_rows = FILTER_BAR_TWO_ROWS
 		widths: [ui.FIND_HIDE_MAX]f32
@@ -389,22 +399,24 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 		in_.lines_w = {max(find_lines_w(text, long), find_lines_w(text, wl)), max(find_lines_w(text, short), find_lines_w(text, ws))}
 		for s, i in FIND_BAR_SWITCH {in_.sw_lbl_w[i] = chrome_text_w(text, s, UI_SMALL_PX)}
 		hides := doc_filtering(doc) && !doc_read_only_view(doc)
-		V.end_label = FIND_BAR_ENDS[0 if hides else 1]
+		V.end_label = FIND_BAR_ENDS[2 if doc.find.all.on else 0 if hides else 1]
 		in_.end_w = chrome_text_w(text, V.end_label, UI_SMALL_PX)
 		for s in FIND_BAR_ENDS {in_.end_wide = max(in_.end_wide, chrome_text_w(text, s, UI_SMALL_PX))}
-		if doc_read_only_view(doc) && !about_tab(doc) {
+		if doc_read_only_view(doc) && !about_tab(doc) && !doc.find.all.on {
 			in_.show_w = chrome_text_w(text, FIND_BAR_AS_TEXT, UI_SMALL_PX)
 			in_.line_w = {find_lines_w(text, long), find_lines_w(text, short)}
 		}
 		in_.scan = -1
-		if !find_settled(doc) && doc.search.total > 0 {
+		if doc.find.all.on {
+			if !doc.find.all.final && !doc.find.bad {in_.scan = doc.find.all.scan}
+		} else if !find_settled(doc) && doc.search.total > 0 {
 			in_.scan = f32(f64(find_scanned(doc)) / f64(doc.search.total))
 		}
 		V.L = ui.find_bar_layout(in_, find_card_metrics(), find_bar_metrics())
 		V.lines_full = long
 		V.lines_text = long if V.lines_long else short
 	} else {
-		V.link_label = FIND_LINK_FILTER
+		V.link_label = FIND_LINK_ALL if env.scope.on else FIND_LINK_FILTER
 		in_.link_w = chrome_text_w(text, V.link_label, UI_SMALL_PX)
 		V.L = ui.find_card_layout(in_.c, find_card_metrics())
 	}
@@ -416,7 +428,7 @@ find_card :: proc(doc: ^Document, text: ^plat.Text, winw: f32, env: Find_Env) ->
 	// keeps its field (the query and replacement persist) but loses its buttons,
 	// so a control that looks live and does nothing is never drawn. Split is NOT
 	// read-only -- its left half is the editor.
-	if doc_read_only_view(doc) {V.acts = {}}
+	if doc_read_only_view(doc) && !doc.find.all.on {V.acts = {}}
 	return
 }
 
@@ -439,7 +451,7 @@ find_hit_cmd :: proc(V: Find_Card_View, h: ui.Find_Hit) -> Command_Id {
 	case .Chip_X:
 		return V.chip_cmd[h.index]
 	case .Replace:
-		return .Hide_Confirm if V.hide_typed else .Find_Replace_One
+		return .Hide_Confirm if V.hide_typed else .Find_Replace_All if V.env.act != "" else .Find_Replace_One
 	case .Replace_All:
 		return .Find_Replace_All
 	case .Link:
@@ -823,9 +835,11 @@ find_detach_view :: proc(doc: ^Document) {
 // unfiltered document on screen until the worker caught up.
 find_absorb_append :: proc(doc: ^Document) {
 	f, s := &doc.find, &doc.search
+	find_count_append(doc)
 	// Nothing live to keep: closed, already owed a restart, or never run.
 	if !f.active || f.dirty || s.store == nil {
-		find_invalidate(doc)
+		search_stop(doc)
+		f.dirty = true
 		return
 	}
 	// Still scanning the old bytes (over a view, which the append does not
@@ -1238,18 +1252,34 @@ find_recompute_core :: proc(doc: ^Document, no_jump: bool, hold := false) {
 // tab's own find bar will find when a step lands there. Owned by the Document,
 // so doc_close, a reload and fault recovery stop it where they stop doc.search
 // (search_release, find_invalidate).
+//
+// THE LIST OF ALL TABS (all_list.odin) needs the matches too. Then the count keeps a store,
+// as doc.search does, and `view` is what of it shows. A log that grows is searched on from
+// its old end (find_count_on), so its rows stay where they are.
 Find_Count :: struct {
 	s:      Search, // count-only: store == nil (emit)
-	key:    u64, // find_query_key of the query it counts
+	key:    u64, // find_all_key of the query it counts
 	rev:    u64, // doc.revision it was started at
-	length: int, // ...and doc.pt.length (an append moves no revision)
+	length: int, // ...and doc.pt.length
 	live:   bool, // `s` holds a count started for (key, rev, length)
+	view:   Match_View, // the matches of `s.store`, for the main thread. Taken by find_count_look
+	serial: u64, // another number for each count (all_peek)
+	set:    ^base.Text_Set, // the texts whose lines are left out, its own copy; nil: none
+	owed:   bool, // the file got longer since: search on when this scan has ended
 }
 
 // Does `c` describe this document now, for this query?
 find_count_current :: proc(doc: ^Document, key: u64) -> bool {
 	c := &doc.fcount
-	return c.live && c.key == key && c.rev == doc.revision && c.length == doc.pt.length
+	return c.live && c.key == key && c.rev == doc.revision && (c.owed || c.length == doc.pt.length)
+}
+
+// What a tab in the background is searched for.
+Count_Ask :: struct {
+	query:                        []u8,
+	regex, case_sens, whole_word: bool,
+	keep:                         bool, // the matches too, not only their number
+	hide:                         []string, // texts whose lines are left out
 }
 
 // Start counting `query` in `doc`. A buffer at or below SEARCH_SYNC_MAX is
@@ -1258,22 +1288,38 @@ find_count_current :: proc(doc: ^Document, key: u64) -> bool {
 // Returns whether a worker was started. `spawn` false: no worker is free. What is left to
 // count then waits for one (find_count_waiting, find_count_go).
 find_count_start :: proc(doc: ^Document, key: u64, query: []u8, regex, case_sens, whole_word: bool, spawn := true) -> (worker: bool) {
+	return find_count_ask(doc, key, {query = query, regex = regex, case_sens = case_sens, whole_word = whole_word}, spawn)
+}
+
+find_count_ask :: proc(doc: ^Document, key: u64, ask: Count_Ask, spawn := true) -> (worker: bool) {
+	query := ask.query
 	find_count_stop(doc)
 	c := &doc.fcount
+	@(static) serial: u64
+	serial += 1
+	c.serial = serial
 	s := &c.s
 	s^ = {}
 	s.at = {pos = 0, n = 0, last_nl = -1, nlines = 0, prev = 0, last = -1}
 	s.total = doc.pt.length
-	s.regex, s.case_sens, s.whole_word = regex, case_sens, whole_word
+	s.regex, s.case_sens, s.whole_word = ask.regex, ask.case_sens, ask.whole_word
 	s.query = make([]u8, len(query))
 	copy(s.query, query)
 	c.key, c.rev, c.length, c.live = key, doc.revision, doc.pt.length, true
-	if len(s.query) != len(query) {
+	made := true
+	if len(ask.hide) > 0 {c.set, made = base.text_set_make(ask.hide, !ask.case_sens)}
+	s.hidden, s.lines = c.set, c.set != nil && len(query) == 0
+	if made && ask.keep {
+		s.store = store_new(s.spec, s.total)
+		made = s.store != nil
+	}
+	if !made || len(s.query) != len(query) {
 		intrinsics.atomic_store(&s.truncated, true)
 		intrinsics.atomic_store(&s.done, true)
 		return false
 	}
 	if doc.pt.length <= SEARCH_SYNC_MAX {
+		defer c.view = store_view(s.store)
 		scan_all(s, &doc.pt, max(int))
 		// A fault ends it: nothing more is coming (find_recompute_core's rule). A
 		// pattern that used up REGEX_WORK goes on in a worker.
@@ -1312,6 +1358,55 @@ search_go :: proc(doc: ^Document, s: ^Search) {
 	intrinsics.atomic_store(&s.done, true)
 }
 
+// Take what its worker has published. Once per frame (find_all_tick).
+find_count_look :: proc(doc: ^Document) {
+	c := &doc.fcount
+	if c.s.store != nil {c.view = store_view(c.s.store)}
+}
+
+// The file got longer (find_absorb_append, right after the revision moved). The matches that
+// were found stay, and the scan goes on behind them. A count without its matches starts again.
+@(private = "file")
+find_count_append :: proc(doc: ^Document) {
+	c := &doc.fcount
+	if !c.live || c.s.store == nil || c.rev != doc.revision - 1 {
+		find_count_stop(doc)
+		return
+	}
+	c.rev, c.owed = doc.revision, true
+}
+
+// Search on over what the file got: find_extend, for a tab in the background. True: a worker
+// does it. The scan before it has ended.
+find_count_on :: proc(doc: ^Document) -> (worker: bool) {
+	c := &doc.fcount
+	s := &c.s
+	find_count_reap(doc)
+	again := intrinsics.atomic_load(&s.fault) || intrinsics.atomic_load(&s.bad_pattern) || intrinsics.atomic_load(&s.truncated)
+	if !s.regex {for b in s.query {if b == '\n' {again = true}}} // such a match can lie over the old end
+	if again {
+		c.live = false // find_all_tick starts it from the top
+		return false
+	}
+	c.owed = false
+	ls := clamp(s.at.last_nl + 1, 0, doc.pt.length)
+	s.at = store_trim(s.store, ls, {pos = ls, n = store_view(s.store).n, last_nl = ls - 1, nlines = s.at.nlines, prev = '\n' if ls > 0 else 0, last = -1})
+	s.store.total, s.total, c.length = doc.pt.length, doc.pt.length, doc.pt.length
+	c.view = store_view(s.store)
+	intrinsics.atomic_store(&s.count, s.at.n)
+	intrinsics.atomic_store(&s.scanned, s.at.pos)
+	intrinsics.atomic_store(&s.done, false)
+	intrinsics.atomic_store(&s.cancel, false)
+	if doc.pt.length - s.at.pos <= SEARCH_SYNC_MAX {
+		scan_all(s, &doc.pt, max(int))
+		c.view = store_view(s.store)
+		if intrinsics.atomic_load(&s.fault) {intrinsics.atomic_store(&s.done, true)}
+		if intrinsics.atomic_load(&s.done) {return false}
+	}
+	search_go(doc, s)
+	return true
+}
+
 // Stop and forget the count: join the worker, drop its view and its query.
 find_count_stop :: proc(doc: ^Document) {
 	c := &doc.fcount
@@ -1327,7 +1422,10 @@ find_count_stop :: proc(doc: ^Document) {
 		delete(s.query)
 		s.query = nil
 	}
-	c.live = false
+	store_free(s.store)
+	base.text_set_free(c.set) // after the store, whose spec names it
+	s.store, s.hidden, c.set, c.view = nil, nil, nil, {}
+	c.live, c.owed = false, false
 }
 
 // The count as published so far. `done` once the scan has ended.
@@ -2350,6 +2448,7 @@ Subst :: struct {
 	arena:   mem.Dynamic_Arena, // owns all of the below
 	re:      Pattern,
 	m:       Machine,
+	quick:   bool, // for a picture: nobody asks whether Esc was pressed
 	src:     [dynamic]u8, // the text of the match in hand
 	pos:     [][2]int, // its groups in `src`
 	// Capture groups the pattern declares, NOT counting the whole match. This is what
@@ -2431,7 +2530,7 @@ find_subst_one :: proc(sub: ^Subst, pt: ^base.Piece_Table, m, mlen: int, repl: [
 			sub.ok = false // the callers ask for a refusal before they write (edit_mem_failed)
 			return
 		}
-		sub.m.ask = replace_stop_asked
+		if !sub.quick {sub.m.ask = replace_stop_asked}
 	}
 	resize(&sub.src, mlen)
 	resize(&sub.src, base.pt_read(pt, m, sub.src[:]))
@@ -2676,22 +2775,36 @@ Replace_All :: struct {
 // find_replace_current. This one matters more. A search that selects its nearest match
 // drops a live rectangle too, but only when a match is left, and this is the one operation
 // that removes them all: the rectangle would stay, on rows that have moved.
-find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
+//
+// `with`: it is the list of all tabs that asks (all_replace.odin), for results that stand in
+// Find.view for the moment. The tab's own Find, its field and its place in the text have
+// nothing to do with it.
+Replace_With :: struct {
+	repl:   []u8,
+	out:    ^All_Out, // the lines that are left alone, nil: none
+	places: []^int, // offsets that move with the text
+	held:   bool, // the tab's own search is the one that found them, and it goes on
+}
+
+find_replace_all_ex :: proc(doc: ^Document, with: ^Replace_With = nil) -> (r: Replace_All) {
 	place := doc.filter_return // find_replace_begin saves it in the filter
 	defer if r.why != .Done {doc.filter_return = place} else if block_active(doc) {block_clear(doc)}
 	f := &doc.find
 	s := &doc.search
-	r.complete = find_merged(doc) && !f.truncated && !search_faulted(doc)
+	r.complete = with != nil || find_merged(doc) && !f.truncated && !search_faulted(doc)
 	v := f.view
 	if v.n == 0 {return}
-	if f.truncated {
+	if with == nil && f.truncated {
 		r.why = .Not_All
 		return
 	}
 
 	// The pattern of the search that found them, and not what the field says now.
-	use_sub := s.regex && len(s.query) > 0 && find_subst_wanted(f.replace[:])
-	text_max := v.n * len(f.replace)
+	regex, case_sens, query := s.regex, s.case_sens, s.query
+	repl := f.replace[:]
+	if with != nil {regex, case_sens, query, repl = v.st.spec.regex, v.st.spec.case_sens, v.st.spec.query, with.repl}
+	use_sub := regex && len(query) > 0 && find_subst_wanted(repl)
+	text_max := v.n * len(repl)
 	if use_sub {text_max += min(v.st.total, v.n * 256)} // a guess: the groups are parts of the text
 	gap: int
 	room: bool
@@ -2702,24 +2815,29 @@ find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
 	}
 
 	cur := -1
-	if m, _, ok := find_current_match(doc); ok {cur = m}
+	if m, _, ok := find_current_match(doc); ok && with == nil {cur = m}
 	p := find_replace_begin(doc, cur)
+	if with != nil {p.filter = true} // nobody was in this text: the caret stays at its place in it
 	// The list and the expansions: short ones, for want of memory, are not used.
 	context.allocator, context.temp_allocator = edit_mem_begin()
 
 	sub: Subst
 	defer find_subst_end(&sub)
 	if use_sub {
-		find_subst_begin(&sub, s.query, s.case_sens)
+		find_subst_begin(&sub, query, case_sens)
 		use_sub = sub.ok
 	}
 	old_lines := 0
-	if !s.regex {for b in s.query {if b == '\n' {old_lines += 1}}}
+	if !regex {for b in query {if b == '\n' {old_lines += 1}}}
 	rep := make([dynamic]u8)
 	defer delete(rep)
 
 	had := subst_fault_begin(doc)
-	m := many_begin(doc, gap, {&p.cursor, &p.anchor, &p.top})
+	places := make([dynamic]^int, context.temp_allocator)
+	append(&places, &p.cursor, &p.anchor, &p.top)
+	if with != nil {append(&places, ..with.places)}
+	out_next := 0
+	m := many_begin(doc, gap, places[:])
 	w: Match_Walk
 	defer match_walk_end(&w)
 	next, same, seen := 0, 0, 0
@@ -2729,11 +2847,12 @@ find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
 		if !ok {break}
 		seen += 1
 		if seen & (1 << 12 - 1) == 0 && replace_stop_asked() {break}
+		if with != nil && all_match_out(with.out, at, &out_next) {continue}
 		if !find_keep(&next, at, n) {continue}
-		text := f.replace[:]
+		text := repl
 		if use_sub {
 			clear(&rep)
-			find_subst_one(&sub, &doc.pt, at, n, f.replace[:], &rep)
+			find_subst_one(&sub, &doc.pt, at, n, repl, &rep)
 			if doc.pt.fault || edit_mem_refused() || g_replace_stopped {break}
 			text = rep[:]
 		}
@@ -2779,8 +2898,8 @@ find_replace_all_ex :: proc(doc: ^Document) -> (r: Replace_All) {
 	}
 	r.replaced = count
 	find_replace_end(doc, &p)
-	find_recompute(doc)
-	if doc.filter {filter_return_apply(doc)}
+	if with == nil || with.held {find_recompute(doc)}
+	if doc.filter && with == nil {filter_return_apply(doc)}
 	return
 }
 
@@ -3181,7 +3300,7 @@ filter_end :: proc(doc: ^Document) {
 // filter (filter_end), save it.
 @(optimization_mode = "favor_size")
 filter_return_save :: proc(doc: ^Document) {
-	if !filter_list_takes_keys(doc) {return} // nothing listed: no place to come back to
+	if doc.find.all.on || !filter_list_takes_keys(doc) {return} // nothing listed: no place to come back to
 	live := filter_sel_live(doc)
 	cur, _, cok := find_current_match(doc)
 	// Remember the place for Ctrl+L to come back to.

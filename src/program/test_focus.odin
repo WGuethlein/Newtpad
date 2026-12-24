@@ -555,7 +555,7 @@ when NEWTPAD_TESTS {
 				c = B.plus
 			case .Search:
 				c = B.search
-			case .Find, .Sheet, .Question, .Notice_Action, .Notice_Close, .Tab_Note:
+			case .Find, .Sheet, .Question, .Notice_Action, .Notice_Close, .Tab_Note, .Wait_Close:
 			}
 			r, stroke, ok := ft_drawn(&app, &h, W, H)
 			if w := ft_want(c, 0, B.height); !ok || r != w || stroke != sx(2) || c.w <= 0 {

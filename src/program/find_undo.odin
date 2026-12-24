@@ -299,13 +299,14 @@ find_undo_run :: proc(app: ^App, doc: ^Document, redo: bool) -> bool {
 	if doc == nil || !doc.find.active || find_text_has_keys(doc) {return false}
 	in_list := find_list_has_keys(doc)
 	rep := fh_replace(doc, redo)
+	if doc.find.all.on {rep = nil} // a replace in all tabs goes back in all of them (all_undo_is_next)
 	switch {
 	case fh_first(doc, rep, redo) && (!in_list || fh_top_is_hides(doc, redo)): // the labels are in sight from the list too
 		fh_step(doc, redo)
 	case rep != nil:
 		fh_replace_run(app, doc, rep^, redo)
 	case in_list:
-		app_note(app, FILTER_READ_ONLY_NOTE)
+		app_note(app, ALL_READ_ONLY_NOTE if doc.find.all.on else FILTER_READ_ONLY_NOTE)
 	case !redo && len(doc.undo) > 0:
 		app_note(app, FIND_UNDO_HIDDEN_NOTE if doc.filter else FIND_UNDO_TEXT_NOTE)
 	}
@@ -323,13 +324,22 @@ Replaced_Tab :: struct {
 	id:  u64, // Find_Replaced.id. A reload forgets the replaces, so an old number finds nothing
 }
 
-replace_undo_reset :: proc(app: ^App) {if app != nil {clear(&app.replaced)}}
+replace_undo_reset :: proc(app: ^App) {
+	if app == nil {return}
+	clear(&app.replaced)
+	clear(&app.replace_again)
+	app.all.undo = {}
+}
 
-// `before`: the text's state before the replace that was just run. The same now: it
-// changed nothing, and there is nothing to take back.
+// `before`: the text's state before the replace that was just run. False, the same now: it
+// changed nothing, and there is nothing to take back. `first`: the first tab of this replace.
+// Only then the replace before it is forgotten: a press that changed nothing leaves it its Undo.
 @(optimization_mode = "favor_size")
-replace_undo_add :: proc(app: ^App, doc: ^Document, before: u64) {
-	if app != nil && doc.state_id != before {append(&app.replaced, Replaced_Tab{doc.gen, doc.state_id})}
+replace_undo_add :: proc(app: ^App, doc: ^Document, before: u64, first: bool) -> bool {
+	if app == nil || doc.state_id == before {return false}
+	if first {replace_undo_reset(app)}
+	append(&app.replaced, Replaced_Tab{doc.gen, doc.state_id})
+	return true
 }
 
 @(private = "file")
@@ -347,12 +357,41 @@ replace_undo_live :: proc(app: ^App) -> bool {
 	return false
 }
 
+// Ctrl+Y in the list of all tabs: what the button took back is made again, in each tab where
+// nothing else happened since.
+@(private = "file")
+replace_again_find :: proc(app: ^App, t: Replaced_Tab) -> (^Document, ^Find_Replaced) {
+	for d in app.docs {
+		if d == nil || d.gen != t.gen {continue}
+		if r := fh_next(d, true); r != nil && r.id == t.id {return d, r}
+	}
+	return nil, nil
+}
+
+replace_again_live :: proc(app: ^App) -> bool {
+	for t in app.replace_again {if d, _ := replace_again_find(app, t); d != nil {return true}}
+	return false
+}
+
+replace_again_run :: proc(app: ^App) {
+	clear(&app.replaced)
+	for t in app.replace_again {
+		d, r := replace_again_find(app, t)
+		if d == nil {continue}
+		fh_replace_run(app, d, r^, true)
+		if d.state_id == t.id {append(&app.replaced, t)}
+	}
+	clear(&app.replace_again)
+	if n := len(app.replaced); n > 0 {replaced_notice(app, fmt.tprintf("Replaced again in %s.", count_noun(n, "tab", "tabs")), 0)}
+}
+
 // The button. In each tab where the replace is still the newest change. The others keep it,
 // and a card says so: their names, or how many.
 @(optimization_mode = "favor_size")
 replace_undo_run :: proc(app: ^App) {
 	n, left := 0, 0
 	name := ""
+	clear(&app.replace_again)
 	for t in app.replaced {
 		// A value that is still being typed in a cell is written first. It is then the newest
 		// change, and this button undoes nothing in that tab.
@@ -369,6 +408,7 @@ replace_undo_run :: proc(app: ^App) {
 		}
 		n += 1
 		fh_replace_run(app, d, r^, false)
+		append(&app.replace_again, t)
 	}
 	switch {
 	case n == 0:

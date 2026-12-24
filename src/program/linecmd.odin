@@ -86,6 +86,11 @@ line_unresolved :: proc(doc: ^Document) -> Line_Result {
 // last line's CONTENT end (terminator excluded), and that terminator's length.
 line_cmd_region :: proc(doc: ^Document) -> (lo, hi, term: int, res: Line_Result) {
 	sel_lo, sel_hi := doc_sel_range(doc)
+	return line_region(doc, sel_lo, sel_hi)
+}
+
+// ...of any selection: several carets have several (carets_lines.odin).
+line_region :: proc(doc: ^Document, sel_lo, sel_hi: int) -> (lo, hi, term: int, res: Line_Result) {
 	l, lo_exact := base.pt_line_start_cap(&doc.pt, sel_lo, LINE_CMD_MAX_BYTES)
 	if !lo_exact {return 0, 0, 0, line_unresolved(doc)}
 	// Column 0 of the next line is not that line (VS Code's rule).
@@ -123,7 +128,6 @@ line_read :: proc(doc: ^Document, lo, hi: int) -> (buf: []u8, res: Line_Result) 
 }
 
 // The document's own terminator, for a line that has none to copy.
-@(private = "file")
 doc_eol_bytes :: proc(doc: ^Document) -> string {return "\r\n" if doc.eol == .CRLF else "\n"}
 
 // One write, one undo step. `edits` (original coordinates, relative to nothing --
@@ -490,8 +494,11 @@ doc_change_case :: proc(doc: ^Document, mode: Case_Mode) -> Line_Result {
 	if had_sel {
 		if forward {doc.anchor, doc.cursor = lo, lo + len(out)} else {doc.anchor, doc.cursor = lo + len(out), lo}
 	} else {
-		// The word changed under a bare caret: keep the caret where it was in it.
-		p := min(caret, lo + len(out))
+		// The word changed under a bare caret: keep the caret where it was in it. Not at the same
+		// byte: a letter can have become longer (ß and ẞ).
+		head := case_convert(buf[:clamp(caret - lo, 0, len(buf))], mode)
+		p := base.whole_land(&doc.pt, lo + len(head))
+		delete(head)
 		doc.anchor, doc.cursor = p, p
 	}
 	doc.last_edit_at = doc.cursor

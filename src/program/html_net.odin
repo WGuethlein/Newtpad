@@ -44,6 +44,9 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
+// The switch (html_switch.odin). Around the whole file, and not indented for it.
+when HTML_VIEW {
+
 HTML_NET_WORKERS :: 2
 HTML_IMG_NET_CAP :: 8 * 1024 * 1024 // one image, downloaded
 HTML_NET_WALL_MS :: 15_000 // one image, all its hops
@@ -393,3 +396,5 @@ when NEWTPAD_TESTS {
 		n.bytes_total = 0
 	}
 }
+
+} // when HTML_VIEW

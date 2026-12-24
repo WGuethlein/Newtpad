@@ -550,7 +550,10 @@ when NEWTPAD_TESTS {
 		r = doc_select_next(&d)
 		ec_chk(bad, r == .Found && d.anchor == 19 && d.cursor == 22, fmt.tprintf("next line: %v [%d,%d]", r, d.anchor, d.cursor))
 		r = doc_select_next(&d)
-		ec_chk(bad, r == .Wrapped && d.anchor == 0 && d.cursor == 3, fmt.tprintf("wraps to the top: %v [%d,%d]", r, d.anchor, d.cursor))
+		ec_chk(bad, r == .No_More && carets_count(&d) == 3 && d.anchor == 19, fmt.tprintf("all three have a caret now: %v, %d carets [%d,%d]", r, carets_count(&d), d.anchor, d.cursor))
+		carets_end(&d)
+		r = doc_select_next(&d)
+		ec_chk(bad, r == .Wrapped && d.anchor == 0 && d.cursor == 3, fmt.tprintf("from the last one alone it wraps to the top: %v [%d,%d]", r, d.anchor, d.cursor))
 		ec_chk(bad, select_next_note(r) == "Select Next went back to the top.", "...with a notice")
 		// Part of a word finds it anywhere (not whole-word).
 		d.anchor, d.cursor = 8, 10 // "fo" of foobar

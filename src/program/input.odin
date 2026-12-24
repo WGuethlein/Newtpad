@@ -40,6 +40,8 @@ frame_input :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 
 @(private = "file")
 frame_event :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Frame_Doc, line_h, px, char_w: f32, ev: plat.Input_Event) {
+	if !key_held_event(app, ev) {return}
+	defer app.key_held.repeat = false
 	// Alt+Tab away must not leave a dropdown drawn over another window.
 	if ev.kind == .Focus_Lost {menu_close(app)}
 	app.menu.keyed = true // the menus belong to the keys until the pointer moves
@@ -79,7 +81,8 @@ frame_event :: proc(app: ^App, window: ^plat.Window, text: ^plat.Text, fd: ^Fram
 	case .Key:
 		r := key_route(app, doc, ev.ev, fd.trows)
 		if r.consumed {return} // the cell editor's, or a field's Ctrl+A
-		if ev.repeat && (command_runs_once(r.cmd) || r.cmd == .Region_Activate && app.focus.region == .Notice) {return}
+		if carets_late_repeat(doc, ev, r.cmd) {return}
+		if ev.repeat && r.cmd == .Region_Activate && app.focus.region == .Notice {return}
 		// The table's own keys: F2 and Ctrl+Up and Down. The others are the text's
 		// commands, with a meaning of their own there (table_cmd).
 		if r.ctx == .Editor && table_key(app, doc, text, r.cmd, ev.ev, fd.trows) {return}
@@ -118,6 +121,8 @@ frame_char :: proc(app: ^App, doc: ^Document, text: ^plat.Text, r: rune, table_r
 		// No field there. Space opens the focused control, as Enter does (it has no
 		// Key, so it comes as a character).
 		if r == ' ' {return .Footer_Activate if app.footer.focus else .Region_Activate}
+	case r == ' ' && all_replacing(doc) && find_list_has_keys(doc):
+		return .List_Leave_Out // it has no Key, so it comes as a character
 	case doc.find.active && !find_text_has_keys(doc):
 		// With the card open and the keyboard in the text (find_keys.odin), letters are text.
 		find_input_rune(doc, r)

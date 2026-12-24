@@ -526,6 +526,7 @@ table_summary_layout :: proc(doc: ^Document, t: ^plat.Text, height, px, char_w: 
 	sm.text, sm.head = text, text
 	sm.x = TABLE_CELL_PAD_X
 	sm.y = table_summary_y(doc, height, px)
+	if sm.y < table_rows_top(px) {return} // no room below the header: no summary (h is 0)
 	sm.h = table_summary_h(px)
 	if ce <= cs || char_w <= 0 {return}
 	sm.head, sm.clear_text = text[:cs], text[cs:ce]
@@ -2955,8 +2956,7 @@ table_draw :: proc(gfx: ^plat.Gfx, qp: ^plat.Quad_Pipeline, text: ^plat.Text, do
 	// sorted by Date desc · click to clear` is far wider than a one-column CSV), so
 	// a band clipped to cright would leave its own words -- and the clickable run
 	// among them -- hanging off the end of it.
-	{
-		sm := table_summary_layout(doc, text, height, px, char_w)
+	if sm := table_summary_layout(doc, text, height, px, char_w); sm.h > 0 {
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, sm.y}, size = {right, sm.h}, color = g_theme[.Bg_Raised]}})
 		plat.quads_draw(gfx, qp, []plat.Quad{{pos = {0, sm.y}, size = {right, hairline()}, color = g_theme[.Border_Strong]}})
 		// Text_Muted, the same tier the row-number gutter and the em dash take, and

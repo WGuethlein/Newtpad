@@ -170,7 +170,7 @@ HANDOVER_TIMEOUT_MS :: u32(3000)
 // SendMessageW: that waits forever on a window whose thread does not pump, and
 // the launch that called it becomes one more process that never ends (the project notes -- the ghost primary). ABORTIFHUNG gives up at once on a window the system
 // already knows is hung.
-@(private = "file")
+@(private)
 instance_ask :: proc(hwnd: win.HWND, msg: win.UINT, lparam: win.LPARAM, timeout_ms: u32) -> (answered: bool, res: win.DWORD_PTR) {
 	SMTO_ABORTIFHUNG :: 0x0002
 	answered = win.SendMessageTimeoutW(hwnd, msg, 0, lparam, SMTO_ABORTIFHUNG, timeout_ms, &res) != 0
@@ -238,7 +238,7 @@ instance_other_window :: proc(w: ^Window) -> bool {
 }
 
 // The top-level window of `class` that carries the primary mark, or nil.
-@(private = "file")
+@(private)
 instance_find_primary_in :: proc(class: string) -> win.HWND {
 	wc := win.utf8_to_wstring(class)
 	prop := win.utf8_to_wstring(store_scoped(PRIMARY_PROP))

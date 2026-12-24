@@ -13,7 +13,7 @@ command_shows_caret :: proc(cmd: Command_Id) -> bool {
 	case .Cursor_Left, .Cursor_Right, .Cursor_Up, .Cursor_Down, .Cursor_Home, .Cursor_End, .Doc_Start, .Doc_End,
 	     .Word_Left, .Word_Right, .Page_Up, .Page_Down,
 	     .Block_Extend_Left, .Block_Extend_Right, .Block_Extend_Up, .Block_Extend_Down, .Block_Extend_Page_Up, .Block_Extend_Page_Down,
-	     .Bookmark_Cycle, .Select_Next_Occurrence:
+	     .Bookmark_Cycle, .Select_Next_Occurrence, .Select_All_Occurrences, .Add_Caret_Above, .Add_Caret_Below, .Remove_Last_Caret:
 		return true
 	case .Eol_LF, .Eol_CRLF: // every byte is rewritten, and nothing happens at the caret
 		return false
@@ -22,13 +22,54 @@ command_shows_caret :: proc(cmd: Command_Id) -> bool {
 }
 
 // A command that one press runs once: held down, the key would open window after window,
-// or turn a mode on and off as fast as the keyboard repeats.
+// turn something on and off as fast as the keyboard repeats, or change the whole text again
+// and again (Replace all of "cat" with "cat cat" doubles it each time, and its Undo button
+// takes back one round). What repeats is what goes on step by step: the caret, a typed letter,
+// Backspace, Undo, Paste, the commands of one line, Replace (one match, and then the next).
 command_runs_once :: proc(cmd: Command_Id) -> bool {
 	#partial switch cmd {
-	case .New_Window, .Toggle_Full_Screen, .Menu_Mode, .Keyboard_Shortcuts:
+	case .New_Window, .Toggle_Full_Screen, .Menu_Mode, .Keyboard_Shortcuts,
+	     .Find_Replace_All, .Select_All_Occurrences, .Insert_Time_Date, .Toggle_Line_Comment, .Md_Toggle_Task,
+	     .Sort_Lines, .Sort_Lines_Desc, .Remove_Duplicate_Lines, .Unwrap_Lines, .Reflow_Paragraph,
+	     .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace, .Format_Document, .Eol_LF, .Eol_CRLF:
 		return true
 	}
 	return false
+}
+
+// The key that is down. ONE PRESS IS ONE RUN of such a command, whatever the way to it: its own
+// key, Enter or Space on a button, a menu, the palette, the answer to a question. The repeats
+// of that key do nothing at all until it is pressed again. They must not: what has the
+// keyboard after the command is something else than before it, and they would act there.
+Key_Held :: struct {
+	repeat: bool, // the event of now is a repeat
+	done:   bool, // the press ran a command that runs once
+	chord:  bool, // the press was with Ctrl or Alt
+}
+
+// Every event that a key makes goes through here first. False: it is a repeat that does nothing.
+key_held_event :: proc(app: ^App, ev: plat.Input_Event) -> bool {
+	if ev.kind != .Key && ev.kind != .Char && ev.kind != .Sys_Char {return true}
+	app.key_held.repeat = ev.repeat
+	if !ev.repeat {
+		app.key_held.done = false
+		app.key_held.chord = ev.ctrl || ev.alt
+	}
+	// WHAT BEGAN WITH CTRL OR ALT NEVER TYPES. Of Ctrl+C or Ctrl+D held a moment too long, Ctrl
+	// often goes up first: the repeats are a plain letter then (or Enter, or Tab), and it
+	// replaced what was selected, at every caret. A caret key and Backspace may go on.
+	if ev.repeat && app.key_held.chord && !ev.ctrl && !ev.alt {
+		if ev.kind != .Key || ev.key == .Enter || ev.key == .Tab {return false}
+	}
+	return !app.key_held.done
+}
+
+// May `cmd` run now? (command_dispatch)
+key_held_runs :: proc(app: ^App, cmd: Command_Id) -> bool {
+	if app == nil || !command_runs_once(cmd) {return true}
+	if app.key_held.repeat {return false}
+	app.key_held.done = true
+	return true
 }
 
 // Text typed in Read view, or an edit that a view does not take: say so, and name the key

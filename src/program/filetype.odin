@@ -318,6 +318,13 @@ file_type_for_path :: proc(path: string) -> (t: File_Type, strength: Ext_Strengt
 	return
 }
 
+// Is this file a page by its name? For a tab whose file is not read yet (tab_later.odin),
+// which has no type until then.
+file_named_html :: proc(path: string) -> bool {
+	t, _ := file_type_for_path(path)
+	return t == .Html
+}
+
 // THE ONLY READER. A nil document (no tab) is Plain.
 doc_file_type :: #force_inline proc(doc: ^Document) -> File_Type {return doc.file_type if doc != nil else .Plain}
 
@@ -353,7 +360,7 @@ Resolve_Why :: enum u8 {
 // so.
 @(optimization_mode = "favor_size")
 doc_type_resolve :: proc(doc: ^Document, why: Resolve_Why, fresh := false) -> (md: bool) {
-	when NEWTPAD_TESTS {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
+	when NEWTPAD_TESTS && HTML_VIEW {doc_type_resolve_count += 1} // htmlshadowtest: the shadow never resolves
 	if doc == nil || doc.kind != .Text {return}
 	// A careful start (start_watch.odin): everything is plain text, unless the user says.
 	if start_careful() && doc.type_src != .User {
@@ -651,7 +658,11 @@ Reader_Kind :: enum u8 {
 doc_reader :: proc(doc: ^Document) -> Reader_Kind {
 	if doc == nil {return .None}
 	r := FILE_TYPES[doc.file_type].reader
-	if r == .None && doc.path == "" {return .Markdown}
+	if r == .None && doc.path == "" {
+		// ...but not a page, which v0.143.15 showed as one: Markdown would show its source.
+		if !HTML_VIEW && doc.file_type == .Html {return .None}
+		return .Markdown
+	}
 	return r
 }
 

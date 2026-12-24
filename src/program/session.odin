@@ -1642,7 +1642,7 @@ session_line_of :: proc(d: ^Document, backup: int) -> Session_Line {
 		size = size,
 		bom = d.had_bom,
 		eol = int(d.eol),
-		md_mode = int(d.md_mode),
+		md_mode = int(doc_md_stored(d)),
 		table = d.table,
 		bookmarks = d.bookmarks[:],
 		header_mode = int(d.table_header_mode),
@@ -1862,6 +1862,13 @@ session_save :: proc(a: ^App, sweep_backups := true, now := time.Tick{}) -> bool
 			// nothing failing, as for any clean tab below.
 			d.backup_failed, d.backup_good = false, false
 			d.backup_retry_at, d.backup_retry_s = {}, 0
+			continue
+		}
+
+		// A file that is here only because another program waits for it is not a tab of the
+		// next start. Its text is, while no file has it.
+		if !needs && wait_visitor(a, d) {
+			d.backup_failed, d.backup_good = false, false
 			continue
 		}
 

@@ -31,7 +31,7 @@ frame_preview_link_click :: proc(app: ^App, gfx: ^plat.Gfx, text: ^plat.Text, wi
 	case h.missing != "":
 		// A wikilink or embed with no note beside the file (P1): say so.
 		app_note(app, fmt.tprintf("No note named %s beside this file.", h.missing))
-	case h.anchor != "":
+	case HTML_VIEW && h.anchor != "":
 		// The HTML reader's `#id`: scroll to it, open nothing.
 		c, ok := md_scroll_ctx(gfx, text, md_pdoc(doc), px, W, H, split_frac)
 		if !ok || !html_anchor_scroll(doc, &c, text, h.anchor, rows) {

@@ -61,7 +61,7 @@ when NEWTPAD_TESTS {
 		hf_program_part(&bad)
 		hf_url_part(&bad)
 		hf_link_part(&bad, dir)
-		hf_html_part(&bad, dir)
+		when HTML_VIEW {hf_html_part(&bad, dir)}
 		hf_editor_part(&bad, dir)
 		return bad
 	}
@@ -326,41 +326,43 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	@(private = "file")
-	hf_html_part :: proc(bad: ^int, dir: string) {
-		fmt.println("-- 4. an HTML link: %22 is a quote mark --")
-		h: Headless_Gpu
-		if !headless_gpu_init(&h, 1000, 700, "handofftest") {
-			hf_chk(bad, false, "an offscreen device came up")
-			return
-		}
-		defer headless_gpu_destroy(&h)
-		a: App
-		a.settings = settings_default()
-		app_new_scratch(&a)
-		defer app_destroy(&a)
-		Row :: struct {
-			href, shown, note: string,
-		}
-		for r in ([]Row {
-				{"N:/team/plan%201.pdf", `N:\team\plan 1.pdf`, ""},
-				{"N:/team/plan.txt%22,%22%5C%5Csecond.invalid%5Cshare%5Cx", "", HF_BAD_PATH},
-				{"N:/team/a%3Fb.txt", "", HF_BAD_PATH},
-			}) {
-			d := hf_tab(fmt.tprintf("<p><a href=\"%s\">a</a></p>", r.href), fmt.tprintf("%s\\page.html", dir))
-			defer {doc_close(d);free(d)}
-			html_view_build_sync(d)
-			hit, ok := hf_preview_hit(&h, d)
-			if !ok {
-				hf_chk(bad, false, fmt.tprintf("%q is a link that can be clicked", r.href))
-				continue
+	when HTML_VIEW {
+		@(private = "file")
+		hf_html_part :: proc(bad: ^int, dir: string) {
+			fmt.println("-- 4. an HTML link: %22 is a quote mark --")
+			h: Headless_Gpu
+			if !headless_gpu_init(&h, 1000, 700, "handofftest") {
+				hf_chk(bad, false, "an offscreen device came up")
+				return
 			}
-			calls, asked, note := hf_follow(&a, d, hit.text, hit.link)
-			_, args := plat.shell_last()
-			if r.shown != "" {
-				hf_chk(bad, calls == 1 && asked == 0 && args == fmt.tprintf("/select,\"%s\"", r.shown), fmt.tprintf("%q: Explorer gets %q (calls %d, asked %d)", r.href, args, calls, asked))
-			} else {
-				hf_chk(bad, calls == 0 && asked == 0 && note == r.note, fmt.tprintf("%q (%q): refused with a notice (calls %d, asked %d, notice %q)", r.href, hit.text, calls, asked, note))
+			defer headless_gpu_destroy(&h)
+			a: App
+			a.settings = settings_default()
+			app_new_scratch(&a)
+			defer app_destroy(&a)
+			Row :: struct {
+				href, shown, note: string,
+			}
+			for r in ([]Row {
+					{"N:/team/plan%201.pdf", `N:\team\plan 1.pdf`, ""},
+					{"N:/team/plan.txt%22,%22%5C%5Csecond.invalid%5Cshare%5Cx", "", HF_BAD_PATH},
+					{"N:/team/a%3Fb.txt", "", HF_BAD_PATH},
+				}) {
+				d := hf_tab(fmt.tprintf("<p><a href=\"%s\">a</a></p>", r.href), fmt.tprintf("%s\\page.html", dir))
+				defer {doc_close(d);free(d)}
+				html_view_build_sync(d)
+				hit, ok := hf_preview_hit(&h, d)
+				if !ok {
+					hf_chk(bad, false, fmt.tprintf("%q is a link that can be clicked", r.href))
+					continue
+				}
+				calls, asked, note := hf_follow(&a, d, hit.text, hit.link)
+				_, args := plat.shell_last()
+				if r.shown != "" {
+					hf_chk(bad, calls == 1 && asked == 0 && args == fmt.tprintf("/select,\"%s\"", r.shown), fmt.tprintf("%q: Explorer gets %q (calls %d, asked %d)", r.href, args, calls, asked))
+				} else {
+					hf_chk(bad, calls == 0 && asked == 0 && note == r.note, fmt.tprintf("%q (%q): refused with a notice (calls %d, asked %d, notice %q)", r.href, hit.text, calls, asked, note))
+				}
 			}
 		}
 	}

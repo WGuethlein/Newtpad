@@ -552,17 +552,19 @@ notice_pointer :: proc(a: ^App, window: ^plat.Window, text: ^plat.Text) -> (k: p
 		return .Hand if h != .Card else .Arrow, true
 	}
 	d := app_active(a)
+	if R := wait_row_view(a, d, text, W); R.shown && ui.rect_hit(R.row, x, y) {return .Hand if ui.rect_hit(R.button, x, y) else .Arrow, true}
 	if d == nil || y < H - doc_bottom_bar_h(d) || y >= H - STATUS_BAR_H {return}
 	_, _, hit := ui.tab_note_hit(tab_note_view(a, d, text, W, H).L, x, y)
 	return .Hand if hit else .Arrow, true
 }
 
-// The keyboard's stops here, from the two layouts: the card's buttons and its close, then
+// The keyboard's stops here, from the layouts: the row of a waited file above the text, the card's buttons and its close, then
 // the buttons of the tab's rows from the top.
 @(optimization_mode = "favor_size")
 notice_focus_stops :: proc(a: ^App, d: ^Document, text: ^plat.Text, W, H: f32) -> []Focus_Stop {
 	out := make([dynamic]Focus_Stop, 0, 8, context.temp_allocator)
 	R := sx(4)
+	if WR := wait_row_view(a, d, text, W); WR.shown {append(&out, Focus_Stop{.Wait_Close, 0, WR.button, sx(6), {kind = .Wait_Close, doc = d.gen}})}
 	if L := notice_layout_for(a, text, W, H); L.shown {
 		for k in 0 ..< L.n_acts {append(&out, Focus_Stop{.Notice_Action, k, L.acts[k], R, {kind = .Notice_Action, card = a.notice_serial, act = k}})}
 		append(&out, Focus_Stop{.Notice_Close, 0, L.close, sx(6), {kind = .Notice_Close, card = a.notice_serial}})

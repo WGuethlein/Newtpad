@@ -40,7 +40,7 @@ import "core:unicode/utf8"
 import base "src:base"
 import plat "src:platform"
 
-when NEWTPAD_TESTS {
+when NEWTPAD_TESTS && HTML_VIEW {
 
 	@(private = "file")
 	ht_chk :: proc(bad: ^int, ok: bool, label: string) {
@@ -84,18 +84,6 @@ when NEWTPAD_TESTS {
 		dir := fmt.aprintf("%s\\newtpad-%s-%d", os.get_env("TEMP", context.temp_allocator), name, time.tick_now()._nsec % 1000000007)
 		os.make_directory(dir)
 		return dir
-	}
-
-	ht_settle :: proc(gfx: ^plat.Gfx) -> bool {
-		trust_settle_for_test() // a picture on a share waits on its zone answer
-		start := time.tick_now()
-		for md_images_pending() {
-			md_images_merge(gfx)
-			if time.duration_seconds(time.tick_since(start)) > 5 {return false}
-			time.sleep(2 * time.Millisecond)
-		}
-		md_images_merge(gfx)
-		return true
 	}
 
 	// --- htmlshadowtest -------------------------------------------------------------
@@ -798,33 +786,6 @@ when NEWTPAD_TESTS {
 	// is never fetched: it waits for consent (T8 draws the action). The worker reads
 	// nothing outside this mode's folder (md_img_test_root counts a foreign key and
 	// skips it), so no case here can reach the network even with a door sabotaged.
-
-	// An 8 x 8 grayscale TIFF, uncompressed: a real image WIC decodes, in a
-	// container the reader does not allow.
-	ht_tiff :: proc() -> []u8 {
-		b := make([dynamic]u8, context.temp_allocator)
-		le16 :: proc(b: ^[dynamic]u8, v: u16) {append(b, u8(v), u8(v >> 8))}
-		le32 :: proc(b: ^[dynamic]u8, v: u32) {append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))}
-		append(&b, 'I', 'I', 42, 0)
-		le32(&b, 8)
-		Ent :: struct {
-			tag, typ: u16,
-			val:      u32,
-		}
-		ents := []Ent{{256, 3, 8}, {257, 3, 8}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {273, 4, 0}, {278, 3, 8}, {279, 4, 64}}
-		data_at := u32(8 + 2 + len(ents) * 12 + 4)
-		le16(&b, u16(len(ents)))
-		for e in ents {
-			le16(&b, e.tag)
-			le16(&b, e.typ)
-			le32(&b, 1)
-			v := data_at if e.tag == 273 else e.val
-			if e.typ == 3 {le16(&b, u16(v));le16(&b, 0)} else {le32(&b, v)}
-		}
-		le32(&b, 0)
-		for i in 0 ..< 64 {append(&b, u8(i * 4))}
-		return b[:]
-	}
 
 	html_image_test_run :: proc() -> int {
 		bad := 0

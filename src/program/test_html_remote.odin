@@ -19,7 +19,7 @@ import "core:time"
 import base "src:base"
 import plat "src:platform"
 
-when NEWTPAD_TESTS {
+when NEWTPAD_TESTS && HTML_VIEW {
 
 	@(private = "file")
 	hr_chk :: proc(bad: ^int, ok: bool, label: string) {

@@ -82,7 +82,7 @@ when NEWTPAD_TESTS {
 		ml_picture_part(&bad, &h, dir)
 		ml_wiki_part(&bad, &h, dir)
 		ml_editor_part(&bad, dir)
-		ml_html_part(&bad, &h, dir)
+		when HTML_VIEW {ml_html_part(&bad, &h, dir)}
 		ml_tip_part(&bad, &h, dir)
 		return bad
 	}
@@ -304,28 +304,30 @@ when NEWTPAD_TESTS {
 		}
 	}
 
-	@(private = "file")
-	ml_html_part :: proc(bad: ^int, h: ^Headless_Gpu, dir: string) {
-		fmt.println("-- 5. an HTML page is read as before --")
-		Row :: struct {
-			src, label: string,
-			hits:       int,
-			target:     string,
-		}
-		for r in ([]Row {
-				{`<p><a href="notes.md">a \_b [c</a></p>`, `a \_b [c`, 1, "notes.md"},
-				{`<p><a href="notes.md">x ![y](z</a></p>`, `x ![y(z`, 2, "notes.md"}, // the converter writes a `]` between two links
-				{`<p><a href="a%20b.md">C:\temp\</a></p>`, `C:\temp\`, 1, "a b.md"},
-				{`<p><a href="https://example.com/a_(b)">a [b](c) d</a></p>`, `a [b(c) d`, 2, "https://example.com/a_(b)"},
-			}) {
-			d := ml_tab(r.src, fmt.tprintf("%s\\page.html", dir))
-			defer {doc_close(d);free(d)}
-			html_view_build_sync(d)
-			label := ml_label(h, d, .Link)
-			hits := md_preview_links(&h.gfx, &h.text, md_pdoc(d), 16, 1000, 700, 0.5)
-			same := len(hits) > 0
-			for x in hits {if x.text != r.target {same = false}}
-			ml_chk(bad, same && label == r.label, fmt.tprintf("%s: %q, every hit to %q (%d hits)", r.src, label, hits[0].text if len(hits) > 0 else "", len(hits)))
+	when HTML_VIEW {
+		@(private = "file")
+		ml_html_part :: proc(bad: ^int, h: ^Headless_Gpu, dir: string) {
+			fmt.println("-- 5. an HTML page is read as before --")
+			Row :: struct {
+				src, label: string,
+				hits:       int,
+				target:     string,
+			}
+			for r in ([]Row {
+					{`<p><a href="notes.md">a \_b [c</a></p>`, `a \_b [c`, 1, "notes.md"},
+					{`<p><a href="notes.md">x ![y](z</a></p>`, `x ![y(z`, 2, "notes.md"}, // the converter writes a `]` between two links
+					{`<p><a href="a%20b.md">C:\temp\</a></p>`, `C:\temp\`, 1, "a b.md"},
+					{`<p><a href="https://example.com/a_(b)">a [b](c) d</a></p>`, `a [b(c) d`, 2, "https://example.com/a_(b)"},
+				}) {
+				d := ml_tab(r.src, fmt.tprintf("%s\\page.html", dir))
+				defer {doc_close(d);free(d)}
+				html_view_build_sync(d)
+				label := ml_label(h, d, .Link)
+				hits := md_preview_links(&h.gfx, &h.text, md_pdoc(d), 16, 1000, 700, 0.5)
+				same := len(hits) > 0
+				for x in hits {if x.text != r.target {same = false}}
+				ml_chk(bad, same && label == r.label, fmt.tprintf("%s: %q, every hit to %q (%d hits)", r.src, label, hits[0].text if len(hits) > 0 else "", len(hits)))
+			}
 		}
 	}
 }

@@ -59,6 +59,7 @@ find_count_words :: proc(current, total: int, more: bool) -> string {
 // `widest`: the same words with the highest number they can come to, every line of the
 // file: what the layout keeps room for.
 filter_lines_text :: proc(doc: ^Document, widest := false) -> (long, short: string) {
+	if doc.find.all.on {return all_lines_text(doc, widest)}
 	n := find_line_count(doc)
 	if widest {n = max(n, doc_line_count(doc))}
 	switch {
@@ -107,6 +108,10 @@ filter_lines_more :: proc(doc: ^Document) -> bool {
 // regex that does not say yet what to look for.
 @(optimization_mode = "favor_size")
 filter_empty_text :: proc(doc: ^Document) -> string {
+	if doc.find.all.on { // all_draw says it in the list, a sentence a row
+		lines := all_empty_text(doc)
+		return strings.trim_space(fmt.tprintf("%s %s", lines[0], lines[1]))
+	}
 	if !doc_filtering(doc) || find_line_count(doc) > 0 {return ""}
 	switch {
 	case doc.find.bad:

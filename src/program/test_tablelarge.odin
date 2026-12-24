@@ -493,14 +493,14 @@ when NEWTPAD_TESTS {
 
 	// A table of 40,000 rows in a tab, in a window without a window.
 	@(private = "file")
-	tl_begin :: proc(name: string, blocks := false) -> (s: Tl) {
+	tl_begin :: proc(name: string, blocks := false, rows := 40_000) -> (s: Tl) {
 		s.a = new(App)
 		s.a.settings = settings_default()
 		s.a.settings.remember_views = false
 		menu_init(&s.a.menu)
 		table_run_frame(s.a) // (what the closed window before this one had to say)
 		app_new_scratch(s.a)
-		text := tl_make(40_000)
+		text := tl_make(rows)
 		defer delete(text)
 		s.p = strings.clone(so_join(so_dir(name), "t.csv"))
 		so_write(s.p, string(text))
@@ -572,7 +572,6 @@ when NEWTPAD_TESTS {
 		g_save_wait_ms = 1
 		defer g_save_wait_ms = 0
 		defer table_run_hook = nil
-		CUT :: "The table was not sorted, because the text changed at the same time."
 		{
 			s := tl_begin("lands")
 			defer tl_end(s)
@@ -655,7 +654,9 @@ when NEWTPAD_TESTS {
 			p, _ := table_sort_row_at(d, 5)
 			tl_type(d, p, 1, "typed")
 			tl_land(s)
-			tl_chk(tl_said(s) == CUT && tl_keys(d) == "0+ " && tl_wrong_fast(d) == "", "an edit ends a sort, with a word, and the order that was there is still right")
+			tl_chk(tl_said(s) == "" && tl_keys(d) == "3+ " && tl_wrong_fast(d) == "", fmt.tprintf("an edit meanwhile: the sort that was asked for comes, for the new text (%s, %q)", tl_keys(d), tl_wrong_fast(d)))
+			table_sort_set(d, 0, false)
+			tl_land(s)
 			tl_shut()
 			table_sort_set(d, 3, false)
 			tl_held()
@@ -712,7 +713,7 @@ when NEWTPAD_TESTS {
 			tl_held()
 			doc_reload(d)
 			tl_land(s)
-			tl_chk(!table_sorted(d) && !table_run_on(d), "a reload ends it")
+			tl_chk(tl_keys(d) == "1- " && tl_wrong_fast(d) == "", fmt.tprintf("a reload meanwhile: the sort comes for the new text (%s)", tl_keys(d)))
 			tl_said(s)
 			d.table, d.table_delim, d.table_cols = true, ',', 5
 			tl_shut()
@@ -1002,6 +1003,21 @@ when NEWTPAD_TESTS {
 			tl_land(s)
 			tl_chk(d.table_filter.col == 2 && d.table_filter.n_off == off && off != 19, "a check mark that was set meanwhile is not taken back by another column's list")
 		}
+		{ // A check mark, while a cell is open: it is written, and the current cell is the one that is seen.
+			s := tl_begin("open cell")
+			defer tl_end(s)
+			d := s.d
+			table_filter_open(d, 2)
+			tl_land(s)
+			p := row(d, 6)
+			f := table_field_on(d, p, 1, time.Second)
+			table_cur_put(d, {p = p, col = 1})
+			table_edit_begin(d, {p = p, col = 1}, f.s, f.e, f.val)
+			clear(&d.table_edit_buf)
+			append(&d.table_edit_buf, "typed here")
+			table_filter_check(d, 3)
+			tl_chk(!d.table_editing && tl_val(tl_rows(tl_text(d), false)[6], 1) == "typed here" && tl_wrong_fast(d) == "", "a check mark while a cell is open: what was typed is in its row, and no cell is open")
+		}
 		// The list of values comes only when nothing else was begun.
 		for what in 0 ..< 3 {
 			s := tl_begin("list")
@@ -1032,6 +1048,292 @@ when NEWTPAD_TESTS {
 			doc_close(d)
 			free(d)
 		}
+	}
+
+	// WHAT WAS ASKED FOR LAST IS WHAT THE TABLE SHOWS IN THE END. Everything that a person asks of
+	// the view, and everything that changes the text under it, in every order, while nothing
+	// is finished: all pairs, and longer rows of them by chance. The model knows only what was
+	// asked; the rows are tl_wrong's.
+	@(private = "file")
+	Tl_Op :: enum {
+		Sort,
+		Sort_Down,
+		Join, // Ctrl and a click
+		Clear_Sort,
+		Filter, // of another column
+		Filter_Again, // of the first one: its marks stay
+		Clear_Filter,
+		To_Value,
+		Mark,
+		Search, // in the open list of values
+		Edit,
+		Word, // in the column of numbers
+		Undo,
+		Lines, // another program adds some...
+		Half_Line,
+		Reload, // ...or writes the file again
+	}
+	@(private = "file")
+	Tl_Wish :: struct {
+		keys:    [dynamic]Sort_Key,
+		filter:  bool,
+		col:     int,
+		off:     map[string]bool,
+		one:     string, // nothing but this value, when not ""
+		pins:    map[int]string,
+	}
+	@(private = "file")
+	tl_wish_copy :: proc(w: Tl_Wish) -> (c: Tl_Wish) {
+		c = w
+		c.keys = slice.clone_to_dynamic(w.keys[:], context.temp_allocator)
+		c.off = make(map[string]bool, context.temp_allocator)
+		for k, v in w.off {c.off[k] = v}
+		c.pins = make(map[int]string, context.temp_allocator)
+		for k, v in w.pins {c.pins[k] = v}
+		return
+	}
+
+	@(private = "file")
+	tl_wishes :: proc(ops: []Tl_Op, seed: int) -> (wrong: string) {
+		g_save_wait_ms = -1
+		s := tl_begin("wishes", rows = 150)
+		defer tl_end(s)
+		d := s.d
+		undo := false
+		for o in ops {undo ||= o == .Undo}
+		cell :: proc(d: ^Document, row, col: int) -> (p: int) {
+			p = 0
+			for _ in 0 ..< row + 1 {p = base.pt_line_end_cap(&d.pt, p, RENDER_LINE_CAP) + 1}
+			return
+		}
+		if undo {tl_type(d, cell(d, 11, 0), 4, "77")} // something to undo
+		w: Tl_Wish
+		w.keys.allocator = context.temp_allocator
+		w.off.allocator, w.pins.allocator = context.temp_allocator, context.temp_allocator
+		table_sort_set(d, 4, false)
+		append(&w.keys, Sort_Key{col = 4})
+		table_filter_open(d, 2)
+		tf_mark(d, "Lima", false)
+		table_filter_apply(d)
+		w.filter, w.col = true, 2
+		w.off["Lima"] = true
+		tl_shut(0)
+		g_save_wait_ms = 1
+		seen := tl_wish_copy(w) // the filter whose list can be on the screen
+		listed := -1 // the column of the list that is open
+		frame :: proc(s: Tl) {
+			table_run_frame(s.a)
+			table_settle(s.d)
+			menu_filter_refresh(s.a)
+		}
+		key_at :: proc(w: ^Tl_Wish, col: int) -> int {
+			for k, i in w.keys {if k.col == col {return i}}
+			return -1
+		}
+		text := 0
+		for o, step in ops {
+			switch o {
+			case .Sort, .Sort_Down:
+				col := 3 if o == .Sort else 1
+				table_sort_set(d, col, o == .Sort_Down)
+				clear(&w.keys)
+				append(&w.keys, Sort_Key{col = col, desc = o == .Sort_Down})
+			case .Join:
+				table_sort_toggle(d, 0)
+				if i := key_at(&w, 0); i < 0 {
+					if len(w.keys) < TABLE_SORT_KEYS_MAX {append(&w.keys, Sort_Key{col = 0})}
+				} else if !w.keys[i].desc {w.keys[i].desc = true} else {ordered_remove(&w.keys, i)}
+			case .Clear_Sort:
+				table_sort_clear(d)
+				table_sort_scroll_top(d)
+				clear(&w.keys)
+			case .Filter:
+				if w.filter && w.col != 1 && table_filter_list(d).active {seen = tl_wish_copy(w) if w.col == table_filter_list(d).col else seen}
+				// What can be seen, and gone on with, is what is there: not a condition still looked for.
+				clear(&seen.pins)
+				for p in table_filter_list(d).pins {seen.pins[p.col] = strings.clone(p.val, context.temp_allocator)}
+				table_filter_open(d, 1)
+				if !w.filter || w.col != 1 {
+					w.filter, w.col, w.one = true, 1, ""
+					clear(&w.off)
+					clear(&w.pins)
+				}
+				listed = -1
+			case .Filter_Again:
+				f := table_filter_list(d)
+				// (The command itself asks for no new one when the live filter is that column's.)
+				if d.table_filter.active && d.table_filter.col == 2 || w.filter && w.col != 2 || f.active && f.col != 2 {continue}
+				table_filter_open(d, 2)
+				if !w.filter {
+					w.filter, w.col, w.one = true, 2, ""
+					clear(&w.off)
+					clear(&w.pins)
+				}
+				listed = -1
+			case .Clear_Filter:
+				table_filter_clear(d)
+				w.filter, w.one, listed = false, "", -1
+				clear(&w.off)
+				clear(&w.pins)
+			case .To_Value:
+				p := cell(d, 5, 0)
+				v := strings.clone(strings.trim_space(table_shown_cell(d, p, 3)), context.temp_allocator)
+				table_filter_to_value(d, 3, p)
+				if w.filter && w.col != 3 {w.pins[3] = v} else {
+					w.filter, w.col, w.one = true, 3, v
+					clear(&w.off)
+				}
+			case .Mark:
+				f := table_filter_list(d)
+				if !f.active || f.col != 2 {continue}
+				i, ok := table_value_find(f, "Paris")
+				if !ok {continue}
+				if d.table_filter.active && w.filter && w.col != 2 { // they go on with the filter that they see
+					keys := w.keys
+					w = tl_wish_copy(seen)
+					w.keys = keys
+				}
+				table_filter_check(d, i)
+				if w.off["Paris"] {delete_key(&w.off, "Paris")} else {w.off["Paris"] = true}
+			case .Search:
+				if !d.table_filter.active || d.table_filter.col != 2 {continue}
+				if w.filter && w.col != 2 {
+					keys := w.keys
+					w = tl_wish_copy(seen)
+					w.keys = keys
+				}
+				table_filter_stays(d)
+				menu_open_target(s.a, menu_filter_items(s.a), 50, 50, menu_header_target(s.a, 2, .Table_Filter))
+				menu_filter_query_rune(s.a, 'r')
+				for it, i in s.a.menu.ctx_items {if it.cmd == .Table_Filter_Toggle && menu_item_label(s.a, it) == "Rome" {s.a.menu.item = i}}
+				listed = 2
+			case .Edit, .Word:
+				text += 1
+				tl_type(d, cell(d, 20 + step, 0), 4 if o == .Word || step % 2 == 0 else 3, "a word" if o == .Word else fmt.tprintf("%d", text * 7))
+			case .Undo:
+				table_undo(d, false)
+			case .Lines, .Half_Line:
+				if d.modified || len(d.undo) > 0 {continue}
+				f, _ := os.open(s.p, os.O_WRONLY | os.O_APPEND)
+				os.write_string(f, "5,new,Paris,note x,12\n6,new,Rome,note y,3\n" if o == .Lines else "7,half,Pa")
+				os.close(f)
+				doc_absorb_append(d, plat.file_stamp_id(s.p))
+			case .Reload:
+				b := tl_make(150 + step)
+				_ = os.write_entire_file(s.p, b)
+				delete(b)
+				doc_reload(d)
+				seen = tl_wish_copy(w) if table_filter_list(d).active && w.col == 2 else seen
+			}
+			if (seed >> uint(step)) & 1 == 0 {frame(s)}
+		}
+		tl_open()
+		for t := time.tick_now(); time.duration_seconds(time.tick_since(t)) < 20; {
+			frame(s)
+			if !table_run_on(d) {break}
+			time.sleep(200 * time.Microsecond)
+		}
+		frame(s)
+		// The end.
+		if d.table_sort.nkeys != len(w.keys) || table_sorted(d) != (len(w.keys) > 0) {return fmt.tprintf("sorted by %s, and %v was asked for", tl_keys(d), w.keys[:])}
+		for k, i in w.keys {if x := d.table_sort.keys[i]; x.col != k.col || x.desc != k.desc {return fmt.tprintf("sorted by %s, and %v was asked for", tl_keys(d), w.keys[:])}}
+		f := &d.table_filter
+		if f.active != w.filter || w.filter && f.col != w.col {return fmt.tprintf("filter %v of %d, and %v of %d was asked for", f.active, f.col, w.filter, w.col)}
+		if w.filter {
+			off := tl_off(d)
+			if w.one != "" && (off[w.one] || f.n_off == 0) {return "not the one value"}
+			for v in tf_values(d) {
+				if w.one == "" && off[v] != w.off[v] {return fmt.tprintf("the mark of %q is %v", v, !off[v])}
+			}
+			if len(f.pins) != len(w.pins) {return fmt.tprintf("%d conditions, not %d", len(f.pins), len(w.pins))}
+			for p in f.pins {if w.pins[p.col] != p.val {return "another condition"}}
+		}
+		if x := tl_wrong(d, true); x != "" {return x}
+		if x := tl_said(s); x != "" {return fmt.tprintf("said %q", x)}
+		if listed == 2 && w.filter && w.col == 2 {
+			if !menu_is_filter_dropdown(s.a) {return "the open list is gone"}
+			m := &s.a.menu
+			if string(m.query[:m.query_len]) != "r" || m.item < 0 || menu_item_label(s.a, m.ctx_items[m.item]) != "Rome" {return fmt.tprintf("the search in the list: %q, on %d", string(m.query[:m.query_len]), m.item)}
+			for it in m.ctx_items {if it.cmd == .Table_Filter_Toggle && !strings.contains(strings.to_lower(menu_item_label(s.a, it), context.temp_allocator), "r") {return "the list has another value"}}
+		}
+		return ""
+	}
+
+	@(private = "file")
+	tl_pairs :: proc(random: int) {
+		fmt.println("-- what was asked for last is what shows in the end --")
+		defer {
+			table_inplace_min = TABLE_INPLACE_MIN
+			table_run_hook = nil
+			g_save_wait_ms = 0
+			tl_open()
+		}
+		bad, n := 0, 0
+		run :: proc(ops: []Tl_Op, seed, inplace: int, bad, n: ^int) {
+			table_inplace_min = inplace
+			n^ += 1
+			if w := tl_wishes(ops, seed); w != "" {
+				bad^ += 1
+				if bad^ <= 25 {tl_chk(false, fmt.tprintf("%v (frames %b, in place from %d): %s", ops, seed, inplace, w))}
+			}
+			free_all(context.temp_allocator)
+		}
+		for a in Tl_Op {
+			for b in Tl_Op {
+				ops := [2]Tl_Op{a, b}
+				for seed in 0 ..< 2 {run(ops[:], seed, 0 if (int(a) + int(b) + seed) % 2 == 0 else max(int), &bad, &n)}
+			}
+		}
+		for i in 0 ..< random {
+			rand.reset(u64(i) + 1)
+			ops: [5]Tl_Op
+			for &o in ops {o = Tl_Op(rand.int_max(len(Tl_Op)))}
+			run(ops[:3 + i % 3], i, 0 if i % 2 == 0 else max(int), &bad, &n)
+		}
+		tl_chk(bad == 0, fmt.tprintf("%d rows of requests and changes, %d of them wrong", n, bad))
+	}
+
+	// A row that waits with another value says nothing about the places of the others.
+	@(private = "file")
+	tl_waiting :: proc() {
+		N :: 12
+		bad := ""
+		for stale in 0 ..< N {
+			for moves in 0 ..< N {
+				if stale == moves {continue}
+				for to in ([]string{"000", "055", "999"}) {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, "k\n")
+					for i in 0 ..< N {fmt.sbprintf(&sb, "%03d\n", i * 10 + 5)}
+					d := new(Document)
+					d^ = doc_from_content(slice.clone(sb.buf[:]), "w.csv", .UTF8)
+					d.table, d.table_delim, d.table_cols = true, ',', 1
+					table_sort_set(d, 0, false)
+					table_cur_put(d, {p = 2 + stale * 4, col = 0})
+					for v, i in ([]string{"500" if stale < N / 2 else "001", to}) {
+						at := 2 + (stale if i == 0 else moves) * 4
+						doc_replace_range(d, at, 3, transmute([]u8)v)
+						if i == 0 {d.cursor, d.anchor = at, at}
+					}
+					d.cursor, d.anchor = 2 + stale * 4, 2 + stale * 4
+					table_settle(d)
+					last := ""
+					for i in 0 ..< N {
+						p, _ := table_sort_row_at(d, i)
+						if p == 2 + stale * 4 {continue}
+						v := strings.clone(table_shown_cell(d, p, 0), context.temp_allocator)
+						if v < last {bad = fmt.tprintf("%q stands below %q (row %d waits, row %d got %s)", v, last, stale, moves, to)}
+						last = v
+					}
+					if len(d.table_sort.late) != 1 {bad = "no row waits"}
+					doc_close(d)
+					free(d)
+				}
+			}
+			if bad != "" {bad = strings.clone(bad)}
+			free_all(context.temp_allocator)
+		}
+		tl_chk(bad == "", fmt.tprintf("a row takes its place while another one waits (%s)", bad))
 	}
 
 	// A row that comes or goes without a line break.
@@ -1266,6 +1568,8 @@ when NEWTPAD_TESTS {
 		tl_random(400 if os.get_env("TL_QUICK", context.temp_allocator) == "" else 10)
 		tl_beside()
 		tl_landing()
+		tl_pairs(200 if os.get_env("TL_QUICK", context.temp_allocator) == "" else 60)
+		tl_waiting()
 		tl_half_lines()
 		tl_mixed(150 if os.get_env("TL_QUICK", context.temp_allocator) == "" else 20, u64(strconv.parse_int(os.get_env("TL_SEED", context.temp_allocator)) or_else 0))
 		return tl_bad

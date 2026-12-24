@@ -447,7 +447,7 @@ emerg_record :: proc(d: ^Document) #no_bounds_check {
 		wrap        = 2 if d.field_wrap else (1 if d.wrap else 0),
 		enc         = i32(d.enc),
 		eol         = i32(d.eol),
-		md_mode     = i32(d.md_mode),
+		md_mode     = i32(doc_md_stored(d)),
 		header_mode = i32(d.table_header_mode),
 		bom         = 1 if d.had_bom else 0,
 		table       = 1 if d.table else 0,

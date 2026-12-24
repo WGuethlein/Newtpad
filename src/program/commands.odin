@@ -327,6 +327,11 @@ Command_Id :: enum u8 {
 	// The footer's Following cell: a page up for the view alone, which ends the
 	// following. Not Page_Up, which takes the caret along.
 	Stop_Following,
+	// The list of all tabs (all_list.odin): Ctrl+Shift+F; Space or Delete on a row; Ctrl+Up and Ctrl+Down.
+	All_Tabs_List,
+	List_Leave_Out,
+	List_Prev_Tab,
+	List_Next_Tab,
 	// The standard keys of every editor: Ctrl+Del, Ctrl+1 to Ctrl+9, F5, F10, F11, F1
 	// and Ctrl+Shift+N.
 	Delete_Word_Fwd,
@@ -344,6 +349,13 @@ Command_Id :: enum u8 {
 	Toggle_Full_Screen,
 	Keyboard_Shortcuts,
 	New_Window,
+	// The button above a file that another program waits for (waited.odin).
+	Wait_Save_Close,
+	// Several carets (carets_cmd.odin).
+	Add_Caret_Above,
+	Add_Caret_Below,
+	Select_All_Occurrences,
+	Remove_Last_Caret,
 }
 
 // What a command acts on. `.Active` (the zero value) acts on the active document
@@ -595,6 +607,10 @@ command_table := [Command_Id]Command {
 	.Block_Extend_Page_Up     = {"Extend Column Selection a Page Up", "Edit", .Active},
 	.Block_Extend_Page_Down   = {"Extend Column Selection a Page Down", "Edit", .Active},
 	.Stop_Following           = {"Stop Following the End of the File", "View", .Active},
+	.All_Tabs_List            = {"Find in All Tabs", "Search", .Active},
+	.List_Leave_Out           = {"List of All Tabs: Leave the Line Out", "Search", .Active},
+	.List_Prev_Tab            = {"List of All Tabs: Previous Tab", "Search", .Active},
+	.List_Next_Tab            = {"List of All Tabs: Next Tab", "Search", .Active},
 	.Delete_Word_Fwd          = {"Delete Word Forward", "Edit", .Active},
 	.Tab_1                    = {"Go to Tab 1", "Tabs", .Active},
 	.Tab_2                    = {"Go to Tab 2", "Tabs", .Active},
@@ -610,6 +626,11 @@ command_table := [Command_Id]Command {
 	.Toggle_Full_Screen       = {"Full Screen", "View", .Active},
 	.Keyboard_Shortcuts       = {"Keyboard Shortcuts", "Help", .Active},
 	.New_Window               = {"New Window", "File", .Active},
+	.Wait_Save_Close          = {"Save and Close", "File", .Active},
+	.Add_Caret_Above          = {"Add Caret Above", "Cursor", .Active},
+	.Add_Caret_Below          = {"Add Caret Below", "Cursor", .Active},
+	.Select_All_Occurrences   = {"Select All Occurrences", "Search", .Active},
+	.Remove_Last_Caret        = {"Remove Last Caret", "Cursor", .Active},
 }
 
 // A default key binding. Matching uses (key, ctrl, alt) within a context. A
@@ -662,6 +683,7 @@ default_bindings := []Binding {
 	{.V, true, false, .Editor, .Paste, false},
 	{.S, true, false, .Editor, .Save, false},
 	{.F, true, false, .Editor, .Find_Open, false},
+	{.F, true, false, .Editor, .All_Tabs_List, true}, // Ctrl+Shift+F
 	// The keyboard's way to the context menu a right-click opens.
 	{.Apps, false, false, .Editor, .Context_Menu, false},
 	{.H, true, false, .Editor, .Replace_Open, false},
@@ -759,6 +781,7 @@ default_bindings := []Binding {
 	{.Apps, false, false, .Find, .Context_Menu, false},
 	{.Escape, false, false, .Find, .Find_Close, false},
 	{.F, true, false, .Find, .Find_Open, false}, // switch to search view (leaves filter); Escape closes
+	{.F, true, false, .Find, .All_Tabs_List, true},
 	{.Backspace, false, false, .Find, .Find_Backspace, false},
 	// The field's caret keys. Unmodified Left/Right/Home/End/Delete reached
 	// nothing in .Find before (its editor fallback is modified chords only), so
@@ -810,6 +833,10 @@ default_bindings := []Binding {
 	// do not win the lookup first: the list routes what the editor routes.
 	{.Page_Up, false, false, .Filter_List, .Page_Up, false},
 	{.Page_Down, false, false, .Filter_List, .Page_Down, false},
+	// Of the list of all tabs. In the filter of one tab they say what is so there.
+	{.Delete, false, false, .Filter_List, .List_Leave_Out, false}, // Space too (frame_char)
+	{.Up, true, false, .Filter_List, .List_Prev_Tab, false},
+	{.Down, true, false, .Filter_List, .List_Next_Tab, false},
 	// --- the project notes: line editing, select next, reopen (one block, last) ---
 	// Sublime's and VS Code's Ctrl+Shift+D / Ctrl+Shift+K, and every browser's
 	// Ctrl+Shift+T. They were Ctrl+Alt+D/K/T until the
@@ -820,6 +847,12 @@ default_bindings := []Binding {
 	{.J, true, false, .Editor, .Join_Lines, false}, // Ctrl+J
 	{.Slash, true, false, .Editor, .Toggle_Line_Comment, false}, // Ctrl+/
 	{.D, true, false, .Editor, .Select_Next_Occurrence, false}, // Ctrl+D
+	// Several carets (carets_cmd.odin): VS Code's and Sublime's keys.
+	{.Up, true, true, .Editor, .Add_Caret_Above, false}, // Ctrl+Alt+Up
+	{.Down, true, true, .Editor, .Add_Caret_Below, false}, // Ctrl+Alt+Down
+	{.U, true, false, .Editor, .Remove_Last_Caret, false}, // Ctrl+U
+	{.L, true, false, .Editor, .Select_All_Occurrences, true}, // Ctrl+Shift+L
+	{.Enter, false, true, .Find, .Select_All_Occurrences, false}, // Alt+Enter: every match
 	{.T, true, false, .Editor, .Reopen_Closed_Tab, true}, // Ctrl+Shift+T
 	// --- Find in All Tabs ---
 	// Alt+A for All, beside Alt+C/W/R; A is no menu mnemonic (F/E/V/N/H).
@@ -1488,6 +1521,12 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 			question_ask(app, Question{kind = .Close_Tab, closing = true, why = r.why}, d)
 		}
 	}
+	// THE OTHER REASON TO ASK: Git, or another program, waits for the file and reads it when
+	// this window is gone. A text that is only kept for the next start would come too late, and
+	// the caller would go on with the old one.
+	for d in app.docs {
+		if d != nil && d.waited > 0 && doc_unsaved(d) && !window_close_marked(app, d) {question_ask(app, Question{kind = .Close_Tab, closing = true}, d)}
+	}
 	if !question_active(app) {
 		// A file that another launch handed over while a question showed (main.odin
 		// holds it back then). That launch is gone, so nobody else opens it: the close
@@ -1499,6 +1538,7 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 			w.should_close = false
 			return true
 		}
+		waits_window_closes(app) // each of them is saved, or its loss was chosen
 		window_close_discard(app)
 		if app.closing {
 			for d, i in app.docs {if d != nil && d.gen == app.close_from {app_activate(app, i)}}
@@ -1516,6 +1556,7 @@ window_close_request :: proc(app: ^App, w: ^plat.Window, owns, can_sweep: bool) 
 // Once per frame, after the questions: every one of a close is answered, so the
 // close goes on, through the gate again. And what a sign-out would be told now.
 window_close_settle :: proc(app: ^App, w: ^plat.Window, owns: bool) {
+	waits_frame(app, w)
 	w.end_session_block = session_risk_known(app, owns)
 	if app.closing && !question_active(app) && !save_run_any() {w.should_close = true}
 }
@@ -1885,7 +1926,7 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 		case .Find_Step_Next, .Find_Step_Prev:
 			cmd = f
 		case .Find_Close:
-			if !block_active(ad) {cmd = f}
+			if !block_active(ad) && !carets_on(ad) {cmd = f}
 		}
 	}
 	// A BUTTON of Find has the keyboard: Find's own chords work from it as from its
@@ -1893,6 +1934,8 @@ key_route :: proc(app: ^App, doc: ^Document, ev: plat.Key_Event, trows: int) -> 
 	if ctx == .Region && app.focus.region == .Find && (ev.ctrl || ev.alt || ev.key == .F3) {
 		if f := lookup_binding(ev.key, ev.ctrl, ev.alt, .Find, ev.shift); f != .None {cmd = f}
 	}
+	// Delete leaves a line out of the list of all tabs. In the filter of one tab it is a writer.
+	if ad := app_active(app); cmd == .List_Leave_Out && (ad == nil || !ad.find.all.on) {cmd = .None}
 	// A writer the list refused (Delete, Ctrl+Z, Ctrl+X... with list focus) says
 	// so. resolve_key refuses it -- it never reaches command_dispatch, so no
 	// later frame can send it to a different document -- and the notice is the
@@ -2114,17 +2157,17 @@ replace_tabs_ask :: proc(app: ^App, doc: ^Document) {
 // in the confirmed tabs only.
 @(optimization_mode = "favor_size")
 replace_all_tabs_run :: proc(app: ^App, only: []Replace_Tab) {
+	app.key_held.done = true // Enter answered the question, and the button that asked it has the keys again
 	r := find_all_replace_all(app, only)
 	note := fmt.tprintf("Replaced %s in %s.", count_noun(r.replaced, "match", "matches"), count_noun(r.tabs, "tab", "tabs"))
 	if r.skipped > 0 {note = fmt.tprintf("%s %s skipped.", note, count_noun(r.skipped, "read-only view", "read-only views"))}
 	if r.refused != "" {note = fmt.tprintf("%s Not in %s: %s", note, r.refused, r.why)}
 	if r.more > 0 {note = fmt.tprintf("%s Also not in %s.", note, count_noun(r.more, "other tab", "other tabs"))}
 	if hide_on(app_active(app)) {note = fmt.tprintf("%s In %s: %s", note, doc_display_name(app_active(app)), HIDE_REPLACED)}
-	replaced_notice(app, note, 0)
+	if r.changed {replaced_notice(app, note, 0)} else {app_note(app, note)}
 }
 
 // "Replaced ...", with its Undo while there is something to undo.
-@(private = "file")
 @(optimization_mode = "favor_size")
 replaced_notice :: proc(app: ^App, note: string, gen: u64) {
 	if !replace_undo_live(app) {
@@ -2168,9 +2211,8 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 		notice_clear_for(app, .Replace_Owed, doc.gen)
 	}
 	before := doc.state_id
-	replace_undo_reset(app)
 	r := find_replace_all_ex(doc)
-	replace_undo_add(app, doc, before)
+	changed := replace_undo_add(app, doc, before, true)
 	if app == nil {return}
 	if text := replace_refused_text(doc, r); text != "" {
 		app_note(app, text)
@@ -2191,7 +2233,7 @@ replace_one_tab_run :: proc(app: ^App, doc: ^Document) {
 	} else {
 		note := fmt.tprintf("Replaced %s.", count_noun(r.replaced, "match", "matches"))
 		if hide_on(doc) {note = fmt.tprintf("%s %s", note, HIDE_REPLACED)}
-		replaced_notice(app, note, doc.gen)
+		if changed {replaced_notice(app, note, doc.gen)} else {app_note(app, note)}
 	}
 }
 
@@ -2379,6 +2421,10 @@ editor_input_rune :: proc(app: ^App, doc: ^Document, t: ^plat.Text, r: rune) {
 	if block_active(doc) {
 		buf, n := utf8.encode_rune(r)
 		if !block_replace(doc, t, buf[:n]) {block_edit_note(app)}
+		return
+	}
+	if carets_on(doc) {
+		carets_type(doc, t, r)
 		return
 	}
 	doc_insert_rune(doc, r)
@@ -2660,8 +2706,10 @@ md_view_set :: proc(app: ^App, doc: ^Document, m: Md_Mode) {
 	if app.settings.remember_views && doc.type_src == .Extension {
 		switch doc_reader(doc) {
 		case .Html:
-			app.settings.html_default = doc.md_mode
-			settings_save(app.settings)
+			when HTML_VIEW {
+				app.settings.html_default = doc.md_mode
+				settings_save(app.settings)
+			}
 		case .Markdown:
 			app.settings.md_default = doc.md_mode
 			settings_save(app.settings)
@@ -2851,7 +2899,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 		return .Pass
 	// File and encoding: what is saved or re-read, not where the caret is. A
 	// reload keeps the caret where it was (doc_reload_forced).
-	case .Save, .Save_As, .Reload, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252:
+	case .Save, .Save_As, .Reload, .Enc_UTF8, .Enc_UTF16LE, .Enc_CP1252, .Reopen_UTF8, .Reopen_UTF16LE, .Reopen_CP1252, .Wait_Save_Close:
 		return .Pass
 	// The find bar's state and fields, and the list's own focus and paging.
 	case .Find_Close, .Find_Backspace, .Find_Paste, .Find_Field_Toggle, .Find_Toggle_Regex, .Find_Toggle_Case, .Find_Toggle_Word,
@@ -2863,8 +2911,13 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	case .Field_Left, .Field_Right, .Field_Home, .Field_End, .Field_Delete:
 		return .Pass
 	// The scope chip: bar state, no caret, no byte.
-	case .Find_Toggle_All_Tabs:
+	case .Find_Toggle_All_Tabs, .All_Tabs_List:
 		return .Pass
+	// They are about the list of all tabs (all_command), and nothing in the filter of one.
+	case .List_Leave_Out:
+		return .Writer
+	case .List_Prev_Tab, .List_Next_Tab:
+		return .List
 	// Hearth batch 4's menu verbs and value rows: the menu's own state, a view
 	// mode (Md_View_Set, as Toggle_Preview), the file type (as Set_File_Type)
 	// and the theme -- never the caret or a byte.
@@ -2911,7 +2964,7 @@ filter_cmd_class :: proc(cmd: Command_Id) -> Filter_Cmd_Class {
 	// Reopen and Open Recent are tab and palette state.
 	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
 		return .Writer
-	case .Select_Next_Occurrence:
+	case .Select_Next_Occurrence, .Select_All_Occurrences, .Add_Caret_Above, .Add_Caret_Below, .Remove_Last_Caret:
 		return .List
 	case .Reopen_Closed_Tab, .Open_Recent:
 		return .Pass
@@ -3005,16 +3058,17 @@ filter_command :: proc(app: ^App, doc: ^Document, cmd: Command_Id, ev: plat.Key_
 		} else {
 			app_note(app, "No bookmarks on the lines shown.")
 		}
-	case .Select_Next_Occurrence:
-		// The list is matches from all over the file; "the next occurrence" would
-		// move the hidden caret. Say so (Enter leaves the filter first).
-		app_note(app, "Select Next does not work in the filter view. Press Enter first.")
+	case .Select_Next_Occurrence, .Select_All_Occurrences, .Add_Caret_Above, .Add_Caret_Below, .Remove_Last_Caret:
+		// The list is matches from all over the file; a caret at "the next occurrence" would
+		// be in a line that is not shown. Say so (Enter leaves the filter first).
+		app_note(app, carets_view_note(doc))
 	}
 	return true
 }
 
 @(optimization_mode = "favor_size")
 command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^plat.Window, t: ^plat.Text, rows: int) {
+	if !key_held_runs(app, cmd) {return}
 	if cmd != .None {diag_cmd(cmd)} // breadcrumb: what the user was doing
 	// Recency for the palette's tie-break. Recorded at the one point every route
 	// to a command converges, so a command run from a MENU teaches the palette
@@ -3024,7 +3078,10 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		app.cmd_used[cmd] = app.cmd_clock
 	}
 	doc := app_active(app)
-	defer find_row_settle(app_active(app))
+	defer {
+		find_row_settle(app_active(app))
+		if app != nil {all_list_settle(app)}
+	}
 	// In the row where a hidden text is typed, the keys of the two replaces are Enter: the
 	// replacement is not on the screen there.
 	cmd := cmd
@@ -3045,6 +3102,18 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// Ctrl+Z with the keyboard in Find: the last action first (find_undo.odin). Ahead of
 	// the read-only guards, which are about the text: a field is always editable.
 	if cmd == .Undo || cmd == .Redo {
+		if doc != nil && doc.find.all.on && all_undo_is_next(app, doc, cmd == .Redo) {
+			if cmd == .Undo {
+				n := len(app.replaced)
+				command_dispatch(.Replace_Undo, {}, app, w, t, rows)
+				// It can be the replace of an hour ago, in tabs that are not on the screen.
+				if m := len(app.replace_again); m > 0 && m == n {app_note(app, fmt.tprintf("The replace was undone in %s.", count_noun(m, "tab", "tabs")))}
+			} else {
+				replace_again_run(app)
+			}
+			all_undo_mark(app, doc)
+			return
+		}
 		label, _ := hide_focused(app, doc, w, t)
 		if find_undo_run(app, doc, cmd == .Redo) {
 			hide_focus_settle(app, doc, w, t, label)
@@ -3070,6 +3139,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	//
 	// And except the commands that write cells (table_takes), which view_key runs below.
 	// With a cell open they work on its text.
+	if doc != nil && doc.find.all.on && all_command(app, doc, cmd, ev, w) {return}
 	if table_field_cmd(app, doc, w, cmd) {return}
 	if doc_read_only_view(doc) && command_mutates_doc(cmd) && !table_undo_allowed(doc, cmd) && !table_takes(doc, cmd) {
 		view_read_only_note(app, doc)
@@ -3091,6 +3161,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	}
 	// Every caret command ends with the caret on screen (the frame reads the request).
 	if doc != nil && command_shows_caret(cmd) {doc.fsel.reveal = true}
+	if doc != nil && block_active(doc) && carets_from_block(app, doc, w, t, cmd) {return}
+	if doc != nil && carets_on(doc) && carets_command(app, doc, cmd, ev, w, t, rows) {return}
 	// A live rectangle is only meaningful to the handful of commands that know
 	// about it. Every OTHER document-mutating command edits at doc.cursor
 	// through a path that writes doc.cursor directly rather than via set_cursor
@@ -3107,9 +3179,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	// at all, and Insert_Tab -- the owner's call -- edits the rectangle exactly
 	// like a typed character does (see the .Insert_Tab case below) rather
 	// than clearing it and falling through to a single tab at the caret.
-	// Insert_Newline stays OUT of this exception list deliberately: splitting
-	// every spanned row from one Enter is rarely what's wanted, so Enter
-	// keeps clearing the rectangle and acting at the caret.
+	// Insert_Newline, Paste and the word keys are not on it: the rectangle has become
+	// carets by now (carets_from_block), and is only still here when that was refused.
 	//
 	// Sort_Lines / Sort_Lines_Desc / Remove_Duplicate_Lines are on the list for
 	// the opposite reason to the rest of it: not because they edit the rectangle,
@@ -3196,11 +3267,6 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 	case .Insert_Time_Date:
 		doc_insert_text(doc, transmute([]u8)plat.clock_text(context.temp_allocator))
 	case .Insert_Newline:
-		// Deliberate choice, not an oversight: a live rectangle is cleared
-		// above (command_mutates_doc's block-clear branch) rather than
-		// routed through block_replace the way .Insert_Tab now is --
-		// splitting every spanned row into two from one Enter is rarely what
-		// the user wants, unlike indenting them.
 		doc_insert_newline(doc)
 	case .Insert_Tab:
 		// Tab arrives as WM_CHAR 0x09 too, but the char path filters control
@@ -3289,6 +3355,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 			if s, ok := block_text(doc, t); ok {
 				if s != "" {
 					if ok, nuls, why, stray := plat.clipboard_set_text_nuls(w.hwnd, s); ok {
+						clip_parts_keep(doc, s)
 						clip_inexact_note(app, nuls, stray, false)
 					} else {
 						app_error(app, clip_fail_text(why, false))
@@ -3322,6 +3389,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 						app_error(app, clip_fail_text(why, true))
 						return
 					}
+					clip_parts_keep(doc, s)
 					clip_inexact_note(app, nuls, stray, true)
 				}
 				// block_cut_delete runs even when s == "" (a single
@@ -3541,14 +3609,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		}
 	case .Duplicate_Line, .Delete_Line, .Join_Lines, .Toggle_Line_Comment, .Upper_Case, .Lower_Case, .Title_Case, .Trim_Trailing_Whitespace:
 		line_cmd_dispatch(app, doc, cmd)
-	case .Select_Next_Occurrence:
-		if doc == nil || doc.kind != .Text {break}
-		if doc.table || doc.md_mode == .Preview {
-			app_note(app, "Select Next does not work in this view.")
-			break
-		}
-		if block_active(doc) {block_clear(doc)}
-		if note := select_next_note(doc_select_next(doc)); note != "" {app_note(app, note)}
+	case .Select_Next_Occurrence, .Select_All_Occurrences, .Add_Caret_Above, .Add_Caret_Below, .Remove_Last_Caret:
+		carets_make_command(app, doc, t, cmd)
 	case .Reopen_Closed_Tab:
 		// (.Gone: app_open_path says why.)
 		if r, _ := closed_reopen(app); r == .Empty {app_note(app, "No closed tabs to reopen.")}
@@ -3893,6 +3955,7 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// "it doesn't look like it actually filters anything" was:
 		// the filter worked and was thrown away a moment later.
 		if table_filtered(doc) && doc.table_filter.col == col {
+			table_cell_done(doc)
 			table_filter_stays(doc)
 			menu_open_target(app, menu_filter_items(app), app.menu.ctx_x, app.menu.ctx_y, ftg, app.menu.ctx_kbd)
 			break
@@ -3903,32 +3966,16 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		table_list_frame(app)
 	case .Table_Filter_Toggle:
 		if doc == nil || !doc.table {break}
-		f := &doc.table_filter
 		// The row's payload, left on the menu by the pick -- the same shape the
 		// target uses, and for the same reason: the command runs after the menu that
 		// chose it has closed.
-		i := app.menu.ctx_payload
-		if i >= 0 && i < table_filter_count(f) && f.active {
-			table_filter_stays(doc)
-			table_filter_mark(f, i, !table_filter_on(f, i))
-			table_filter_apply(doc)
-			table_sort_scroll_top(doc)
-		}
+		table_filter_check(doc, app.menu.ctx_payload)
 	case .Table_Filter_All:
 		if doc == nil || !doc.table {break}
-		f := &doc.table_filter
 		// A three-way control, not a button: ticked means everything is showing, so
 		// clicking it then hides everything. Untick-all is what you press before
 		// picking two values out of two hundred, and without it that is 198 clicks.
-		if !f.active {break}
-		table_filter_stays(doc)
-		if app.menu.ctx_payload == MENU_ALL_FOUND {
-			table_filter_mark_found(f, app.filter_found[:], !table_filter_all_on(f, app.filter_found[:]))
-		} else {
-			table_filter_mark_all(f, f.n_off > 0)
-		}
-		table_filter_apply(doc)
-		table_sort_scroll_top(doc)
+		table_filter_check(doc, -1, all = true, set = app.filter_found[:] if app.menu.ctx_payload == MENU_ALL_FOUND else nil)
 	case .Table_Filter_Clear:
 		if doc == nil || !doc.table {break}
 		table_filter_clear(doc)
@@ -4145,6 +4192,8 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		if p, ok := plat.file_open_dialog(w.hwnd); ok {app_open_path(app, p)}
 	case .Tab_Close:
 		request_close_tab(app, app.active, w)
+	case .Wait_Save_Close:
+		wait_save_close(app, doc, w)
 	case .Tab_Next:
 		app.kbd_tab_focus = true // reached the rail by keyboard: draw the ring
 		app_switch_relative(app, -1 if ev.shift else 1) // Shift+Ctrl+Tab -> previous
@@ -4555,11 +4604,12 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		// be used: from the list or a button, the field gets the keyboard.
 		find_give_field_keys(doc, 0)
 		focus_chrome_leave(app)
-		if doc.filter && doc_read_only_view(doc) {
+		if doc.filter && doc_read_only_view(doc) && !doc.find.all.on {
 			app_note(app, REPLACE_VIEW_NOTE)
 			return
 		}
 		doc.find.replace_mode = !doc.find.replace_mode
+		if doc.find.replace_mode && doc.find.all.on && len(doc.find.query) > 0 {find_give_field_keys(doc, 1)} // the lines are there already
 	case .Show_As_Text:
 		// The filter bar's button over a table and in the reader, which show the whole
 		// file: the text, and in it the lines that match.
@@ -4581,6 +4631,9 @@ command_dispatch :: proc(cmd: Command_Id, ev: plat.Key_Event, app: ^App, w: ^pla
 		md_task_toggle_dispatch(app, doc, task_click, task_done)
 	case .Html_Show_Remote_Images:
 		html_allow(doc)
+	case .All_Tabs_List:
+		all_list_open(app, doc)
+	case .List_Leave_Out, .List_Prev_Tab, .List_Next_Tab: // all_command
 	case .Find_Toggle_All_Tabs:
 		// From the palette or the menu with the bar shut, open it: the scope is
 		// state of the bar, and changing it where it cannot be seen is the hidden

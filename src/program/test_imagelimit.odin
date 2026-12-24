@@ -27,6 +27,45 @@ import plat "src:platform"
 
 when NEWTPAD_TESTS {
 
+	ht_settle :: proc(gfx: ^plat.Gfx) -> bool {
+		trust_settle_for_test() // a picture on a share waits on its zone answer
+		start := time.tick_now()
+		for md_images_pending() {
+			md_images_merge(gfx)
+			if time.duration_seconds(time.tick_since(start)) > 5 {return false}
+			time.sleep(2 * time.Millisecond)
+		}
+		md_images_merge(gfx)
+		return true
+	}
+
+	// An 8 x 8 grayscale TIFF, uncompressed: a real image WIC decodes, in a
+	// container the reader does not allow.
+	ht_tiff :: proc() -> []u8 {
+		b := make([dynamic]u8, context.temp_allocator)
+		le16 :: proc(b: ^[dynamic]u8, v: u16) {append(b, u8(v), u8(v >> 8))}
+		le32 :: proc(b: ^[dynamic]u8, v: u32) {append(b, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))}
+		append(&b, 'I', 'I', 42, 0)
+		le32(&b, 8)
+		Ent :: struct {
+			tag, typ: u16,
+			val:      u32,
+		}
+		ents := []Ent{{256, 3, 8}, {257, 3, 8}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {273, 4, 0}, {278, 3, 8}, {279, 4, 64}}
+		data_at := u32(8 + 2 + len(ents) * 12 + 4)
+		le16(&b, u16(len(ents)))
+		for e in ents {
+			le16(&b, e.tag)
+			le16(&b, e.typ)
+			le32(&b, 1)
+			v := data_at if e.tag == 273 else e.val
+			if e.typ == 3 {le16(&b, u16(v));le16(&b, 0)} else {le32(&b, v)}
+		}
+		le32(&b, 0)
+		for i in 0 ..< 64 {append(&b, u8(i * 4))}
+		return b[:]
+	}
+
 	@(private = "file")
 	il_chk :: proc(bad: ^int, ok: bool, label: string) {
 		if !ok {bad^ += 1}
@@ -303,30 +342,32 @@ when NEWTPAD_TESTS {
 			free(d)
 			os.remove(f)
 		}
-		// The HTML view's three sources keep the HTML view's list, whatever they are
-		// called: a file, a `data:` address, a download. Each with a PNG as control.
-		png := il_png_pixels(3, 2, proc(x, y: int) -> [4]u8 {return {1, 2, 3, 255}})
-		f := fmt.tprintf("%s\\page.png", dir)
-		for c in ([]struct {
-				name: string,
-				data: []u8,
-				ok:   bool,
-			}{{"a BMP", bmp, false}, {"a PNG", png, true}}) {
-			_ = os.write_entire_file(f, c.data)
-			d := il_note(&h, dir, "x\n")
-			url := strings.concatenate({"data:image/png;base64,", base64.encode(c.data, allocator = context.temp_allocator)}, context.temp_allocator)
-			_ = md_img_request(d, f, plat.IMAGE_FORMATS_READER)
-			_ = md_img_request_data(d, "data|test", url)
-			_ = md_img_request_bytes(d, "net|test", c.data)
-			ht_settle(&h.gfx)
-			for key in ([]string{md_img_reader_key(f), "data|test", "net|test"}) {
-				e := md_img_peek(key)
-				got := e != nil && e.state == .Ready
-				il_chk(bad, e != nil && got == c.ok && e.format == !c.ok, fmt.tprintf("the HTML view, %s, %s: shown %v (%v)", key[:strings.index_byte(key, '|')], c.name, got, e.state if e != nil else Md_Img_State.Missing))
+		when HTML_VIEW {
+			// The HTML view's three sources keep the HTML view's list, whatever they are
+			// called: a file, a `data:` address, a download. Each with a PNG as control.
+			png := il_png_pixels(3, 2, proc(x, y: int) -> [4]u8 {return {1, 2, 3, 255}})
+			f := fmt.tprintf("%s\\page.png", dir)
+			for c in ([]struct {
+					name: string,
+					data: []u8,
+					ok:   bool,
+				}{{"a BMP", bmp, false}, {"a PNG", png, true}}) {
+				_ = os.write_entire_file(f, c.data)
+				d := il_note(&h, dir, "x\n")
+				url := strings.concatenate({"data:image/png;base64,", base64.encode(c.data, allocator = context.temp_allocator)}, context.temp_allocator)
+				_ = md_img_request(d, f, plat.IMAGE_FORMATS_READER)
+				_ = md_img_request_data(d, "data|test", url)
+				_ = md_img_request_bytes(d, "net|test", c.data)
+				ht_settle(&h.gfx)
+				for key in ([]string{md_img_reader_key(f), "data|test", "net|test"}) {
+					e := md_img_peek(key)
+					got := e != nil && e.state == .Ready
+					il_chk(bad, e != nil && got == c.ok && e.format == !c.ok, fmt.tprintf("the HTML view, %s, %s: shown %v (%v)", key[:strings.index_byte(key, '|')], c.name, got, e.state if e != nil else Md_Img_State.Missing))
+				}
+				doc_close(d)
+				free(d)
+				os.remove(f)
 			}
-			doc_close(d)
-			free(d)
-			os.remove(f)
 		}
 		os.remove(dir)
 	}

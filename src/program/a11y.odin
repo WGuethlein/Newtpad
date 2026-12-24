@@ -70,6 +70,7 @@ A11y_Seen :: struct {
 	doc:           u64,
 	notes:         bit_set[Tab_Note_Kind],
 	saved:         bool,
+	carets:        int,
 }
 
 // Called once, when the window is ready. A client's first question finds this.
@@ -228,8 +229,14 @@ a11y_focus_name :: proc(rc: ^Render_Ctx) -> (name, or: string) {
 		case .Tab_Note:
 			V := tab_note_view(app, doc, t, W, H)
 			for N, r in V.notes[:V.n] {if N.kind == s.button.row {return fmt.tprintf("tabnote[%d].action[%d]", r, s.button.act), fmt.tprintf("tabnote[%d]", r)}}
+		case .Wait_Close:
+			return "wait.button", "wait"
 		case .Sheet, .Question:
 		}
+	case doc.find.all.on && find_list_has_keys(doc):
+		segs, _ := all_segs(app, doc)
+		i, _ := all_at_row(app, doc, segs)
+		return fmt.tprintf("alltabs.row[%d]", i), "alltabs"
 	case find_field_has_keys(doc):
 		return "find.replace_field" if doc.find.field == 1 && find_replace_row(doc) else "find.field", "band" if doc.filter else "find.card"
 	}
@@ -310,7 +317,7 @@ a11y_look :: proc() {
 			}
 			append(&out, n)
 		}
-		if !title {continue}
+		if !title || d.find.all.on {continue} // the list of all tabs lies over the text
 		top, bot := doc_content_box(d, H)
 		append(&out, plat.Uia_Node {
 			key     = {.Text, d.gen},
@@ -854,6 +861,7 @@ a11y_shape :: proc(rc: ^Render_Ctx, d: ^Document) -> u64 {
 	mix(&h, int(app.palette.active) | int(app.palette.mode) << 1 | len(app.palette.results) << 8 | app.palette.top << 32)
 	mix(&h, app.notice_serial if notice_shows(app) else 0)
 	mix(&h, int(d.find.active) | int(d.filter) << 1 | int(find_replace_row(d)) << 2 | int(d.find.case_sens) << 3 | int(d.find.whole_word) << 4 | int(d.find.regex) << 5 | len(d.find.hide.texts) << 8)
+	mix(&h, d.waited)
 	mix(&h, int(d.note_h) | int(rc.window.width) << 16 | int(rc.window.height) << 32)
 	for x, i in app.docs {if x != nil {mix(&h, x.gen * 2 + u64(i == app.active))}}
 	return h
@@ -936,7 +944,7 @@ a11y_frame :: proc(rc: ^Render_Ctx) {
 }
 
 // What is said without a question: a question's sentence, the messages, "Saved", and the
-// number of matches once it stands still.
+// number of matches or of carets once it stands still.
 @(private = "file")
 a11y_speak :: proc(rc: ^Render_Ctx, d: ^Document, now: ^A11y_Seen, was: A11y_Seen, first: bool) {
 	app := rc.app
@@ -947,6 +955,7 @@ a11y_speak :: proc(rc: ^Render_Ctx, d: ^Document, now: ^A11y_Seen, was: A11y_See
 	}
 	now.notice = app.notice_serial if notice_shows(app) else was.notice
 	now.saved = app_saved_active(app)
+	now.carets = carets_count(d)
 	V := tab_note_view(app, d, rc.text, f32(rc.window.width), f32(rc.window.height))
 	for N in V.notes[:V.n] {now.notes += {N.kind}}
 	count := ""
@@ -966,4 +975,6 @@ a11y_speak :: proc(rc: ^Render_Ctx, d: ^Document, now: ^A11y_Seen, was: A11y_See
 	if now.saved && !was.saved {plat.uia_say("Saved", false)}
 	for N in V.notes[:V.n] {if N.kind not_in was.notes || now.doc != was.doc {plat.uia_say(N.text, true)}}
 	if counted {plat.uia_say_later(count)}
+	// The selection that a client reads is the main caret's; that there are others it hears.
+	if now.carets != was.carets && now.doc == was.doc {plat.uia_say_later(count_noun(now.carets, "caret", "carets"))}
 }

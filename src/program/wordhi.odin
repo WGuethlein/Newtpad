@@ -12,10 +12,9 @@
 // WORD_HI_MAX bytes (Sublime and VS Code's selection highlight; a bare caret
 // lights nothing), and matches are whole-word and case-sensitive.
 //
-// SELECT NEXT (Ctrl+D) is the useful half of multi-cursor: with no selection it
-// selects the word at the caret; with one it selects the next occurrence of the
-// selected text, wrapping at the end with a notice. A true multi-caret model does
-// not exist (block.odin's rectangle is the only multi-range selection) -- owed.
+// SELECT NEXT (Ctrl+D): with no selection it selects the word at the caret; with one it
+// ADDS a caret with the next occurrence of the selected text (carets.odin), going back to
+// the top at the end with a notice. (Until 2026-12-24 it moved the one selection there.)
 package main
 
 import fmt "src:say"
@@ -154,7 +153,6 @@ range_quads :: proc(doc: ^Document, t: ^plat.Text, px, char_w: f32, rows: int, s
 
 // line_cell_col for one offset after the other of a row. Asked from the row's start each
 // time, a row of 500 marks reads its cells 500 times over.
-@(private = "file")
 Row_Cells :: struct {
 	on:         bool,
 	start:      int,
@@ -162,14 +160,12 @@ Row_Cells :: struct {
 	at, col:    int, // `col` cells lie before text[at]
 }
 
-@(private = "file")
 row_cells_begin :: proc(doc: ^Document, start, vis_end: int) -> (c: Row_Cells) {
 	buf := make([]u8, clamp(vis_end - start, 0, VISIBLE_COLS * 4), context.temp_allocator)
 	c = {on = true, start = start, text = buf[:base.pt_read(&doc.pt, start, buf)]}
 	return
 }
 
-@(private = "file")
 row_cells_at :: proc(c: ^Row_Cells, t: ^plat.Text, off: int) -> int {
 	to := clamp(off - c.start, 0, len(c.text))
 	if to < c.at {c.at, c.col = 0, 0}
@@ -207,7 +203,7 @@ word_range_at :: proc(doc: ^Document, pos: int) -> (lo, hi: int, ok: bool) {
 	floor := max(0, p - WORD_SCAN_CAP)
 	ceil := min(L, p + WORD_SCAN_CAP)
 	buf := make([]u8, ceil - floor, context.temp_allocator)
-	if base.pt_read(&doc.pt, floor, buf) != len(buf) {return 0, 0, false}
+	if len(buf) != ceil - floor || base.pt_read(&doc.pt, floor, buf) != len(buf) {return 0, 0, false}
 	s, e := p - floor, p - floor
 	for s > 0 && is_word(buf[s - 1]) {s -= 1}
 	for e < len(buf) && is_word(buf[e]) {e += 1}
@@ -297,6 +293,8 @@ Select_Next_Result :: enum u8 {
 	Found,
 	Wrapped, // found, after wrapping to the start
 	Only_One, // the selection is the only occurrence
+	No_More, // every occurrence has a caret
+	Too_Many, // carets_max of them
 	No_Word, // no selection and no word at the caret
 	Too_Long, // the selection is over SELECT_NEXT_MAX
 	Gave_Up, // scanned SELECT_NEXT_SCAN_MAX without finding one
@@ -304,13 +302,15 @@ Select_Next_Result :: enum u8 {
 }
 
 // Find `needle` at or after `from` and before `to` (exclusive of a match that would
-// run past `to`), whole-word when asked. Reads in 1 MB windows overlapping by
-// len(needle); counts every byte read against `budget`.
+// run past `to`), whole-word when asked, and append a selection of it to `found`, until that
+// has `most`. One that lies over a selection of `taken`, or over the match before it, is
+// passed over. Reads in 1 MB windows overlapping by len(needle); counts every byte read
+// against `budget`, which is 0 afterwards when it did not reach.
 @(private = "file")
-scan_for :: proc(doc: ^Document, needle: []u8, from, to: int, whole: bool, budget: ^int) -> (at: int, found, faulted: bool) {
+scan_for :: proc(doc: ^Document, needle: []u8, from, to: int, whole: bool, budget: ^int, taken: []Caret, found: ^[dynamic]Caret, most: int) -> (faulted: bool) {
 	CHUNK :: 1024 * 1024
 	k := len(needle)
-	p := from
+	p, next := from, from
 	buf := make([]u8, CHUNK + k + 2)
 	defer delete(buf)
 	for p + k <= to {
@@ -320,25 +320,50 @@ scan_for :: proc(doc: ^Document, needle: []u8, from, to: int, whole: bool, budge
 		if n > budget^ {
 			// Not another window: spent, and the caller reports the give-up.
 			budget^ = 0
-			return 0, false, false
+			return false
 		}
-		if base.pt_read(&doc.pt, w0, buf[:n]) != n || base.pt_faulted(&doc.pt) {return 0, false, true}
+		if base.pt_read(&doc.pt, w0, buf[:n]) != n || base.pt_faulted(&doc.pt) {return true}
 		budget^ -= n
 		b := buf[:n]
 		lim := min(to, p + CHUNK) // starts considered this window: [p, lim)
-		for i := p - w0; w0 + i < lim && i + k <= n; i += 1 {
+		for i := max(p, next) - w0; w0 + i < lim && i + k <= n; i += 1 {
 			if b[i] != needle[0] {continue}
 			if string(b[i:i + k]) != string(needle) {continue}
-			if w0 + i + k > to {continue}
+			at := w0 + i
+			if at + k > to {continue}
 			if whole {
 				if i > 0 && is_word(b[i - 1]) {continue}
 				if i + k < n && is_word(b[i + k]) {continue}
 			}
-			return w0 + i, true, false
+			if q := carets_from(taken, at + 1); q < len(taken) {
+				if lo, hi := caret_span(taken[q]); lo < hi && lo < at + k {continue}
+			}
+			// Whole characters: "e" is found in an "e" with an accent of its own, too.
+			c := Caret{cursor = base.whole_land(&doc.pt, at + k), anchor = base.whole_floor(&doc.pt, at)}
+			if got, _ := append(found, c); got != 1 || len(found) >= most {return false}
+			next = c.cursor
+			i += k - 1
 		}
 		p = lim
 	}
-	return 0, false, false
+	return false
+}
+
+// What the commands below look for: the selection of the main caret.
+@(private = "file")
+select_next_needle :: proc(doc: ^Document) -> (needle: []u8, whole: bool, res: Select_Next_Result) {
+	lo, hi := doc_sel_range(doc)
+	if hi - lo > SELECT_NEXT_MAX {return nil, false, .Too_Long}
+	needle = make([]u8, hi - lo, context.temp_allocator)
+	if len(needle) != hi - lo || base.pt_read(&doc.pt, lo, needle) != len(needle) || base.pt_faulted(&doc.pt) {return nil, false, .Faulted}
+	// Whole-word when the selection is one (the Ctrl+D-selected word is); a
+	// hand-made selection of part of a word finds it anywhere.
+	whole = all_word(needle)
+	if whole {
+		if lo > 0 && is_word(doc_byte(doc, lo - 1)) {whole = false}
+		if hi < doc.pt.length && is_word(doc_byte(doc, hi)) {whole = false}
+	}
+	return needle, whole, .Found
 }
 
 doc_select_next :: proc(doc: ^Document) -> Select_Next_Result {
@@ -348,37 +373,59 @@ doc_select_next :: proc(doc: ^Document) -> Select_Next_Result {
 // `budget` is a parameter so wordhitest can reach the give-up without 64 MB.
 doc_select_next_budget :: proc(doc: ^Document, budget_bytes: int) -> Select_Next_Result {
 	if doc == nil || doc.kind != .Text {return .No_Word}
-	lo, hi := doc_sel_range(doc)
-	if lo == hi {
-		ws, we, ok := word_range_at(doc, doc.cursor)
-		if !ok {return .No_Word}
-		doc.anchor, doc.cursor = ws, we
+	all := carets_all(doc)
+	if all == nil {return .No_Word}
+	if doc.cursor == doc.anchor {
+		if _, _, ok := word_range_at(doc, doc.cursor); !ok {return .No_Word}
+		// Every caret that stands at a word selects it.
+		for &c in all {
+			if c.cursor != c.anchor {continue}
+			if ws, we, ok := word_range_at(doc, c.cursor); ok {c = {cursor = we, anchor = ws, nr = c.nr}}
+		}
+		carets_put(doc, all)
+		doc.last_edit = .None
 		return .Selected_Word
 	}
-	if hi - lo > SELECT_NEXT_MAX {return .Too_Long}
-	needle := make([]u8, hi - lo, context.temp_allocator)
-	if base.pt_read(&doc.pt, lo, needle) != len(needle) || base.pt_faulted(&doc.pt) {return .Faulted}
-	// Whole-word when the selection is one (the Ctrl+D-selected word is); a
-	// hand-made selection of part of a word finds it anywhere.
-	whole := all_word(needle)
-	if whole {
-		if lo > 0 && is_word(doc_byte(doc, lo - 1)) {whole = false}
-		if hi < doc.pt.length && is_word(doc_byte(doc, hi)) {whole = false}
-	}
+	needle, whole, res := select_next_needle(doc)
+	if res != .Found {return res}
+	_, hi := doc_sel_range(doc)
 	budget := budget_bytes
-	at, found, faulted := scan_for(doc, needle, hi, doc.pt.length, whole, &budget)
-	if faulted {return .Faulted}
+	one := make([dynamic]Caret, 0, 1, context.temp_allocator)
+	if scan_for(doc, needle, hi, doc.pt.length, whole, &budget, all, &one, 1) {return .Faulted}
 	wrapped := false
-	if !found {
+	if len(one) == 0 {
 		if budget <= 0 {return .Gave_Up}
-		at, found, faulted = scan_for(doc, needle, 0, hi, whole, &budget)
-		if faulted {return .Faulted}
-		if !found {return .Gave_Up if budget <= 0 else .Only_One}
-		if at == lo {return .Only_One}
+		if scan_for(doc, needle, 0, hi, whole, &budget, all, &one, 1) {return .Faulted}
+		if len(one) == 0 {return .Gave_Up if budget <= 0 else .No_More if len(all) > 1 else .Only_One}
 		wrapped = true
 	}
-	doc.anchor, doc.cursor = at, at + len(needle)
+	if carets_add(doc, one[0].cursor, one[0].anchor) == .Too_Many {return .Too_Many}
 	return .Wrapped if wrapped else .Found
+}
+
+// A caret at every use of the selected text, or of the word at the caret (Ctrl+Shift+L). The one
+// that is selected already stays the main one, so the view stays where it is.
+doc_select_all_same :: proc(doc: ^Document, budget_bytes := SELECT_NEXT_SCAN_MAX) -> Select_Next_Result {
+	if doc == nil || doc.kind != .Text {return .No_Word}
+	if doc.cursor == doc.anchor {
+		lo, hi, ok := word_range_at(doc, doc.cursor)
+		if !ok {return .No_Word}
+		doc_select_range(doc, lo, hi)
+	}
+	needle, whole, res := select_next_needle(doc)
+	if res != .Found {return res}
+	budget := budget_bytes
+	me := [1]Caret{{cursor = doc.cursor, anchor = doc.anchor}}
+	found := make([dynamic]Caret, context.temp_allocator)
+	if scan_for(doc, needle, 0, doc.pt.length, whole, &budget, me[:], &found, carets_max) {return .Faulted}
+	if budget <= 0 {return .Gave_Up}
+	if len(found) >= carets_max {return .Too_Many}
+	if len(found) == 0 {return .Only_One}
+	for &c, i in found {c.nr = i32(i)}
+	append(&found, Caret{cursor = doc.cursor, anchor = doc.anchor, nr = i32(len(found))})
+	carets_put(doc, found[:])
+	doc.last_edit = .None
+	return .Found
 }
 
 select_next_note :: proc(r: Select_Next_Result) -> string {
@@ -387,7 +434,11 @@ select_next_note :: proc(r: Select_Next_Result) -> string {
 	case .Wrapped:
 		return "Select Next went back to the top."
 	case .Only_One:
-		return "No other occurrence."
+		return "This is the only one in the text."
+	case .No_More:
+		return "There are no more of them in the text."
+	case .Too_Many:
+		return fmt.tprintf("There can be no more than %s carets.", count_text(carets_max))
 	case .No_Word:
 		return "No word at the caret."
 	case .Too_Long:

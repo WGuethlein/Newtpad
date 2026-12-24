@@ -63,10 +63,15 @@ Table_Sort :: struct {
 	// (table_row_whole).
 	inside:   [dynamic]u64,
 	inside_n: int,
+	// Lines came to the end of the text, from this byte on (+ 1; 0: none), and are no rows here
+	// yet: table_settle takes them in, before the frame looks.
+	tail:     int,
+	late:     [dynamic]int, // rows that were edited since, by any way: table_settle sorts them in
 }
 
 Table_Filter :: struct {
 	active:  bool, // not a special `col`: 0 is a column
+	made:    int, // a number of its own for each one that was made (menu_filter_refresh)
 	col:     int,
 	values:  base.Value_Table, // the different ones, in the order of the list
 	numeric: bool, // that order is by number
@@ -192,19 +197,29 @@ table_filter_clear :: proc(doc: ^Document) {
 	if doc.table_sort.nkeys == 0 {rows_drop(doc)}
 }
 
-// Both go: the view is left, or the text is another one (`text`).
+// Both go: the view is left. Or (`text`) the text is another one, and then they come back for
+// that (table_wish_keep).
 table_view_reset :: proc(doc: ^Document, text := false) {
 	if doc == nil {return}
-	table_run_drop(doc, sort = true, filter = true, text = text)
-	table_filter_clear(doc)
-	table_sort_clear(doc)
+	if text && doc.table {table_wish_keep(doc)} else {table_run_drop(doc, sort = true, filter = true)}
+	table_view_drop(doc)
+}
+
+@(private = "file")
+table_view_drop :: proc(doc: ^Document) {
+	table_filter_free(doc)
+	doc.table_filter.col = TABLE_SORT_NONE
+	table_sort_free(doc)
+	for &k in doc.table_sort.keys {k = {col = TABLE_SORT_NONE}}
 }
 
 @(private = "file")
 rows_drop :: proc(doc: ^Document) {
 	base.rows_free(&doc.table_sort.starts)
 	delete(doc.table_sort.inside)
-	doc.table_sort.inside, doc.table_sort.inside_n = nil, 0
+	delete(doc.table_sort.late)
+	doc.table_sort.late = nil
+	doc.table_sort.inside, doc.table_sort.inside_n, doc.table_sort.tail = nil, 0, 0
 }
 
 table_sort_free :: proc(doc: ^Document) {
@@ -238,6 +253,9 @@ table_pins_free :: proc(pins: ^[dynamic]Table_Pin) {
 // goes along: left behind, the next key would throw the view to wherever its row is now.
 table_sort_scroll_top :: proc(doc: ^Document) {
 	if doc == nil {return}
+	// A cell that is open is written first; when it cannot be, the user stays in it.
+	table_cell_done(doc)
+	if doc.table_editing {return}
 	if doc.table_cur.owed {table_pay(doc)} // the user leaves that row (a check mark, a cleared filter)
 	off, ok := table_sort_row_at(doc, 0)
 	if !ok {off, ok = table_first_data_row(doc)}
@@ -274,10 +292,16 @@ sort_ask :: proc(doc: ^Document, keys: []Sort_Key) {
 	table_run_say(doc.gen, table_run_ask(doc, spec), false)
 }
 
+// The open cell is written, while its line is where it was. The row waits (table_owe) for the
+// order that is asked for next; when that never comes, it still goes to its place in this one.
+table_cell_done :: proc(doc: ^Document) {
+	if doc.table_editing && table_edit_commit(doc, resort = false) == .Written {table_owe(doc, doc.table_edit_line)}
+}
+
 // This column and no other.
 table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
 	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	table_cell_done(doc)
 	k := [1]Sort_Key{{col = col, desc = desc}}
 	sort_ask(doc, k[:])
 }
@@ -286,7 +310,7 @@ table_sort_set :: proc(doc: ^Document, col: int, desc: bool) {
 @(optimization_mode = "favor_size")
 table_sort_cycle :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	table_cell_done(doc)
 	keys, n := table_sort_wanted(doc)
 	if i, ok := key_wanted(keys[:n], col); ok && keys[i].desc {sort_ask(doc, nil)} else {table_sort_set(doc, col, ok)}
 }
@@ -304,7 +328,7 @@ table_sort_can_add :: proc(doc: ^Document, col: int) -> bool {
 @(optimization_mode = "favor_size")
 table_sort_add :: proc(doc: ^Document, col: int, desc: bool) {
 	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	table_cell_done(doc)
 	if !table_sort_can_add(doc, col) {return}
 	keys, n := table_sort_wanted(doc)
 	i, ok := key_wanted(keys[:n], col)
@@ -319,7 +343,7 @@ table_sort_add :: proc(doc: ^Document, col: int, desc: bool) {
 @(optimization_mode = "favor_size")
 table_sort_drop :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	table_cell_done(doc)
 	keys, n := table_sort_wanted(doc)
 	i, ok := key_wanted(keys[:n], col)
 	if !ok {return}
@@ -331,7 +355,7 @@ table_sort_drop :: proc(doc: ^Document, col: int) {
 @(optimization_mode = "favor_size")
 table_sort_toggle :: proc(doc: ^Document, col: int) {
 	if doc == nil || col < 0 {return}
-	if doc.table_editing {table_edit_commit(doc, resort = false)}
+	table_cell_done(doc)
 	keys, n := table_sort_wanted(doc)
 	i, ok := key_wanted(keys[:n], col)
 	switch {
@@ -583,10 +607,20 @@ rows_move :: proc(doc: ^Document, rows: []int, fresh: int) -> bool {
 			lo, hi := 0, base.order_count(&s.order)
 			for lo < hi && good {
 				mid := (lo + hi) / 2
-				r := base.order_row(&s.order, mid)
+				// A row that waits with another value (table_late_in) says nothing about its place.
+				at := mid
+				r := base.order_row(&s.order, at)
+				for slice.contains(s.late[:], r) && at < hi {
+					at += 1
+					r = base.order_row(&s.order, at) if at < hi else -1
+				}
+				if at == hi {
+					hi = mid
+					continue
+				}
 				other: Row_Keys
 				other, good = row_keys(doc, r, buf, key)
-				if row_above_by(s, other, mine[i], r, j) {lo = mid + 1} else {hi = mid}
+				if row_above_by(s, other, mine[i], r, j) {lo = at + 1} else {hi = mid}
 			}
 			place = lo
 		}
@@ -611,11 +645,17 @@ table_resort :: proc(doc: ^Document, off: int) {
 	j := base.rows_find(&doc.table_sort.starts, off)
 	if j < 0 || base.rows_at(&doc.table_sort.starts, j) != off {return}
 	r := [1]int{j}
-	if rows_move(doc, r[:], max(int)) {return}
+	if i, late := slice.linear_search(doc.table_sort.late[:], j); late {unordered_remove(&doc.table_sort.late, i)}
+	if !rows_move(doc, r[:], max(int)) {sort_again(doc)}
+}
+
+@(private = "file")
+sort_again :: proc(doc: ^Document) {
 	// Most often a text in a column of numbers. The view stays as it is until the new order is
 	// made, and does not go to its top: this is an edit and not a sort that was asked for.
+	if table_run_covers(doc) {return}
 	keys, n := doc.table_sort.keys, doc.table_sort.nkeys
-	table_run_say(doc.gen, table_run_ask(doc, {sort = true, keys = keys, nk = n, lost = true}), true)
+	table_run_say(doc.gen, table_run_ask(doc, {sort = true, keys = keys, nk = n, lost_sort = true}), true)
 }
 
 // The offsets go along with an edit of [at, at+n), before it is made (pt_edit_replace). A
@@ -626,6 +666,17 @@ table_resort :: proc(doc: ^Document, off: int) {
 table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	s := &doc.table_sort
 	if base.rows_len(&s.starts) == 0 {return}
+	if n == 0 && at == doc.pt.length && base.rows_len(&s.starts) >= table_inplace_min && (slice.contains(text, '\n') || len(text) > 0 && table_byte_at(doc, at - 1) == '\n') {
+		if s.tail == 0 {s.tail = at + 1} // the rows that are there stay as they are
+		return
+	}
+	if s.tail > 0 {
+		if at + n >= s.tail - 1 {
+			table_view_reset(doc, text = true)
+			return
+		}
+		s.tail += len(text) - n
+	}
 	j := base.rows_find(&s.starts, at)
 	// A row can come or go with no line break: the first half of a line that another program
 	// writes, or the only cell of the last row.
@@ -636,6 +687,12 @@ table_sort_shift :: proc(doc: ^Document, at, n: int, text: []u8) {
 	if slice.contains(text, '\n') || n > 0 && sort_range_has_newline(doc, at, n) || j >= 0 && !filter_stale(&doc.table_filter, j) {
 		table_view_reset(doc, text = true)
 		return
+	}
+	if s.nkeys > 0 && j >= 0 && !slice.contains(s.late[:], j) {
+		if n_, err := append(&s.late, j); n_ != 1 || err != nil || len(s.late) > TABLE_INPLACE_ROWS {
+			table_view_reset(doc, text = true)
+			return
+		}
 	}
 	// A quote that comes or goes can put every row below inside a cell, or out of it.
 	if j < s.inside_n && !row_ends_same(doc, j, at, n, text) {s.inside_n = j + 1}
@@ -810,7 +867,17 @@ row_true :: proc(doc: ^Document, v: ^Table_View, j: int) -> bool {
 // more has no check mark, and a new one has one. `v` is used up.
 @(optimization_mode = "favor_size")
 table_view_put :: proc(doc: ^Document, v: ^Table_View) -> Table_Undo_Result {
-	spec, waits := v.wanted, !v.making // the wait was used up by the run that this one follows
+	waits := !v.making // the wait was used up by the run that this one follows
+	spec, ok := table_view_spec(v)
+	if !ok {return {}}
+	table_view_reset(doc)
+	spec.top = false
+	return table_run_ask(doc, spec, waits)
+}
+
+// All that a view shows and that was asked for, as one request. `v` is used up. Not ok: nothing.
+table_view_spec :: proc(v: ^Table_View) -> (spec: Table_Spec, ok: bool) {
+	spec = v.wanted
 	if !v.making {spec = {}}
 	if !spec.sort && v.sort.nkeys > 0 {spec.sort, spec.keys, spec.nk = true, v.sort.keys, v.sort.nkeys}
 	// (With `keep` one condition more was being looked for: `spec` has all of them, and the
@@ -828,9 +895,58 @@ table_view_put :: proc(doc: ^Document, v: ^Table_View) -> Table_Undo_Result {
 	v^ = {}
 	if !spec.sort && !spec.filter {
 		table_spec_free(&spec)
-		return {}
+		return
 	}
-	table_view_reset(doc)
-	spec.top, spec.lost = false, true
-	return table_run_ask(doc, spec, waits)
+	spec.lost_sort, spec.lost_filter = true, true
+	return spec, true
+}
+
+// Rows with other values go to their places: not the one that the user is in (table_owe).
+table_late_in :: proc(doc: ^Document) {
+	s := &doc.table_sort
+	if len(s.late) == 0 {return}
+	c, _ := table_cur(doc)
+	// (Nobody has gone to a cell yet: the first one of the view is nobody's row.)
+	here := base.rows_find(&s.starts, c.p) if !c.head && !c.below && (doc.cursor > 0 || doc.table_headerless) else -1
+	rows := make([dynamic]int, 0, len(s.late), context.temp_allocator)
+	stays := false
+	for j in s.late {if j == here {stays = true} else {append(&rows, j)}}
+	clear(&s.late)
+	if stays {append(&s.late, here)}
+	if len(rows) == 0 {return}
+	if doc.table_cur.owed {
+		o := base.rows_find(&s.starts, doc.table_cur.owed_p)
+		if slice.contains(rows[:], o) {doc.table_cur.owed = false}
+	}
+	if !rows_move(doc, rows[:], max(int)) {sort_again(doc)}
+}
+
+// The lines that came to the end of the text become rows. More than a few, and the order is
+// made again.
+table_tail_in :: proc(doc: ^Document) {
+	from := doc.table_sort.tail - 1
+	doc.table_sort.tail = 0
+	pending, making := table_run_take(doc)
+	v := Table_View{sort = doc.table_sort, filter = doc.table_filter}
+	doc.table_sort, doc.table_filter = {}, {}
+	lines: []int
+	news := make([dynamic]int, 0, 16, context.temp_allocator)
+	n := base.rows_len(&v.sort.starts)
+	last := [1]int{base.rows_at(&v.sort.starts, n - 1)}
+	p := from
+	if from > 0 && table_byte_at(doc, from - 1) != '\n' { // the last line goes on
+		lines = last[:]
+		e, known := base.pt_line_end_ex(&doc.pt, from)
+		p = e + 1 if known else doc.pt.length
+	}
+	for p < doc.pt.length && len(news) <= TABLE_INPLACE_ROWS {
+		append(&news, p)
+		e, known := base.pt_line_end_ex(&doc.pt, p)
+		if !known {break}
+		p = e + 1
+	}
+	res: Table_Undo_Result
+	if p < doc.pt.length || base.pt_faulted(&doc.pt) || !table_view_go_on(doc, &v, nil, lines, news[:]) {res = table_view_put(doc, &v)}
+	table_run_say(doc.gen, res, true)
+	if making {table_run_ask(doc, pending, wait = false)}
 }
