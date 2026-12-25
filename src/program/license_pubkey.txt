@@ -1,3 +1,0 @@
-# Newtpad license public keys: "<key-id> <64 hex>", one per line.
-# Written by `newtpad-sign license-keygen`. A license signed by a key listed here is accepted.
-k1 beaded55159d80a77766b766022202b9eca45a075288552fcd127d3aadb8e71c

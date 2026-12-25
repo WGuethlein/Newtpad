@@ -12,8 +12,7 @@ A crash dump (`.dmp`) can hold text from your open files. Don't attach one to a 
 
 ## What is in scope
 
-The program `newtpad.exe`, its updater and its installer, the check of the update signature, and
-the check of license keys.
+The program `newtpad.exe`, its updater and its installer, and the check of the update signature.
 
 ## Supported versions
 

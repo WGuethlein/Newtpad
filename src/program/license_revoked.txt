@@ -1,4 +1,0 @@
-# Revoked Newtpad licenses, compiled into every release.
-# One per line: "order <order-id>" or "key <key-id>". A revoked key acts as no
-# key: Newtpad keeps working, in evaluation. Revoke only for refunds,
-# chargebacks and keys posted in public.

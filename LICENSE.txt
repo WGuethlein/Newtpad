@@ -1,13 +1,13 @@
 Newtpad
-Copyright (c) 2026 the owner. All rights reserved.
+Copyright (c) 2026 Wyatt Guethlein. All rights reserved.
 
 Licensed under the Sustainable Use License 1.0, reproduced verbatim below.
 Third-party notices are in THIRD-PARTY-NOTICES.txt.
 
 In short, and the license text governs: use it at work, use it at home, modify
 it, write plugins for it. Do not sell it or charge for access to it. This is
-beta software and it is not code-signed -- see "No Liability" below, and keep
-backups of anything you cannot afford to lose.
+beta software -- see "No Liability" below, and keep backups of anything you
+cannot afford to lose.
 
 --------------------------------------------------------------------------------
 
